@@ -3,6 +3,7 @@ use core::{cell::UnsafeCell, mem::size_of};
 use crate::{
     acpi::{AcpiInfo, PciSegmentInfo},
     paging::MappingWindow,
+    serial_write, serial_write_u64,
 };
 
 const MAX_PCI_DEVICES: usize = 256;
@@ -446,8 +447,20 @@ fn enumerate_segment(
                 let class_code = (class_register >> 24) as u8;
                 let subclass = (class_register >> 16) as u8;
                 let bars = read_bars(function, header_type);
+                serial_write(b"PCI CAP BEGIN ");
+                serial_write_u64(bus as u64);
+                serial_write(b":");
+                serial_write_u64(device_number as u64);
+                serial_write(b".");
+                serial_write_u64(function_number as u64);
+                serial_write(b"\r\n");
                 let (capabilities, capability_count, capability_chain_valid) =
                     read_capabilities(function, header_type);
+                serial_write(b"PCI CAP END count=");
+                serial_write_u64(capability_count as u64);
+                serial_write(b" valid=");
+                serial_write(if capability_chain_valid { b"yes" } else { b"no " });
+                serial_write(b"\r\n");
 
                 state.summary.capability_count = state
                     .summary
