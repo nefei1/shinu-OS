@@ -118,6 +118,24 @@ fn print_pci_devices() {
             | device.programming_interface as u64);
         serial_write(b"\r\n");
 
+        if device.capabilities.count > 0 {
+            serial_write(b"    Capabilities: ");
+            serial_write_u64(device.capabilities.count as u64);
+            serial_write(b" (PM ");
+            serial_write_u64(device.capabilities.power_management_count as u64);
+            serial_write(b", PCIe ");
+            serial_write_u64(device.capabilities.pcie_count as u64);
+            serial_write(b", MSI ");
+            serial_write_u64(device.capabilities.msi_count as u64);
+            serial_write(b", MSI-X ");
+            serial_write_u64(device.capabilities.msix_count as u64);
+            serial_write(b")");
+            if !device.capabilities.chain_valid {
+                serial_write(b" [malformed chain]");
+            }
+            serial_write(b"\r\n");
+        }
+
         for bar in device.bars.iter().flatten() {
             serial_write(b"    BAR");
             serial_write_u64(bar.index as u64);
@@ -138,6 +156,9 @@ fn print_pci_devices() {
         }
     }
 
+    if summary.capability_count > 0 {
+        serial_write(b"SHINU_SHELL_PCI_CAP_OK\r\n");
+    }
     if summary.nonzero_bar_count > 0 {
         serial_write(b"SHINU_SHELL_PCI_BAR_OK\r\n");
     }

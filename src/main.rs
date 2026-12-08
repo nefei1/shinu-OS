@@ -629,6 +629,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
+    if !pci::capability_decode_self_test() {
+        fail(b"PCI conventional capability decoding self-test failed");
+    }
+    serial_write(b"PCI conventional capability decoding: verified\r\n");
+    serial_write(b"SHINU_PCI_CAPABILITY_DECODE_READY\r\n");
+
     if !pci::bar_decode_self_test() {
         fail(b"PCI BAR register decoding self-test failed");
     }
@@ -661,8 +667,23 @@ pub extern "C" fn _start() -> ! {
     serial_write_u64(pci_summary.memory_bar_count as u64);
     serial_write(b" memory, ");
     serial_write_u64(pci_summary.memory_64_bar_count as u64);
-    serial_write(b" 64-bit)\r\n");
+    serial_write(b" 64-bit), capabilities: ");
+    serial_write_u64(pci_summary.capability_count as u64);
+    serial_write(b" (");
+    serial_write_u64(pci_summary.power_management_capability_count as u64);
+    serial_write(b" PM, ");
+    serial_write_u64(pci_summary.pcie_capability_count as u64);
+    serial_write(b" PCIe, ");
+    serial_write_u64(pci_summary.msi_capability_count as u64);
+    serial_write(b" MSI, ");
+    serial_write_u64(pci_summary.msix_capability_count as u64);
+    serial_write(b" MSI-X), malformed chains: ");
+    serial_write_u64(pci_summary.malformed_capability_chain_count as u64);
+    serial_write(b"\r\n");
     serial_write(b"SHINU_PCI_READY\r\n");
+    if pci_summary.capability_count > 0 {
+        serial_write(b"SHINU_PCI_CAPABILITY_READY\r\n");
+    }
     if pci_summary.nonzero_bar_count > 0 {
         serial_write(b"SHINU_PCI_BAR_READY\r\n");
     }

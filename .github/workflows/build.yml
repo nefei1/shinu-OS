@@ -96,6 +96,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-normal.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-normal.log
           grep -Fq "SHINU_PCI_BAR_READY" build/qemu-normal.log
           grep -Fq "SHINU_PCI_READY" build/qemu-normal.log
@@ -260,6 +262,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_PCI_BAR_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_PCI_READY" build/qemu-keyboard.log
@@ -373,6 +377,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
@@ -592,6 +598,8 @@ jobs:
           grep -Fq "SHINU_SHELL_TASKS_OK" build/qemu-shell.log
           grep -Fq "PCIe devices: " build/qemu-shell.log
           grep -Fq ", bridges: 1, buses scanned: 2" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_PCI_CAP_OK" build/qemu-shell.log
+          grep -Fq "Capabilities: " build/qemu-shell.log
           grep -Fq "SHINU_SHELL_PCI_BAR_OK" build/qemu-shell.log
           grep -Fq " BAR" build/qemu-shell.log
           grep -Fq " base=0x" build/qemu-shell.log
@@ -602,6 +610,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-shell.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-shell.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_BAR_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_READY" build/qemu-shell.log
