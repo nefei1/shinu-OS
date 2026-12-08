@@ -544,6 +544,23 @@ jobs:
               struct.pack_into("<I", existing_entry, 28, len(existing_contents))
               sfn_offset = (len(existing_lfn) + 1) * 32
               root[sfn_offset:sfn_offset + 32] = existing_entry
+
+              # A valid stale-alias fixture: COLLIS~1 is free, while the
+              # visible LFN collis~1.txt is stored under its generated
+              # COLLIS~2 short alias from when COLLIS~1 was occupied.
+              alias_name = "collis~1.txt"
+              alias_short_name = b"COLLIS~2TXT"
+              alias_lfn_entries = make_lfn_entries(alias_name, alias_short_name)
+              alias_lfn_offset = sfn_offset + 32
+              for index, record in enumerate(alias_lfn_entries):
+                  start = alias_lfn_offset + index * 32
+                  root[start:start + 32] = record
+
+              alias_short_entry = bytearray(32)
+              alias_short_entry[:11] = alias_short_name
+              alias_short_entry[11] = 0x20
+              alias_short_offset = alias_lfn_offset + len(alias_lfn_entries) * 32
+              root[alias_short_offset:alias_short_offset + 32] = alias_short_entry
               write_sector(partition_start + data_start, root)
 
               file_sector = bytearray(sector_size)

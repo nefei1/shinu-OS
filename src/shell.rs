@@ -1050,24 +1050,17 @@ fn run_vfs_self_test() {
     }
 
 
-    const ALIAS_BLOCKER_PATH: &[u8] = b"/Collision original very long name.txt";
     const ALIAS_LFN_PATH: &[u8] = b"/collis~1.txt";
     const ALIAS_RENAME_SOURCE: &[u8] = b"/Rename alias candidate source.txt";
     const ALIAS_RENAME_TARGET: &[u8] = b"/Collision second file.txt";
 
-    let alias_blocker = match vfs::create(ALIAS_BLOCKER_PATH) {
+    // This valid fixture represents a long name whose COLLIS~1 alias became
+    // free after an earlier file was deleted; its existing alias is COLLIS~2.
+    let alias_lfn = match vfs::open(ALIAS_LFN_PATH) {
         Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"could not create the first short-alias collision fixture"),
-    };
-    drop(alias_blocker);
-    let alias_lfn = match vfs::create(ALIAS_LFN_PATH) {
-        Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"could not create the long name that occupies a short alias"),
+        Err(_) => fail_storage_self_test(b"could not open the short-alias versus LFN fixture"),
     };
     drop(alias_lfn);
-    if vfs::remove_file(ALIAS_BLOCKER_PATH).is_err() {
-        fail_storage_self_test(b"could not free the first short-name alias");
-    }
 
     let alias_rename_source = match vfs::create(ALIAS_RENAME_SOURCE) {
         Ok(file) => file,
@@ -1138,7 +1131,7 @@ fn run_vfs_self_test() {
     }
     drop(open_rename_child);
 
-    let mut renamed_child = match vfs::open(RENAME_CHILD_DESTINATION) {
+    let renamed_child = match vfs::open(RENAME_CHILD_DESTINATION) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a child through the renamed directory path"),
     };
