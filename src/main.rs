@@ -33,6 +33,7 @@ mod cpu;
 mod gdt;
 mod fpu;
 mod fat32;
+mod fat32_lfn;
 mod heap;
 mod keyboard;
 mod interrupts;

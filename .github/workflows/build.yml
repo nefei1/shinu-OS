@@ -489,7 +489,7 @@ jobs:
               write_sector(first_fat_lba, fat)
               write_sector(second_fat_lba, fat)
 
-              # Root directory cluster 2 contains README.TXT in cluster 3.
+              # Root directory cluster 2 contains README.TXT and one LFN fixture.
               data_start = 32 + 2 * fat_size_sectors
               root = bytearray(sector_size)
               directory_entry = bytearray(32)
@@ -500,11 +500,64 @@ jobs:
               file_contents = b"Shinu OS FAT32 VFS is online.\n"
               struct.pack_into("<I", directory_entry, 28, len(file_contents))
               root[:32] = directory_entry
+
+              def lfn_checksum(short_name: bytes) -> int:
+                  checksum = 0
+                  for byte in short_name:
+                      checksum = (((checksum & 1) << 7) | (checksum >> 1))
+                      checksum = (checksum + byte) & 0xFF
+                  return checksum
+
+              def make_lfn_entries(name: str, short_name: bytes) -> list[bytes]:
+                  encoded = name.encode("utf-16le")
+                  units = list(struct.unpack("<" + "H" * (len(encoded) // 2), encoded))
+                  if len(units) > 255:
+                      raise ValueError("LFN fixture is too long")
+                  if len(units) % 13:
+                      units.append(0)
+                  units.extend([0xFFFF] * ((13 - len(units) % 13) % 13))
+                  chunks = [units[offset:offset + 13] for offset in range(0, len(units), 13)]
+                  checksum = lfn_checksum(short_name)
+                  offsets = (1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
+                  records = []
+                  for physical_index, ordinal in enumerate(range(len(chunks), 0, -1)):
+                      record = bytearray(32)
+                      record[0] = ordinal | (0x40 if physical_index == 0 else 0)
+                      record[11] = 0x0F
+                      record[13] = checksum
+                      for unit, offset in zip(chunks[ordinal - 1], offsets):
+                          struct.pack_into("<H", record, offset, unit)
+                      records.append(bytes(record))
+                  return records
+
+              existing_name = "Existing long filename.txt"
+              existing_alias = b"EXISTI~1TXT"
+              existing_lfn = make_lfn_entries(existing_name, existing_alias)
+              for index, record in enumerate(existing_lfn, start=1):
+                  root[index * 32:(index + 1) * 32] = record
+
+              existing_entry = bytearray(32)
+              existing_entry[:11] = existing_alias
+              existing_entry[11] = 0x20
+              struct.pack_into("<H", existing_entry, 26, 4)
+              existing_contents = b"Pre-existing VFAT long filename is readable.\n"
+              struct.pack_into("<I", existing_entry, 28, len(existing_contents))
+              sfn_offset = (len(existing_lfn) + 1) * 32
+              root[sfn_offset:sfn_offset + 32] = existing_entry
               write_sector(partition_start + data_start, root)
 
               file_sector = bytearray(sector_size)
               file_sector[:len(file_contents)] = file_contents
               write_sector(partition_start + data_start + 1, file_sector)
+
+              existing_file_sector = bytearray(sector_size)
+              existing_file_sector[:len(existing_contents)] = existing_contents
+              write_sector(partition_start + data_start + 2, existing_file_sector)
+
+              # Cluster 4 stores the long-name fixture file.
+              struct.pack_into("<I", fat, 16, 0x0FFFFFFF)
+              write_sector(first_fat_lba, fat)
+              write_sector(second_fat_lba, fat)
 
           # Build a GPT copy of the same FAT32 volume. Leave enough trailing
           # sectors for the backup entry array and backup header.
@@ -967,6 +1020,7 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_DIRS_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_LS_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_APPEND_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_LFN_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat readme.txt" build/qemu-shell.log
           grep -Fq "Shinu OS FAT32 VFS is online." build/qemu-shell.log
           grep -Fq "SHINU_SHELL_CAT_OK" build/qemu-shell.log
@@ -1045,6 +1099,7 @@ jobs:
             grep -Fq "SHINU_VFS_FAT32_DIRS_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_LS_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_APPEND_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_LFN_OK" "$log_file"
           done
 
       - name: Upload bootable normal ISO

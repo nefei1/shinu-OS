@@ -175,7 +175,7 @@ pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
         .map_err(VfsError::Fat32)
 }
 
-/// Creates an empty 8.3 file in the mounted FAT32 volume.
+/// Creates an empty file with a VFAT long name and generated 8.3 alias when needed.
 pub fn create(path: &[u8]) -> Result<File, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {

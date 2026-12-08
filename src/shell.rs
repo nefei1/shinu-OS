@@ -38,10 +38,10 @@ fn print_help() {
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
     serial_write(b"  ls       List a directory on the mounted FAT32 volume\r\n");
-    serial_write(b"  touch    Create an empty 8.3 file on the mounted FAT32 volume\r\n");
+    serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
     serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
-    serial_write(b"  mkdir    Create an 8.3 directory\r\n");
+    serial_write(b"  mkdir    Create a directory (quote paths containing spaces)\r\n");
     serial_write(b"  rm       Remove a regular file\r\n");
     serial_write(b"  rmdir    Remove an empty directory\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
@@ -365,6 +365,10 @@ fn initialize_vfs(vfs_test: bool) {
 }
 
 fn run_vfs_self_test() {
+    if !crate::fat32_lfn::self_test() {
+        fail_storage_self_test(b"VFAT long-name codec self-test failed");
+    }
+
     const EXPECTED: &[u8] = b"Shinu OS FAT32 VFS is online.\n";
     let mut file = match vfs::open(b"/README.TXT") {
         Ok(file) => file,
@@ -405,6 +409,23 @@ fn run_vfs_self_test() {
     }
     if file.position() != prefix.len() as u64 {
         fail_storage_self_test(b"FAT32 cursor was incorrect after the rewound read");
+    }
+
+
+    let mut existing_long_file = match vfs::open("Existing long filename.txt".as_bytes()) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not resolve a pre-existing VFAT long filename"),
+    };
+    const EXISTING_LONG_CONTENT: &[u8] = b"Pre-existing VFAT long filename is readable.\n";
+    let mut existing_long_contents = [0u8; 64];
+    let existing_long_length = match vfs::read(&mut existing_long_file, &mut existing_long_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a pre-existing VFAT long filename"),
+    };
+    if existing_long_length != EXISTING_LONG_CONTENT.len()
+        || &existing_long_contents[..existing_long_length] != EXISTING_LONG_CONTENT
+    {
+        fail_storage_self_test(b"pre-existing VFAT long filename contents were incorrect");
     }
 
     if vfs::open(b"/MISSING.TXT").is_ok() {
@@ -478,7 +499,7 @@ fn run_vfs_self_test() {
     }
     let mut saw_nested_directory = false;
     if vfs::list_directory(b"/", |entry| {
-        if entry.name == *b"TESTDIR    " && entry.is_directory() {
+        if entry.name == "TESTDIR" && entry.is_directory() {
             saw_nested_directory = true;
         }
     }).is_err() || !saw_nested_directory {
@@ -494,7 +515,7 @@ fn run_vfs_self_test() {
     }
     let mut saw_nested_file = false;
     if vfs::list_directory(b"/TESTDIR", |entry| {
-        if entry.name == *b"CHILD   TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
+        if entry.name == "CHILD.TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
             saw_nested_file = true;
         }
     }).is_err() || !saw_nested_file {
@@ -516,12 +537,95 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
     }
 
-    serial_write(b"FAT32 VFS read/write, nested directory, and deletion operations verified\r\n");
+
+    const LONG_FILE_PATH: &[u8] = b"/Long file name with spaces.txt";
+    const LONG_FILE_CONTENT: &[u8] = b"Created through VFAT long-name support.";
+    let mut long_file = match vfs::create(LONG_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a file with a long VFAT name"),
+    };
+    if vfs::write(&mut long_file, LONG_FILE_CONTENT).ok() != Some(LONG_FILE_CONTENT.len()) {
+        fail_storage_self_test(b"could not write a file with a long VFAT name");
+    }
+
+    let mut reopened_long_file = match vfs::open(LONG_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen a file by its VFAT long name"),
+    };
+    let mut long_contents = [0u8; 64];
+    let long_length = match vfs::read(&mut reopened_long_file, &mut long_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a file by its VFAT long name"),
+    };
+    if long_length != LONG_FILE_CONTENT.len() || &long_contents[..long_length] != LONG_FILE_CONTENT {
+        fail_storage_self_test(b"VFAT long-name file read-back did not match");
+    }
+
+    let mut saw_long_file = false;
+    if vfs::list_directory(b"/", |entry| {
+        if entry.name == "Long file name with spaces.txt" && !entry.is_directory() {
+            saw_long_file = true;
+        }
+    }).is_err() || !saw_long_file {
+        fail_storage_self_test(b"directory listing did not expose a VFAT long filename");
+    }
+
+    const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
+    if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
+        fail_storage_self_test(b"could not create a directory with a VFAT long name");
+    }
+
+    const UNICODE_FILE_PATH: &[u8] = "/Long Directory Example/Пример документа.txt".as_bytes();
+    const UNICODE_FILE_CONTENT: &[u8] = b"Unicode VFAT filename.";
+    let mut unicode_file = match vfs::create(UNICODE_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a Unicode VFAT filename"),
+    };
+    if vfs::write(&mut unicode_file, UNICODE_FILE_CONTENT).ok() != Some(UNICODE_FILE_CONTENT.len()) {
+        fail_storage_self_test(b"could not write a Unicode VFAT filename");
+    }
+
+    let mut reopened_unicode_file = match vfs::open(UNICODE_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen a Unicode VFAT filename"),
+    };
+    let mut unicode_contents = [0u8; 64];
+    let unicode_length = match vfs::read(&mut reopened_unicode_file, &mut unicode_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a Unicode VFAT filename"),
+    };
+    if unicode_length != UNICODE_FILE_CONTENT.len()
+        || &unicode_contents[..unicode_length] != UNICODE_FILE_CONTENT
+    {
+        fail_storage_self_test(b"Unicode VFAT filename read-back did not match");
+    }
+
+    let mut saw_unicode_file = false;
+    if vfs::list_directory(LONG_DIRECTORY_PATH, |entry| {
+        if entry.name == "Пример документа.txt" && !entry.is_directory() {
+            saw_unicode_file = true;
+        }
+    }).is_err() || !saw_unicode_file {
+        fail_storage_self_test(b"directory listing did not expose a Unicode VFAT filename");
+    }
+
+    if vfs::remove_file(UNICODE_FILE_PATH).is_err()
+        || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
+        || vfs::remove_file(LONG_FILE_PATH).is_err()
+    {
+        fail_storage_self_test(b"could not delete VFAT long-name entries");
+    }
+    if vfs::open(LONG_FILE_PATH).is_ok() {
+        fail_storage_self_test(b"VFAT long-name lookup found a deleted file");
+    }
+
+    serial_write(b"FAT32 VFS read/write, nested directory, deletion, and VFAT long names verified\r\n");
     serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_LS_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_APPEND_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_LFN_OK\r\n");
 }
 
 fn execute_ls(path: &[u8]) {
@@ -529,21 +633,8 @@ fn execute_ls(path: &[u8]) {
     let mut count = 0usize;
 
     match vfs::list_directory(path, |entry| {
-        let base_end = entry.name[..8]
-            .iter()
-            .rposition(|byte| *byte != b' ')
-            .map_or(0, |index| index + 1);
-        let extension_end = entry.name[8..]
-            .iter()
-            .rposition(|byte| *byte != b' ')
-            .map_or(0, |index| index + 1);
-
         serial_write(b"  ");
-        serial_write(&entry.name[..base_end]);
-        if extension_end > 0 {
-            serial_write(b".");
-            serial_write(&entry.name[8..8 + extension_end]);
-        }
+        serial_write(entry.name.as_bytes());
         if entry.is_directory() {
             serial_write(b"/");
         } else {
@@ -605,23 +696,31 @@ fn execute_touch(path: &[u8]) {
     }
 }
 
+fn split_path_and_text(argument: &[u8]) -> Option<(&[u8], &[u8])> {
+    if argument.first() == Some(&b'"') {
+        let closing_quote = argument[1..].iter().position(|byte| *byte == b'"')? + 1;
+        let path = &argument[1..closing_quote];
+        let mut content = &argument[closing_quote + 1..];
+        while content.first().is_some_and(|byte| *byte == b' ' || *byte == b'\t') {
+            content = &content[1..];
+        }
+        (!path.is_empty() && !content.is_empty()).then_some((path, content))
+    } else {
+        let separator = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t')?;
+        let path = &argument[..separator];
+        let mut content = &argument[separator + 1..];
+        while content.first().is_some_and(|byte| *byte == b' ' || *byte == b'\t') {
+            content = &content[1..];
+        }
+        (!path.is_empty() && !content.is_empty()).then_some((path, content))
+    }
+}
+
 fn execute_write(argument: &[u8]) {
-    let Some(separator) = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t') else {
-        serial_write(b"Usage: write <path> <text>\r\n");
+    let Some((path, content)) = split_path_and_text(argument) else {
+        serial_write(b"Usage: write <path> <text> (quote paths containing spaces)\r\n");
         return;
     };
-    let path = &argument[..separator];
-    let mut content = &argument[separator + 1..];
-    while content
-        .first()
-        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
-    {
-        content = &content[1..];
-    }
-    if path.is_empty() || content.is_empty() {
-        serial_write(b"Usage: write <path> <text>\r\n");
-        return;
-    }
 
     let mut file = match vfs::create(path) {
         Ok(file) => file,
@@ -639,22 +738,10 @@ fn execute_write(argument: &[u8]) {
 }
 
 fn execute_append(argument: &[u8]) {
-    let Some(separator) = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t') else {
-        serial_write(b"Usage: append <path> <text>\r\n");
+    let Some((path, content)) = split_path_and_text(argument) else {
+        serial_write(b"Usage: append <path> <text> (quote paths containing spaces)\r\n");
         return;
     };
-    let path = &argument[..separator];
-    let mut content = &argument[separator + 1..];
-    while content
-        .first()
-        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
-    {
-        content = &content[1..];
-    }
-    if path.is_empty() || content.is_empty() {
-        serial_write(b"Usage: append <path> <text>\r\n");
-        return;
-    }
 
     let mut file = match vfs::open(path) {
         Ok(file) => file,
