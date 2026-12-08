@@ -741,6 +741,7 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_TEST_TRUNCATE_DONE\r\n");
 
     const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
+    serial_write(b"SHINU_VFS_TEST_SHARED_CREATE\r\n");
     let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a shared-handle test file"),
@@ -753,14 +754,17 @@ fn run_vfs_self_test() {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a third handle to the same file"),
     };
+    serial_write(b"SHINU_VFS_TEST_SHARED_HANDLES_OK\r\n");
 
     const SHARED_INITIAL: [u8; 700] = [b'S'; 700];
     if vfs::write(&mut shared_writer, &SHARED_INITIAL).ok() != Some(SHARED_INITIAL.len()) {
         fail_storage_self_test(b"first open handle could not allocate a multi-cluster chain");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_INITIAL_WRITE_OK\r\n");
     if stale_writer.seek(SHARED_INITIAL.len() as u64).is_err() {
         fail_storage_self_test(b"second open handle did not refresh the file size before seeking");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_WRITER_SEEK_OK\r\n");
 
     const SHARED_EXTENSION_A: [u8; 100] = [b'A'; 100];
     if vfs::write(&mut shared_writer, &SHARED_EXTENSION_A).ok()
@@ -768,6 +772,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"first open handle could not extend the file");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_EXTENSION_A_OK\r\n");
 
     const SHARED_EXTENSION_B: [u8; 50] = [b'B'; 50];
     if vfs::write(&mut stale_writer, &SHARED_EXTENSION_B).ok()
@@ -778,6 +783,7 @@ fn run_vfs_self_test() {
     if stale_writer.size() != 800 {
         fail_storage_self_test(b"second open handle overwrote a newer file size");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_EXTENSION_B_OK\r\n");
 
     if !matches!(
         vfs::remove_file(SHARED_FILE_PATH),
@@ -785,6 +791,7 @@ fn run_vfs_self_test() {
     ) {
         fail_storage_self_test(b"VFS deleted a file that had multiple open handles");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_BUSY_REMOVE_OK\r\n");
 
     if stale_reader.refresh().is_err() || stale_reader.size() != 800 {
         fail_storage_self_test(b"third open handle did not refresh the extended file size");
@@ -802,7 +809,7 @@ fn run_vfs_self_test() {
     if shared_tail_length != expected_shared_tail.len() || shared_tail != expected_shared_tail {
         fail_storage_self_test(b"multiple open handles lost data or used stale file metadata");
     }
-
+    serial_write(b"SHINU_VFS_TEST_SHARED_TAIL_OK\r\n");
 
     let mut append_first = match vfs::open(SHARED_FILE_PATH) {
         Ok(file) => file,
@@ -812,11 +819,13 @@ fn run_vfs_self_test() {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open second concurrent-append handle"),
     };
+    serial_write(b"SHINU_VFS_TEST_SHARED_APPEND_HANDLES_OK\r\n");
     if vfs::append(&mut append_first, b"+A").ok() != Some(2)
         || vfs::append(&mut append_second, b"+B").ok() != Some(2)
     {
         fail_storage_self_test(b"VFS append operation failed with multiple open handles");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_APPEND_WRITE_OK\r\n");
     let mut appended_tail = [0u8; 4];
     let appended_tail_length = match vfs::read(&mut stale_reader, &mut appended_tail) {
         Ok(length) => length,
@@ -825,6 +834,7 @@ fn run_vfs_self_test() {
     if appended_tail_length != 4 || &appended_tail != b"+A+B" {
         fail_storage_self_test(b"append operations did not serialize at the latest EOF");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_APPEND_READBACK_OK\r\n");
 
     drop(shared_writer);
     drop(stale_writer);
@@ -834,6 +844,7 @@ fn run_vfs_self_test() {
     if vfs::remove_file(SHARED_FILE_PATH).is_err() {
         fail_storage_self_test(b"VFS did not release the file after all handles were dropped");
     }
+    serial_write(b"SHINU_VFS_TEST_SHARED_DONE\r\n");
 
     if vfs::create_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not create a FAT32 subdirectory");
