@@ -398,7 +398,7 @@ fn run_vfs_self_test() {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a FAT32 test file"),
     };
-    if vfs::write(&mut created, WRITTEN).ok() != Some(WRITTEN.len()) {
+    if vfs::write(&mut created, &WRITTEN).ok() != Some(WRITTEN.len()) {
         fail_storage_self_test(b"FAT32 file write failed");
     }
     created.rewind();
