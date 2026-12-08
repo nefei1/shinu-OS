@@ -30,6 +30,8 @@ The handler reports the exception vector, error code, and instruction pointer. P
 
 The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the current kernel code selector, and ring-0 interrupt gates. The implementation is based on the Intel Software Developer's Manual, Volume 3A, Interrupt and Exception Handling.
 
+A separate Limine command-line boot entry invokes a controlled `ud2` instruction. CI verifies that the exception path reports vector 6, error code 0, and a non-zero instruction pointer. This tests the assembly-to-Rust stack contract instead of only checking that the IDT was loaded.
+
 ## Memory management
 
 The kernel obtains the physical memory map and higher-half direct-map offset from Limine. Its initial physical page allocator:

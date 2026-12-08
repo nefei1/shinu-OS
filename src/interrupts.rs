@@ -4,7 +4,7 @@ use core::{
     ptr,
 };
 
-use crate::{halt, serial_write, serial_write_u64};
+use crate::{halt, serial_write, serial_write_hex, serial_write_u64};
 
 global_asm!(
     r#"
@@ -249,7 +249,6 @@ shinu_exception_common:
     andq $-16, %rsp
     call shinu_exception_dispatch
     ud2
-
     "#,
     options(att_syntax)
 );
@@ -395,7 +394,7 @@ pub fn initialize() -> bool {
         }
     }
 
-    let expected_base = ptr::addr_of!(IDT) as u64;
+    let expected_base = unsafe { ptr::addr_of!(IDT) as u64 };
     let expected_limit = (size_of::<Idt>() - 1) as u16;
     let descriptor = Idtr {
         limit: expected_limit,
@@ -439,7 +438,15 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     let error_code = unsafe { frame.add(16).read_volatile() };
     let instruction_pointer = unsafe { frame.add(17).read_volatile() };
 
-    serial_write(b"\r\nFATAL CPU EXCEPTION\r\nVector: ");
+    serial_write(b"SHINU_EXCEPTION_VECTOR=");
+    serial_write_u64(vector);
+    serial_write(b"\r\nSHINU_EXCEPTION_ERROR=");
+    serial_write_u64(error_code);
+    serial_write(b"\r\nSHINU_EXCEPTION_RIP=0x");
+    serial_write_hex(instruction_pointer);
+    serial_write(b"\r\n");
+
+    serial_write(b"FATAL CPU EXCEPTION\r\nVector: ");
     serial_write_u64(vector);
     serial_write(b"\r\nError code: ");
     serial_write_u64(error_code);
@@ -462,16 +469,4 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
 
     serial_write(b"\r\nSystem halted.\r\n");
     halt()
-}
-
-fn serial_write_hex(mut value: u64) {
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    let mut buffer = [b'0'; 16];
-
-    for index in (0..16).rev() {
-        buffer[index] = DIGITS[(value & 0xF) as usize];
-        value >>= 4;
-    }
-
-    serial_write(&buffer);
 }

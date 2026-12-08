@@ -28,10 +28,12 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-06-07 --profile minimal --target x86_64-unknown-none
 
-      - name: Build kernel and ISO
-        run: make image
+      - name: Build bootable normal image
+        run: |
+          make image
+          cp build/shinu.iso build/shinu-normal.iso
 
-      - name: Smoke-test UEFI boot in QEMU
+      - name: Smoke-test normal UEFI boot in QEMU
         run: |
           set -euo pipefail
 
@@ -41,40 +43,81 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           test -f "$ovmf_vars"
-
-          cp "$ovmf_vars" build/OVMF_VARS.fd
+          cp "$ovmf_vars" build/OVMF_VARS-normal.fd
 
           set +e
-          timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
             -machine q35 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
-            -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
-            -cdrom build/shinu.iso \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-normal.fd \
+            -cdrom build/shinu-normal.iso \
             -boot order=d \
             -serial stdio \
             -monitor none \
             -display none \
             -no-reboot \
             -no-shutdown \
-            > build/qemu-serial.log 2>&1
+            > build/qemu-normal.log 2>&1
           qemu_status=$?
           set -e
 
-          cat build/qemu-serial.log
+          cat build/qemu-normal.log
 
           if [ "$qemu_status" -ne 124 ]; then
             echo "QEMU exited unexpectedly (status: $qemu_status)." >&2
             exit 1
           fi
 
-          grep -Fq "SHINU_IDT_READY" build/qemu-serial.log
-          grep -Fq "SHINU_MEMORY_READY" build/qemu-serial.log
-          grep -Fq "SHINU_KERNEL_READY" build/qemu-serial.log
+          grep -Fq "SHINU_IDT_READY" build/qemu-normal.log
+          grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
 
-      - name: Upload bootable ISO
+      - name: Build exception self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
+
+      - name: Test exception dispatcher in QEMU
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-exception.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 10s qemu-system-x86_64 \
+            -machine q35 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-exception.fd \
+            -cdrom build/shinu-exception-test.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            > build/qemu-exception.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-exception.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU exception test exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "SHINU_EXCEPTION_TEST_TRIGGERED" build/qemu-exception.log
+          grep -Fq "SHINU_EXCEPTION_VECTOR=6" build/qemu-exception.log
+          grep -Fq "SHINU_EXCEPTION_ERROR=0" build/qemu-exception.log
+          grep -Eq "SHINU_EXCEPTION_RIP=0x[0-9A-Fa-f]{16}" build/qemu-exception.log
+
+      - name: Upload bootable normal ISO
         uses: actions/upload-artifact@v4
         with:
           name: shinu-os-image
-          path: build/shinu.iso
+          path: build/shinu-normal.iso
           if-no-files-found: error

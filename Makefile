@@ -10,8 +10,9 @@ QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
 
 KERNEL := target/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
-ISO_ROOT := build/iso-root
-ISO_IMAGE := build/shinu.iso
+ISO_ROOT ?= build/iso-root
+ISO_IMAGE ?= build/shinu.iso
+LIMINE_CONFIG ?= limine.conf
 
 .PHONY: all kernel limine image run clean
 
@@ -31,7 +32,7 @@ image: kernel limine
 	rm -rf $(ISO_ROOT)
 	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/EFI/BOOT
 	cp $(KERNEL) $(ISO_ROOT)/boot/shinu-kernel
-	cp limine.conf $(ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_CONFIG) $(ISO_ROOT)/boot/limine/limine.conf
 	cp $(LIMINE_DIR)/limine-bios.sys $(ISO_ROOT)/boot/limine/
 	cp $(LIMINE_DIR)/limine-bios-cd.bin $(ISO_ROOT)/boot/limine/
 	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(ISO_ROOT)/boot/limine/

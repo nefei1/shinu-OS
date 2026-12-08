@@ -14,6 +14,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
+- **Exception self-test:** a dedicated boot entry raises #UD and checks the normalized exception frame under QEMU.
 
 Limine is not the Shinu kernel. Keeping the early boot path simple lets kernel development start before a Shinu-owned boot manager or loader is designed.
 
@@ -44,7 +45,15 @@ make run
 
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
-When QEMU starts, its serial console should show the Shinu kernel banner, the exception-IDT marker, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the exception-IDT marker, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+
+The dedicated exception test image is built with:
+
+```bash
+make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
+```
+
+That image intentionally executes `ud2` after installing the IDT. It is intended for QEMU testing only, not for normal use.
 
 ## Architecture direction
 

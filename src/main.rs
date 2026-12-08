@@ -7,7 +7,12 @@ use limine::{
     BaseRevision,
     RequestsEndMarker,
     RequestsStartMarker,
-    request::{BootloaderInfoRequest, HhdmRequest, MemmapRequest},
+    request::{
+        BootloaderInfoRequest,
+        ExecutableCmdlineRequest,
+        HhdmRequest,
+        MemmapRequest,
+    },
 };
 
 mod interrupts;
@@ -24,6 +29,10 @@ static BASE_REVISION: BaseRevision = BaseRevision::with_revision(3);
 #[used]
 #[unsafe(link_section = ".requests")]
 static BOOTLOADER_INFO: BootloaderInfoRequest = BootloaderInfoRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static EXECUTABLE_CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -119,6 +128,18 @@ fn serial_write_u64(mut value: u64) {
     serial_write(&buffer[cursor..]);
 }
 
+fn serial_write_hex(mut value: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut buffer = [b'0'; 16];
+
+    for index in (0..16).rev() {
+        buffer[index] = DIGITS[(value & 0xF) as usize];
+        value >>= 4;
+    }
+
+    serial_write(&buffer);
+}
+
 fn halt() -> ! {
     loop {
         unsafe {
@@ -132,6 +153,29 @@ fn fail(message: &[u8]) -> ! {
     serial_write(message);
     serial_write(b"\r\n");
     halt()
+}
+
+/// An opt-in boot argument used only by the QEMU exception-dispatch test.
+///
+/// The normal boot entry never executes this instruction. The dedicated test
+/// entry deliberately raises #UD after the IDT is installed, verifying that
+/// the assembly stub and Rust dispatcher agree on the normalized stack frame.
+fn run_exception_self_test_if_requested() {
+    let Some(response) = EXECUTABLE_CMDLINE.response() else {
+        return;
+    };
+
+    let requested = response
+        .cmdline()
+        .split_ascii_whitespace()
+        .any(|argument| argument == "shinu.exception-test=ud2");
+
+    if requested {
+        serial_write(b"SHINU_EXCEPTION_TEST_TRIGGERED\r\n");
+        unsafe {
+            asm!("ud2", options(noreturn, nomem, nostack));
+        }
+    }
 }
 
 fn verify_page_allocator() {
@@ -186,6 +230,8 @@ pub extern "C" fn _start() -> ! {
 
     serial_write(b"CPU exception IDT: 32 vectors installed\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
+
+    run_exception_self_test_if_requested();
 
     if let Some(info) = BOOTLOADER_INFO.response() {
         serial_write(b"Bootloader: ");
