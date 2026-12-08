@@ -578,6 +578,17 @@ pub extern "C" fn _start() -> ! {
             serial_write_u64(info.nmi_source_count as u64);
             serial_write(b", Local APIC NMI entries: ");
             serial_write_u64(info.local_apic_nmi_count as u64);
+            if info.pci_mcfg_valid {
+                serial_write(b"\r\nACPI PCIe ECAM segments: ");
+                serial_write_u64(info.pci_segment_count as u64);
+                serial_write(b"\r\nSHINU_ACPI_MCFG_READY\r\n");
+            } else if info.pci_mcfg_present {
+                serial_write(b"\r\nWARNING: ACPI MCFG is present but failed validation; PCIe enumeration disabled\r\n");
+                serial_write(b"SHINU_ACPI_MCFG_INVALID\r\n");
+            } else {
+                serial_write(b"\r\nACPI MCFG not present; PCIe enumeration unavailable\r\n");
+                serial_write(b"SHINU_ACPI_MCFG_UNAVAILABLE\r\n");
+            }
             for io_apic in info.io_apics.iter().flatten() {
                 serial_write(b"\r\nACPI I/O APIC ID ");
                 serial_write_u64(io_apic.id as u64);
