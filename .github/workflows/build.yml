@@ -48,6 +48,9 @@ jobs:
           set +e
           timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
             -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-normal.fd \
@@ -95,6 +98,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-normal.log
           grep -Fq "SHINU_PCI_READY" build/qemu-normal.log
           grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
           grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
@@ -117,6 +122,9 @@ jobs:
           set +e
           timeout --signal=TERM --kill-after=2s 10s qemu-system-x86_64 \
             -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-exception.fd \
@@ -159,6 +167,9 @@ jobs:
 
           qemu-system-x86_64 \
             -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-keyboard.fd \
@@ -249,6 +260,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_PCI_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
 
 
@@ -268,6 +281,9 @@ jobs:
 
           qemu-system-x86_64 \
             -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-pic.fd \
@@ -355,6 +371,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
@@ -374,6 +392,9 @@ jobs:
 
           qemu-system-x86_64 \
             -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-shell.fd \
@@ -564,6 +585,7 @@ jobs:
           grep -Fq "Kernel tasks: 3 active, 1 terminated, 8 slots" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TASKS_OK" build/qemu-shell.log
           grep -Fq "PCIe devices: " build/qemu-shell.log
+          grep -Fq ", bridges: 1, buses scanned: 2" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_PCI_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_SLEEP_USAGE" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=sleep 50" build/qemu-shell.log
@@ -573,6 +595,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-shell.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-shell.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-shell.log
 
       - name: Upload bootable normal ISO

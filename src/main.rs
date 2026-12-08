@@ -652,6 +652,12 @@ pub extern "C" fn _start() -> ! {
     if pci_summary.device_count > 0 {
         serial_write(b"SHINU_PCI_DEVICE_READY\r\n");
     }
+    if pci_summary.bridge_count > 0 {
+        serial_write(b"SHINU_PCI_BRIDGE_READY\r\n");
+    }
+    if pci_summary.bus_count > 1 {
+        serial_write(b"SHINU_PCI_SECONDARY_BUS_READY\r\n");
+    }
 
     let mut apic_probe = None;
     let force_legacy_pic = apic_disabled_requested();
