@@ -46,6 +46,11 @@ const MIN_QUEUE_SIZE: u16 = 4;
 const REQUEST_DATA_OFFSET: usize = 64;
 const IO_TIMEOUT_TICKS: u64 = 500;
 
+/// Maximum number of contiguous sectors that fit in one request DMA page.
+pub const MAX_TRANSFER_SECTORS: usize =
+    (memory::PAGE_SIZE as usize - REQUEST_DATA_OFFSET) / SECTOR_SIZE;
+const MAX_TRANSFER_BYTES: usize = MAX_TRANSFER_SECTORS * SECTOR_SIZE;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VirtioBlockError {
     AlreadyInitialized,
@@ -157,6 +162,7 @@ struct VirtioBlock {
     used_ring_offset: usize,
     available_index: u16,
     used_index: u16,
+    requests_submitted: u64,
 }
 
 impl Drop for VirtioBlock {
@@ -416,6 +422,7 @@ impl VirtioBlock {
             used_ring_offset,
             available_index: 0,
             used_index: 0,
+            requests_submitted: 0,
         };
 
         // VirtIO's legacy PCI transport uses a 4 KiB used-ring alignment.
@@ -486,6 +493,7 @@ impl VirtioBlock {
             available_ring.add(1).write_volatile(self.available_index.to_le());
         }
 
+        self.requests_submitted = self.requests_submitted.wrapping_add(1);
         io_write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
 
         let start_tick = clock::ticks();
@@ -578,38 +586,49 @@ impl VirtioBlock {
         Ok(())
     }
 
-    fn transfer_one_sector(
+    fn transfer_sectors(
         &mut self,
-        sector: u64,
+        first_sector: u64,
         buffer: &mut [u8],
         write: bool,
     ) -> Result<(), BlockError> {
+        if buffer.is_empty()
+            || buffer.len() % SECTOR_SIZE != 0
+            || buffer.len() > MAX_TRANSFER_BYTES
+        {
+            return Err(BlockError::InvalidBufferLength);
+        }
+
         let request_virtual = self.request.pointer.as_ptr();
         let request_physical = (request_virtual as u64)
             .checked_sub(memory::hhdm_offset())
             .ok_or(BlockError::DeviceError)?;
-
         let data_virtual = unsafe { request_virtual.add(REQUEST_DATA_OFFSET) };
         let data_physical = request_physical
             .checked_add(REQUEST_DATA_OFFSET as u64)
             .ok_or(BlockError::DeviceError)?;
+        let status_offset = size_of::<BlockRequestHeader>();
+        let status_virtual = unsafe { request_virtual.add(status_offset) };
+        let status_physical = request_physical
+            .checked_add(status_offset as u64)
+            .ok_or(BlockError::DeviceError)?;
+        let data_length =
+            u32::try_from(buffer.len()).map_err(|_| BlockError::InvalidBufferLength)?;
 
         if write {
             unsafe {
-                core::ptr::copy_nonoverlapping(buffer.as_ptr(), data_virtual, SECTOR_SIZE);
+                core::ptr::copy_nonoverlapping(buffer.as_ptr(), data_virtual, buffer.len());
             }
         }
 
         let header = BlockRequestHeader {
             request_type: (if write { 1u32 } else { 0u32 }).to_le(), // VIRTIO_BLK_T_OUT / VIRTIO_BLK_T_IN
             reserved: 0,
-            sector: sector.to_le(),
+            sector: first_sector.to_le(),
         };
         unsafe {
-            request_virtual
-                .cast::<BlockRequestHeader>()
-                .write_volatile(header);
-            request_virtual.add(size_of::<BlockRequestHeader>()).write_volatile(0xFF);
+            request_virtual.cast::<BlockRequestHeader>().write_volatile(header);
+            status_virtual.write_volatile(0xFF);
         }
 
         let descriptors = self.queue.pointer.as_ptr().cast::<VirtqueueDescriptor>();
@@ -622,33 +641,28 @@ impl VirtioBlock {
             });
             descriptors.add(1).write_volatile(VirtqueueDescriptor {
                 address: data_physical.to_le(),
-                length: SECTOR_SIZE as u32,
+                length: data_length.to_le(),
                 flags: (DESC_NEXT | if write { 0 } else { DESC_DEVICE_WRITE }).to_le(),
                 next: 2u16.to_le(),
             });
             descriptors.add(2).write_volatile(VirtqueueDescriptor {
-                address: (request_physical + size_of::<BlockRequestHeader>() as u64).to_le(),
-                length: 1u32,
+                address: status_physical.to_le(),
+                length: 1,
                 flags: DESC_DEVICE_WRITE.to_le(),
-                next: 0u16,
+                next: 0u16.to_le(),
             });
         }
 
         self.submit_request()?;
 
-        let status_pointer = unsafe {
-            request_virtual
-                .add(size_of::<BlockRequestHeader>())
-                .cast::<u8>()
-        };
-        let status = unsafe { status_pointer.read_volatile() };
+        let status = unsafe { status_virtual.read_volatile() };
         if status != 0 {
             return Err(BlockError::DeviceStatus(status));
         }
 
         if !write {
             unsafe {
-                core::ptr::copy_nonoverlapping(data_virtual, buffer.as_mut_ptr(), SECTOR_SIZE);
+                core::ptr::copy_nonoverlapping(data_virtual, buffer.as_mut_ptr(), buffer.len());
             }
         }
 
@@ -682,8 +696,12 @@ impl BlockDevice for VirtioBlock {
             return Err(BlockError::OutOfRange);
         }
 
-        for (index, sector_buffer) in output.chunks_exact_mut(SECTOR_SIZE).enumerate() {
-            self.transfer_one_sector(first_sector + index as u64, sector_buffer, false)?;
+        let mut current_sector = first_sector;
+        for chunk in output.chunks_mut(MAX_TRANSFER_BYTES) {
+            self.transfer_sectors(current_sector, chunk, false)?;
+            current_sector = current_sector
+                .checked_add((chunk.len() / SECTOR_SIZE) as u64)
+                .ok_or(BlockError::OutOfRange)?;
         }
 
         Ok(())
@@ -713,10 +731,14 @@ impl BlockDevice for VirtioBlock {
             return Err(BlockError::OutOfRange);
         }
 
-        for (index, sector_buffer) in input.chunks_exact(SECTOR_SIZE).enumerate() {
-            let mut bounce = [0u8; SECTOR_SIZE];
-            bounce.copy_from_slice(sector_buffer);
-            self.transfer_one_sector(first_sector + index as u64, &mut bounce, true)?;
+        let mut current_sector = first_sector;
+        for chunk in input.chunks(MAX_TRANSFER_BYTES) {
+            let mut bounce = [0u8; MAX_TRANSFER_BYTES];
+            bounce[..chunk.len()].copy_from_slice(chunk);
+            self.transfer_sectors(current_sector, &mut bounce[..chunk.len()], true)?;
+            current_sector = current_sector
+                .checked_add((chunk.len() / SECTOR_SIZE) as u64)
+                .ok_or(BlockError::OutOfRange)?;
         }
 
         Ok(())
@@ -801,6 +823,16 @@ pub fn flush() -> Result<(), BlockError> {
     let _guard = DeviceLockGuard::acquire();
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
     device.flush()
+}
+
+/// Returns the number of block requests submitted since device initialization.
+pub fn submitted_requests() -> u64 {
+    let _guard = DeviceLockGuard::acquire();
+    unsafe {
+        (*DEVICE.0.get())
+            .as_ref()
+            .map_or(0, |device| device.requests_submitted)
+    }
 }
 
 /// Zero-sized adapter that exposes the initialized VirtIO disk through the

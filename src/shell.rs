@@ -248,6 +248,7 @@ fn run_block_self_test() {
     };
 
     let mut sectors = [0u8; SECTOR_SIZE * 2];
+    let requests_before_read = virtio_blk::submitted_requests();
     match virtio_blk::read_sectors(1, &mut sectors) {
         Ok(()) => {}
         Err(BlockError::Timeout) => {
@@ -291,6 +292,10 @@ fn run_block_self_test() {
         }
     }
 
+    if virtio_blk::submitted_requests().wrapping_sub(requests_before_read) != 1 {
+        fail_storage_self_test(b"two-sector read was not submitted as one VirtIO request");
+    }
+
     const FIRST_EXPECTED: &[u8] = b"SHINU-VIRTIO-BLOCK-TEST";
     const SECOND_EXPECTED: &[u8] = b"SHINU-VIRTIO-SECOND-SECTOR";
     if &sectors[..FIRST_EXPECTED.len()] != FIRST_EXPECTED {
@@ -314,27 +319,57 @@ fn run_block_self_test() {
         fail_storage_self_test(b"non-sector-aligned read buffer was not rejected");
     }
 
-    let write_marker = b"SHINU-VIRTIO-WRITE-TEST";
-    let mut write_sector = [0u8; SECTOR_SIZE];
-    write_sector[..write_marker.len()].copy_from_slice(write_marker);
-    if virtio_blk::write_sectors(3, &write_sector).is_err() {
-        fail_storage_self_test(b"VirtIO block sector write failed");
+    const BATCH_SECTOR_COUNT: usize = virtio_blk::MAX_TRANSFER_SECTORS + 1;
+    let mut batch_write = [0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
+    for (index, byte) in batch_write.iter_mut().enumerate() {
+        *byte = (index.wrapping_mul(37).wrapping_add(index / SECTOR_SIZE)) as u8;
     }
+    let write_marker = b"SHINU-VIRTIO-WRITE-TEST";
+    batch_write[..write_marker.len()].copy_from_slice(write_marker);
+
+    let expected_batch_requests =
+        BATCH_SECTOR_COUNT.div_ceil(virtio_blk::MAX_TRANSFER_SECTORS) as u64;
+    let requests_before_write = virtio_blk::submitted_requests();
+    if virtio_blk::write_sectors(3, &batch_write).is_err() {
+        fail_storage_self_test(b"VirtIO block multi-sector write failed");
+    }
+    let write_requests =
+        virtio_blk::submitted_requests().wrapping_sub(requests_before_write);
+    if write_requests != expected_batch_requests {
+        fail_storage_self_test(b"VirtIO block write did not use the expected number of batches");
+    }
+
     if info.flush_supported {
         if virtio_blk::flush().is_err() {
             fail_storage_self_test(b"VirtIO block flush request failed");
         }
-        serial_write(b"VirtIO block cache flush: verified\r\n");
+        serial_write(b"VirtIO block cache flush: verified\\r\\n");
         serial_write(b"SHINU_VIRTIO_BLK_FLUSH_OK\\r\\n");
     } else {
-        serial_write(b"VirtIO block cache flush: not advertised by device\r\n");
+        serial_write(b"VirtIO block cache flush: not advertised by device\\r\\n");
     }
-    let mut written_sector = [0u8; SECTOR_SIZE];
-    if virtio_blk::read_sectors(3, &mut written_sector).is_err()
-        || &written_sector[..write_marker.len()] != write_marker
-    {
-        fail_storage_self_test(b"VirtIO block write/read verification failed");
+
+    let mut batch_read = [0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
+    let requests_before_batch_read = virtio_blk::submitted_requests();
+    if virtio_blk::read_sectors(3, &mut batch_read).is_err() {
+        fail_storage_self_test(b"VirtIO block multi-sector read failed");
     }
+    let read_requests =
+        virtio_blk::submitted_requests().wrapping_sub(requests_before_batch_read);
+    if read_requests != expected_batch_requests || batch_read != batch_write {
+        fail_storage_self_test(b"VirtIO block batched read-back or request count was incorrect");
+    }
+
+    serial_write(b"VirtIO block batch: ");
+    serial_write_u64(BATCH_SECTOR_COUNT as u64);
+    serial_write(b" sectors round-tripped using ");
+    serial_write_u64(read_requests);
+    serial_write(b" read and ");
+    serial_write_u64(write_requests);
+    serial_write(b" write requests; maximum batch ");
+    serial_write_u64(virtio_blk::MAX_TRANSFER_SECTORS as u64);
+    serial_write(b" sectors\\r\\n");
+    serial_write(b"SHINU_VIRTIO_BLK_BATCH_OK\\r\\n");
 
     serial_write(b"VirtIO block sectors 1-2 read and verified; sector 3 write/read verified; bounds checked\r\n");
     serial_write(b"SHINU_VIRTIO_BLK_READ_OK\r\n");
