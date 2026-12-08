@@ -1072,6 +1072,53 @@ impl Volume {
         self.release_cluster_chain(device, entry.first_cluster)
     }
 
+    pub fn seek<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        file: &mut File,
+        position: u64,
+    ) -> Result<(), Fat32Error> {
+        if position > u64::from(file.size) {
+            return Err(Fat32Error::InvalidPath);
+        }
+        if file.size == 0 {
+            file.offset = 0;
+            file.cached_cluster = 0;
+            file.cached_cluster_index = 0;
+            return Ok(());
+        }
+
+        let cluster_size = u64::from(self.sectors_per_cluster)
+            .checked_mul(SECTOR_SIZE as u64)
+            .ok_or(Fat32Error::CorruptVolume)?;
+
+        // At an exact cluster boundary, keep the cursor on the previous
+        // allocated cluster. A subsequent write can extend its FAT link first.
+        let cluster_index = if position > 0 && position % cluster_size == 0 {
+            u32::try_from(position / cluster_size - 1)
+                .map_err(|_| Fat32Error::CorruptVolume)?
+        } else {
+            u32::try_from(position / cluster_size)
+                .map_err(|_| Fat32Error::CorruptVolume)?
+        };
+
+        if file.first_cluster == 0 || !self.is_valid_cluster(file.first_cluster) {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let mut cluster = file.first_cluster;
+        for _ in 0..cluster_index {
+            cluster = self
+                .next_cluster(device, cluster)?
+                .ok_or(Fat32Error::CorruptVolume)?;
+        }
+
+        file.offset = position;
+        file.cached_cluster = cluster;
+        file.cached_cluster_index = cluster_index;
+        Ok(())
+    }
+
     pub fn read<B: BlockDevice>(
         &self,
         device: &mut B,

@@ -78,6 +78,22 @@ impl File {
     pub fn rewind(&mut self) {
         self.inner.rewind();
     }
+
+    /// Moves the cursor to an existing byte position. Seeking past EOF is rejected.
+    pub fn seek(&mut self, position: u64) -> Result<(), VfsError> {
+        let _guard = VfsLockGuard::acquire();
+        if !MOUNTED.load(Ordering::Acquire) {
+            return Err(VfsError::NotMounted);
+        }
+
+        let volume = unsafe { &*MOUNT.0.get() }
+            .as_ref()
+            .ok_or(VfsError::NotMounted)?;
+        let mut device = VirtioBlockDevice;
+        volume
+            .seek(&mut device, &mut self.inner, position)
+            .map_err(VfsError::Fat32)
+    }
 }
 
 /// Discovers the first primary MBR FAT32 partition and mounts it as the root
@@ -264,3 +280,4 @@ where
         .visit_directory(&mut device, path, visitor)
         .map_err(VfsError::Fat32)
 }
+

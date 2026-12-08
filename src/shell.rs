@@ -40,6 +40,7 @@ fn print_help() {
     serial_write(b"  ls       List a directory on the mounted FAT32 volume\r\n");
     serial_write(b"  touch    Create an empty 8.3 file on the mounted FAT32 volume\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
+    serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
     serial_write(b"  mkdir    Create an 8.3 directory\r\n");
     serial_write(b"  rm       Remove a regular file\r\n");
     serial_write(b"  rmdir    Remove an empty directory\r\n");
@@ -418,6 +419,44 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");
     }
+
+    if created.seek(10).is_err() || created.position() != 10 {
+        fail_storage_self_test(b"FAT32 seek within an existing file failed");
+    }
+    if created.seek(WRITTEN.len() as u64 + 1).is_ok() {
+        fail_storage_self_test(b"FAT32 seek accepted a position beyond EOF");
+    }
+
+    let mut append_file = match vfs::open(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen an existing FAT32 file"),
+    };
+    if append_file.seek(append_file.size()).is_err() {
+        fail_storage_self_test(b"could not seek to EOF for FAT32 append");
+    }
+    const APPENDED: &[u8] = b"-APPENDED";
+    if vfs::write(&mut append_file, APPENDED).ok() != Some(APPENDED.len()) {
+        fail_storage_self_test(b"FAT32 append write failed");
+    }
+
+    let mut appended_file = match vfs::open(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen the appended FAT32 file"),
+    };
+    if appended_file.size() != (WRITTEN.len() + APPENDED.len()) as u64
+        || appended_file.seek(WRITTEN.len() as u64).is_err()
+    {
+        fail_storage_self_test(b"FAT32 append size or seek was incorrect");
+    }
+    let mut appended_contents = [0u8; 16];
+    let appended_length = match vfs::read(&mut appended_file, &mut appended_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read appended FAT32 bytes"),
+    };
+    if appended_length != APPENDED.len() || &appended_contents[..appended_length] != APPENDED {
+        fail_storage_self_test(b"FAT32 append read-back contents were incorrect");
+    }
+
     if vfs::create(b"/WRITE.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 create accepted an existing file");
     }
@@ -470,6 +509,7 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_LS_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_APPEND_OK\r\n");
 }
 
 fn execute_ls(path: &[u8]) {
@@ -583,6 +623,44 @@ fn execute_write(argument: &[u8]) {
             serial_write(b"File written.\r\nSHINU_SHELL_WRITE_OK\r\n");
         }
         _ => serial_write(b"File write failed.\r\n"),
+    }
+}
+
+fn execute_append(argument: &[u8]) {
+    let Some(separator) = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t') else {
+        serial_write(b"Usage: append <path> <text>\r\n");
+        return;
+    };
+    let path = &argument[..separator];
+    let mut content = &argument[separator + 1..];
+    while content
+        .first()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        content = &content[1..];
+    }
+    if path.is_empty() || content.is_empty() {
+        serial_write(b"Usage: append <path> <text>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to open file for appending.\r\n");
+            return;
+        }
+    };
+    let end = file.size();
+    if file.seek(end).is_err() {
+        serial_write(b"Unable to seek to end of file.\r\n");
+        return;
+    }
+    match vfs::write(&mut file, content) {
+        Ok(written) if written == content.len() => {
+            serial_write(b"File appended.\r\nSHINU_SHELL_APPEND_OK\r\n");
+        }
+        _ => serial_write(b"File append failed.\r\n"),
     }
 }
 
@@ -720,6 +798,7 @@ fn execute_command(command: &[u8]) {
         b"ls" | b"dir" => execute_ls(argument),
         b"touch" => execute_touch(argument),
         b"write" => execute_write(argument),
+        b"append" => execute_append(argument),
         b"mkdir" => execute_mkdir(argument),
         b"rm" => execute_rm(argument),
         b"rmdir" => execute_rmdir(argument),
