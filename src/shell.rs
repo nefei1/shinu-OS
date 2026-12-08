@@ -539,22 +539,29 @@ fn run_vfs_self_test() {
     if created.seek(10).is_err() || created.position() != 10 {
         fail_storage_self_test(b"FAT32 seek within an existing file failed");
     }
+    serial_write(b"SHINU_VFS_TEST_SEEK_OK\r\n");
     if created.seek(WRITTEN.len() as u64 + 1).is_ok() {
         fail_storage_self_test(b"FAT32 seek accepted a position beyond EOF");
     }
+    serial_write(b"SHINU_VFS_TEST_SEEK_BOUNDS_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_OPEN_APPEND\r\n");
     let mut append_file = match vfs::open(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen an existing FAT32 file"),
     };
+    serial_write(b"SHINU_VFS_TEST_OPEN_APPEND_OK\r\n");
     if append_file.seek(append_file.size()).is_err() {
         fail_storage_self_test(b"could not seek to EOF for FAT32 append");
     }
+    serial_write(b"SHINU_VFS_TEST_APPEND_SEEK_OK\r\n");
     const APPENDED: &[u8] = b"-APPENDED";
     if vfs::write(&mut append_file, APPENDED).ok() != Some(APPENDED.len()) {
         fail_storage_self_test(b"FAT32 append write failed");
     }
+    serial_write(b"SHINU_VFS_TEST_APPEND_WRITE_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_OPEN_APPENDED\r\n");
     let mut appended_file = match vfs::open(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen the appended FAT32 file"),
@@ -565,6 +572,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 append size or seek was incorrect");
     }
     let mut appended_contents = [0u8; 16];
+    serial_write(b"SHINU_VFS_TEST_APPENDED_OPEN_OK\r\n");
     let appended_length = match vfs::read(&mut appended_file, &mut appended_contents) {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read appended FAT32 bytes"),
@@ -572,6 +580,7 @@ fn run_vfs_self_test() {
     if appended_length != APPENDED.len() || &appended_contents[..appended_length] != APPENDED {
         fail_storage_self_test(b"FAT32 append read-back contents were incorrect");
     }
+    serial_write(b"SHINU_VFS_TEST_APPEND_READBACK_OK\r\n");
 
     if !matches!(
         vfs::remove_file(b"/WRITE.TXT"),
