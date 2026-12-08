@@ -42,6 +42,7 @@ pub fn tsc_frequency_math_self_test() -> bool {
         && tsc_frequency_from_ratio(2, 1, 1_000_000_000) == Some(500_000_000)
         && tsc_frequency_from_ratio(0, 1, 1_000_000_000).is_none()
         && tsc_frequency_from_ratio(1, 0, 1_000_000_000).is_none()
+        && tsc_frequency_from_ratio(1, 1, 0).is_none()
         && tsc_frequency_from_ratio(1, u32::MAX, u32::MAX).is_none()
         && tsc_frequency_from_ratio(1, 1, 1).is_none()
 }
