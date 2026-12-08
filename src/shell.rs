@@ -42,6 +42,7 @@ fn print_help() {
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
     serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
     serial_write(b"  truncate Change file length: truncate <path> <size>\r\n");
+    serial_write(b"  mv       Rename a file or directory: mv <source> <destination>\r\n");
     serial_write(b"  mkdir    Create a directory (quote paths containing spaces)\r\n");
     serial_write(b"  rm       Remove a file (quote paths containing spaces)\r\n");
     serial_write(b"  rmdir    Remove an empty directory (quote paths containing spaces)\r\n");
@@ -366,6 +367,15 @@ fn initialize_vfs(vfs_test: bool) {
 }
 
 fn run_vfs_self_test() {
+
+    if split_two_paths(b"\"old long name.txt\" \"new long name.txt\"")
+        .is_none_or(|(source, destination)| {
+            source != b"old long name.txt" || destination != b"new long name.txt"
+        })
+        || split_two_paths(b"old.txt new.txt extra").is_some()
+    {
+        fail_storage_self_test(b"shell two-path parser mishandled quoted or trailing arguments");
+    }
     if parse_path_argument(b"\"Long filename.txt\"") != Some(&b"Long filename.txt"[..]) {
         fail_storage_self_test(b"shell quoted path parsing failed");
     }
@@ -879,6 +889,32 @@ fn run_vfs_self_test() {
     drop(cross_cluster_file);
     drop(reopened_cross_cluster_file);
 
+    const RENAMED_CROSS_CLUSTER_PATH: &[u8] =
+        b"/Renamed boundary fixture long filename.txt";
+    if vfs::rename(CROSS_CLUSTER_FILE_PATH, RENAMED_CROSS_CLUSTER_PATH).is_err()
+        || vfs::open(CROSS_CLUSTER_FILE_PATH).is_ok()
+    {
+        fail_storage_self_test(b"could not rename an LFN sequence across directory clusters");
+    }
+    let mut renamed_cross_file = match vfs::open(RENAMED_CROSS_CLUSTER_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen a renamed cross-cluster LFN file"),
+    };
+    let mut renamed_cross_contents = [0u8; 64];
+    let renamed_cross_length = match vfs::read(
+        &mut renamed_cross_file,
+        &mut renamed_cross_contents,
+    ) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a renamed cross-cluster LFN file"),
+    };
+    if renamed_cross_length != CROSS_CLUSTER_CONTENT.len()
+        || &renamed_cross_contents[..renamed_cross_length] != CROSS_CLUSTER_CONTENT
+    {
+        fail_storage_self_test(b"renaming a cross-cluster LFN changed file contents");
+    }
+    drop(renamed_cross_file);
+
     const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
     if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
         fail_storage_self_test(b"could not create a directory with a VFAT long name");
@@ -922,7 +958,7 @@ fn run_vfs_self_test() {
 
     if vfs::remove_file(UNICODE_FILE_PATH).is_err()
         || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
-        || vfs::remove_file(CROSS_CLUSTER_FILE_PATH).is_err()
+        || vfs::remove_file(RENAMED_CROSS_CLUSTER_PATH).is_err()
         || vfs::remove_file(SECOND_LONG_FILE_PATH).is_err()
         || vfs::remove_file(LONG_FILE_PATH).is_err()
     {
@@ -932,7 +968,202 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"VFAT long-name lookup found a deleted file");
     }
 
-    serial_write(b"FAT32 VFS read/write, nested directory, deletion, and VFAT long names verified\r\n");
+
+    const RENAME_SOURCE_PATH: &[u8] = b"/Rename source name.txt";
+    const RENAME_DESTINATION_PATH: &[u8] = b"/Renamed long document.txt";
+    const RENAME_CONFLICT_PATH: &[u8] = b"/Existing destination.txt";
+    const RENAME_CONTENT: &[u8] = b"Rename preserves the FAT32 file contents.";
+
+    let mut rename_source = match vfs::create(RENAME_SOURCE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a file-rename test source"),
+    };
+    if vfs::write(&mut rename_source, RENAME_CONTENT).ok() != Some(RENAME_CONTENT.len()) {
+        fail_storage_self_test(b"could not write the file-rename test source");
+    }
+    if !matches!(
+        vfs::rename(RENAME_SOURCE_PATH, RENAME_DESTINATION_PATH),
+        Err(crate::vfs::VfsError::Busy)
+    ) {
+        fail_storage_self_test(b"VFS allowed renaming a file with an open handle");
+    }
+    drop(rename_source);
+
+    let rename_conflict = match vfs::create(RENAME_CONFLICT_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the rename-conflict file"),
+    };
+    drop(rename_conflict);
+    if !matches!(
+        vfs::rename(RENAME_SOURCE_PATH, RENAME_CONFLICT_PATH),
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
+    ) {
+        fail_storage_self_test(b"VFS allowed renaming over an existing entry");
+    }
+
+    if vfs::rename(RENAME_SOURCE_PATH, RENAME_DESTINATION_PATH).is_err()
+        || vfs::open(RENAME_SOURCE_PATH).is_ok()
+    {
+        fail_storage_self_test(b"could not rename a regular file to a VFAT long name");
+    }
+    let mut renamed_file = match vfs::open(RENAME_DESTINATION_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a file by its new VFAT long name"),
+    };
+    let mut renamed_contents = [0u8; 64];
+    let renamed_length = match vfs::read(&mut renamed_file, &mut renamed_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a renamed VFAT long-name file"),
+    };
+    if renamed_length != RENAME_CONTENT.len()
+        || &renamed_contents[..renamed_length] != RENAME_CONTENT
+    {
+        fail_storage_self_test(b"renaming a file changed its data or size");
+    }
+    drop(renamed_file);
+
+    if vfs::rename(RENAME_DESTINATION_PATH, b"/RENAMED.TXT").is_err() {
+        fail_storage_self_test(b"could not rename a VFAT long name to an 8.3 short name");
+    }
+    let mut renamed_short_file = match vfs::open(b"/RENAMED.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open the renamed 8.3 short-name file"),
+    };
+    let mut renamed_short_contents = [0u8; 64];
+    let renamed_short_length = match vfs::read(
+        &mut renamed_short_file,
+        &mut renamed_short_contents,
+    ) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read the renamed 8.3 short-name file"),
+    };
+    if renamed_short_length != RENAME_CONTENT.len()
+        || &renamed_short_contents[..renamed_short_length] != RENAME_CONTENT
+    {
+        fail_storage_self_test(b"renaming to an 8.3 name changed file contents");
+    }
+    drop(renamed_short_file);
+    if vfs::remove_file(b"/RENAMED.TXT").is_err()
+        || vfs::remove_file(RENAME_CONFLICT_PATH).is_err()
+    {
+        fail_storage_self_test(b"could not remove the file-rename test entries");
+    }
+
+
+    const ALIAS_BLOCKER_PATH: &[u8] = b"/Collision original very long name.txt";
+    const ALIAS_LFN_PATH: &[u8] = b"/collis~1.txt";
+    const ALIAS_RENAME_SOURCE: &[u8] = b"/Rename alias candidate source.txt";
+    const ALIAS_RENAME_TARGET: &[u8] = b"/Collision second file.txt";
+
+    let alias_blocker = match vfs::create(ALIAS_BLOCKER_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the first short-alias collision fixture"),
+    };
+    drop(alias_blocker);
+    let alias_lfn = match vfs::create(ALIAS_LFN_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the long name that occupies a short alias"),
+    };
+    drop(alias_lfn);
+    if vfs::remove_file(ALIAS_BLOCKER_PATH).is_err() {
+        fail_storage_self_test(b"could not free the first short-name alias");
+    }
+
+    let alias_rename_source = match vfs::create(ALIAS_RENAME_SOURCE) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the alias-rename source file"),
+    };
+    drop(alias_rename_source);
+    if vfs::rename(ALIAS_RENAME_SOURCE, ALIAS_RENAME_TARGET).is_err() {
+        fail_storage_self_test(b"rename did not avoid a short-name alias matching an existing LFN");
+    }
+
+    let mut saw_alias_safe_rename = false;
+    if vfs::list_directory(b"/", |entry| {
+        if entry.name == "Collision second file.txt"
+            && entry.short_name == *b"COLLIS~3TXT"
+        {
+            saw_alias_safe_rename = true;
+        }
+    })
+    .is_err()
+        || !saw_alias_safe_rename
+    {
+        fail_storage_self_test(b"rename generated a short alias colliding with an existing long name");
+    }
+    if vfs::remove_file(ALIAS_LFN_PATH).is_err()
+        || vfs::remove_file(ALIAS_RENAME_TARGET).is_err()
+    {
+        fail_storage_self_test(b"could not remove the short-alias collision fixtures");
+    }
+
+    const RENAME_DIRECTORY_SOURCE: &[u8] = b"/Rename source folder";
+    const RENAME_DIRECTORY_DESTINATION: &[u8] = b"/Renamed folder with long name";
+    const RENAME_CHILD_SOURCE: &[u8] = b"/Rename source folder/Inside file.txt";
+    const RENAME_CHILD_DESTINATION: &[u8] = b"/Renamed folder with long name/Inside file.txt";
+    const RENAME_CHILD_CONTENT: &[u8] = b"Open child handles survive a parent directory rename.";
+
+    if vfs::create_directory(RENAME_DIRECTORY_SOURCE).is_err() {
+        fail_storage_self_test(b"could not create a directory-rename test source");
+    }
+    let mut rename_child = match vfs::create(RENAME_CHILD_SOURCE) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a child in the directory-rename test"),
+    };
+    if vfs::write(&mut rename_child, RENAME_CHILD_CONTENT).ok()
+        != Some(RENAME_CHILD_CONTENT.len())
+    {
+        fail_storage_self_test(b"could not write the directory-rename test child");
+    }
+    drop(rename_child);
+
+    let mut open_rename_child = match vfs::open(RENAME_CHILD_SOURCE) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a child before renaming its directory"),
+    };
+    if vfs::rename(RENAME_DIRECTORY_SOURCE, RENAME_DIRECTORY_DESTINATION).is_err()
+        || vfs::open(RENAME_CHILD_SOURCE).is_ok()
+    {
+        fail_storage_self_test(b"could not rename a directory containing an open file");
+    }
+    let mut open_child_contents = [0u8; 64];
+    let open_child_length = match vfs::read(&mut open_rename_child, &mut open_child_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"open child handle stopped working after directory rename"),
+    };
+    if open_child_length != RENAME_CHILD_CONTENT.len()
+        || &open_child_contents[..open_child_length] != RENAME_CHILD_CONTENT
+    {
+        fail_storage_self_test(b"directory rename changed data accessed through an open child handle");
+    }
+    drop(open_rename_child);
+
+    let mut renamed_child = match vfs::open(RENAME_CHILD_DESTINATION) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a child through the renamed directory path"),
+    };
+    drop(renamed_child);
+    const RENAME_OTHER_PARENT: &[u8] = b"/Rename other parent";
+    if vfs::create_directory(RENAME_OTHER_PARENT).is_err() {
+        fail_storage_self_test(b"could not create the second parent for a cross-directory rename test");
+    }
+    if !matches!(
+        vfs::rename(
+            RENAME_DIRECTORY_DESTINATION,
+            b"/Rename other parent/Renamed folder"
+        ),
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::UnsupportedOperation))
+    ) {
+        fail_storage_self_test(b"VFS accepted a cross-directory rename that is not implemented");
+    }
+    if vfs::remove_file(RENAME_CHILD_DESTINATION).is_err()
+        || vfs::remove_directory(RENAME_DIRECTORY_DESTINATION).is_err()
+        || vfs::remove_directory(RENAME_OTHER_PARENT).is_err()
+    {
+        fail_storage_self_test(b"could not remove the directory-rename test entries");
+    }
+
+    serial_write(b"FAT32 VFS read/write, nested directory, deletion, rename, and VFAT long names verified\r\n");
     serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
@@ -941,6 +1172,42 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_FAT32_LFN_OK\r\n");
     serial_write(b"SHINU_VFS_OPEN_FILES_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_TRUNCATE_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_RENAME_OK\r\n");
+}
+
+fn take_path_argument(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let input = input
+        .iter()
+        .position(|byte| *byte != b' ' && *byte != b'\t')
+        .map(|start| &input[start..])?;
+
+    if input.first() == Some(&b'"') {
+        let closing_quote = input[1..].iter().position(|byte| *byte == b'"')? + 1;
+        let path = &input[1..closing_quote];
+        if path.is_empty() || path.contains(&b'"') {
+            return None;
+        }
+        Some((path, &input[closing_quote + 1..]))
+    } else {
+        if input.contains(&b'"') {
+            return None;
+        }
+        let end = input
+            .iter()
+            .position(|byte| *byte == b' ' || *byte == b'\t')
+            .unwrap_or(input.len());
+        (end > 0).then_some((&input[..end], &input[end..]))
+    }
+}
+
+fn split_two_paths(argument: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (source, remaining) = take_path_argument(argument)?;
+    let (destination, trailing) = take_path_argument(remaining)?;
+    if trailing.iter().all(|byte| *byte == b' ' || *byte == b'\t') {
+        Some((source, destination))
+    } else {
+        None
+    }
 }
 
 fn parse_path_argument(argument: &[u8]) -> Option<&[u8]> {
@@ -1129,6 +1396,25 @@ fn execute_truncate(argument: &[u8]) {
     }
 }
 
+
+fn execute_mv(argument: &[u8]) {
+    let Some((source, destination)) = split_two_paths(argument) else {
+        serial_write(b"Usage: mv <source> <destination> (quote paths containing spaces)\r\n");
+        return;
+    };
+
+    match vfs::rename(source, destination) {
+        Ok(()) => serial_write(b"Entry renamed.\r\nSHINU_SHELL_MV_OK\r\n"),
+        Err(crate::vfs::VfsError::Busy) => {
+            serial_write(b"Close all open handles before renaming a file.\r\n");
+        }
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::UnsupportedOperation)) => {
+            serial_write(b"Rename is currently limited to the same parent directory.\r\n");
+        }
+        Err(_) => serial_write(b"Unable to rename the entry. Check the source and destination.\r\n"),
+    }
+}
+
 fn execute_mkdir(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
         serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\\r\\n");
@@ -1280,6 +1566,7 @@ fn execute_command(command: &[u8]) {
         b"write" => execute_write(argument),
         b"append" => execute_append(argument),
         b"truncate" => execute_truncate(argument),
+        b"mv" | b"rename" => execute_mv(argument),
         b"mkdir" => execute_mkdir(argument),
         b"rm" => execute_rm(argument),
         b"rmdir" => execute_rmdir(argument),

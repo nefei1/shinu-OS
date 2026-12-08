@@ -372,6 +372,29 @@ pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
         .map_err(VfsError::Fat32)
 }
 
+/// Renames a file or directory within its current parent directory.
+pub fn rename(source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+
+    match volume.file_identity(&mut device, source) {
+        Ok(identity) if is_file_open(identity) => return Err(VfsError::Busy),
+        Ok(_) | Err(Fat32Error::IsDirectory) => {}
+        Err(error) => return Err(VfsError::Fat32(error)),
+    }
+
+    volume
+        .rename(&mut device, source, destination)
+        .map_err(VfsError::Fat32)
+}
+
 /// Removes a regular file. Directories are rejected.
 pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
     let _guard = VfsLockGuard::acquire();

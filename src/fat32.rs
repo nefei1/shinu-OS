@@ -29,6 +29,7 @@ pub enum Fat32Error {
     DirectoryNotEmpty,
     IsDirectory,
     NotDirectory,
+    UnsupportedOperation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -609,6 +610,69 @@ impl Volume {
         for serial in 1..=999_999 {
             let candidate = fat32_lfn::alias_candidate(name, serial);
             if !self.short_name_exists(device, directory_cluster, &candidate)? {
+                return Ok(candidate);
+            }
+        }
+
+        Err(Fat32Error::NoSpace)
+    }
+
+    fn short_or_long_name_exists_except<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory_cluster: u32,
+        short_name: &[u8; 11],
+        excluded_slot: (u64, usize),
+    ) -> Result<bool, Fat32Error> {
+        let candidate_name = fat32_lfn::format_short_name(short_name, 0);
+        let mut found = false;
+        self.visit_directory_entries(device, directory_cluster, |entry| {
+            if (entry.directory_sector, entry.directory_offset) == excluded_slot {
+                return true;
+            }
+            if entry.short_name == *short_name
+                || entry.name.eq_ignore_ascii_case(&candidate_name)
+            {
+                found = true;
+                false
+            } else {
+                true
+            }
+        })?;
+        Ok(found)
+    }
+
+    fn choose_short_name_except<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory_cluster: u32,
+        name: &str,
+        excluded_slot: (u64, usize),
+        excluded_short_name: &[u8; 11],
+    ) -> Result<[u8; 11], Fat32Error> {
+        if let Ok(candidate) = parse_short_name(name.as_bytes()) {
+            if candidate == *excluded_short_name
+                || !self.short_or_long_name_exists_except(
+                    device,
+                    directory_cluster,
+                    &candidate,
+                    excluded_slot,
+                )?
+            {
+                return Ok(candidate);
+            }
+        }
+
+        for serial in 1..=999_999 {
+            let candidate = fat32_lfn::alias_candidate(name, serial);
+            if candidate == *excluded_short_name
+                || !self.short_or_long_name_exists_except(
+                    device,
+                    directory_cluster,
+                    &candidate,
+                    excluded_slot,
+                )?
+            {
                 return Ok(candidate);
             }
         }
@@ -1338,6 +1402,106 @@ impl Volume {
         }
 
         self.flush_if_supported(device)
+    }
+
+    /// Renames a file or directory within the same parent directory.
+    /// The new directory record is committed before the old LFN/SFN sequence is removed.
+    pub fn rename<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        source: &[u8],
+        destination: &[u8],
+    ) -> Result<(), Fat32Error> {
+        let (source_parent, source_name) = self.resolve_parent_and_name(device, source)?;
+        let (destination_parent, destination_name) =
+            self.resolve_parent_and_name(device, destination)?;
+        if source_parent != destination_parent {
+            return Err(Fat32Error::UnsupportedOperation);
+        }
+
+        let source_entry = self
+            .find_directory_entry(device, source_parent, &source_name)?
+            .ok_or(Fat32Error::NotFound)?;
+        if source_entry.name == destination_name {
+            return Ok(());
+        }
+
+        if let Some(existing) =
+            self.find_directory_entry(device, destination_parent, &destination_name)?
+        {
+            if existing.directory_sector != source_entry.directory_sector
+                || existing.directory_offset != source_entry.directory_offset
+            {
+                return Err(Fat32Error::AlreadyExists);
+            }
+        }
+
+        let new_short_name = self.choose_short_name_except(
+            device,
+            source_parent,
+            &destination_name,
+            (source_entry.directory_sector, source_entry.directory_offset),
+            &source_entry.short_name,
+        )?;
+        let needs_long_name =
+            fat32_lfn::format_short_name(&new_short_name, 0) != destination_name;
+        let long_entries = if needs_long_name {
+            fat32_lfn::encode(&destination_name, &new_short_name)
+                .ok_or(Fat32Error::InvalidPath)?
+        } else {
+            Vec::new()
+        };
+
+        let short_end = source_entry
+            .directory_offset
+            .checked_add(32)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        if short_end > SECTOR_SIZE || source_entry.directory_offset % 32 != 0 {
+            return Err(Fat32Error::CorruptVolume);
+        }
+        let mut source_sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(source_entry.directory_sector, &mut source_sector)
+            .map_err(Fat32Error::Block)?;
+        let source_raw = &source_sector[source_entry.directory_offset..short_end];
+        if source_raw[0] == 0
+            || source_raw[0] == 0xE5
+            || source_raw[11] == LONG_NAME_ATTRIBUTE
+            || source_raw[..11] != source_entry.short_name
+        {
+            return Err(Fat32Error::NotFound);
+        }
+        if source_raw[11] & VOLUME_LABEL_ATTRIBUTE != 0 {
+            return Err(Fat32Error::InvalidPath);
+        }
+
+        let slots = self.find_free_directory_slots(
+            device,
+            source_parent,
+            long_entries.len() + 1,
+        )?;
+        for (entry, slot) in long_entries.iter().zip(slots.iter()) {
+            let mut raw = [0u8; 32];
+            raw.copy_from_slice(entry);
+            self.write_directory_entry(device, slot.sector_lba, slot.offset, &raw)?;
+        }
+
+        let new_short_slot = slots.last().copied().ok_or(Fat32Error::CorruptVolume)?;
+        let mut new_short_entry = [0u8; 32];
+        new_short_entry.copy_from_slice(source_raw);
+        new_short_entry[..11].copy_from_slice(&new_short_name);
+        // NT case flags belong to the previous short name; LFN records carry
+        // the exact spelling of the renamed entry.
+        new_short_entry[12] = 0;
+        self.write_directory_entry(
+            device,
+            new_short_slot.sector_lba,
+            new_short_slot.offset,
+            &new_short_entry,
+        )?;
+        self.flush_if_supported(device)?;
+
+        self.delete_directory_entry(device, &source_entry)
     }
 
     /// Returns the on-disk identity of a regular file without opening it.

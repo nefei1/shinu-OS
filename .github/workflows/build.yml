@@ -796,6 +796,13 @@ jobs:
               except FileNotFoundError:
                   return False
 
+          def log_count(marker: bytes) -> int:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return stream.read().count(marker)
+              except FileNotFoundError:
+                  return 0
+
           deadline = time.monotonic() + 20
           while not os.path.exists(qmp_path) or not log_contains(b"SHINU_SHELL_READY"):
               if time.monotonic() > deadline:
@@ -969,6 +976,52 @@ jobs:
                       raise SystemExit("The shell did not truncate the FAT32 file.")
                   time.sleep(0.05)
 
+              for index, key in enumerate(["m", "v", "spc", "r", "e", "a", "d", "m", "e", "dot", "t", "x", "t", "spc", "r", "e", "n", "a", "m", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"mv-key-{index}"
+                  }, f"mv-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "mv-enter"
+              }, "mv-enter")
+
+              deadline = time.monotonic() + 5
+              while not log_contains(b"SHINU_SHELL_MV_OK"):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not rename the FAT32 file.")
+                  time.sleep(0.05)
+
+              cat_marker_count = log_count(b"SHINU_SHELL_CAT_OK")
+              content_marker_count = log_count(b"Shinu OS F")
+              for index, key in enumerate(["c", "a", "t", "spc", "r", "e", "n", "a", "m", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"cat-renamed-key-{index}"
+                  }, f"cat-renamed-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "cat-renamed-enter"
+              }, "cat-renamed-enter")
+
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_SHELL_CAT_OK") <= cat_marker_count
+                  or log_count(b"Shinu OS F") <= content_marker_count
+                  or not log_contains(b"SHINU_SHELL_COMMAND=cat renamed.txt")
+              ):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The renamed FAT32 file could not be read.")
+                  time.sleep(0.05)
+
               for index, key in enumerate(["s", "l", "e", "e", "p", "spc", "x"]):
                   command({
                       "execute": "human-monitor-command",
@@ -1045,6 +1098,9 @@ jobs:
           grep -Fq "SHINU_VFS_OPEN_FILES_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TRUNCATE_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_RENAME_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_MV_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=mv readme.txt renamed.txt" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat readme.txt" build/qemu-shell.log
           grep -Fq "Shinu OS FAT32 VFS is online." build/qemu-shell.log
           grep -Fq "SHINU_SHELL_CAT_OK" build/qemu-shell.log
@@ -1126,6 +1182,7 @@ jobs:
             grep -Fq "SHINU_VFS_FAT32_LFN_OK" "$log_file"
             grep -Fq "SHINU_VFS_OPEN_FILES_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_RENAME_OK" "$log_file"
           done
 
       - name: Upload bootable normal ISO
