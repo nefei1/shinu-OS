@@ -7,6 +7,8 @@ pub struct BlockDeviceInfo {
     pub capacity_sectors: u64,
     /// Whether the device advertises the VirtIO read-only feature.
     pub device_read_only: bool,
+    /// Whether the device supports explicit cache flush requests.
+    pub flush_supported: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,6 +16,7 @@ pub enum BlockError {
     InvalidBufferLength,
     OutOfRange,
     ReadOnly,
+    UnsupportedOperation,
     Timeout,
     DeviceError,
     InvalidCompletionId(u32),
@@ -33,4 +36,7 @@ pub trait BlockDevice {
     /// Writes complete 512-byte sectors from a caller-owned buffer.
     fn write_sectors(&mut self, first_sector: u64, input: &[u8])
         -> Result<(), BlockError>;
+
+    /// Commits completed writes to the device's persistent backend when supported.
+    fn flush(&mut self) -> Result<(), BlockError>;
 }

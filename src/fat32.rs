@@ -424,6 +424,17 @@ impl Volume {
         Err(Fat32Error::NoSpace)
     }
 
+    fn flush_if_supported<B: BlockDevice>(
+        &self,
+        device: &mut B,
+    ) -> Result<(), Fat32Error> {
+        let info = device.info().map_err(Fat32Error::Block)?;
+        if info.flush_supported {
+            device.flush().map_err(Fat32Error::Block)?;
+        }
+        Ok(())
+    }
+
     fn invalidate_fs_info<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -867,6 +878,7 @@ impl Volume {
         raw_entry[..11].copy_from_slice(&wanted_name);
         raw_entry[11] = 0x20; // Archive; ordinary file.
         self.write_directory_entry(device, directory_sector, directory_offset, &raw_entry)?;
+        self.flush_if_supported(device)?;
 
         Ok(File {
             first_cluster: 0,
@@ -1023,6 +1035,7 @@ impl Volume {
             let _ = self.release_cluster_chain(device, child_cluster);
             return Err(error);
         }
+        self.flush_if_supported(device)?;
 
         Ok(())
     }
@@ -1048,7 +1061,8 @@ impl Volume {
         // can leak space, but will not leave a live directory entry pointing
         // at clusters that have already been returned to the allocator.
         self.mark_directory_entry_deleted(device, entry.directory_sector, entry.directory_offset)?;
-        self.release_cluster_chain(device, entry.first_cluster)
+        self.release_cluster_chain(device, entry.first_cluster)?;
+        self.flush_if_supported(device)
     }
 
     pub fn remove_directory<B: BlockDevice>(
@@ -1069,7 +1083,8 @@ impl Volume {
         self.validate_cluster_chain(device, entry.first_cluster)?;
 
         self.mark_directory_entry_deleted(device, entry.directory_sector, entry.directory_offset)?;
-        self.release_cluster_chain(device, entry.first_cluster)
+        self.release_cluster_chain(device, entry.first_cluster)?;
+        self.flush_if_supported(device)
     }
 
     pub fn seek<B: BlockDevice>(
@@ -1281,6 +1296,7 @@ impl Volume {
             u32::try_from(end_offset).map_err(|_| Fat32Error::FileTooLarge)?,
         );
         self.update_file_directory_entry(device, file)?;
+        self.flush_if_supported(device)?;
         Ok(copied)
     }
 

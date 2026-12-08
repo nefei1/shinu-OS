@@ -35,6 +35,8 @@ const STATUS_DRIVER_OK: u8 = 4;
 const STATUS_FAILED: u8 = 128;
 
 const FEATURE_BLK_READ_ONLY: u32 = 1 << 5;
+const FEATURE_BLK_FLUSH: u32 = 1 << 9;
+const REQUEST_TYPE_FLUSH: u32 = 4;
 
 const DESC_NEXT: u16 = 1;
 const DESC_DEVICE_WRITE: u16 = 2;
@@ -375,7 +377,7 @@ impl VirtioBlock {
         );
 
         let host_features = io_read_u32(io_base + REG_HOST_FEATURES);
-        let negotiated_features = host_features & FEATURE_BLK_READ_ONLY;
+        let negotiated_features = host_features & (FEATURE_BLK_READ_ONLY | FEATURE_BLK_FLUSH);
         io_write_u32(io_base + REG_GUEST_FEATURES, negotiated_features);
 
         if io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_FAILED != 0 {
@@ -405,6 +407,7 @@ impl VirtioBlock {
             info: BlockDeviceInfo {
                 capacity_sectors: 0,
                 device_read_only: negotiated_features & FEATURE_BLK_READ_ONLY != 0,
+                flush_supported: negotiated_features & FEATURE_BLK_FLUSH != 0,
             },
             queue,
             request,
@@ -466,6 +469,115 @@ impl VirtioBlock {
         u16::from_le(unsafe { pointer.read_volatile() })
     }
 
+    fn submit_request(&mut self) -> Result<(), BlockError> {
+        let available_ring = unsafe {
+            self.queue
+                .pointer
+                .as_ptr()
+                .add(self.descriptor_bytes)
+                .cast::<u16>()
+        };
+        let ring_slot = usize::from(self.available_index % self.queue_size);
+        unsafe {
+            // Every serialized request currently uses descriptor 0 as its head.
+            available_ring.add(2 + ring_slot).write_volatile(0u16);
+            fence(Ordering::Release);
+            self.available_index = self.available_index.wrapping_add(1);
+            available_ring.add(1).write_volatile(self.available_index.to_le());
+        }
+
+        io_write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
+
+        let start_tick = clock::ticks();
+        loop {
+            if self.read_used_index() != self.used_index {
+                break;
+            }
+            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
+                return Err(BlockError::Timeout);
+            }
+            spin_loop();
+        }
+
+        fence(Ordering::Acquire);
+        let used_elements = unsafe {
+            self.queue
+                .pointer
+                .as_ptr()
+                .add(self.used_ring_offset + 4)
+                .cast::<VirtqueueUsedElement>()
+        };
+        let used_slot = usize::from(self.used_index % self.queue_size);
+        let completed = unsafe { used_elements.add(used_slot).read_volatile() };
+        self.used_index = self.used_index.wrapping_add(1);
+
+        let completed_id = u32::from_le(completed.id);
+        if completed_id != 0 {
+            return Err(BlockError::InvalidCompletionId(completed_id));
+        }
+
+        // Legacy VirtIO PCI drivers must ignore used lengths: devices have
+        // historically reported both writable-buffer length and total length.
+        let _completed_length = u32::from_le(completed.length);
+        Ok(())
+    }
+
+    fn flush_request(&mut self) -> Result<(), BlockError> {
+        if !self.info.flush_supported {
+            return Err(BlockError::UnsupportedOperation);
+        }
+
+        let request_virtual = self.request.pointer.as_ptr();
+        let request_physical = (request_virtual as u64)
+            .checked_sub(memory::hhdm_offset())
+            .ok_or(BlockError::DeviceError)?;
+        let status_physical = request_physical
+            .checked_add(size_of::<BlockRequestHeader>() as u64)
+            .ok_or(BlockError::DeviceError)?;
+
+        let header = BlockRequestHeader {
+            request_type: REQUEST_TYPE_FLUSH.to_le(),
+            reserved: 0,
+            sector: 0,
+        };
+        unsafe {
+            request_virtual
+                .cast::<BlockRequestHeader>()
+                .write_volatile(header);
+            request_virtual
+                .add(size_of::<BlockRequestHeader>())
+                .write_volatile(0xFF);
+        }
+
+        let descriptors = self.queue.pointer.as_ptr().cast::<VirtqueueDescriptor>();
+        unsafe {
+            descriptors.add(0).write_volatile(VirtqueueDescriptor {
+                address: request_physical.to_le(),
+                length: size_of::<BlockRequestHeader>() as u32,
+                flags: DESC_NEXT.to_le(),
+                next: 1u16.to_le(),
+            });
+            descriptors.add(1).write_volatile(VirtqueueDescriptor {
+                address: status_physical.to_le(),
+                length: 1,
+                flags: DESC_DEVICE_WRITE.to_le(),
+                next: 0,
+            });
+        }
+
+        self.submit_request()?;
+        let status = unsafe {
+            request_virtual
+                .add(size_of::<BlockRequestHeader>())
+                .read_volatile()
+        };
+        if status != 0 {
+            return Err(BlockError::DeviceStatus(status));
+        }
+
+        Ok(())
+    }
+
     fn transfer_one_sector(
         &mut self,
         sector: u64,
@@ -522,56 +634,7 @@ impl VirtioBlock {
             });
         }
 
-        let available_ring = unsafe {
-            self.queue
-                .pointer
-                .as_ptr()
-                .add(self.descriptor_bytes)
-                .cast::<u16>()
-        };
-        let ring_slot = usize::from(self.available_index % self.queue_size);
-        unsafe {
-            available_ring.add(2 + ring_slot).write_volatile(0u16);
-            fence(Ordering::Release);
-            self.available_index = self.available_index.wrapping_add(1);
-            available_ring.add(1).write_volatile(self.available_index.to_le());
-        }
-
-        io_write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
-
-        let start_tick = clock::ticks();
-        loop {
-            let observed = self.read_used_index();
-            if observed != self.used_index {
-                break;
-            }
-            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                return Err(BlockError::Timeout);
-            }
-            spin_loop();
-        }
-
-        fence(Ordering::Acquire);
-
-        let used_elements = unsafe {
-            self.queue
-                .pointer
-                .as_ptr()
-                .add(self.used_ring_offset + 4)
-                .cast::<VirtqueueUsedElement>()
-        };
-        let used_slot = usize::from(self.used_index % self.queue_size);
-        let completed = unsafe { used_elements.add(used_slot).read_volatile() };
-
-        self.used_index = self.used_index.wrapping_add(1);
-        let completed_id = u32::from_le(completed.id);
-        if completed_id != 0 {
-            return Err(BlockError::InvalidCompletionId(completed_id));
-        }
-
-        // Legacy VirtIO PCI devices historically report different used lengths
-        // for IN and OUT requests. The legacy specification says to ignore it.
-        let _completed_length = u32::from_le(completed.length);
+        self.submit_request()?;
 
         let status_pointer = unsafe {
             request_virtual
@@ -658,6 +721,10 @@ impl BlockDevice for VirtioBlock {
 
         Ok(())
     }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.flush_request()
+    }
 }
 
 fn read_capacity(io_base: u16) -> u64 {
@@ -730,6 +797,12 @@ pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> 
     device.write_sectors(first_sector, input)
 }
 
+pub fn flush() -> Result<(), BlockError> {
+    let _guard = DeviceLockGuard::acquire();
+    let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
+    device.flush()
+}
+
 /// Zero-sized adapter that exposes the initialized VirtIO disk through the
 /// transport-independent block-device contract.
 #[derive(Clone, Copy, Debug, Default)]
@@ -754,5 +827,9 @@ impl BlockDevice for VirtioBlockDevice {
         input: &[u8],
     ) -> Result<(), BlockError> {
         crate::virtio_blk::write_sectors(first_sector, input)
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        crate::virtio_blk::flush()
     }
 }

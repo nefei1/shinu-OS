@@ -277,6 +277,9 @@ fn run_block_self_test() {
         Err(BlockError::ReadOnly) => {
             fail_storage_self_test(b"unexpected read-only block device");
         }
+        Err(BlockError::UnsupportedOperation) => {
+            fail_storage_self_test(b"unexpected unsupported block operation");
+        }
         Err(BlockError::DeviceError) => {
             fail_storage_self_test(b"unspecified block device error");
         }
@@ -313,6 +316,15 @@ fn run_block_self_test() {
     write_sector[..write_marker.len()].copy_from_slice(write_marker);
     if virtio_blk::write_sectors(3, &write_sector).is_err() {
         fail_storage_self_test(b"VirtIO block sector write failed");
+    }
+    if info.flush_supported {
+        if virtio_blk::flush().is_err() {
+            fail_storage_self_test(b"VirtIO block flush request failed");
+        }
+        serial_write(b"VirtIO block cache flush: verified\\r\\n");
+        serial_write(b"SHINU_VIRTIO_BLK_FLUSH_OK\\r\\n");
+    } else {
+        serial_write(b"VirtIO block cache flush: not advertised by device\\r\\n");
     }
     let mut written_sector = [0u8; SECTOR_SIZE];
     if virtio_blk::read_sectors(3, &mut written_sector).is_err()
