@@ -401,7 +401,7 @@ pub fn initialize() -> bool {
         }
     }
 
-    let expected_base = unsafe { ptr::addr_of!(IDT) as u64 };
+    let expected_base = ptr::addr_of!(IDT) as u64;
     let expected_limit = (size_of::<Idt>() - 1) as u16;
     let descriptor = Idtr {
         limit: expected_limit,
