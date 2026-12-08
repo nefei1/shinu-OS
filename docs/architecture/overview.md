@@ -72,11 +72,11 @@ CI drives the shell through QEMU's QMP keyboard input path and checks that the `
 
 ## xAPIC and I/O APIC interrupt routing
 
-When the CPU and firmware expose xAPIC mode, the kernel maps the Local APIC and all discovered I/O APIC register windows with uncached page attributes. It reads the Local APIC ID/version and I/O APIC IDs/versions, validates the firmware GSI ranges, masks every I/O APIC input, and installs fixed-delivery physical-destination routes for the PIT timer and (when initialized) the PS/2 keyboard. ISA IRQ0/IRQ1 are translated through the MADT Interrupt Source Override table, including polarity and trigger mode.
+When the CPU and firmware expose xAPIC mode, the kernel maps the Local APIC and all discovered I/O APIC register windows with uncached page attributes. It reads the Local APIC ID/version and I/O APIC IDs/versions, validates the firmware GSI ranges, masks every I/O APIC input, and installs a fixed-delivery physical-destination route for the PS/2 keyboard when initialized. The Local APIC timer is the active periodic time source; the I/O APIC's PIT channel-0 input remains masked. ISA IRQ1 is translated through the MADT Interrupt Source Override table, including polarity and trigger mode.
 
 The Local APIC is enabled through its spurious-vector register, with vector 0xFF installed in the IDT. The kernel calibrates the Local APIC timer over a 10 ms PIT channel-2 one-shot interval, programs the timer in periodic mode at approximately 100 Hz, and receives its ticks on vector 34. The I/O APIC routes PS/2 keyboard IRQ1 using MADT overrides and masks all other inputs, including the PIT channel-0 IRQ0 route. Timer and keyboard handlers send EOI through the Local APIC. The legacy 8259 PICs are masked only after all APIC setup and timer calibration succeed. CI verifies the Local APIC timer marker, timer ticks, QMP keyboard input, and interactive shell while xAPIC routing is active.
 
-The first driver deliberately supports only xAPIC mode. It configures Local APIC LINT0/LINT1 from MADT type 4 records and verifies the programmed LVT values; the QEMU firmware's all-processor LINT1 NMI entry is covered by CI. MADT I/O APIC NMI Source entries (type 3) are parsed but currently cause a safe PIC/PIT fallback before any I/O APIC register is modified, so those firmware NMI routes are not overwritten. Local x2APIC NMI entries (type 10), x2APIC mode, the Local APIC timer, and general device IRQ registration remain unimplemented.
+The first driver deliberately supports only xAPIC mode. It configures Local APIC LINT0/LINT1 from MADT type 4 records and verifies the programmed LVT values; the QEMU firmware's all-processor LINT1 NMI entry is covered by CI. MADT I/O APIC NMI Source entries (type 3) are parsed but currently cause a safe PIC/PIT fallback before any I/O APIC register is modified, so those firmware NMI routes are not overwritten. Local x2APIC NMI entries (type 10), x2APIC mode, and general device IRQ registration remain unimplemented.
 
 ## Legacy PIC and PIT fallback
 
@@ -94,7 +94,11 @@ The kernel obtains the physical memory map and higher-half direct-map offset fro
 - returns zero-filled 4 KiB pages through the HHDM;
 - never allocates from reserved, kernel, bootloader, ACPI, or framebuffer regions.
 
-The initial allocator is monotonic and does not yet reclaim pages. A free-list or buddy allocator will be introduced together with page ownership and virtual-memory lifecycle rules, rather than adding unsafe freeing prematurely.
+The physical page allocator remains monotonic and does not yet reclaim pages. A separate demand-grown kernel heap layers an address-ordered first-fit free list over these pages, coalesces adjacent free blocks, and implements Rust's `GlobalAlloc` interface. Deallocation returns memory to the heap free list, but empty heap pages are not yet returned to the physical page allocator. The heap lock saves and restores the interrupt-enable state to prevent same-CPU maskable interrupt re-entry; IRQ and NMI handlers must not allocate.
+
+## Kernel clock and timekeeping
+
+The timer backends publish elapsed periods through a controller-independent clock module. The current clock uses a nominal 100 Hz tick: xAPIC mode uses the calibrated Local APIC periodic timer, while the legacy fallback uses PIT channel 0 through the 8259 PIC. Consumers read monotonic ticks or milliseconds without depending on either interrupt controller. The initial millisecond conversion reflects the nominal timer rate; a future HPET or invariant-TSC clocksource can replace the backends without changing shell or scheduler-facing APIs.
 
 ## Early virtual-memory mapper
 
@@ -107,8 +111,8 @@ The first QEMU test maps a physical page at an unused kernel-half virtual addres
 1. Reliable boot and serial diagnostics.
 2. CPU feature discovery and interrupt/exception handling.
 3. Physical memory map and physical page allocator.
-4. Virtual memory and kernel heap allocation.
-5. General interrupt-controller abstraction, high-resolution timers, scheduler, and process/thread model.
+4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
+5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, scheduler, and process/thread model.
 6. Device-driver model and storage.
 7. VFS and an initial filesystem.
 8. User mode, system-call ABI, and first user-space process.

@@ -1,9 +1,6 @@
-use core::{
-    arch::asm,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use core::arch::asm;
 
-use crate::{interrupts, keyboard};
+use crate::{clock, interrupts, keyboard};
 
 const PIC1_COMMAND: u16 = 0x20;
 const PIC1_DATA: u16 = 0x21;
@@ -18,8 +15,6 @@ const PIT_TARGET_HZ: u32 = 100;
 const PIC_EOI: u8 = 0x20;
 const IRQ_BASE: u64 = 32;
 const LOCAL_APIC_TIMER_VECTOR: u64 = 34;
-
-static TICKS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 fn inb(port: u16) -> u8 {
@@ -111,11 +106,6 @@ pub fn enable_keyboard_irq() {
     outb(PIC1_DATA, current_mask & !(1 << 1));
 }
 
-/// Number of timer interrupts accepted by the kernel so far.
-pub fn ticks() -> u64 {
-    TICKS.load(Ordering::Acquire)
-}
-
 fn acknowledge(vector: u64) {
     if (IRQ_BASE + 8..IRQ_BASE + 16).contains(&vector) {
         outb(PIC2_COMMAND, PIC_EOI);
@@ -129,7 +119,7 @@ fn acknowledge(vector: u64) {
 fn handle_irq(vector: u64) {
     match vector {
         IRQ_BASE | LOCAL_APIC_TIMER_VECTOR => {
-            TICKS.fetch_add(1, Ordering::Relaxed);
+            clock::on_timer_interrupt();
         }
         vector if vector == IRQ_BASE + 1 => {
             keyboard::handle_interrupt();

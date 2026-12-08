@@ -3,9 +3,9 @@ use core::arch::asm;
 use crate::{
     cpu,
     interrupts,
+    clock,
     keyboard,
     memory,
-    pic,
     serial_write,
     serial_write_u64,
     terminal,
@@ -63,19 +63,21 @@ fn print_memory_info() {
 }
 
 fn print_uptime() {
-    let ticks = pic::ticks();
+    let ticks = clock::ticks();
+    let uptime_millis = clock::uptime_millis();
 
     serial_write(b"Timer ticks: ");
     serial_write_u64(ticks);
     serial_write(b"\r\nUptime: ");
-    serial_write_u64(ticks / 100);
+    serial_write_u64(uptime_millis / 1_000);
     serial_write(b".");
-    let fraction = ticks % 100;
-    if fraction < 10 {
+    let centiseconds = (uptime_millis % 1_000) / 10;
+    if centiseconds < 10 {
         serial_write(b"0");
     }
-    serial_write_u64(fraction);
+    serial_write_u64(centiseconds);
     serial_write(b" seconds\r\n");
+    serial_write(b"SHINU_CLOCK_UPTIME_OK\r\n");
 }
 
 fn execute_command(command: &[u8]) {

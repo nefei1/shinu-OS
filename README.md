@@ -18,10 +18,12 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Interrupt controllers:** xAPIC Local APIC timer calibrated to 100 Hz using PIT channel 2, plus I/O APIC routing for PS/2 keyboard IRQ1; Local APIC LINT NMI inputs are configured from MADT records. The legacy 8259 PIC/PIT timer and keyboard path remains available as a fallback and can be forced with the `shinu.apic=off` boot argument. Platforms with I/O APIC NMI Source records currently retain firmware routing and use the PIC/PIT fallback; x2APIC mode is not enabled yet.
 - **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
-- **Timer interrupts:** PIT channel 0 at 100 Hz routed through the I/O APIC in xAPIC mode; remapped 8259 PIC delivery is retained as a fallback.
+- **Timer interrupts:** calibrated Local APIC periodic timer at approximately 100 Hz in xAPIC mode; PIT channel 0 remains the PIC/PIT fallback source.
+- **Kernel clock:** controller-independent monotonic tick counter and millisecond uptime API, shared by timer backends and used by the shell.
 - **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
+- **Kernel heap:** demand-grown first-fit free-list allocator backed by the page allocator, with adjacent-block coalescing, Rust GlobalAlloc integration, IRQ-save locking, and QEMU checks for Box, growing Vec, alignment, data integrity, and complete reclamation of test allocations.
 - **Virtual memory:** bootstrap 4-level mapper over the active CR3, with 4 KiB map/translate/unmap support and a QEMU self-test.
 - **Exception self-test:** a dedicated boot entry raises #UD and checks the normalized exception frame under QEMU.
 

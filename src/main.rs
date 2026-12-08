@@ -22,6 +22,7 @@ use limine::{
 
 mod acpi;
 mod apic;
+mod clock;
 mod cpu;
 mod gdt;
 mod heap;
@@ -601,24 +602,32 @@ pub extern "C" fn _start() -> ! {
 
     run_keyboard_self_test(keyboard_ready);
 
-    let target_ticks = pic::ticks().saturating_add(5);
+    let target_ticks = clock::ticks().saturating_add(5);
     interrupts::enable();
 
-    while pic::ticks() < target_ticks {
+    while clock::ticks() < target_ticks {
         unsafe {
             asm!("hlt", options(nomem, nostack));
         }
     }
 
     interrupts::disable();
-    let observed_ticks = pic::ticks();
+    let observed_ticks = clock::ticks();
     if observed_ticks < target_ticks {
         fail(b"hardware timer interrupt self-test failed");
     }
 
+    let uptime_millis = clock::uptime_millis();
+    if observed_ticks < target_ticks || uptime_millis < 50 {
+        fail(b"monotonic kernel clock self-test failed");
+    }
+
     serial_write(b"Timer IRQ ticks observed: ");
     serial_write_u64(observed_ticks);
-    serial_write(b"\r\nSHINU_IRQ_READY\r\n");
+    serial_write(b"\r\nKernel clock uptime: ");
+    serial_write_u64(uptime_millis);
+    serial_write(b" ms\r\nSHINU_CLOCK_READY\r\n");
+    serial_write(b"SHINU_IRQ_READY\r\n");
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
 
