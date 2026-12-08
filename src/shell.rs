@@ -601,6 +601,47 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"directory listing lost the generated VFAT short-name alias");
     }
 
+
+    const CROSS_CLUSTER_FILE_PATH: &[u8] = b"/Cross boundary long filename fixture.txt";
+    const CROSS_CLUSTER_CONTENT: &[u8] = b"LFN directory-cluster boundary read-back.";
+    let mut cross_cluster_file = match vfs::create(CROSS_CLUSTER_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create an LFN sequence across directory clusters"),
+    };
+    if vfs::write(&mut cross_cluster_file, CROSS_CLUSTER_CONTENT).ok()
+        != Some(CROSS_CLUSTER_CONTENT.len())
+    {
+        fail_storage_self_test(b"could not write an LFN sequence across directory clusters");
+    }
+    let mut reopened_cross_cluster_file = match vfs::open(CROSS_CLUSTER_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen an LFN sequence across directory clusters"),
+    };
+    let mut cross_cluster_contents = [0u8; 64];
+    let cross_cluster_length = match vfs::read(
+        &mut reopened_cross_cluster_file,
+        &mut cross_cluster_contents,
+    ) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read an LFN sequence across directory clusters"),
+    };
+    if cross_cluster_length != CROSS_CLUSTER_CONTENT.len()
+        || &cross_cluster_contents[..cross_cluster_length] != CROSS_CLUSTER_CONTENT
+    {
+        fail_storage_self_test(b"LFN directory-cluster boundary read-back did not match");
+    }
+    let mut saw_cross_cluster_file = false;
+    if vfs::list_directory(b"/", |entry| {
+        if entry.name == "Cross boundary long filename fixture.txt" {
+            saw_cross_cluster_file = true;
+        }
+    })
+    .is_err()
+        || !saw_cross_cluster_file
+    {
+        fail_storage_self_test(b"directory listing lost an LFN sequence across directory clusters");
+    }
+
     const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
     if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
         fail_storage_self_test(b"could not create a directory with a VFAT long name");
@@ -642,6 +683,7 @@ fn run_vfs_self_test() {
 
     if vfs::remove_file(UNICODE_FILE_PATH).is_err()
         || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
+        || vfs::remove_file(CROSS_CLUSTER_FILE_PATH).is_err()
         || vfs::remove_file(SECOND_LONG_FILE_PATH).is_err()
         || vfs::remove_file(LONG_FILE_PATH).is_err()
     {
