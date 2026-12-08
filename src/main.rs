@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
+#![feature(alloc_error_handler)]
 
-use core::{arch::asm, panic::PanicInfo};
+extern crate alloc;
+
+use core::{alloc::Layout, arch::asm, panic::PanicInfo};
 
 use limine::{
     BaseRevision,
@@ -21,6 +24,7 @@ mod acpi;
 mod apic;
 mod cpu;
 mod gdt;
+mod heap;
 mod keyboard;
 mod interrupts;
 mod memory;
@@ -425,6 +429,19 @@ pub extern "C" fn _start() -> ! {
 
     verify_page_allocator();
 
+    let heap_summary = match heap::initialize_and_test() {
+        Ok(summary) => summary,
+        Err(_) => fail(b"kernel heap initialization or self-test failed"),
+    };
+
+    serial_write(b"Kernel heap: ");
+    serial_write_u64(heap_summary.pages_allocated as u64);
+    serial_write(b" pages allocated, ");
+    serial_write_u64(heap_summary.free_bytes as u64);
+    serial_write(b" free bytes; Vec capacity ");
+    serial_write_u64(heap_summary.vector_capacity as u64);
+    serial_write(b"\r\nSHINU_HEAP_READY\r\n");
+
     let rsdp_physical = RSDP
         .response()
         .map(|response| response.address as u64)
@@ -609,6 +626,16 @@ pub extern "C" fn _start() -> ! {
     }
 
     serial_write(b"Interactive shell unavailable because keyboard input was not initialized.\r\n");
+    halt()
+}
+
+#[alloc_error_handler]
+fn allocation_error(layout: Layout) -> ! {
+    serial_write(b"\r\nKERNEL HEAP ALLOCATION FAILED: ");
+    serial_write_u64(layout.size() as u64);
+    serial_write(b" bytes, alignment ");
+    serial_write_u64(layout.align() as u64);
+    serial_write(b"\r\n");
     halt()
 }
 
