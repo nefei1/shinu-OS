@@ -10,6 +10,7 @@ use limine::{
     request::{BootloaderInfoRequest, HhdmRequest, MemmapRequest},
 };
 
+mod interrupts;
 mod memory;
 
 #[used]
@@ -140,7 +141,6 @@ fn verify_page_allocator() {
 
     let pointer = page.as_ptr();
 
-    // Check that the full page was cleared, not just its first word.
     for offset in 0..memory::PAGE_SIZE as usize {
         let value = unsafe { pointer.add(offset).read_volatile() };
         if value != 0 {
@@ -179,6 +179,13 @@ pub extern "C" fn _start() -> ! {
     }
 
     serial_write(b"Limine base revision 3: supported\r\n");
+
+    if !interrupts::initialize() {
+        fail(b"IDT installation verification failed");
+    }
+
+    serial_write(b"CPU exception IDT: 32 vectors installed\r\n");
+    serial_write(b"SHINU_IDT_READY\r\n");
 
     if let Some(info) = BOOTLOADER_INFO.response() {
         serial_write(b"Bootloader: ");

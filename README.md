@@ -7,10 +7,11 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 ## Current foundation
 
 - **Kernel:** freestanding Rust (`no_std`).
-- **Low-level code:** x86_64 inline assembly for serial I/O and CPU halt instructions.
+- **Low-level code:** x86_64 inline and global assembly.
 - **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
+- **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
 
@@ -43,7 +44,7 @@ make run
 
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
-When QEMU starts, its serial console should show the Shinu kernel banner, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. The kernel then halts intentionally; this milestone validates the boot path and early physical-memory allocator, not a complete user experience.
+When QEMU starts, its serial console should show the Shinu kernel banner, the exception-IDT marker, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
 
 ## Architecture direction
 
@@ -53,6 +54,6 @@ The intended language split is:
 
 - **Rust** for kernel logic and memory-sensitive subsystems.
 - **C** for carefully scoped low-level interfaces or drivers where a C ABI or existing implementation is useful.
-- **Assembly** for CPU entry, interrupt/context-switch paths, and instructions that require it.
+- **Assembly** for CPU entry, interrupt stubs, context-switch paths, and architecture-specific instructions.
 
 The kernel architecture (for example, monolithic versus microkernel) remains an explicit design decision rather than an accidental consequence of the first boot milestone.

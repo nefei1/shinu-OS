@@ -22,9 +22,13 @@ The first bootable image uses the Limine boot protocol and bootloader. The kerne
 
 A Shinu-owned boot manager or loader remains a future option. It should be designed once kernel loading requirements, memory layout, image format, and recovery requirements are better understood.
 
-## Kernel architecture
+## CPU exception handling
 
-The project does not yet lock itself into a monolithic or microkernel design. Early work should establish clear subsystem boundaries and ownership first. The architecture decision should follow concrete requirements for isolation, drivers, IPC, performance, and maintainability.
+The kernel installs a 256-entry, 16-byte-aligned x86_64 IDT and populates exception vectors 0–31 with dedicated assembly stubs. The stubs normalize the CPU stack frame by placing a vector and error code before transferring control to a common Rust diagnostic handler.
+
+The handler reports the exception vector, error code, and instruction pointer. Page faults additionally report CR2. Exceptions are fatal until the kernel has a defined recovery policy. External interrupts remain disabled until a proper interrupt-controller and device-interrupt subsystem exists.
+
+The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the current kernel code selector, and ring-0 interrupt gates. The implementation is based on the Intel Software Developer's Manual, Volume 3A, Interrupt and Exception Handling.
 
 ## Memory management
 

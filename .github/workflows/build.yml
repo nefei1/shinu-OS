@@ -68,6 +68,7 @@ jobs:
             exit 1
           fi
 
+          grep -Fq "SHINU_IDT_READY" build/qemu-serial.log
           grep -Fq "SHINU_MEMORY_READY" build/qemu-serial.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-serial.log
 
