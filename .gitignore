@@ -1,0 +1,20 @@
+# Rust build output
+/target/
+
+# Generated boot images and ISO staging
+/build/
+/*.iso
+/*.img
+/*.qcow2
+
+# Downloaded build-time bootloader
+/tools/limine/
+
+# Local editor and OS files
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.log

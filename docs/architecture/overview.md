@@ -1,0 +1,46 @@
+# Shinu OS architecture
+
+## Product direction
+
+Shinu is intended to become a general-purpose native operating system for x86_64 computers. It will have its own kernel, system services, user environment, and software distribution model. It is not intended to be a themed Linux distribution.
+
+The first development target is x86_64. UEFI is a primary deployment path; BIOS boot remains useful for virtual-machine testing during early development.
+
+## Language responsibilities
+
+| Language | Intended responsibility |
+| --- | --- |
+| Rust | Kernel logic, memory management, core system services, and other memory-sensitive components |
+| C | Narrow low-level interfaces, hardware drivers, and interoperability where a C ABI or existing implementation is advantageous |
+| Assembly | CPU entry, interrupt stubs, context switching, and architecture-specific instructions |
+
+The first kernel milestone is Rust-based and uses inline x86_64 assembly for serial I/O and halting. C and standalone assembly modules will be introduced when there is a concrete subsystem that needs them; they are not added as empty placeholders.
+
+## Boot path
+
+The first bootable image uses the Limine boot protocol and bootloader. This is a development convenience, not a decision to base Shinu on another operating system. The kernel is a freestanding ELF executable and does not depend on Linux or BSD.
+
+A Shinu-owned boot manager or loader remains a future option. It should be designed once kernel loading requirements, memory layout, image format, and recovery requirements are better understood.
+
+## Kernel architecture
+
+The project does not yet lock itself into a monolithic or microkernel design. Early work should establish clear subsystem boundaries and ownership first. The architecture decision should follow concrete requirements for isolation, drivers, IPC, performance, and maintainability.
+
+## Planned subsystem order
+
+1. Reliable boot and serial diagnostics.
+2. CPU feature discovery and interrupt/exception handling.
+3. Physical memory map and physical page allocator.
+4. Virtual memory and kernel heap allocation.
+5. Timer, scheduler, and process/thread model.
+6. Device-driver model and storage.
+7. VFS and an initial filesystem.
+8. User mode, system-call ABI, and first user-space process.
+9. Shell, system services, and a graphical environment.
+10. Installer, updates, recovery, and supported hardware matrix.
+
+The order may change when a dependency or technical finding justifies it.
+
+## Shinu Switch
+
+Shinu Switch is a planned system component for two-way switching between natively installed operating systems. It is not virtualization and does not keep both kernels running. See [Shinu Switch](shinu-switch.md).
