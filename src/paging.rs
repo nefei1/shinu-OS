@@ -45,6 +45,7 @@ pub struct PagingSummary {
     pub physical_address: u64,
 }
 
+#[derive(Clone, Copy)]
 struct PageMapper {
     root_physical: u64,
     hhdm_offset: u64,
@@ -416,4 +417,115 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         virtual_address: test_virtual,
         physical_address,
     })
+}
+
+
+const MAX_TEMP_MAPPING_SIZE: usize = 1024 * 1024;
+
+/// A reserved, temporary virtual window for reading physical firmware/MMIO
+/// ranges that are not necessarily part of Limine's direct physical map.
+pub struct MappingWindow {
+    mapper: PageMapper,
+    base: u64,
+}
+
+impl MappingWindow {
+    pub fn new() -> Result<Self, PagingError> {
+        let mapper = PageMapper::current()?;
+        let base = mapper.find_unused_test_address()?;
+
+        // Reserve this PML4 slot now. Creating several windows before mapping
+        // their first page must not cause them to select the same address.
+        let root = mapper.table_pointer(mapper.root_physical)?;
+        let pml4_index = ((base >> 39) & 0x1FF) as usize;
+        let pdpt = mapper.ensure_child(root, pml4_index)?;
+        let pd = mapper.ensure_child(pdpt, 0)?;
+        let _pt = mapper.ensure_child(pd, 0)?;
+
+        Ok(Self { mapper, base })
+    }
+
+    /// Maps a physical range at the beginning of this window.
+    ///
+    /// The returned guard removes the temporary page mappings when dropped.
+    /// The physical range itself must be validated by the caller before use.
+    pub fn map(
+        &self,
+        physical_address: u64,
+        length: usize,
+    ) -> Result<MappedRange, PagingError> {
+        if length == 0 || length > MAX_TEMP_MAPPING_SIZE {
+            return Err(PagingError::InvalidAddress);
+        }
+
+        let physical_page = physical_address & !(PAGE_SIZE - 1);
+        let page_offset = (physical_address - physical_page) as usize;
+        let mapped_length = page_offset
+            .checked_add(length)
+            .ok_or(PagingError::AddressOverflow)?;
+        let rounded_length = mapped_length
+            .checked_add(PAGE_SIZE as usize - 1)
+            .ok_or(PagingError::AddressOverflow)?;
+        let page_count = rounded_length / PAGE_SIZE as usize;
+
+        let mut mapped = 0usize;
+
+        for index in 0..page_count {
+            let page_offset = (index as u64)
+                .checked_mul(PAGE_SIZE)
+                .ok_or(PagingError::AddressOverflow)?;
+            let virtual_page = self
+                .base
+                .checked_add(page_offset)
+                .ok_or(PagingError::AddressOverflow)?;
+            let physical_page = physical_page
+                .checked_add(page_offset)
+                .ok_or(PagingError::AddressOverflow)?;
+
+            if let Err(error) =
+                self.mapper
+                    .map_page(virtual_page, physical_page, PAGE_WRITABLE)
+            {
+                for rollback in 0..mapped {
+                    let rollback_address =
+                        self.base + (rollback as u64) * PAGE_SIZE;
+                    let _ = self.mapper.unmap_page(rollback_address);
+                }
+
+                return Err(error);
+            }
+
+            mapped += 1;
+        }
+
+        Ok(MappedRange {
+            mapper: self.mapper,
+            virtual_base: self.base,
+            offset: page_offset,
+            page_count,
+        })
+    }
+}
+
+/// RAII guard for a temporary physical-memory mapping.
+pub struct MappedRange {
+    mapper: PageMapper,
+    virtual_base: u64,
+    offset: usize,
+    page_count: usize,
+}
+
+impl MappedRange {
+    pub fn as_ptr(&self) -> *const u8 {
+        (self.virtual_base + self.offset as u64) as *const u8
+    }
+}
+
+impl Drop for MappedRange {
+    fn drop(&mut self) {
+        for index in 0..self.page_count {
+            let virtual_address = self.virtual_base + (index as u64) * PAGE_SIZE;
+            let _ = self.mapper.unmap_page(virtual_address);
+        }
+    }
 }

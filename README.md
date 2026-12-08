@@ -14,7 +14,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
 - **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, and `version`.
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
-- **ACPI discovery:** validates the RSDP and root-table checksums, prefers XSDT, locates MADT, and reports CPU, Local APIC, I/O APIC, and keyboard IRQ1 routing information.
+- **ACPI discovery:** validates RSDP and SDT checksums, prefers XSDT, locates MADT, and reports CPU, Local APIC, I/O APIC, and keyboard IRQ1 routing information. ACPI tables are mapped through temporary virtual windows instead of assuming they are present in the direct map.
 - **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
 - **Timer interrupts:** bootstrap 8259 PIC remapping and PIT channel 0 at 100 Hz.

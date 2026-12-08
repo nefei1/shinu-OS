@@ -1,5 +1,7 @@
 use limine::memmap::Entry;
 
+use crate::paging::MappingWindow;
+
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 const RSDP_V1_LENGTH: usize = 20;
 const RSDP_V2_MIN_LENGTH: usize = 36;
@@ -24,7 +26,7 @@ pub enum AcpiError {
     MalformedMadt,
     MadtNotFound,
     AddressOverflow,
-    NonCanonicalHhdm,
+    PagingUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,17 +68,6 @@ struct SdtInfo {
     length: usize,
 }
 
-fn is_canonical(address: u64) -> bool {
-    let sign = (address >> 47) & 1;
-    let upper = address >> 48;
-
-    if sign == 0 {
-        upper == 0
-    } else {
-        upper == 0xFFFF
-    }
-}
-
 fn range_is_in_map(entries: &[&Entry], physical: u64, length: usize) -> bool {
     let Some(end) = physical.checked_add(length as u64) else {
         return false;
@@ -89,27 +80,6 @@ fn range_is_in_map(entries: &[&Entry], physical: u64, length: usize) -> bool {
 
         physical >= entry.base && end <= region_end
     })
-}
-
-fn physical_pointer(
-    physical: u64,
-    length: usize,
-    hhdm_offset: u64,
-    entries: &[&Entry],
-) -> Result<*const u8, AcpiError> {
-    if !range_is_in_map(entries, physical, length) {
-        return Err(AcpiError::InvalidSdtRange);
-    }
-
-    let virtual_address = hhdm_offset
-        .checked_add(physical)
-        .ok_or(AcpiError::AddressOverflow)?;
-
-    if !is_canonical(virtual_address) {
-        return Err(AcpiError::NonCanonicalHhdm);
-    }
-
-    Ok(virtual_address as *const u8)
 }
 
 #[inline]
@@ -169,105 +139,136 @@ fn read_signature(pointer: *const u8) -> [u8; 4] {
     ]
 }
 
-fn read_sdt(
-    physical_address: u64,
-    hhdm_offset: u64,
-    entries: &[&Entry],
-) -> Result<SdtInfo, AcpiError> {
-    let header = physical_pointer(
-        physical_address,
-        SDT_HEADER_LENGTH,
-        hhdm_offset,
-        entries,
-    )?;
-
-    let length = unsafe { read_u32(header, 4) } as usize;
-    if !(SDT_HEADER_LENGTH..=MAX_SDT_LENGTH).contains(&length) {
-        return Err(AcpiError::InvalidSdtLength);
-    }
-
-    let table = physical_pointer(physical_address, length, hhdm_offset, entries)?;
-    if !checksum_is_zero(table, length) {
-        return Err(AcpiError::InvalidSdtChecksum);
-    }
-
-    Ok(SdtInfo {
-        physical_address,
-        signature: read_signature(table),
-        revision: unsafe { read_u8(table, 8) },
-        length,
-    })
+fn map_error(_: crate::paging::PagingError) -> AcpiError {
+    AcpiError::PagingUnavailable
 }
 
 fn read_rsdp(
     physical_address: u64,
-    hhdm_offset: u64,
+    window: &MappingWindow,
     entries: &[&Entry],
 ) -> Result<(u8, u32, Option<u64>), AcpiError> {
     if physical_address == 0 {
         return Err(AcpiError::MissingRsdp);
     }
 
-    let rsdp = physical_pointer(
-        physical_address,
-        RSDP_V1_LENGTH,
-        hhdm_offset,
-        entries,
-    )
-    .map_err(|_| AcpiError::InvalidRsdpRange)?;
+    if !range_is_in_map(entries, physical_address, RSDP_V1_LENGTH) {
+        return Err(AcpiError::InvalidRsdpRange);
+    }
 
-    for index in 0..RSDP_SIGNATURE.len() {
-        if unsafe { read_u8(rsdp, index) } != RSDP_SIGNATURE[index] {
-            return Err(AcpiError::InvalidRsdpSignature);
+    let (revision, rsdt_address) = {
+        let rsdp = window
+            .map(physical_address, RSDP_V1_LENGTH)
+            .map_err(map_error)?;
+        let pointer = rsdp.as_ptr();
+
+        for index in 0..RSDP_SIGNATURE.len() {
+            if unsafe { read_u8(pointer, index) } != RSDP_SIGNATURE[index] {
+                return Err(AcpiError::InvalidRsdpSignature);
+            }
         }
-    }
 
-    if !checksum_is_zero(rsdp, RSDP_V1_LENGTH) {
-        return Err(AcpiError::RsdpChecksumFailed);
-    }
+        if !checksum_is_zero(pointer, RSDP_V1_LENGTH) {
+            return Err(AcpiError::RsdpChecksumFailed);
+        }
 
-    let revision = unsafe { read_u8(rsdp, 15) };
-    let rsdt_address = unsafe { read_u32(rsdp, 16) };
+        (
+            unsafe { read_u8(pointer, 15) },
+            unsafe { read_u32(pointer, 16) },
+        )
+    };
 
     if revision < 2 {
         return Ok((revision, rsdt_address, None));
     }
 
-    let extended = physical_pointer(
-        physical_address,
-        RSDP_V2_MIN_LENGTH,
-        hhdm_offset,
-        entries,
-    )
-    .map_err(|_| AcpiError::InvalidRsdpRange)?;
-
-    let length = unsafe { read_u32(extended, 20) } as usize;
-    if !(RSDP_V2_MIN_LENGTH..=MAX_RSDP_LENGTH).contains(&length) {
-        return Err(AcpiError::InvalidRsdpLength);
+    if !range_is_in_map(entries, physical_address, RSDP_V2_MIN_LENGTH) {
+        return Err(AcpiError::InvalidRsdpRange);
     }
 
-    let full = physical_pointer(physical_address, length, hhdm_offset, entries)
-        .map_err(|_| AcpiError::InvalidRsdpRange)?;
+    let (length, xsdt_address) = {
+        let extended = window
+            .map(physical_address, RSDP_V2_MIN_LENGTH)
+            .map_err(map_error)?;
+        let pointer = extended.as_ptr();
 
-    if !checksum_is_zero(full, length) {
+        let length = unsafe { read_u32(pointer, 20) } as usize;
+        if !(RSDP_V2_MIN_LENGTH..=MAX_RSDP_LENGTH).contains(&length) {
+            return Err(AcpiError::InvalidRsdpLength);
+        }
+
+        (length, unsafe { read_u64(pointer, 24) })
+    };
+
+    if !range_is_in_map(entries, physical_address, length) {
+        return Err(AcpiError::InvalidRsdpRange);
+    }
+
+    let full = window
+        .map(physical_address, length)
+        .map_err(map_error)?;
+
+    if !checksum_is_zero(full.as_ptr(), length) {
         return Err(AcpiError::RsdpChecksumFailed);
     }
 
-    let xsdt_address = unsafe { read_u64(full, 24) };
-    Ok((revision, rsdt_address, (xsdt_address != 0).then_some(xsdt_address)))
+    Ok((
+        revision,
+        rsdt_address,
+        (xsdt_address != 0).then_some(xsdt_address),
+    ))
+}
+
+fn read_sdt(
+    physical_address: u64,
+    window: &MappingWindow,
+    entries: &[&Entry],
+) -> Result<SdtInfo, AcpiError> {
+    if !range_is_in_map(entries, physical_address, SDT_HEADER_LENGTH) {
+        return Err(AcpiError::InvalidSdtRange);
+    }
+
+    let length = {
+        let header = window
+            .map(physical_address, SDT_HEADER_LENGTH)
+            .map_err(map_error)?;
+        unsafe { read_u32(header.as_ptr(), 4) as usize }
+    };
+
+    if !(SDT_HEADER_LENGTH..=MAX_SDT_LENGTH).contains(&length) {
+        return Err(AcpiError::InvalidSdtLength);
+    }
+
+    if !range_is_in_map(entries, physical_address, length) {
+        return Err(AcpiError::InvalidSdtRange);
+    }
+
+    let table = window
+        .map(physical_address, length)
+        .map_err(map_error)?;
+    let pointer = table.as_ptr();
+
+    if !checksum_is_zero(pointer, length) {
+        return Err(AcpiError::InvalidSdtChecksum);
+    }
+
+    Ok(SdtInfo {
+        physical_address,
+        signature: read_signature(pointer),
+        revision: unsafe { read_u8(pointer, 8) },
+        length,
+    })
 }
 
 fn parse_madt(
     table: SdtInfo,
-    hhdm_offset: u64,
+    window: &MappingWindow,
     entries: &[&Entry],
 ) -> Result<AcpiInfo, AcpiError> {
-    let pointer = physical_pointer(
-        table.physical_address,
-        table.length,
-        hhdm_offset,
-        entries,
-    )?;
+    let pointer = window
+        .map(table.physical_address, table.length)
+        .map_err(map_error)?;
+    let pointer = pointer.as_ptr();
 
     if table.signature != *b"APIC" || table.length < 44 {
         return Err(AcpiError::MalformedMadt);
@@ -355,9 +356,11 @@ fn parse_madt(
         offset += entry_length;
     }
 
-    if local_apic_address == 0 {
+    if local_apic_address == 0 || io_apic_count as usize > MAX_IO_APICS {
         return Err(AcpiError::MalformedMadt);
     }
+
+    let _ = entries;
 
     Ok(AcpiInfo {
         rsdp_revision: 0,
@@ -378,25 +381,30 @@ fn parse_madt(
 
 /// Discovers ACPI from the physical RSDP address returned by Limine.
 ///
-/// Base revision 3 returns a physical RSDP address. The address is validated
-/// against the bootloader memory map before being accessed through the HHDM.
-/// Every table consumed by this parser has its length and checksum checked.
+/// Base revision 3 returns a physical RSDP address. ACPI pages are mapped
+/// temporarily into reserved virtual windows rather than assumed to exist in
+/// the HHDM. Physical ranges are checked against the bootloader memory map
+/// before every mapping, and all consumed tables have their length and
+/// checksum checked.
 pub fn discover(
     rsdp_physical: u64,
-    hhdm_offset: u64,
     entries: &[&Entry],
 ) -> Result<AcpiInfo, AcpiError> {
+    let rsdp_window = MappingWindow::new().map_err(map_error)?;
+    let root_window = MappingWindow::new().map_err(map_error)?;
+    let child_window = MappingWindow::new().map_err(map_error)?;
+
     let (rsdp_revision, rsdt_address, xsdt_address) =
-        read_rsdp(rsdp_physical, hhdm_offset, entries)?;
+        read_rsdp(rsdp_physical, &rsdp_window, entries)?;
 
     let (root_physical, used_xsdt, root_signature, entry_width) =
         if let Some(xsdt) = xsdt_address {
-            match read_sdt(xsdt, hhdm_offset, entries) {
+            match read_sdt(xsdt, &child_window, entries) {
                 Ok(root) if root.signature == *b"XSDT" => {
                     (xsdt, true, root.signature, 8usize)
                 }
                 _ if rsdt_address != 0 => {
-                    let root = read_sdt(rsdt_address as u64, hhdm_offset, entries)
+                    let root = read_sdt(rsdt_address as u64, &child_window, entries)
                         .map_err(|_| AcpiError::InvalidRootTable)?;
                     if root.signature != *b"RSDT" {
                         return Err(AcpiError::InvalidRootTable);
@@ -410,7 +418,7 @@ pub fn discover(
                 return Err(AcpiError::InvalidRootTable);
             }
 
-            let root = read_sdt(rsdt_address as u64, hhdm_offset, entries)
+            let root = read_sdt(rsdt_address as u64, &child_window, entries)
                 .map_err(|_| AcpiError::InvalidRootTable)?;
 
             if root.signature != *b"RSDT" {
@@ -420,7 +428,7 @@ pub fn discover(
             (rsdt_address as u64, false, root.signature, 4usize)
         };
 
-    let root = read_sdt(root_physical, hhdm_offset, entries)
+    let root = read_sdt(root_physical, &root_window, entries)
         .map_err(|_| AcpiError::InvalidRootTable)?;
 
     let entries_length = root.length - SDT_HEADER_LENGTH;
@@ -429,12 +437,10 @@ pub fn discover(
     }
 
     let root_table_count = entries_length / entry_width;
-    let root_pointer = physical_pointer(
-        root_physical,
-        root.length,
-        hhdm_offset,
-        entries,
-    )?;
+    let root_mapping = root_window
+        .map(root_physical, root.length)
+        .map_err(map_error)?;
+    let root_pointer = root_mapping.as_ptr();
 
     let mut checksummed_tables = 1u32;
     let mut madt = None;
@@ -451,7 +457,7 @@ pub fn discover(
             continue;
         }
 
-        let Ok(table) = read_sdt(table_physical, hhdm_offset, entries) else {
+        let Ok(table) = read_sdt(table_physical, &child_window, entries) else {
             continue;
         };
 
@@ -463,8 +469,10 @@ pub fn discover(
         }
     }
 
+    drop(root_mapping);
+
     let table = madt.ok_or(AcpiError::MadtNotFound)?;
-    let mut info = parse_madt(table, hhdm_offset, entries)?;
+    let mut info = parse_madt(table, &child_window, entries)?;
 
     info.rsdp_revision = rsdp_revision;
     info.used_xsdt = used_xsdt;

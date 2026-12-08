@@ -417,7 +417,7 @@ pub extern "C" fn _start() -> ! {
         .map(|response| response.address as u64)
         .unwrap_or(0);
 
-    match acpi::discover(rsdp_physical, hhdm.offset, memory_map.entries()) {
+    match acpi::discover(rsdp_physical, memory_map.entries()) {
         Ok(info) => {
             serial_write(b"ACPI revision: ");
             serial_write_u64(info.rsdp_revision as u64);
