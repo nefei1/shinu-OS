@@ -580,16 +580,27 @@ jobs:
                   make_gpt_header(gpt_last_lba, 1, backup_entries_lba)
               )
 
-          # Corrupt only the primary header signature to exercise recovery
-          # through the valid backup GPT header and entry array.
+          # Damage the primary header's disk GUID without updating its CRC.
+          # The otherwise well-formed header must fail its checksum validation.
           backup_fallback_path = Path("build/virtio-gpt-backup-fallback.img")
           shutil.copyfile(gpt_path, backup_fallback_path)
           with backup_fallback_path.open("r+b") as gpt_disk:
               gpt_disk.seek(sector_size)
               primary_header = bytearray(gpt_disk.read(sector_size))
-              primary_header[0] ^= 0xFF
+              primary_header[56] ^= 0x01
               gpt_disk.seek(sector_size)
               gpt_disk.write(primary_header)
+
+          # Damage an unused primary entry while leaving the GPT header intact.
+          # This forces recovery through the backup entry-array CRC.
+          backup_array_fallback_path = Path("build/virtio-gpt-backup-array-fallback.img")
+          shutil.copyfile(gpt_path, backup_array_fallback_path)
+          with backup_array_fallback_path.open("r+b") as gpt_disk:
+              damaged_entry_offset = 2 * sector_size + 128
+              gpt_disk.seek(damaged_entry_offset)
+              damaged_byte = gpt_disk.read(1)
+              gpt_disk.seek(damaged_entry_offset)
+              gpt_disk.write(bytes((damaged_byte[0] ^ 0x01,)))
           PY
 
       - name: Test interactive shell through QMP
@@ -898,33 +909,36 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
 
-          for variant in primary backup-fallback; do
+          for variant in primary backup-fallback backup-array-fallback; do
             disk_image="build/virtio-gpt-${variant}.img"
             log_file="build/qemu-gpt-${variant}.log"
             vars_file="build/OVMF_VARS-gpt-${variant}.fd"
             cp "$ovmf_vars" "$vars_file"
             rm -f "$log_file"
 
-            set +e
-            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 \\
-              -machine q35 \\
-              -drive id=blockdisk,file="$disk_image",if=none,format=raw \\
-              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \\
-              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \\
-              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \\
-              -device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-modern=on \\
-              -netdev user,id=net-rp1 \\
-              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \\
-              -m 512M \\
-              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \\
-              -drive if=pflash,format=raw,file="$vars_file" \\
-              -cdrom build/shinu-gpt-test.iso \\
-              -boot order=d \\
-              -serial file:"$log_file" \\
-              -monitor none \\
-              -display none \\
-              -no-reboot \\
+            qemu_args=(
+              -machine q35
+              -drive "id=blockdisk,file=$disk_image,if=none,format=raw"
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1
+              -device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-modern=on
+              -netdev user,id=net-rp1
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0
+              -m 512M
+              -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code"
+              -drive "if=pflash,format=raw,file=$vars_file"
+              -cdrom build/shinu-gpt-test.iso
+              -boot order=d
+              -serial "file:$log_file"
+              -monitor none
+              -display none
+              -no-reboot
               -no-shutdown
+            )
+
+            set +e
+            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
             qemu_status=$?
             set -e
 
