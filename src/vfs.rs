@@ -190,3 +190,53 @@ pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
         .write(&mut device, &mut file.inner, input)
         .map_err(VfsError::Fat32)
 }
+
+
+/// Creates a new directory in the mounted FAT32 volume.
+pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .create_directory(&mut device, path)
+        .map_err(VfsError::Fat32)
+}
+
+/// Removes a regular file. Directories are rejected.
+pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .remove_file(&mut device, path)
+        .map_err(VfsError::Fat32)
+}
+
+/// Removes an empty directory. Non-empty directories are never recursively
+/// deleted by this primitive.
+pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .remove_directory(&mut device, path)
+        .map_err(VfsError::Fat32)
+}

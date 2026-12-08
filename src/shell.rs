@@ -35,9 +35,13 @@ fn print_help() {
     serial_write(b"  info     Show CPU information\r\n");
     serial_write(b"  memory   Show physical memory information\r\n");
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
-    serial_write(b"  block    Show detected block storage devices\r\n");    serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
+    serial_write(b"  block    Show detected block storage devices\r\n");
+    serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
     serial_write(b"  touch    Create an empty 8.3 file on the mounted FAT32 volume\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
+    serial_write(b"  mkdir    Create an 8.3 directory\r\n");
+    serial_write(b"  rm       Remove a regular file\r\n");
+    serial_write(b"  rmdir    Remove an empty directory\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
@@ -417,9 +421,37 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 create accepted an existing file");
     }
 
-    serial_write(b"FAT32 VFS opened, read, rewound, created, wrote, and verified files\r\n");
+    if vfs::create_directory(b"/TESTDIR").is_err() {
+        fail_storage_self_test(b"could not create a FAT32 subdirectory");
+    }
+    let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a file in a subdirectory"),
+    };
+    const NESTED_CONTENT: &[u8] = b"Nested FAT32 file.";
+    if vfs::write(&mut nested, NESTED_CONTENT).ok() != Some(NESTED_CONTENT.len()) {
+        fail_storage_self_test(b"could not write a file in a subdirectory");
+    }
+    if vfs::remove_directory(b"/TESTDIR").is_ok() {
+        fail_storage_self_test(b"FAT32 removed a non-empty directory");
+    }
+    if vfs::remove_file(b"/TESTDIR/CHILD.TXT").is_err() {
+        fail_storage_self_test(b"could not remove a FAT32 file");
+    }
+    if vfs::open(b"/TESTDIR/CHILD.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 file lookup found a deleted file");
+    }
+    if vfs::remove_directory(b"/TESTDIR").is_err() {
+        fail_storage_self_test(b"could not remove an empty FAT32 directory");
+    }
+    if vfs::create(b"/TESTDIR/CHILD.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
+    }
+
+    serial_write(b"FAT32 VFS read/write, nested directory, and deletion operations verified\r\n");
     serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
 }
 
 fn execute_cat(path: &[u8]) {
@@ -493,6 +525,42 @@ fn execute_write(argument: &[u8]) {
             serial_write(b"File written.\r\nSHINU_SHELL_WRITE_OK\r\n");
         }
         _ => serial_write(b"File write failed.\r\n"),
+    }
+}
+
+fn execute_mkdir(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: mkdir <path>\r\n");
+        return;
+    }
+
+    match vfs::create_directory(path) {
+        Ok(()) => serial_write(b"Directory created.\r\nSHINU_SHELL_MKDIR_OK\r\n"),
+        Err(_) => serial_write(b"Unable to create directory. Check its path, name, and the mounted volume.\r\n"),
+    }
+}
+
+fn execute_rm(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: rm <path>\r\n");
+        return;
+    }
+
+    match vfs::remove_file(path) {
+        Ok(()) => serial_write(b"File removed.\r\nSHINU_SHELL_RM_OK\r\n"),
+        Err(_) => serial_write(b"Unable to remove file. Directories require rmdir.\r\n"),
+    }
+}
+
+fn execute_rmdir(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: rmdir <path>\r\n");
+        return;
+    }
+
+    match vfs::remove_directory(path) {
+        Ok(()) => serial_write(b"Directory removed.\r\nSHINU_SHELL_RMDIR_OK\r\n"),
+        Err(_) => serial_write(b"Unable to remove directory. It must be empty.\r\n"),
     }
 }
 
@@ -593,6 +661,9 @@ fn execute_command(command: &[u8]) {
         b"cat" => execute_cat(argument),
         b"touch" => execute_touch(argument),
         b"write" => execute_write(argument),
+        b"mkdir" => execute_mkdir(argument),
+        b"rm" => execute_rm(argument),
+        b"rmdir" => execute_rmdir(argument),
         b"uptime" => print_uptime(),
         b"sleep" => execute_sleep(argument),
         b"tasks" => print_task_info(),
