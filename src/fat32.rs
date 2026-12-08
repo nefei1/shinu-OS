@@ -108,7 +108,7 @@ impl Volume {
         device: &mut B,
         partition: Partition,
     ) -> Result<Self, Fat32Error> {
-        if !matches!(partition.partition_type, 0x0B | 0x0C) {
+        if !partition.kind.supports_fat32() {
             return Err(Fat32Error::UnsupportedFormat);
         }
 

@@ -96,7 +96,7 @@ impl File {
     }
 }
 
-/// Discovers the first primary MBR FAT32 partition and mounts it as the root
+/// Discovers the first supported MBR or GPT FAT32 partition and mounts it as the root
 /// filesystem. The mounted volume is immutable; file position lives in handles.
 pub fn initialize() -> Result<Option<MountInfo>, VfsError> {
     if MOUNTED.load(Ordering::Acquire) {

@@ -350,7 +350,7 @@ fn initialize_vfs(vfs_test: bool) {
             serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
         }
         Ok(None) => {
-            serial_write(b"No supported MBR FAT32 partition found\r\n");
+            serial_write(b"No supported FAT32 partition found\r\n");
             if vfs_test {
                 fail_storage_self_test(b"requested FAT32 VFS volume was not found");
             }

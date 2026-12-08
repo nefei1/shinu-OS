@@ -1,17 +1,54 @@
+use alloc::vec::Vec;
+
 use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
 
 const MBR_PARTITION_TABLE_OFFSET: usize = 446;
 const MBR_PARTITION_ENTRY_SIZE: usize = 16;
 const MBR_SIGNATURE_OFFSET: usize = 510;
+const MBR_TYPE_FAT32_CHS: u8 = 0x0B;
+const MBR_TYPE_FAT32_LBA: u8 = 0x0C;
+const MBR_TYPE_PROTECTIVE_GPT: u8 = 0xEE;
 
-const PARTITION_TYPE_FAT32_CHS: u8 = 0x0B;
-const PARTITION_TYPE_FAT32_LBA: u8 = 0x0C;
+const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
+const GPT_REVISION_1_0: u32 = 0x0001_0000;
+const GPT_HEADER_MIN_SIZE: usize = 92;
+const GPT_ENTRY_MIN_SIZE: usize = 128;
+const GPT_ENTRY_MAX_SIZE: usize = 4096;
+const GPT_MAX_ENTRY_COUNT: u32 = 8192;
+const GPT_MAX_ARRAY_BYTES: usize = 1024 * 1024;
+
+pub const GPT_TYPE_EFI_SYSTEM: [u8; 16] = [
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E,
+    0xC9, 0x3B,
+];
+pub const GPT_TYPE_BASIC_DATA: [u8; 16] = [
+    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26,
+    0x99, 0xC7,
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PartitionType {
+    Mbr(u8),
+    Gpt([u8; 16]),
+}
+
+impl PartitionType {
+    pub fn supports_fat32(self) -> bool {
+        match self {
+            Self::Mbr(MBR_TYPE_FAT32_CHS | MBR_TYPE_FAT32_LBA) => true,
+            Self::Gpt(guid) => {
+                guid == GPT_TYPE_EFI_SYSTEM || guid == GPT_TYPE_BASIC_DATA
+            }
+            Self::Mbr(_) => false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Partition {
     pub start_lba: u64,
     pub sector_count: u64,
-    pub partition_type: u8,
+    pub kind: PartitionType,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,17 +56,23 @@ pub enum PartitionError {
     Block(BlockError),
     InvalidMbrSignature,
     InvalidPartitionEntry,
+    InvalidGptHeader,
+    InvalidGptPartitionArray,
 }
 
-/// Finds the first primary MBR partition using a standard FAT32 partition type.
+/// Finds the first FAT32-compatible partition in an MBR or GPT disk layout.
 ///
-/// Extended/logical partitions and GPT are intentionally not interpreted yet.
-/// The parser validates the candidate range against the block device capacity
-/// before returning it to a filesystem driver.
+/// GPT is detected through the protective MBR. The primary table is preferred;
+/// if its header or entry array is invalid, the backup copy is validated and
+/// used instead. Every returned partition is checked against the device size.
 pub fn find_first_fat32<B: BlockDevice>(
     device: &mut B,
 ) -> Result<Option<Partition>, PartitionError> {
     let info = device.info().map_err(PartitionError::Block)?;
+    if info.capacity_sectors < 2 {
+        return Err(PartitionError::InvalidMbrSignature);
+    }
+
     let mut sector = [0u8; SECTOR_SIZE];
     device
         .read_sectors(0, &mut sector)
@@ -41,6 +84,22 @@ pub fn find_first_fat32<B: BlockDevice>(
         return Err(PartitionError::InvalidMbrSignature);
     }
 
+    let has_protective_mbr = (0..4).any(|index| {
+        let offset = MBR_PARTITION_TABLE_OFFSET + index * MBR_PARTITION_ENTRY_SIZE;
+        sector[offset + 4] == MBR_TYPE_PROTECTIVE_GPT
+    });
+
+    if has_protective_mbr {
+        find_first_gpt_fat32(device, info.capacity_sectors)
+    } else {
+        find_first_mbr_fat32(&sector, info.capacity_sectors)
+    }
+}
+
+fn find_first_mbr_fat32(
+    sector: &[u8; SECTOR_SIZE],
+    capacity_sectors: u64,
+) -> Result<Option<Partition>, PartitionError> {
     for index in 0..4 {
         let start = MBR_PARTITION_TABLE_OFFSET + index * MBR_PARTITION_ENTRY_SIZE;
         let entry = &sector[start..start + MBR_PARTITION_ENTRY_SIZE];
@@ -48,7 +107,7 @@ pub fn find_first_fat32<B: BlockDevice>(
 
         if !matches!(
             partition_type,
-            PARTITION_TYPE_FAT32_CHS | PARTITION_TYPE_FAT32_LBA
+            MBR_TYPE_FAT32_CHS | MBR_TYPE_FAT32_LBA
         ) {
             continue;
         }
@@ -68,19 +127,216 @@ pub fn find_first_fat32<B: BlockDevice>(
             .checked_add(sector_count)
             .ok_or(PartitionError::InvalidPartitionEntry)?;
 
-        if start_lba == 0
-            || sector_count == 0
-            || end_lba > info.capacity_sectors
-        {
+        if start_lba == 0 || sector_count == 0 || end_lba > capacity_sectors {
             return Err(PartitionError::InvalidPartitionEntry);
         }
 
         return Ok(Some(Partition {
             start_lba,
             sector_count,
-            partition_type,
+            kind: PartitionType::Mbr(partition_type),
         }));
     }
 
     Ok(None)
+}
+
+fn find_first_gpt_fat32<B: BlockDevice>(
+    device: &mut B,
+    capacity_sectors: u64,
+) -> Result<Option<Partition>, PartitionError> {
+    let backup_lba = capacity_sectors
+        .checked_sub(1)
+        .ok_or(PartitionError::InvalidGptHeader)?;
+
+    match read_gpt_copy(device, capacity_sectors, 1, backup_lba, true) {
+        Ok(partition) => Ok(partition),
+        Err(PartitionError::Block(error)) => Err(PartitionError::Block(error)),
+        Err(primary_error) => {
+            match read_gpt_copy(device, capacity_sectors, backup_lba, 1, false) {
+                Ok(partition) => Ok(partition),
+                Err(PartitionError::Block(error)) => Err(PartitionError::Block(error)),
+                Err(_) => Err(primary_error),
+            }
+        }
+    }
+}
+
+fn read_gpt_copy<B: BlockDevice>(
+    device: &mut B,
+    capacity_sectors: u64,
+    header_lba: u64,
+    expected_alternate_lba: u64,
+    primary: bool,
+) -> Result<Option<Partition>, PartitionError> {
+    let last_lba = capacity_sectors
+        .checked_sub(1)
+        .ok_or(PartitionError::InvalidGptHeader)?;
+    let mut header_sector = [0u8; SECTOR_SIZE];
+    device
+        .read_sectors(header_lba, &mut header_sector)
+        .map_err(PartitionError::Block)?;
+
+    if &header_sector[..8] != GPT_SIGNATURE {
+        return Err(PartitionError::InvalidGptHeader);
+    }
+
+    let revision = read_u32(&header_sector, 8)?;
+    let header_size = read_u32(&header_sector, 12)? as usize;
+    let stored_header_crc = read_u32(&header_sector, 16)?;
+    let reserved = read_u32(&header_sector, 20)?;
+    let current_lba = read_u64(&header_sector, 24)?;
+    let alternate_lba = read_u64(&header_sector, 32)?;
+    let first_usable_lba = read_u64(&header_sector, 40)?;
+    let last_usable_lba = read_u64(&header_sector, 48)?;
+    let disk_guid = &header_sector[56..72];
+    let entries_lba = read_u64(&header_sector, 72)?;
+    let entry_count = read_u32(&header_sector, 80)?;
+    let entry_size = read_u32(&header_sector, 84)?;
+    let entries_crc = read_u32(&header_sector, 88)?;
+
+    if revision != GPT_REVISION_1_0
+        || !(GPT_HEADER_MIN_SIZE..=SECTOR_SIZE).contains(&header_size)
+        || reserved != 0
+        || current_lba != header_lba
+        || alternate_lba != expected_alternate_lba
+        || first_usable_lba < 2
+        || first_usable_lba > last_usable_lba
+        || last_usable_lba >= last_lba
+        || disk_guid.iter().all(|byte| *byte == 0)
+    {
+        return Err(PartitionError::InvalidGptHeader);
+    }
+
+    let mut header_for_crc = header_sector;
+    header_for_crc[16..20].fill(0);
+    if crc32(&header_for_crc[..header_size]) != stored_header_crc {
+        return Err(PartitionError::InvalidGptHeader);
+    }
+
+    if entry_count == 0
+        || entry_count > GPT_MAX_ENTRY_COUNT
+        || entry_size < GPT_ENTRY_MIN_SIZE as u32
+        || entry_size > GPT_ENTRY_MAX_SIZE as u32
+        || entry_size % 8 != 0
+    {
+        return Err(PartitionError::InvalidGptHeader);
+    }
+
+    let entries_bytes = u64::from(entry_count)
+        .checked_mul(u64::from(entry_size))
+        .ok_or(PartitionError::InvalidGptHeader)?;
+    let entries_bytes_usize =
+        usize::try_from(entries_bytes).map_err(|_| PartitionError::InvalidGptHeader)?;
+    if entries_bytes_usize > GPT_MAX_ARRAY_BYTES {
+        return Err(PartitionError::InvalidGptHeader);
+    }
+
+    let entries_sectors = entries_bytes
+        .checked_add(SECTOR_SIZE as u64 - 1)
+        .ok_or(PartitionError::InvalidGptHeader)?
+        / SECTOR_SIZE as u64;
+    let entries_end_lba = entries_lba
+        .checked_add(entries_sectors)
+        .ok_or(PartitionError::InvalidGptHeader)?;
+
+    let entries_location_valid = if primary {
+        entries_lba > header_lba && entries_end_lba <= first_usable_lba
+    } else {
+        entries_lba > last_usable_lba && entries_end_lba <= header_lba
+    };
+
+    if !entries_location_valid || entries_end_lba > capacity_sectors {
+        return Err(PartitionError::InvalidGptHeader);
+    }
+
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(entries_bytes_usize)
+        .map_err(|_| PartitionError::InvalidGptPartitionArray)?;
+    entries.resize(entries_bytes_usize, 0);
+
+    for (index, chunk) in entries.chunks_mut(SECTOR_SIZE).enumerate() {
+        let lba = entries_lba
+            .checked_add(index as u64)
+            .ok_or(PartitionError::InvalidGptPartitionArray)?;
+        let mut sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(lba, &mut sector)
+            .map_err(PartitionError::Block)?;
+        chunk.copy_from_slice(&sector[..chunk.len()]);
+    }
+
+    if crc32(&entries) != entries_crc {
+        return Err(PartitionError::InvalidGptPartitionArray);
+    }
+
+    let entry_size = entry_size as usize;
+    let mut first_fat32 = None;
+    for entry in entries.chunks_exact(entry_size) {
+        let type_guid: [u8; 16] = entry[..16]
+            .try_into()
+            .map_err(|_| PartitionError::InvalidGptPartitionArray)?;
+        if type_guid.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+
+        let unique_guid = &entry[16..32];
+        if unique_guid.iter().all(|byte| *byte == 0) {
+            return Err(PartitionError::InvalidGptPartitionArray);
+        }
+
+        let start_lba = read_u64(entry, 32)?;
+        let last_partition_lba = read_u64(entry, 40)?;
+        if start_lba < first_usable_lba
+            || last_partition_lba > last_usable_lba
+            || start_lba > last_partition_lba
+        {
+            return Err(PartitionError::InvalidGptPartitionArray);
+        }
+
+        let fat32_type = type_guid == GPT_TYPE_EFI_SYSTEM || type_guid == GPT_TYPE_BASIC_DATA;
+        if first_fat32.is_none() && fat32_type {
+            let sector_count = last_partition_lba
+                .checked_sub(start_lba)
+                .and_then(|length| length.checked_add(1))
+                .ok_or(PartitionError::InvalidGptPartitionArray)?;
+            first_fat32 = Some(Partition {
+                start_lba,
+                sector_count,
+                kind: PartitionType::Gpt(type_guid),
+            });
+        }
+    }
+
+    Ok(first_fat32)
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, PartitionError> {
+    let value = bytes
+        .get(offset..offset + 4)
+        .ok_or(PartitionError::InvalidGptHeader)?;
+    Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, PartitionError> {
+    let value = bytes
+        .get(offset..offset + 8)
+        .ok_or(PartitionError::InvalidGptHeader)?;
+    Ok(u64::from_le_bytes([
+        value[0], value[1], value[2], value[3],
+        value[4], value[5], value[6], value[7],
+    ]))
 }
