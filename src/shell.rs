@@ -413,7 +413,6 @@ fn initialize_vfs(vfs_test: bool) {
 }
 
 fn run_vfs_self_test() {
-    serial_write(b"SHINU_VFS_TEST_BEGIN\r\n");
 
     if split_two_paths(b"\"old long name.txt\" \"new long name.txt\"")
         .is_none_or(|(source, destination)| {
@@ -423,31 +422,24 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"shell two-path parser mishandled quoted or trailing arguments");
     }
-    serial_write(b"SHINU_VFS_TEST_TWO_PATHS_OK\r\n");
     if parse_path_argument(b"\"Long filename.txt\"") != Some(&b"Long filename.txt"[..]) {
         fail_storage_self_test(b"shell quoted path parsing failed");
     }
-    serial_write(b"SHINU_VFS_TEST_QUOTED_PATH_OK\r\n");
     if split_path_and_text(b"\"Long filename.txt\" sample text")
         .is_none_or(|(path, content)| path != b"Long filename.txt" || content != b"sample text")
     {
         fail_storage_self_test(b"shell quoted path and text parsing failed");
     }
-    serial_write(b"SHINU_VFS_TEST_PATH_TEXT_OK\r\n");
-    serial_write(b"SHINU_VFS_TEST_LFN_START\r\n");
     if !crate::fat32_lfn::self_test() {
         fail_storage_self_test(b"VFAT long-name codec self-test failed");
     }
-    serial_write(b"SHINU_VFS_TEST_CODECS_OK\r\n");
 
     const EXPECTED: &[u8] = b"Shinu OS FAT32 VFS is online.\n";
-    serial_write(b"SHINU_VFS_TEST_OPEN_README\r\n");
     let mut file = match vfs::open(b"/README.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open the FAT32 test file"),
     };
 
-    serial_write(b"SHINU_VFS_TEST_OPEN_README_OK\r\n");
     if file.size() != EXPECTED.len() as u64 || file.position() != 0 {
         fail_storage_self_test(b"FAT32 file metadata did not match the test image");
     }
@@ -464,7 +456,6 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 file cursor did not advance after reading");
     }
 
-    serial_write(b"SHINU_VFS_TEST_READ_README_OK\r\n");
     if vfs::read(&mut file, &mut contents).ok() != Some(0) {
         fail_storage_self_test(b"FAT32 end-of-file handling failed");
     }
@@ -486,7 +477,6 @@ fn run_vfs_self_test() {
     }
 
 
-    serial_write(b"SHINU_VFS_TEST_OPEN_LFN\r\n");
     let mut existing_long_file = match vfs::open("Existing long filename.txt".as_bytes()) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not resolve a pre-existing VFAT long filename"),
@@ -503,25 +493,19 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"pre-existing VFAT long filename contents were incorrect");
     }
     drop(existing_long_file);
-    serial_write(b"SHINU_VFS_TEST_LFN_OK\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_MISSING_OPEN\r\n");
     if vfs::open(b"/MISSING.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a missing file");
     }
-    serial_write(b"SHINU_VFS_TEST_MISSING_OK\r\n");
 
     const WRITTEN: [u8; 700] = [b'W'; 700];
-    serial_write(b"SHINU_VFS_TEST_CREATE_WRITE\r\n");
     let mut created = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a FAT32 test file"),
     };
-    serial_write(b"SHINU_VFS_TEST_CREATE_OK\r\n");
     if vfs::write(&mut created, &WRITTEN).ok() != Some(WRITTEN.len()) {
         fail_storage_self_test(b"FAT32 file write failed");
     }
-    serial_write(b"SHINU_VFS_TEST_WRITE_OK\r\n");
     created.rewind();
     let mut written_contents = [0u8; 700];
     let written_length = match vfs::read(&mut created, &mut written_contents) {
@@ -534,34 +518,26 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");
     }
-    serial_write(b"SHINU_VFS_TEST_READBACK_OK\r\n");
 
     if created.seek(10).is_err() || created.position() != 10 {
         fail_storage_self_test(b"FAT32 seek within an existing file failed");
     }
-    serial_write(b"SHINU_VFS_TEST_SEEK_OK\r\n");
     if created.seek(WRITTEN.len() as u64 + 1).is_ok() {
         fail_storage_self_test(b"FAT32 seek accepted a position beyond EOF");
     }
-    serial_write(b"SHINU_VFS_TEST_SEEK_BOUNDS_OK\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_OPEN_APPEND\r\n");
     let mut append_file = match vfs::open(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen an existing FAT32 file"),
     };
-    serial_write(b"SHINU_VFS_TEST_OPEN_APPEND_OK\r\n");
     if append_file.seek(append_file.size()).is_err() {
         fail_storage_self_test(b"could not seek to EOF for FAT32 append");
     }
-    serial_write(b"SHINU_VFS_TEST_APPEND_SEEK_OK\r\n");
     const APPENDED: &[u8] = b"-APPENDED";
     if vfs::write(&mut append_file, APPENDED).ok() != Some(APPENDED.len()) {
         fail_storage_self_test(b"FAT32 append write failed");
     }
-    serial_write(b"SHINU_VFS_TEST_APPEND_WRITE_OK\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_OPEN_APPENDED\r\n");
     let mut appended_file = match vfs::open(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen the appended FAT32 file"),
@@ -572,7 +548,6 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 append size or seek was incorrect");
     }
     let mut appended_contents = [0u8; 16];
-    serial_write(b"SHINU_VFS_TEST_APPENDED_OPEN_OK\r\n");
     let appended_length = match vfs::read(&mut appended_file, &mut appended_contents) {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read appended FAT32 bytes"),
@@ -580,46 +555,35 @@ fn run_vfs_self_test() {
     if appended_length != APPENDED.len() || &appended_contents[..appended_length] != APPENDED {
         fail_storage_self_test(b"FAT32 append read-back contents were incorrect");
     }
-    serial_write(b"SHINU_VFS_TEST_APPEND_READBACK_OK\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_REMOVE_BUSY\r\n");
     if !matches!(
         vfs::remove_file(b"/WRITE.TXT"),
         Err(crate::vfs::VfsError::Busy)
     ) {
         fail_storage_self_test(b"VFS allowed deletion while a file handle was open");
     }
-    serial_write(b"SHINU_VFS_TEST_REMOVE_BUSY_OK\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_CREATE_DUPLICATE\r\n");
     if vfs::create(b"/WRITE.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 create accepted an existing file");
     }
-    serial_write(b"SHINU_VFS_TEST_CREATE_DUPLICATE_OK\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_DROP_HANDLES\r\n");
     drop(created);
     drop(append_file);
     drop(appended_file);
-    serial_write(b"SHINU_VFS_TEST_DROP_HANDLES_OK\r\n");
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
         fail_storage_self_test(b"VFS did not release a file after its final handle was dropped");
     }
-    serial_write(b"SHINU_VFS_TEST_REMOVE_AFTER_DROP_OK\r\n");
 
     let recreated = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"VFS did not permit a new file after releasing old handles"),
     };
     drop(recreated);
-    serial_write(b"SHINU_VFS_TEST_RECREATE_OK\r\n");
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
         fail_storage_self_test(b"VFS retained a stale open-file registry entry after handle drop");
     }
-    serial_write(b"SHINU_VFS_TEST_HANDLE_LIFECYCLE_OK\r\n");
 
     const TRUNCATE_PATH: &[u8] = b"/TRUNCATE.TXT";
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_CREATE\r\n");
     let mut truncate_file = match vfs::create(TRUNCATE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file-size test file"),
@@ -630,12 +594,10 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not write the initial file-size test contents");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_INITIAL_WRITE_OK\r\n");
     let mut stale_truncate_handle = match vfs::open(TRUNCATE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a second file-size test handle"),
     };
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_SECOND_HANDLE_OK\r\n");
 
     if truncate_file.set_len(100).is_err()
         || truncate_file.size() != 100
@@ -644,7 +606,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 shrinking did not update file size across handles");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_SHRINK_OK\r\n");
     truncate_file.rewind();
     let mut truncated_prefix = [0u8; 128];
     let truncated_prefix_length = match vfs::read(&mut truncate_file, &mut truncated_prefix) {
@@ -656,7 +617,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 shrinking changed data before the new EOF");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_PREFIX_OK\r\n");
 
     if truncate_file.set_len(700).is_err()
         || stale_truncate_handle.refresh().is_err()
@@ -673,7 +633,6 @@ fn run_vfs_self_test() {
     if extended_gap_length != 600 || extended_gap != [0u8; 600] {
         fail_storage_self_test(b"FAT32 extension exposed stale data instead of zero-filled bytes");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_EXTEND_ZERO_FILL_OK\r\n");
 
     if truncate_file.set_len(0).is_err()
         || truncate_file.size() != 0
@@ -685,7 +644,6 @@ fn run_vfs_self_test() {
     if vfs::read(&mut stale_truncate_handle, &mut extended_gap).ok() != Some(0) {
         fail_storage_self_test(b"FAT32 zero-length file did not report EOF");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_ZERO_OK\r\n");
 
     if truncate_file.set_len(700).is_err() {
         fail_storage_self_test(b"FAT32 could not extend an empty file");
@@ -699,7 +657,6 @@ fn run_vfs_self_test() {
     if zero_extended_length != 700 || zero_extended_file != [0u8; 700] {
         fail_storage_self_test(b"FAT32 extending an empty file did not allocate zero-filled clusters");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_EMPTY_EXTEND_OK\r\n");
 
     if truncate_file.seek(0).is_err()
         || vfs::write(&mut truncate_file, b"XYZ").ok() != Some(3)
@@ -720,7 +677,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 re-extension exposed data from before a previous EOF");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_REWRITE_OK\r\n");
 
     if !matches!(
         truncate_file.set_len(u64::from(u32::MAX) + 1),
@@ -728,7 +684,6 @@ fn run_vfs_self_test() {
     ) {
         fail_storage_self_test(b"FAT32 accepted a file length beyond the 32-bit size field");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_OVERSIZE_OK\r\n");
 
     if truncate_file.set_len(0).is_err() {
         fail_storage_self_test(b"FAT32 final zero-length truncation failed");
@@ -738,10 +693,8 @@ fn run_vfs_self_test() {
     if vfs::remove_file(TRUNCATE_PATH).is_err() {
         fail_storage_self_test(b"could not remove the file-size test file");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_DONE\r\n");
 
     const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
-    serial_write(b"SHINU_VFS_TEST_SHARED_CREATE\r\n");
     let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a shared-handle test file"),
@@ -754,17 +707,14 @@ fn run_vfs_self_test() {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a third handle to the same file"),
     };
-    serial_write(b"SHINU_VFS_TEST_SHARED_HANDLES_OK\r\n");
 
     const SHARED_INITIAL: [u8; 700] = [b'S'; 700];
     if vfs::write(&mut shared_writer, &SHARED_INITIAL).ok() != Some(SHARED_INITIAL.len()) {
         fail_storage_self_test(b"first open handle could not allocate a multi-cluster chain");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_INITIAL_WRITE_OK\r\n");
     if stale_writer.seek(SHARED_INITIAL.len() as u64).is_err() {
         fail_storage_self_test(b"second open handle did not refresh the file size before seeking");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_WRITER_SEEK_OK\r\n");
 
     const SHARED_EXTENSION_A: [u8; 100] = [b'A'; 100];
     if vfs::write(&mut shared_writer, &SHARED_EXTENSION_A).ok()
@@ -772,7 +722,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"first open handle could not extend the file");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_EXTENSION_A_OK\r\n");
 
     const SHARED_EXTENSION_B: [u8; 50] = [b'B'; 50];
     if vfs::write(&mut stale_writer, &SHARED_EXTENSION_B).ok()
@@ -783,7 +732,6 @@ fn run_vfs_self_test() {
     if stale_writer.size() != 800 {
         fail_storage_self_test(b"second open handle overwrote a newer file size");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_EXTENSION_B_OK\r\n");
 
     if !matches!(
         vfs::remove_file(SHARED_FILE_PATH),
@@ -791,7 +739,6 @@ fn run_vfs_self_test() {
     ) {
         fail_storage_self_test(b"VFS deleted a file that had multiple open handles");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_BUSY_REMOVE_OK\r\n");
 
     if stale_reader.refresh().is_err() || stale_reader.size() != 800 {
         fail_storage_self_test(b"third open handle did not refresh the extended file size");
@@ -809,7 +756,6 @@ fn run_vfs_self_test() {
     if shared_tail_length != expected_shared_tail.len() || shared_tail != expected_shared_tail {
         fail_storage_self_test(b"multiple open handles lost data or used stale file metadata");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_TAIL_OK\r\n");
 
     let mut append_first = match vfs::open(SHARED_FILE_PATH) {
         Ok(file) => file,
@@ -819,13 +765,11 @@ fn run_vfs_self_test() {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open second concurrent-append handle"),
     };
-    serial_write(b"SHINU_VFS_TEST_SHARED_APPEND_HANDLES_OK\r\n");
     if vfs::append(&mut append_first, b"+A").ok() != Some(2)
         || vfs::append(&mut append_second, b"+B").ok() != Some(2)
     {
         fail_storage_self_test(b"VFS append operation failed with multiple open handles");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_APPEND_WRITE_OK\r\n");
     let mut appended_tail = [0u8; 4];
     let appended_tail_length = match vfs::read(&mut stale_reader, &mut appended_tail) {
         Ok(length) => length,
@@ -834,7 +778,6 @@ fn run_vfs_self_test() {
     if appended_tail_length != 4 || &appended_tail != b"+A+B" {
         fail_storage_self_test(b"append operations did not serialize at the latest EOF");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_APPEND_READBACK_OK\r\n");
 
     drop(shared_writer);
     drop(stale_writer);
@@ -844,13 +787,10 @@ fn run_vfs_self_test() {
     if vfs::remove_file(SHARED_FILE_PATH).is_err() {
         fail_storage_self_test(b"VFS did not release the file after all handles were dropped");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_DONE\r\n");
 
-    serial_write(b"SHINU_VFS_TEST_DIRECTORY_CREATE_START\r\n");
     if vfs::create_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not create a FAT32 subdirectory");
     }
-    serial_write(b"SHINU_VFS_TEST_DIRECTORY_CREATE_OK\r\n");
     let mut saw_nested_directory = false;
     if vfs::list_directory(b"/", |entry| {
         if entry.name == "TESTDIR" && entry.is_directory() {
@@ -859,18 +799,14 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_nested_directory {
         fail_storage_self_test(b"FAT32 directory listing omitted a created directory");
     }
-    serial_write(b"SHINU_VFS_TEST_DIRECTORY_LIST_OK\r\n");
-    serial_write(b"SHINU_VFS_TEST_NESTED_FILE_CREATE_START\r\n");
     let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file in a subdirectory"),
     };
-    serial_write(b"SHINU_VFS_TEST_NESTED_FILE_CREATE_OK\r\n");
     const NESTED_CONTENT: &[u8] = b"Nested FAT32 file.";
     if vfs::write(&mut nested, NESTED_CONTENT).ok() != Some(NESTED_CONTENT.len()) {
         fail_storage_self_test(b"could not write a file in a subdirectory");
     }
-    serial_write(b"SHINU_VFS_TEST_NESTED_FILE_WRITE_OK\r\n");
     let mut saw_nested_file = false;
     if vfs::list_directory(b"/TESTDIR", |entry| {
         if entry.name == "CHILD.TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
@@ -879,11 +815,9 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_nested_file {
         fail_storage_self_test(b"FAT32 subdirectory listing omitted its file");
     }
-    serial_write(b"SHINU_VFS_TEST_NESTED_DIRECTORY_LIST_OK\r\n");
     if vfs::remove_directory(b"/TESTDIR").is_ok() {
         fail_storage_self_test(b"FAT32 removed a non-empty directory");
     }
-    serial_write(b"SHINU_VFS_TEST_NONEMPTY_DIRECTORY_GUARD_OK\r\n");
     drop(nested);
     if vfs::remove_file(b"/TESTDIR/CHILD.TXT").is_err() {
         fail_storage_self_test(b"could not remove a FAT32 file");
@@ -894,11 +828,9 @@ fn run_vfs_self_test() {
     if vfs::remove_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not remove an empty FAT32 directory");
     }
-    serial_write(b"SHINU_VFS_TEST_EMPTY_DIRECTORY_REMOVE_OK\r\n");
     if vfs::create(b"/TESTDIR/CHILD.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
     }
-    serial_write(b"SHINU_VFS_TEST_DIRECTORY_LIFECYCLE_OK\r\n");
 
     const LONG_FILE_PATH: &[u8] = b"/Long file name with spaces.txt";
     const LONG_FILE_CONTENT: &[u8] = b"Created through VFAT long-name support.";
