@@ -393,7 +393,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 lookup accepted a missing file");
     }
 
-    const WRITTEN: &[u8] = b"Shinu FAT32 write support is online.\n";
+    const WRITTEN: [u8; 700] = [b'W'; 700];
     let mut created = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a FAT32 test file"),
@@ -402,13 +402,13 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 file write failed");
     }
     created.rewind();
-    let mut written_contents = [0u8; 64];
+    let mut written_contents = [0u8; 700];
     let written_length = match vfs::read(&mut created, &mut written_contents) {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read back the FAT32 test file"),
     };
     if written_length != WRITTEN.len()
-        || &written_contents[..written_length] != WRITTEN
+        || written_contents != WRITTEN
         || created.size() != WRITTEN.len() as u64
     {
         fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");

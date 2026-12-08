@@ -81,6 +81,8 @@ pub struct Volume {
     fat_count: u8,
     active_fat: u8,
     mirrored_fats: bool,
+    fs_info_lba: Option<u64>,
+    backup_fs_info_lba: Option<u64>,
     total_sectors: u32,
     sectors_per_cluster: u8,
     cluster_count: u32,
@@ -129,6 +131,8 @@ impl Volume {
         let ext_flags = read_u16(&boot_sector, 40)?;
         let fs_version = read_u16(&boot_sector, 42)?;
         let root_cluster = read_u32(&boot_sector, 44)? & 0x0FFF_FFFF;
+        let fs_info_sector = read_u16(&boot_sector, 48)?;
+        let backup_boot_sector = read_u16(&boot_sector, 50)?;
 
         if bytes_per_sector as usize != SECTOR_SIZE
             || sectors_per_cluster == 0
@@ -190,6 +194,36 @@ impl Volume {
             .start_lba
             .checked_add(u64::from(first_data_sector))
             .ok_or(Fat32Error::CorruptVolume)?;
+        let fs_info_lba = if fs_info_sector != 0
+            && fs_info_sector != u16::MAX
+            && u32::from(fs_info_sector) < reserved_sectors
+        {
+            Some(
+                partition
+                    .start_lba
+                    .checked_add(u64::from(fs_info_sector))
+                    .ok_or(Fat32Error::CorruptVolume)?,
+            )
+        } else {
+            None
+        };
+        let backup_fs_info_lba = if fs_info_lba.is_some()
+            && backup_boot_sector != 0
+            && backup_boot_sector != u16::MAX
+            && u32::from(backup_boot_sector)
+                .checked_add(u32::from(fs_info_sector))
+                .is_some_and(|offset| offset < reserved_sectors)
+        {
+            Some(
+                partition
+                    .start_lba
+                    .checked_add(u64::from(backup_boot_sector))
+                    .and_then(|lba| lba.checked_add(u64::from(fs_info_sector)))
+                    .ok_or(Fat32Error::CorruptVolume)?,
+            )
+        } else {
+            None
+        };
         let root_last_cluster = cluster_count
             .checked_add(1)
             .ok_or(Fat32Error::CorruptVolume)?;
@@ -206,6 +240,8 @@ impl Volume {
             fat_count: fat_count as u8,
             active_fat: active_fat as u8,
             mirrored_fats: ext_flags & 0x0080 == 0,
+            fs_info_lba,
+            backup_fs_info_lba,
             total_sectors,
             sectors_per_cluster,
             cluster_count,
@@ -366,11 +402,44 @@ impl Volume {
                     .map_err(Fat32Error::Block)?;
             }
 
+            self.invalidate_fs_info(device)?;
             self.write_fat_entry(device, candidate, FAT32_EOC_MIN)?;
             return Ok(candidate);
         }
 
         Err(Fat32Error::NoSpace)
+    }
+
+    fn invalidate_fs_info<B: BlockDevice>(
+        &self,
+        device: &mut B,
+    ) -> Result<(), Fat32Error> {
+        for lba in [self.fs_info_lba, self.backup_fs_info_lba]
+            .into_iter()
+            .flatten()
+        {
+            let mut sector = [0u8; SECTOR_SIZE];
+            device
+                .read_sectors(lba, &mut sector)
+                .map_err(Fat32Error::Block)?;
+
+            // Unknown hints force subsequent drivers to rescan the FAT. Do not
+            // modify a sector that does not contain a valid FSInfo structure.
+            if read_u32(&sector, 0)? != 0x4161_5252
+                || read_u32(&sector, 484)? != 0x6141_7272
+                || read_u32(&sector, 508)? != 0xAA55_0000
+            {
+                continue;
+            }
+
+            sector[488..492].copy_from_slice(&u32::MAX.to_le_bytes());
+            sector[492..496].copy_from_slice(&u32::MAX.to_le_bytes());
+            device
+                .write_sectors(lba, &sector)
+                .map_err(Fat32Error::Block)?;
+        }
+
+        Ok(())
     }
 
     fn write_directory_entry<B: BlockDevice>(
