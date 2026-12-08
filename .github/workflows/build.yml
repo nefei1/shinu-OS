@@ -76,7 +76,7 @@ jobs:
           grep -Fq "SHINU_ACPI_READY" build/qemu-normal.log
           grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
           grep -Fq "SHINU_APIC_PROBE_READY" build/qemu-normal.log
-          grep -Fq "Local APIC NMI inputs configured: LINT mask 0x02" build/qemu-normal.log
+          grep -Fq "Local APIC NMI inputs configured: LINT mask 0x0000000000000002" build/qemu-normal.log
           grep -Fq "SHINU_APIC_NMI_READY" build/qemu-normal.log
           grep -Fq "SHINU_APIC_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
