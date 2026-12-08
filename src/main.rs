@@ -37,6 +37,7 @@ mod interrupts;
 mod memory;
 mod paging;
 mod pic;
+mod pci;
 mod scheduler;
 mod shell;
 mod terminal;
@@ -627,6 +628,30 @@ pub extern "C" fn _start() -> ! {
     serial_write_hex(paging_summary.physical_address);
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
+
+    let pci_summary = match acpi_info.as_ref() {
+        Some(info) => match pci::initialize(info) {
+            Ok(summary) => summary,
+            Err(_) => {
+                serial_write(b"WARNING: PCIe ECAM enumeration failed\r\n");
+                pci::PciSummary::empty()
+            }
+        },
+        None => pci::PciSummary::empty(),
+    };
+    serial_write(b"PCIe inventory: ");
+    serial_write_u64(pci_summary.device_count as u64);
+    serial_write(b" functions across ");
+    serial_write_u64(pci_summary.segment_count as u64);
+    serial_write(b" segment(s), ");
+    serial_write_u64(pci_summary.bus_count as u64);
+    serial_write(b" bus(es), ");
+    serial_write_u64(pci_summary.bridge_count as u64);
+    serial_write(b" bridge(s)\r\n");
+    serial_write(b"SHINU_PCI_READY\r\n");
+    if pci_summary.device_count > 0 {
+        serial_write(b"SHINU_PCI_DEVICE_READY\r\n");
+    }
 
     let mut apic_probe = None;
     let force_legacy_pic = apic_disabled_requested();

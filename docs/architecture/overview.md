@@ -116,6 +116,10 @@ The scheduler does not allocate memory in interrupt context. Runtime task creati
 
 The QEMU boot self-test verifies timer-driven preemption, sleep/wakeup, runtime task creation and exit, generation-safe slot reuse, blocking wait/join, and independent XMM0 markers across preempted worker threads. The same scheduler path is exercised with xAPIC and legacy PIC/PIT timer backends.
 
+## PCI and PCIe device discovery
+
+The first PCI inventory uses the ACPI MCFG table to locate Enhanced Configuration Access Mechanism (ECAM) windows. Each allocation is checked for its bus range, 1 MiB alignment, reserved fields, physical-address-width limits, overlap with usable RAM, and conflicts with other segment windows. ECAM's base is treated as the address corresponding to bus zero. Enumeration reads configuration space through an uncached 1 MiB temporary mapping for one bus at a time, follows only configured secondary-bus numbers from PCI-to-PCI bridges, and records vendor/device IDs, class codes, and BDF addresses in a fixed boot-time inventory. Configuration space is read-only at this stage: BAR sizing, resource assignment, bus mastering, interrupt routing, and driver binding are not yet performed. Systems without a valid MCFG retain boot operation but do not yet use the legacy CF8/CFC configuration mechanism.
+
 ## Early virtual-memory mapper
 
 The kernel reads the active CR3 and modifies only an unused PML4 slot in the bootloader-provided four-level page tables. It can allocate missing page-table levels from the physical page allocator, create supervisor 4 KiB mappings, translate addresses through 4 KiB/2 MiB/1 GiB entries, and remove 4 KiB mappings with a local TLB invalidation.

@@ -93,6 +93,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
           grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
@@ -245,6 +247,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
 
 
@@ -349,6 +353,8 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
@@ -484,6 +490,26 @@ jobs:
                       raise SystemExit("The shell did not execute the tasks command.")
                   time.sleep(0.05)
 
+              for index, key in enumerate("pci"):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"pci-key-{index}"
+                  }, f"pci-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "pci-enter"
+              }, "pci-enter")
+
+              deadline = time.monotonic() + 5
+              while not log_contains(b"SHINU_SHELL_PCI_OK"):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not execute the pci command.")
+                  time.sleep(0.05)
+
               for index, key in enumerate(["s", "l", "e", "e", "p", "spc", "x"]):
                   command({
                       "execute": "human-monitor-command",
@@ -537,12 +563,16 @@ jobs:
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-shell.log
           grep -Fq "Kernel tasks: 3 active, 1 terminated, 8 slots" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TASKS_OK" build/qemu-shell.log
+          grep -Fq "PCIe devices: " build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_PCI_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_SLEEP_USAGE" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=sleep 50" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_SLEEP_OK" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-shell.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-shell.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-shell.log
 
       - name: Upload bootable normal ISO

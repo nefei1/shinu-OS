@@ -7,7 +7,9 @@ use crate::{
     keyboard,
     memory,
     scheduler,
+    pci,
     serial_write,
+    serial_write_hex,
     serial_write_u64,
     terminal,
 };
@@ -29,6 +31,7 @@ fn print_help() {
     serial_write(b"  clear    Clear the console\r\n");
     serial_write(b"  info     Show CPU information\r\n");
     serial_write(b"  memory   Show physical memory information\r\n");
+    serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
@@ -81,6 +84,42 @@ fn print_uptime() {
     serial_write_u64(centiseconds);
     serial_write(b" seconds\r\n");
     serial_write(b"SHINU_CLOCK_UPTIME_OK\r\n");
+}
+
+fn print_pci_devices() {
+    let summary = pci::summary();
+    serial_write(b"PCIe devices: ");
+    serial_write_u64(summary.device_count as u64);
+    serial_write(b", bridges: ");
+    serial_write_u64(summary.bridge_count as u64);
+    serial_write(b", buses scanned: ");
+    serial_write_u64(summary.bus_count as u64);
+    serial_write(b"\r\n");
+
+    for index in 0..summary.device_count {
+        let Some(device) = pci::device(index) else {
+            continue;
+        };
+        serial_write(b"  ");
+        serial_write_u64(device.segment_group as u64);
+        serial_write(b":");
+        serial_write_u64(device.bus as u64);
+        serial_write(b":");
+        serial_write_u64(device.device as u64);
+        serial_write(b".");
+        serial_write_u64(device.function as u64);
+        serial_write(b" vendor=0x");
+        serial_write_hex(device.vendor_id as u64);
+        serial_write(b" device=0x");
+        serial_write_hex(device.device_id as u64);
+        serial_write(b" class=0x");
+        serial_write_hex(((device.class_code as u64) << 16)
+            | ((device.subclass as u64) << 8)
+            | device.programming_interface as u64);
+        serial_write(b"\r\n");
+    }
+
+    serial_write(b"SHINU_SHELL_PCI_OK\r\n");
 }
 
 fn print_task_info() {
@@ -175,6 +214,7 @@ fn execute_command(command: &[u8]) {
         }
         b"info" => print_cpu_info(),
         b"memory" | b"mem" => print_memory_info(),
+        b"pci" => print_pci_devices(),
         b"uptime" => print_uptime(),
         b"sleep" => execute_sleep(argument),
         b"tasks" => print_task_info(),
