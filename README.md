@@ -12,7 +12,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
 - **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
-- **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, and `version`.
+- **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, `tasks`, and `version`.
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
 - **ACPI discovery:** validates RSDP and SDT checksums, prefers XSDT, locates MADT, and records processor UID/APIC-ID mappings, all discovered I/O APICs, ISA overrides, and NMI routing structures.
 - **Interrupt controllers:** xAPIC Local APIC timer calibrated to 100 Hz using PIT channel 2, plus I/O APIC routing for PS/2 keyboard IRQ1; Local APIC LINT NMI inputs are configured from MADT records. The legacy 8259 PIC/PIT timer and keyboard path remains available as a fallback and can be forced with the `shinu.apic=off` boot argument. Platforms with I/O APIC NMI Source records currently retain firmware routing and use the PIC/PIT fallback; x2APIC mode is not enabled yet.
@@ -20,7 +20,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
 - **Timer interrupts:** calibrated Local APIC periodic timer at approximately 100 Hz in xAPIC mode; PIT channel 0 remains the PIC/PIT fallback source.
 - **Kernel clock:** controller-independent monotonic tick counter and millisecond uptime API, shared by timer backends and used by the shell.
-- **Kernel threads:** fixed-capacity, single-CPU round-robin preemptive scheduler driven by the 100 Hz timer, with dedicated static stacks, interrupt-frame context switching, and tick-based sleep/wakeup.
+- **Kernel threads:** fixed-capacity, single-CPU round-robin preemptive scheduler driven by the 100 Hz timer, with runtime thread creation, automatic termination, generation-safe slot reuse, dedicated static stacks, and tick-based sleep/wakeup.
 - **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** zero-filled 4 KiB page allocator over usable physical regions, with atomic fresh-page allocation, an address-ordered reclaimed-frame list, contiguous multi-page allocation, validated page release, double-free detection, and QEMU allocation/free/reuse verification.

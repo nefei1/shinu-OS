@@ -4,7 +4,12 @@
 
 extern crate alloc;
 
-use core::{alloc::Layout, arch::asm, panic::PanicInfo};
+use core::{
+    alloc::Layout,
+    arch::asm,
+    panic::PanicInfo,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use limine::{
     BaseRevision,
@@ -70,6 +75,17 @@ static RSDP: RsdpRequest = RsdpRequest::new();
 #[used]
 #[unsafe(link_section = ".requests_end")]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
+
+static TASK_LIFECYCLE_PROGRESS: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn task_lifecycle_test(_argument: usize) {
+    for _ in 0..2 {
+        TASK_LIFECYCLE_PROGRESS.fetch_add(1, Ordering::Release);
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
 
 const SERIAL_PORT: u16 = 0x3F8;
 const SERIAL_LINE_STATUS: u16 = SERIAL_PORT + 5;
@@ -681,7 +697,13 @@ pub extern "C" fn _start() -> ! {
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");
     }
-    serial_write(b"Round-robin kernel scheduler started with two worker threads\r\n");
+    let first_task = match scheduler::spawn(task_lifecycle_test, 0) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"runtime kernel task creation failed"),
+    };
+    serial_write(b"Round-robin kernel scheduler started; runtime task slot ");
+    serial_write_u64(first_task.slot() as u64);
+    serial_write(b" created\r\n");
 
     let target_ticks = clock::ticks().saturating_add(5);
     interrupts::enable();
@@ -692,12 +714,59 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
+    let first_task_deadline = clock::ticks().saturating_add(40);
+    while !scheduler::is_terminated(first_task) {
+        if clock::ticks() >= first_task_deadline {
+            fail(b"runtime kernel task did not terminate");
+        }
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+
+    if TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2 {
+        fail(b"runtime kernel task did not make progress");
+    }
+
+    let second_task = match scheduler::spawn(task_lifecycle_test, 1) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"terminated kernel task slot could not be reused"),
+    };
+    if second_task.slot() != first_task.slot()
+        || second_task.generation() <= first_task.generation()
+    {
+        fail(b"kernel task slot reuse did not advance its generation");
+    }
+
+    let second_task_deadline = clock::ticks().saturating_add(40);
+    while !scheduler::is_terminated(second_task) {
+        if clock::ticks() >= second_task_deadline {
+            fail(b"reused kernel task did not terminate");
+        }
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+
+    if scheduler::is_terminated(first_task)
+        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
+    {
+        fail(b"stale kernel task ID or task slot reuse self-test failed");
+    }
+
+    let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
+    if active_tasks != 3 || terminated_tasks != 1 || task_capacity != 8 {
+        fail(b"kernel task accounting self-test failed");
+    }
+
     interrupts::disable();
     if !scheduler::self_test_passed() {
         fail(b"round-robin scheduling or kernel thread sleep/wakeup self-test failed");
     }
     serial_write(b"Preemptive round-robin scheduling: verified\r\n");
     serial_write(b"Kernel thread sleep/wakeup: verified\r\n");
+    serial_write(b"Runtime kernel task create/exit/reuse: verified\r\n");
+    serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_READY\r\n");
 

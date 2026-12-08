@@ -31,6 +31,7 @@ fn print_help() {
     serial_write(b"  memory   Show physical memory information\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
+    serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
     serial_write(b"  version  Show Shinu build information\r\n");
 }
 
@@ -80,6 +81,19 @@ fn print_uptime() {
     serial_write_u64(centiseconds);
     serial_write(b" seconds\r\n");
     serial_write(b"SHINU_CLOCK_UPTIME_OK\r\n");
+}
+
+fn print_task_info() {
+    let (active, terminated, capacity) = scheduler::task_counts();
+
+    serial_write(b"Kernel tasks: ");
+    serial_write_u64(active as u64);
+    serial_write(b" active, ");
+    serial_write_u64(terminated as u64);
+    serial_write(b" terminated, ");
+    serial_write_u64(capacity as u64);
+    serial_write(b" slots\r\n");
+    serial_write(b"SHINU_SHELL_TASKS_OK\r\n");
 }
 
 fn parse_decimal_u64(value: &[u8]) -> Option<u64> {
@@ -163,6 +177,7 @@ fn execute_command(command: &[u8]) {
         b"memory" | b"mem" => print_memory_info(),
         b"uptime" => print_uptime(),
         b"sleep" => execute_sleep(argument),
+        b"tasks" => print_task_info(),
         b"version" => serial_write(b"Shinu OS 0.1.0-dev (x86_64)\r\n"),
         _ => {
             serial_write(b"Unknown command: ");

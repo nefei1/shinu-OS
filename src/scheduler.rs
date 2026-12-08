@@ -7,7 +7,7 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const MAX_TASKS: usize = 3;
+const MAX_TASKS: usize = 8;
 const WORKER_TASKS: usize = 2;
 const TASK_STACK_SIZE: usize = 16 * 1024;
 const SAVED_FRAME_WORDS: usize = 22;
@@ -16,7 +16,7 @@ const KERNEL_DATA_SELECTOR: u64 = 0x10;
 const INITIAL_RFLAGS: u64 = (1 << 9) | (1 << 1);
 const WORKER_SLEEP_TEST_TICKS: u64 = 3;
 
-type ThreadEntry = extern "C" fn(usize) -> !;
+pub type ThreadEntry = extern "C" fn(usize);
 
 #[repr(C, align(16))]
 struct ThreadStack([u8; TASK_STACK_SIZE]);
@@ -27,12 +27,14 @@ enum TaskState {
     Ready,
     Running,
     Sleeping,
+    Terminated,
 }
 
 struct Task {
     stack: ThreadStack,
     saved_stack_pointer: usize,
     wake_at_tick: u64,
+    generation: u64,
     state: TaskState,
 }
 
@@ -42,6 +44,7 @@ impl Task {
             stack: ThreadStack([0; TASK_STACK_SIZE]),
             saved_stack_pointer: 0,
             wake_at_tick: 0,
+            generation: 0,
             state: TaskState::Empty,
         }
     }
@@ -62,16 +65,25 @@ impl SchedulerState {
             active: false,
             current_task: 0,
             task_count: 0,
-            tasks: [Task::new(), Task::new(), Task::new()],
+            tasks: [
+                Task::new(),
+                Task::new(),
+                Task::new(),
+                Task::new(),
+                Task::new(),
+                Task::new(),
+                Task::new(),
+                Task::new(),
+            ],
         }
     }
 }
 
 struct SchedulerCell(UnsafeCell<SchedulerState>);
 
-// SAFETY: Shinu currently runs on one CPU. Initialization is performed with
-// interrupts disabled, and scheduling mutates this state only from the timer
-// interrupt gate, which also enters with IF cleared. SMP is not supported yet.
+// SAFETY: Shinu currently runs on one CPU. Bootstrap and runtime task-table
+// operations disable local interrupts, and timer scheduling runs through an
+// interrupt gate with IF cleared. SMP synchronization is not implemented yet.
 unsafe impl Sync for SchedulerCell {}
 
 static SCHEDULER: SchedulerCell = SchedulerCell(UnsafeCell::new(SchedulerState::new()));
@@ -86,6 +98,24 @@ pub enum SchedulerError {
     NotInitialized,
     AlreadyStarted,
     InvalidTaskStack,
+    TaskCapacityReached,
+    TaskGenerationExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskId {
+    slot: usize,
+    generation: u64,
+}
+
+impl TaskId {
+    pub const fn slot(self) -> usize {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,8 +146,8 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     };
 
     // A function entered by CALL observes RSP % 16 == 8. IRETQ does not push a
-    // return address, so reserve that slot explicitly and put a halt fallback
-    // there in case a thread trampoline ever returns unexpectedly.
+    // return address, so reserve that slot explicitly and put a termination
+    // fallback there in case the trampoline ever returns unexpectedly.
     let aligned_end = stack_end & !0xF;
     let Some(initial_stack_pointer) = aligned_end.checked_sub(size_of::<u64>()) else {
         return false;
@@ -154,33 +184,55 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     }
 
     task.saved_stack_pointer = frame_address;
+    task.wake_at_tick = 0;
     task.state = TaskState::Ready;
     true
 }
 
 extern "C" fn thread_trampoline(entry: ThreadEntry, argument: usize) -> ! {
-    entry(argument)
+    entry(argument);
+    exit_current()
 }
 
 extern "C" fn thread_returned() -> ! {
+    exit_current()
+}
+
+/// Terminates the current kernel thread. Its slot can be reused only after
+/// the scheduler has switched execution to a different stack.
+pub fn exit_current() -> ! {
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if state.initialized && current < state.task_count {
+            state.tasks[current].state = TaskState::Terminated;
+        }
+    }
+
+    // The timer interrupt moves execution to another runnable thread. If none
+    // exists yet, this terminated context remains parked until one is ready.
     loop {
         unsafe {
-            asm!("cli", "hlt", options(nomem, nostack));
+            asm!("sti", "hlt", options(nostack));
         }
     }
 }
 
-extern "C" fn worker_task(argument: usize) -> ! {
+extern "C" fn worker_task(argument: usize) {
     let progress = match argument {
         0 => &WORKER_PROGRESS[0],
         1 => &WORKER_PROGRESS[1],
-        _ => thread_returned(),
+        _ => exit_current(),
     };
 
     if argument == 0 {
         let start_tick = clock::ticks();
         if sleep_ticks(WORKER_SLEEP_TEST_TICKS).is_err() {
-            thread_returned();
+            exit_current();
         }
         WORKER_SLEEP_ELAPSED.store(
             clock::ticks().saturating_sub(start_tick),
@@ -278,10 +330,11 @@ pub fn sleep_millis(milliseconds: u64) -> Result<(), SleepError> {
     sleep_ticks(ticks)
 }
 
-/// Initializes a fixed set of kernel threads. Call once with interrupts disabled.
+/// Initializes the fixed-capacity kernel task table. Call once with interrupts disabled.
 ///
 /// Task 0 is the bootstrap thread running on the Limine-provided kernel stack.
-/// Tasks 1 and 2 use dedicated static stacks and begin at thread_trampoline.
+/// Tasks 1 and 2 are the initial background workers; remaining slots are available
+/// for runtime-created threads.
 pub fn initialize() -> Result<(), SchedulerError> {
     if !interrupts_are_disabled() {
         return Err(SchedulerError::InterruptsEnabled);
@@ -324,6 +377,106 @@ pub fn start() -> Result<(), SchedulerError> {
 
     state.active = true;
     Ok(())
+}
+
+/// Creates a kernel thread in an unused or safely-reusable task slot.
+///
+/// The task table is fixed-capacity and each slot owns a static 16 KiB stack.
+/// Terminated slots are reused only after the scheduler has switched away from
+/// their old stack. All tasks currently share ring 0 and one address space.
+pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.initialized {
+            Err(SchedulerError::NotInitialized)
+        } else {
+            let available_slot = (1..state.task_count).find(|&slot| {
+                slot != state.current_task
+                    && matches!(state.tasks[slot].state, TaskState::Empty | TaskState::Terminated)
+            });
+
+            match available_slot {
+                None => Err(SchedulerError::TaskCapacityReached),
+                Some(slot) => {
+                    let task = &mut state.tasks[slot];
+                    match task.generation.checked_add(1) {
+                        None => Err(SchedulerError::TaskGenerationExhausted),
+                        Some(generation) => {
+                            if prepare_task(task, entry, argument) {
+                                task.generation = generation;
+                                Ok(TaskId { slot, generation })
+                            } else {
+                                Err(SchedulerError::InvalidTaskStack)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    result
+}
+
+/// Returns true only while this exact task generation is terminated.
+/// A stale ID becomes false if its slot has since been reused.
+pub fn is_terminated(task_id: TaskId) -> bool {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let terminated = task_id.slot < state.task_count
+        && state.tasks[task_id.slot].generation == task_id.generation
+        && state.tasks[task_id.slot].state == TaskState::Terminated;
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    terminated
+}
+
+/// Returns (active, terminated, capacity) task counts from a stable snapshot.
+pub fn task_counts() -> (usize, usize, usize) {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let mut active = 0;
+    let mut terminated = 0;
+    for task in state.tasks.iter().take(state.task_count) {
+        match task.state {
+            TaskState::Empty => {}
+            TaskState::Terminated => terminated += 1,
+            TaskState::Ready | TaskState::Running | TaskState::Sleeping => active += 1,
+        }
+    }
+    let capacity = state.task_count;
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    (active, terminated, capacity)
 }
 
 /// Selects the next ready kernel thread and returns its saved interrupt frame.
