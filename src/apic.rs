@@ -336,9 +336,9 @@ fn resolve_local_apic_nmis(
     info: &AcpiInfo,
     local_apic_id: u8,
 ) -> Result<[Option<u32>; 2], ApicError> {
-    let nmis = info.local_apic_nmis.iter().flatten().collect::<\u{005F}>();
+    let nmis = &info.local_apic_nmis[..info.local_apic_nmi_count as usize];
 
-    if nmis.iter().any(|entry| entry.x2apic) {
+    if nmis.iter().flatten().any(|entry| entry.x2apic) {
         return Err(ApicError::UnsupportedX2ApicNmi);
     }
 
@@ -353,14 +353,14 @@ fn resolve_local_apic_nmis(
         .map(|processor| processor.processor_uid);
 
     if current_uid.is_none()
-        && nmis.iter().any(|entry| entry.processor_uid != 0xFF)
+        && nmis.iter().flatten().any(|entry| entry.processor_uid != 0xFF)
     {
         return Err(ApicError::ProcessorIdentityMissing);
     }
 
     let mut lint_config = [None; 2];
 
-    for nmi in nmis {
+    for nmi in nmis.iter().flatten() {
         let applies_to_processor = nmi.processor_uid == 0xFF
             || current_uid == Some(nmi.processor_uid as u8);
         if !applies_to_processor {
