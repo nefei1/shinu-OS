@@ -32,9 +32,9 @@ The inventory includes APIC/x2APIC, TSC and invariant TSC, MSR, PAE, SSE2, XSAVE
 
 The kernel obtains the RSDP address through the Limine request. Because the project currently uses Limine base revision 3, the returned address is physical and is translated through the HHDM only after the physical range has been checked against the bootloader memory map.
 
-The ACPI parser validates the RSDP signature and checksums, reads the extended RSDP when present, prefers the XSDT over the legacy RSDT, checks each consumed System Description Table's length and checksum, and locates the MADT. It maps ACPI physical ranges through temporary virtual windows backed by the active page tables, rather than assuming reserved firmware pages are already present in the HHDM. It extracts the Local APIC address, processor APIC identifiers and enabled flags, I/O APIC addresses/GSI bases, and the keyboard IRQ1 interrupt-source override. Malformed or absent ACPI data is rejected without dereferencing unchecked physical addresses; the kernel keeps the legacy PIC fallback.
+The ACPI parser validates the RSDP signature and checksums, reads the extended RSDP when present, prefers the XSDT over the legacy RSDT, checks each consumed System Description Table's length and checksum, and locates the MADT. It maps ACPI physical ranges through temporary virtual windows backed by the active page tables, rather than assuming reserved firmware pages are already present in the HHDM. It extracts the Local APIC address, processor APIC identifiers and enabled flags, all discovered I/O APIC addresses/GSI bases, and the ISA interrupt-source overrides. APIC MMIO ranges are checked against the CPU physical-address width and rejected if they overlap memory reported as usable RAM. Malformed or absent ACPI data is rejected without dereferencing unchecked physical addresses; the kernel retains the legacy PIC fallback.
 
-The parser does not yet enable the Local APIC or remap device interrupts. Discovery is kept separate from activation so that the later APIC driver can validate mappings and interrupt-routing policy before unmasking any new source.
+Discovery remains separate from activation. The xAPIC driver independently checks the IA32_APIC_BASE MSR, verifies the Local APIC and I/O APIC register windows, checks I/O APIC GSI ranges for overlap, and interprets ACPI ISA polarity/trigger overrides before changing interrupt routing.
 
 ## GDT, TSS, and emergency stacks
 
@@ -46,7 +46,7 @@ The IDT points the corresponding vectors to their dedicated IST indexes. This en
 
 The kernel installs a 256-entry, 16-byte-aligned x86_64 IDT and populates exception vectors 0–31 with dedicated assembly stubs. The stubs normalize the CPU stack frame by placing a vector and error code before transferring control to a common Rust diagnostic handler.
 
-The handler reports the exception vector, error code, and instruction pointer. Page faults additionally report CR2. Exceptions are fatal until the kernel has a defined recovery policy. External interrupts remain disabled until the interrupt-controller bootstrap is initialized. The current controller enables only the PIT timer IRQ; all device IRQs remain masked.
+The handler reports the exception vector, error code, and instruction pointer. Page faults additionally report CR2. Exceptions are fatal until the kernel has a defined recovery policy. External interrupts remain disabled until the interrupt-controller bootstrap is initialized. The IDT also installs an assembly entry for Local APIC spurious vector 0xFF; that vector returns without issuing an EOI, as required by the APIC interrupt model.
 
 The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the current kernel code selector, and ring-0 interrupt gates. The implementation is based on the Intel Software Developer's Manual, Volume 3A, Interrupt and Exception Handling.
 
@@ -62,7 +62,7 @@ If the firmware or bootloader does not supply a supported framebuffer, video ini
 
 The first keyboard driver configures the 8042-compatible controller, enables translated set-1 keyboard scanning, and receives make/break scancodes through IRQ1. A single-producer/single-consumer atomic ring buffer separates interrupt-time input capture from consumer code. The initial translator handles US-layout letters, digits, punctuation, Enter, Tab, and Backspace, with Shift and Caps Lock state.
 
-Controller initialization completes and consumes the keyboard ACK before IRQ1 is unmasked. If the controller or device is unavailable, the kernel keeps booting with IRQ1 masked. The driver is tested in QEMU by sending an `a` key over QMP and verifying that it reaches the kernel queue.
+Controller initialization completes and consumes the keyboard ACK before IRQ1 is unmasked. On the xAPIC path, IRQ1 is routed through the I/O APIC using the MADT ISA override when one is present; if APIC initialization fails, the kernel unmasks the legacy PIC keyboard line instead. If the controller or device is unavailable, the kernel keeps IRQ1 masked. The driver is tested in QEMU by sending an `a` key over QMP and verifying that it reaches the kernel queue.
 
 ## Interactive shell
 
@@ -70,11 +70,19 @@ After hardware initialization, the kernel starts an early command shell. Input c
 
 CI drives the shell through QEMU's QMP keyboard input path and checks that the `help` command reaches the shell parser.
 
-## Legacy PIC and PIT timer
+## xAPIC and I/O APIC interrupt routing
 
-For the initial interrupt smoke test, the kernel remaps the dual 8259 PIC to vectors 32–47 and programs PIT channel 0 to approximately 100 Hz. Only IRQ0 is unmasked; keyboard, slave PIC, and other device IRQ lines remain masked until their handlers are implemented. The IRQ entry stubs preserve the interrupted general-purpose register state, dispatch through a common Rust handler, acknowledge the PIC, and return with IRETQ.
+When the CPU and firmware expose xAPIC mode, the kernel maps the Local APIC and all discovered I/O APIC register windows with uncached page attributes. It reads the Local APIC ID/version and I/O APIC IDs/versions, validates the firmware GSI ranges, masks every I/O APIC input, and installs fixed-delivery physical-destination routes for the PIT timer and (when initialized) the PS/2 keyboard. ISA IRQ0/IRQ1 are translated through the MADT Interrupt Source Override table, including polarity and trigger mode.
 
-This is a bootstrap compatibility path, not the intended long-term interrupt controller. The CPU feature inventory records APIC/x2APIC capability so an ACPI-discovered local APIC and I/O APIC implementation can replace the PIC later without changing timer consumers.
+The Local APIC is enabled through its spurious-vector register, with vector 0xFF installed in the IDT. Timer and keyboard handlers send EOI through the Local APIC. The legacy 8259 PICs are masked after routes are prepared so a source is not delivered through both controller paths. In QEMU, the PIT timer is routed from ISA IRQ0 to GSI 2 and the keyboard from IRQ1 to GSI 1; CI verifies timer ticks, QMP keyboard input, and the interactive shell while xAPIC routing is active.
+
+The first driver deliberately supports only xAPIC mode. x2APIC mode, the Local APIC timer, general device IRQ registration, and MADT NMI routing remain unimplemented. LINT0/LINT1 are left as firmware configured them until the kernel parses and applies the MADT NMI structures.
+
+## Legacy PIC and PIT fallback
+
+The dual 8259 PIC is remapped to vectors 32–47 and PIT channel 0 is programmed to approximately 100 Hz. If ACPI discovery, xAPIC probing, or I/O APIC route initialization fails, the kernel retains the PIC/PIT timer path and unmasks the PS/2 keyboard line only when its driver initialized successfully. In xAPIC mode, the PIC is masked after the replacement routes have been installed.
+
+The IRQ entry stubs preserve the interrupted general-purpose register state, dispatch through a common Rust handler, acknowledge the active interrupt controller, and return with IRETQ.
 
 ## Memory management
 
@@ -100,7 +108,7 @@ The first QEMU test maps a physical page at an unused kernel-half virtual addres
 2. CPU feature discovery and interrupt/exception handling.
 3. Physical memory map and physical page allocator.
 4. Virtual memory and kernel heap allocation.
-5. Timer, scheduler, and process/thread model.
+5. General interrupt-controller abstraction, high-resolution timers, scheduler, and process/thread model.
 6. Device-driver model and storage.
 7. VFS and an initial filesystem.
 8. User mode, system-call ABI, and first user-space process.

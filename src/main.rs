@@ -377,7 +377,7 @@ pub extern "C" fn _start() -> ! {
         fail(b"IDT installation verification failed");
     }
 
-    serial_write(b"CPU exception IDT and IRQ vectors: 48 gates installed; IST stacks configured\r\n");
+    serial_write(b"CPU exception IDT and IRQ vectors: 49 gates installed, including APIC spurious vector; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
 
     run_exception_self_test_if_requested();

@@ -14,11 +14,12 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
 - **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, and `version`.
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
-- **ACPI discovery:** validates RSDP and SDT checksums, prefers XSDT, locates MADT, and reports CPU, Local APIC, I/O APIC, and keyboard IRQ1 routing information. ACPI tables are mapped through temporary virtual windows instead of assuming they are present in the direct map.
+- **ACPI discovery:** validates RSDP and SDT checksums, prefers XSDT, locates MADT, and records processor topology, all discovered I/O APICs, and legacy ISA interrupt overrides.
+- **Interrupt controllers:** xAPIC Local APIC + I/O APIC routing for the PIT timer (IRQ0, including ACPI GSI overrides) and PS/2 keyboard (IRQ1); the legacy 8259 PIC/PIT path remains available as a fallback. x2APIC mode is not enabled yet.
 - **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
-- **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
-- **Timer interrupts:** bootstrap 8259 PIC remapping and PIT channel 0 at 100 Hz.
-- **Keyboard:** PS/2 set-1 scancode input over IRQ1 with a lock-free single-producer/single-consumer character queue and basic US ASCII translation.
+- **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
+- **Timer interrupts:** PIT channel 0 at 100 Hz routed through the I/O APIC in xAPIC mode; remapped 8259 PIC delivery is retained as a fallback.
+- **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
 - **Virtual memory:** bootstrap 4-level mapper over the active CR3, with 4 KiB map/translate/unmap support and a QEMU self-test.
