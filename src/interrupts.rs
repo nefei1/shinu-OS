@@ -362,6 +362,13 @@ shinu_irq_15:
     jmp shinu_irq_common
 
 
+.global shinu_irq_spurious
+.type shinu_irq_spurious, @function
+shinu_irq_spurious:
+    pushq $0
+    pushq $255
+    jmp shinu_irq_common
+
 .global shinu_irq_common
 .type shinu_irq_common, @function
 shinu_irq_common:
@@ -464,6 +471,7 @@ unsafe extern "C" {
     fn shinu_irq_13();
     fn shinu_irq_14();
     fn shinu_irq_15();
+    fn shinu_irq_spurious();
 }
 
 const HANDLERS: [Handler; 48] = [
@@ -591,6 +599,15 @@ pub fn initialize() -> bool {
         unsafe {
             gates.add(vector).write_volatile(gate);
         }
+    }
+
+    let spurious_gate = IdtEntry::interrupt_gate(
+        shinu_irq_spurious as usize as u64,
+        code_segment,
+        0,
+    );
+    unsafe {
+        gates.add(255).write_volatile(spurious_gate);
     }
 
     let expected_base = ptr::addr_of!(IDT) as u64;

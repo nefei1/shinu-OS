@@ -477,6 +477,7 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
+    let mut apic_probe = None;
     if cpu_info.features.apic && cpu_info.features.msr {
         if let Some(info) = acpi_info.as_ref() {
             match apic::probe(info) {
@@ -498,6 +499,7 @@ pub extern "C" fn _start() -> ! {
                     }
 
                     serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
+                    apic_probe = Some((*info, summary));
                 }
                 Err(_) => {
                     serial_write(b"WARNING: APIC MMIO probe failed; keeping legacy PIC\r\n");
@@ -509,12 +511,11 @@ pub extern "C" fn _start() -> ! {
     }
 
     pic::initialize_timer();
-    serial_write(b"Legacy PIC remapped; PIT programmed for 100 Hz\r\n");
+    serial_write(b"8259 compatibility controller prepared; PIT programmed for 100 Hz\r\n");
 
     let keyboard_ready = match keyboard::initialize() {
         Ok(()) => {
-            pic::enable_keyboard_irq();
-            serial_write(b"PS/2 keyboard initialized; IRQ1 enabled\r\n");
+            serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
             true
         }
         Err(_) => {
@@ -522,6 +523,30 @@ pub extern "C" fn _start() -> ! {
             false
         }
     };
+
+    let apic_ready = match apic_probe {
+        Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready) {
+            Ok(routes) => {
+                serial_write(b"xAPIC + I/O APIC routing active; timer GSI ");
+                serial_write_u64(routes.timer_gsi as u64);
+                if let Some(gsi) = routes.keyboard_gsi {
+                    serial_write(b", keyboard GSI ");
+                    serial_write_u64(gsi as u64);
+                }
+                serial_write(b"\r\nSHINU_APIC_READY\r\n");
+                true
+            }
+            Err(_) => false,
+        },
+        None => false,
+    };
+
+    if !apic_ready {
+        if keyboard_ready {
+            pic::enable_keyboard_irq();
+        }
+        serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
+    }
 
     run_keyboard_self_test(keyboard_ready);
 
@@ -540,7 +565,7 @@ pub extern "C" fn _start() -> ! {
         fail(b"hardware timer interrupt self-test failed");
     }
 
-    serial_write(b"PIT IRQ0 ticks observed: ");
+    serial_write(b"Timer IRQ ticks observed: ");
     serial_write_u64(observed_ticks);
     serial_write(b"\r\nSHINU_IRQ_READY\r\n");
 

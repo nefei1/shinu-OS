@@ -98,6 +98,12 @@ pub fn initialize_timer() {
     outb(PIT_CHANNEL_0, (divisor >> 8) as u8);
 }
 
+/// Masks both legacy 8259 PICs after I/O APIC routing is enabled.
+pub fn mask_all() {
+    outb(PIC1_DATA, 0xFF);
+    outb(PIC2_DATA, 0xFF);
+}
+
 /// Unmasks IRQ1 after the PS/2 controller has been initialized.
 pub fn enable_keyboard_irq() {
     let current_mask = inb(PIC1_DATA);
@@ -130,7 +136,11 @@ fn handle_irq(vector: u64) {
         _ => {}
     }
 
-    acknowledge(vector);
+    if crate::apic::is_active() {
+        crate::apic::end_of_interrupt();
+    } else {
+        acknowledge(vector);
+    }
 }
 
 /// Shared entry called by the assembly stubs for IRQ vectors 32–47.
@@ -140,5 +150,11 @@ fn handle_irq(vector: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_irq_dispatch(frame: *const u64) {
     let vector = unsafe { frame.add(15).read_volatile() };
+
+    // The APIC spurious vector is acknowledged by hardware and must not issue EOI.
+    if vector == 255 {
+        return;
+    }
+
     handle_irq(vector);
 }
