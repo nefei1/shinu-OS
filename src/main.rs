@@ -17,6 +17,7 @@ use limine::{
 
 mod cpu;
 mod gdt;
+mod keyboard;
 mod interrupts;
 mod memory;
 mod paging;
@@ -219,6 +220,49 @@ fn run_exception_self_test_if_requested() {
     }
 }
 
+fn keyboard_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.keyboard-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn run_keyboard_self_test(keyboard_ready: bool) {
+    if !keyboard_test_requested() {
+        return;
+    }
+
+    if !keyboard_ready {
+        fail(b"PS/2 keyboard initialization failed");
+    }
+
+    serial_write(b"SHINU_KEYBOARD_TEST_READY\r\n");
+    interrupts::enable();
+
+    loop {
+        if let Some(character) = keyboard::pop_char() {
+            serial_write(b"SHINU_KEYBOARD_INPUT=");
+            serial_write(&[character]);
+            serial_write(b"\r\n");
+
+            if character == b'a' {
+                interrupts::disable();
+                serial_write(b"SHINU_KEYBOARD_READY\r\n");
+                return;
+            }
+        }
+
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
 fn verify_page_allocator() {
     let Some(page) = memory::allocate_zeroed_page() else {
         fail(b"physical page allocation failed");
@@ -353,6 +397,21 @@ pub extern "C" fn _start() -> ! {
 
     pic::initialize_timer();
     serial_write(b"Legacy PIC remapped; PIT programmed for 100 Hz\r\n");
+
+    let keyboard_ready = match keyboard::initialize() {
+        Ok(()) => {
+            pic::enable_keyboard_irq();
+            serial_write(b"PS/2 keyboard initialized; IRQ1 enabled\r\n");
+            true
+        }
+        Err(_) => {
+            serial_write(b"WARNING: PS/2 keyboard unavailable\r\n");
+            false
+        }
+    };
+
+    run_keyboard_self_test(keyboard_ready);
+
     let target_ticks = pic::ticks().saturating_add(5);
     interrupts::enable();
 

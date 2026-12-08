@@ -44,6 +44,12 @@ The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the cu
 
 A separate Limine command-line boot entry invokes a controlled `ud2` instruction. CI verifies that the exception path reports vector 6, error code 0, and a non-zero instruction pointer. This tests the assembly-to-Rust stack contract instead of only checking that the IDT was loaded.
 
+## PS/2 keyboard input
+
+The first keyboard driver configures the 8042-compatible controller, enables translated set-1 keyboard scanning, and receives make/break scancodes through IRQ1. A single-producer/single-consumer atomic ring buffer separates interrupt-time input capture from consumer code. The initial translator handles US-layout letters, digits, punctuation, Enter, Tab, and Backspace, with Shift and Caps Lock state.
+
+Controller initialization completes and consumes the keyboard ACK before IRQ1 is unmasked. If the controller or device is unavailable, the kernel keeps booting with IRQ1 masked. The driver is tested in QEMU by sending an `a` key over QMP and verifying that it reaches the kernel queue.
+
 ## Legacy PIC and PIT timer
 
 For the initial interrupt smoke test, the kernel remaps the dual 8259 PIC to vectors 32–47 and programs PIT channel 0 to approximately 100 Hz. Only IRQ0 is unmasked; keyboard, slave PIC, and other device IRQ lines remain masked until their handlers are implemented. The IRQ entry stubs preserve the interrupted general-purpose register state, dispatch through a common Rust handler, acknowledge the PIC, and return with IRETQ.

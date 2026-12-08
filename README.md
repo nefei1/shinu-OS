@@ -14,7 +14,8 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
 - **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
-- **Timer interrupts:** bootstrap 8259 PIC remapping and PIT channel 0 at 100 Hz; IRQ0 is enabled and all other legacy IRQ lines remain masked.
+- **Timer interrupts:** bootstrap 8259 PIC remapping and PIT channel 0 at 100 Hz.
+- **Keyboard:** PS/2 set-1 scancode input over IRQ1 with a lock-free single-producer/single-consumer character queue and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
 - **Virtual memory:** bootstrap 4-level mapper over the active CR3, with 4 KiB map/translate/unmap support and a QEMU self-test.

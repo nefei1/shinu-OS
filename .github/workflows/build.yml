@@ -119,6 +119,94 @@ jobs:
           grep -Fq "SHINU_EXCEPTION_ERROR=0" build/qemu-exception.log
           grep -Eq "SHINU_EXCEPTION_RIP=0x[0-9A-Fa-f]{16}" build/qemu-exception.log
 
+      - name: Build keyboard self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-keyboard-test.conf ISO_IMAGE=build/shinu-keyboard-test.iso
+
+      - name: Test PS/2 keyboard input through QMP
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-keyboard.fd
+          rm -f build/qemu-keyboard.log build/qmp.sock
+
+          qemu-system-x86_64 \
+            -machine q35 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-keyboard.fd \
+            -cdrom build/shinu-keyboard-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-keyboard.log \
+            -monitor none \
+            -qmp unix:build/qmp.sock,server=on,wait=off \
+            -display none \
+            -no-reboot \
+            -no-shutdown &
+          qemu_pid=$!
+          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+
+          python3 - <<'PY'
+          import json
+          import os
+          import socket
+          import time
+
+          qmp_path = "build/qmp.sock"
+          log_path = "build/qemu-keyboard.log"
+
+          def log_contains(marker: bytes) -> bool:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return marker in stream.read()
+              except FileNotFoundError:
+                  return False
+
+          deadline = time.monotonic() + 20
+          while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("Shinu did not reach the keyboard self-test prompt.")
+              time.sleep(0.05)
+
+          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+              connection.settimeout(5)
+              connection.connect(qmp_path)
+              stream = connection.makefile("rwb", buffering=0)
+
+              greeting = json.loads(stream.readline())
+              if "QMP" not in greeting:
+                  raise SystemExit("QMP greeting was not received.")
+
+              def command(payload, expected_id):
+                  stream.write((json.dumps(payload) + "\r\n").encode())
+                  while True:
+                      response = json.loads(stream.readline())
+                      if response.get("id") == expected_id:
+                          if "error" in response:
+                              raise SystemExit(f"QMP command failed: {response['error']}")
+                          return response
+
+              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey a"},
+                  "id": "send-key"
+              }, "send-key")
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_KEYBOARD_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The keyboard IRQ path did not deliver the injected key.")
+              time.sleep(0.05)
+          PY
+
+          cat build/qemu-keyboard.log
+          grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
+          grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
+
       - name: Upload bootable normal ISO
         uses: actions/upload-artifact@v4
         with:
