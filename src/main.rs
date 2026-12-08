@@ -326,7 +326,31 @@ fn verify_page_allocator() {
         }
     }
 
-    serial_write(b"Zeroed physical page allocation: verified\r\n");
+    let page_address = pointer as usize;
+
+    if unsafe { memory::free_page(page) } != Ok(()) {
+        fail(b"physical page release failed");
+    }
+
+    if unsafe { memory::free_page(page) } != Err(memory::PageFreeError::AlreadyFree) {
+        fail(b"physical page allocator did not reject a double free");
+    }
+
+    let Some(reused_page) = memory::allocate_zeroed_page() else {
+        fail(b"physical page reallocation failed");
+    };
+    if reused_page.as_ptr() as usize != page_address {
+        fail(b"physical page allocator did not reuse the released frame");
+    }
+
+    for offset in 0..memory::PAGE_SIZE as usize {
+        if unsafe { reused_page.as_ptr().add(offset).read_volatile() } != 0 {
+            fail(b"reused physical page was not zero-filled");
+        }
+    }
+
+    serial_write(b"Physical page allocate/free/reuse: verified\r\n");
+    serial_write(b"SHINU_MEMORY_REUSE_READY\r\n");
     serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 

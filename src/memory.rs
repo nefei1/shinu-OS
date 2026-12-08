@@ -1,6 +1,9 @@
 use core::{
-    ptr::NonNull,
-    sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering},
+    arch::asm,
+    ptr::{null_mut, NonNull},
+    sync::atomic::{
+        AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    },
 };
 
 use limine::memmap::{Entry, MEMMAP_USABLE};
@@ -13,13 +16,24 @@ const INITIALIZING: u8 = 1;
 const INITIALIZED: u8 = 2;
 
 struct MemoryRegion {
+    start: AtomicU64,
     next: AtomicU64,
     end: AtomicU64,
 }
 
+#[repr(C)]
+struct FreePage {
+    next: *mut FreePage,
+}
+
+static FREE_PAGE_HEAD: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
+static FREE_PAGE_LOCK: AtomicBool = AtomicBool::new(false);
+static FREE_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
 impl MemoryRegion {
     const fn new() -> Self {
         Self {
+            start: AtomicU64::new(0),
             next: AtomicU64::new(0),
             end: AtomicU64::new(0),
         }
@@ -40,6 +54,15 @@ pub enum InitError {
     InvalidMemoryRange,
     AddressOverflow,
     NoUsableMemory,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageFreeError {
+    NotInitialized,
+    Misaligned,
+    OutsideUsableRegion,
+    NotAllocated,
+    AlreadyFree,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,6 +137,9 @@ fn initialize_inner(
             .ok_or(InitError::AddressOverflow)?;
 
         REGIONS[region_count]
+            .start
+            .store(aligned_start, Ordering::Relaxed);
+        REGIONS[region_count]
             .next
             .store(aligned_start, Ordering::Relaxed);
         REGIONS[region_count]
@@ -128,6 +154,8 @@ fn initialize_inner(
     }
 
     HHDM_OFFSET.store(hhdm_offset, Ordering::Relaxed);
+    FREE_PAGE_HEAD.store(null_mut(), Ordering::Relaxed);
+    FREE_PAGE_COUNT.store(0, Ordering::Relaxed);
     USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
     REGION_COUNT.store(region_count, Ordering::Release);
 
@@ -137,14 +165,75 @@ fn initialize_inner(
     })
 }
 
+struct FreePageLockGuard {
+    restore_interrupts: bool,
+}
+
+fn lock_free_pages() -> FreePageLockGuard {
+    let flags: u64;
+    unsafe {
+        asm!(
+            "pushfq",
+            "pop {}",
+            out(reg) flags,
+            options(preserves_flags),
+        );
+        asm!("cli", options(nomem, nostack));
+    }
+
+    while FREE_PAGE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+
+    FreePageLockGuard {
+        restore_interrupts: flags & (1 << 9) != 0,
+    }
+}
+
+impl Drop for FreePageLockGuard {
+    fn drop(&mut self) {
+        FREE_PAGE_LOCK.store(false, Ordering::Release);
+        if self.restore_interrupts {
+            unsafe {
+                asm!("sti", options(nomem, nostack));
+            }
+        }
+    }
+}
+
+fn take_reclaimed_page() -> Option<NonNull<u8>> {
+    let _guard = lock_free_pages();
+    let head = FREE_PAGE_HEAD.load(Ordering::Acquire);
+    if head.is_null() {
+        return None;
+    }
+
+    let next = unsafe { (*head).next };
+    FREE_PAGE_HEAD.store(next, Ordering::Release);
+    FREE_PAGE_COUNT.fetch_sub(1, Ordering::Relaxed);
+
+    let page = head.cast::<u8>();
+    unsafe {
+        page.write_bytes(0, PAGE_SIZE as usize);
+    }
+
+    NonNull::new(page)
+}
+
 /// Returns one zero-filled 4 KiB page through the bootloader-provided HHDM.
 ///
-/// This early allocator is monotonic: allocated pages are not yet returned to
-/// the pool. A reclaiming allocator will replace it once page ownership and
-/// virtual-memory lifetimes are implemented.
+/// Reclaimed frames are preferred; fresh frames are allocated from the
+/// per-region atomic bump cursors when the free-page stack is empty.
 pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
     if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED {
         return None;
+    }
+
+    if let Some(page) = take_reclaimed_page() {
+        return Some(page);
     }
 
     let region_count = REGION_COUNT.load(Ordering::Acquire);
@@ -184,6 +273,84 @@ pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
     }
 
     None
+}
+
+/// Returns a page frame to the physical allocator.
+///
+/// # Safety
+///
+/// The caller must own the complete page frame, must have removed every
+/// mapping that could still access it, and must not use the frame again until
+/// it is returned by a later `allocate_zeroed_page` call. The frame must not
+/// already have been freed. This routine validates its HHDM address, usable
+/// region, allocation cursor, alignment, and current free-list membership.
+pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
+    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED {
+        return Err(PageFreeError::NotInitialized);
+    }
+
+    let virtual_address = page.as_ptr() as u64;
+    if virtual_address & (PAGE_SIZE - 1) != 0 {
+        return Err(PageFreeError::Misaligned);
+    }
+
+    let hhdm_offset = HHDM_OFFSET.load(Ordering::Acquire);
+    let physical_address = virtual_address
+        .checked_sub(hhdm_offset)
+        .ok_or(PageFreeError::OutsideUsableRegion)?;
+    if physical_address & (PAGE_SIZE - 1) != 0 {
+        return Err(PageFreeError::Misaligned);
+    }
+
+    let page_end = physical_address
+        .checked_add(PAGE_SIZE)
+        .ok_or(PageFreeError::OutsideUsableRegion)?;
+    let region_count = REGION_COUNT.load(Ordering::Acquire);
+    let mut belongs_to_allocated_region = false;
+
+    for region in REGIONS.iter().take(region_count) {
+        let start = region.start.load(Ordering::Acquire);
+        let end = region.end.load(Ordering::Acquire);
+        let next = region.next.load(Ordering::Acquire);
+
+        if physical_address >= start && page_end <= end {
+            if physical_address >= next {
+                return Err(PageFreeError::NotAllocated);
+            }
+
+            belongs_to_allocated_region = true;
+            break;
+        }
+    }
+
+    if !belongs_to_allocated_region {
+        return Err(PageFreeError::OutsideUsableRegion);
+    }
+
+    let _guard = lock_free_pages();
+    let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
+    while !current.is_null() {
+        if current == page.as_ptr().cast::<FreePage>() {
+            return Err(PageFreeError::AlreadyFree);
+        }
+        current = unsafe { (*current).next };
+    }
+
+    let node = page.as_ptr().cast::<FreePage>();
+    unsafe {
+        node.write(FreePage {
+            next: FREE_PAGE_HEAD.load(Ordering::Relaxed),
+        });
+    }
+    FREE_PAGE_HEAD.store(node, Ordering::Release);
+    FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
+
+    Ok(())
+}
+
+/// Number of page frames currently available in the reclaimed-page stack.
+pub fn reclaimed_page_count() -> usize {
+    FREE_PAGE_COUNT.load(Ordering::Acquire)
 }
 
 /// Returns the HHDM offset supplied by the bootloader after memory init.

@@ -72,6 +72,7 @@ jobs:
           grep -Fq "SHINU_CPU_READY" build/qemu-normal.log
           grep -Fq "SHINU_GDT_TSS_READY" build/qemu-normal.log
           grep -Fq "SHINU_IDT_READY" build/qemu-normal.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-normal.log
           grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
           grep -Fq "SHINU_ACPI_READY" build/qemu-normal.log
           grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
@@ -213,6 +214,7 @@ jobs:
           PY
 
           cat build/qemu-keyboard.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
@@ -309,6 +311,7 @@ jobs:
             echo "Local APIC timer unexpectedly active in PIC fallback." >&2
             exit 1
           fi
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log

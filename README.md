@@ -22,7 +22,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Kernel clock:** controller-independent monotonic tick counter and millisecond uptime API, shared by timer backends and used by the shell.
 - **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.
-- **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
+- **Physical memory:** zero-filled 4 KiB page allocator over usable physical regions, with atomic fresh-page allocation, validated page release, a lock-protected reclaimed-frame stack, double-free detection, and QEMU allocation/free/reuse verification.
 - **Kernel heap:** demand-grown first-fit free-list allocator backed by the page allocator, with adjacent-block coalescing, Rust GlobalAlloc integration, IRQ-save locking, and QEMU checks for Box, growing Vec, alignment, data integrity, and complete reclamation of test allocations.
 - **Virtual memory:** bootstrap 4-level mapper over the active CR3, with 4 KiB map/translate/unmap support and a QEMU self-test.
 - **Exception self-test:** a dedicated boot entry raises #UD and checks the normalized exception frame under QEMU.
