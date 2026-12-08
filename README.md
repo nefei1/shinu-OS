@@ -12,7 +12,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
 - **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
-- **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, and `version`.
+- **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, and `version`.
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
 - **ACPI discovery:** validates RSDP and SDT checksums, prefers XSDT, locates MADT, and records processor UID/APIC-ID mappings, all discovered I/O APICs, ISA overrides, and NMI routing structures.
 - **Interrupt controllers:** xAPIC Local APIC timer calibrated to 100 Hz using PIT channel 2, plus I/O APIC routing for PS/2 keyboard IRQ1; Local APIC LINT NMI inputs are configured from MADT records. The legacy 8259 PIC/PIT timer and keyboard path remains available as a fallback and can be forced with the `shinu.apic=off` boot argument. Platforms with I/O APIC NMI Source records currently retain firmware routing and use the PIC/PIT fallback; x2APIC mode is not enabled yet.

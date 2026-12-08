@@ -66,9 +66,9 @@ Controller initialization completes and consumes the keyboard ACK before IRQ1 is
 
 ## Interactive shell
 
-After hardware initialization, the kernel starts an early command shell. Input comes from the PS/2 ring buffer and output is mirrored to the framebuffer and serial console. The first built-in commands are `help`, `clear`, `info`, `memory`, `uptime`, and `version`. The shell is a kernel-mode bring-up interface; it will be replaced by a user-space shell after process isolation and system-call support exist.
+After hardware initialization, the kernel starts an early command shell. Input comes from the PS/2 ring buffer and output is mirrored to the framebuffer and serial console. The built-in commands are `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, and `version`. The `sleep` command blocks only the shell's kernel thread and rounds durations up to the 100 Hz scheduler tick. The shell is a kernel-mode bring-up interface; it will be replaced by a user-space shell after process isolation and system-call support exist.
 
-CI drives the shell through QEMU's QMP keyboard input path and checks that the `help` command reaches the shell parser.
+CI drives the shell through QEMU's QMP keyboard input path and checks the `help`, `uptime`, and `sleep` commands, including invalid sleep arguments.
 
 ## xAPIC and I/O APIC interrupt routing
 

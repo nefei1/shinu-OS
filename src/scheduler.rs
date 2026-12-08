@@ -261,6 +261,23 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     }
 }
 
+/// Sleeps for at least the requested number of milliseconds.
+///
+/// Durations are rounded up to the scheduler's 100 Hz tick interval.
+pub fn sleep_millis(milliseconds: u64) -> Result<(), SleepError> {
+    let whole_seconds = milliseconds / 1_000;
+    let remaining_millis = milliseconds % 1_000;
+    let fractional_ticks = remaining_millis
+        .saturating_mul(clock::TICK_HZ)
+        .saturating_add(999)
+        / 1_000;
+    let ticks = whole_seconds
+        .saturating_mul(clock::TICK_HZ)
+        .saturating_add(fractional_ticks);
+
+    sleep_ticks(ticks)
+}
+
 /// Initializes a fixed set of kernel threads. Call once with interrupts disabled.
 ///
 /// Task 0 is the bootstrap thread running on the Limine-provided kernel stack.

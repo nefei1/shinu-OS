@@ -6,6 +6,7 @@ use crate::{
     clock,
     keyboard,
     memory,
+    scheduler,
     serial_write,
     serial_write_u64,
     terminal,
@@ -29,6 +30,7 @@ fn print_help() {
     serial_write(b"  info     Show CPU information\r\n");
     serial_write(b"  memory   Show physical memory information\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
+    serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  version  Show Shinu build information\r\n");
 }
 
@@ -80,6 +82,46 @@ fn print_uptime() {
     serial_write(b"SHINU_CLOCK_UPTIME_OK\r\n");
 }
 
+fn parse_decimal_u64(value: &[u8]) -> Option<u64> {
+    if value.is_empty() {
+        return None;
+    }
+
+    let mut result = 0u64;
+    for &byte in value {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        result = result
+            .checked_mul(10)?
+            .checked_add((byte - b'0') as u64)?;
+    }
+
+    Some(result)
+}
+
+fn execute_sleep(argument: &[u8]) {
+    let Some(milliseconds) = parse_decimal_u64(argument) else {
+        serial_write(b"Usage: sleep <milliseconds>\r\n");
+        serial_write(b"SHINU_SHELL_SLEEP_USAGE\r\n");
+        return;
+    };
+
+    let start_tick = clock::ticks();
+    if scheduler::sleep_millis(milliseconds).is_err() {
+        serial_write(b"Unable to sleep: scheduler is not ready or interrupts are disabled.\r\n");
+        return;
+    }
+
+    let elapsed_ticks = clock::ticks().saturating_sub(start_tick);
+    serial_write(b"Slept for ");
+    serial_write_u64(milliseconds);
+    serial_write(b" ms; elapsed time: ");
+    serial_write_u64(clock::ticks_to_millis(elapsed_ticks));
+    serial_write(b" ms\r\n");
+    serial_write(b"SHINU_SHELL_SLEEP_OK\r\n");
+}
+
 fn execute_command(command: &[u8]) {
     if command.is_empty() {
         return;
@@ -89,7 +131,26 @@ fn execute_command(command: &[u8]) {
     serial_write(command);
     serial_write(b"\r\n");
 
-    match command {
+    let separator = command
+        .iter()
+        .position(|byte| *byte == b' ' || *byte == b'\t')
+        .unwrap_or(command.len());
+    let name = &command[..separator];
+    let mut argument = &command[separator..];
+    while argument
+        .first()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        argument = &argument[1..];
+    }
+    while argument
+        .last()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        argument = &argument[..argument.len() - 1];
+    }
+
+    match name {
         b"help" => {
             print_help();
             serial_write(b"SHINU_SHELL_HELP_OK\r\n");
@@ -101,6 +162,7 @@ fn execute_command(command: &[u8]) {
         b"info" => print_cpu_info(),
         b"memory" | b"mem" => print_memory_info(),
         b"uptime" => print_uptime(),
+        b"sleep" => execute_sleep(argument),
         b"version" => serial_write(b"Shinu OS 0.1.0-dev (x86_64)\r\n"),
         _ => {
             serial_write(b"Unknown command: ");
