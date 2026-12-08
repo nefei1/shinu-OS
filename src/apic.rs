@@ -28,10 +28,15 @@ const LOCAL_APIC_TASK_PRIORITY: usize = 0x080;
 const LOCAL_APIC_EOI: usize = 0x0B0;
 const LOCAL_APIC_SPURIOUS_VECTOR: usize = 0x0F0;
 const LOCAL_APIC_LVT_TIMER: usize = 0x320;
+const LOCAL_APIC_LVT_LINT0: usize = 0x350;
+const LOCAL_APIC_LVT_LINT1: usize = 0x360;
 const LOCAL_APIC_LVT_THERMAL: usize = 0x330;
 const LOCAL_APIC_LVT_PERFORMANCE: usize = 0x340;
 const LOCAL_APIC_LVT_ERROR: usize = 0x370;
 const LOCAL_APIC_LVT_MASKED: u32 = 1 << 16;
+const LOCAL_APIC_LVT_DELIVERY_NMI: u32 = 4 << 8;
+const LOCAL_APIC_LVT_NMI_CONFIG_MASK: u32 =
+    LOCAL_APIC_LVT_MASKED | (1 << 15) | (1 << 13) | (7 << 8);
 const SPURIOUS_VECTOR: u32 = 0xFF;
 const TIMER_VECTOR: u8 = 32;
 const KEYBOARD_VECTOR: u8 = 33;
@@ -58,6 +63,9 @@ pub enum ApicError {
     AmbiguousInterruptRoute,
     ConflictingInterruptRoutes,
     InvalidInterruptFlags,
+    UnsupportedIoApicNmiSource,
+    UnsupportedX2ApicNmi,
+    ProcessorIdentityMissing,
     AlreadyInitialized,
 }
 
@@ -82,6 +90,7 @@ pub struct ProbeSummary {
 pub struct RouteSummary {
     pub timer_gsi: u32,
     pub keyboard_gsi: Option<u32>,
+    pub local_nmi_lint_mask: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -318,10 +327,74 @@ fn resolve_isa_route(
     matched.ok_or(ApicError::MissingInterruptRoute)
 }
 
+/// Resolves MADT Local APIC NMI records for the current processor.
+///
+/// A conforming Local APIC LINT input uses active-high, edge-triggered
+/// signalling. Type 4 records target an ACPI processor UID or all processors
+/// (UID 0xFF). Type 10 requires x2APIC and is not supported by this driver.
+fn resolve_local_apic_nmis(
+    info: &AcpiInfo,
+    local_apic_id: u8,
+) -> Result<[Option<u32>; 2], ApicError> {
+    let nmis = info.local_apic_nmis.iter().flatten().collect::<\u{005F}>();
+
+    if nmis.iter().any(|entry| entry.x2apic) {
+        return Err(ApicError::UnsupportedX2ApicNmi);
+    }
+
+    let current_uid = info
+        .processor_apics
+        .iter()
+        .take(info.processor_apic_count as usize)
+        .flatten()
+        .find(|processor| {
+            processor.apic_id == local_apic_id && processor.flags & 0x3 != 0
+        })
+        .map(|processor| processor.processor_uid);
+
+    if current_uid.is_none()
+        && nmis.iter().any(|entry| entry.processor_uid != 0xFF)
+    {
+        return Err(ApicError::ProcessorIdentityMissing);
+    }
+
+    let mut lint_config = [None; 2];
+
+    for nmi in nmis {
+        let applies_to_processor = nmi.processor_uid == 0xFF
+            || current_uid == Some(nmi.processor_uid as u8);
+        if !applies_to_processor {
+            continue;
+        }
+
+        let polarity = nmi.flags & 0x3;
+        let trigger = (nmi.flags >> 2) & 0x3;
+
+        let mut value = LOCAL_APIC_LVT_DELIVERY_NMI;
+        match polarity {
+            0 | 1 => {}
+            3 => value |= 1 << 13,
+            _ => return Err(ApicError::InvalidInterruptFlags),
+        }
+        match trigger {
+            0 | 1 => {}
+            3 => value |= 1 << 15,
+            _ => return Err(ApicError::InvalidInterruptFlags),
+        }
+
+        let slot = &mut lint_config[nmi.lint as usize];
+        if slot.replace(value).is_some() {
+            return Err(ApicError::ConflictingInterruptRoutes);
+        }
+    }
+
+    Ok(lint_config)
+}
+
 /// Initializes xAPIC interrupt delivery while retaining the legacy PIC as a
-/// fallback. All I/O APIC inputs are masked before the two supported ISA
-/// sources are installed; the PIC is masked only after all fallible setup and
-/// readback checks have completed.
+/// fallback. I/O APIC NMI Source entries are detected before any I/O APIC
+/// register is changed; until those routes are implemented, the firmware's
+/// NMI routing is preserved and the legacy PIC/PIT path remains active.
 pub fn initialize(
     info: &AcpiInfo,
     probe: &ProbeSummary,
@@ -329,6 +402,13 @@ pub fn initialize(
 ) -> Result<RouteSummary, ApicError> {
     if APIC_ACTIVE.load(Ordering::Acquire) {
         return Err(ApicError::AlreadyInitialized);
+    }
+
+    // The current driver does not own I/O APIC NMI Source routes. Reject
+    // activation before writing any I/O APIC register so firmware-configured
+    // non-maskable inputs are not accidentally masked by the blanket setup.
+    if info.nmi_source_count != 0 {
+        return Err(ApicError::UnsupportedIoApicNmiSource);
     }
 
     interrupts::disable();
@@ -440,6 +520,8 @@ pub fn initialize(
         return Err(ApicError::InvalidLocalApicVersion);
     }
 
+    let local_nmi_config = resolve_local_apic_nmis(info, local_id)?;
+
     // Mask every I/O APIC input before installing any active route.
     for io_apic in mapped_io_apics.iter().take(io_apic_count) {
         for pin in 0..io_apic.redirection_entries {
@@ -471,8 +553,33 @@ pub fn initialize(
         }
     }
 
-    // Keep local timer, thermal, performance, and error vectors masked. LINT0/1
-    // are left as firmware configured them until MADT NMI routing is modelled.
+    // Configure the two LINT inputs from the MADT. Inputs without a Local APIC
+    // NMI record are masked rather than inheriting an unknown firmware setting.
+    write_local_register(local_base, LOCAL_APIC_LVT_LINT0, LOCAL_APIC_LVT_MASKED);
+    write_local_register(local_base, LOCAL_APIC_LVT_LINT1, LOCAL_APIC_LVT_MASKED);
+
+    let mut local_nmi_lint_mask = 0u8;
+    for (lint, configuration) in local_nmi_config.iter().enumerate() {
+        if let Some(value) = configuration {
+            let register = if lint == 0 {
+                LOCAL_APIC_LVT_LINT0
+            } else {
+                LOCAL_APIC_LVT_LINT1
+            };
+            write_local_register(local_base, register, *value);
+
+            let observed = read_local_register(local_base, register);
+            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK
+                != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK
+            {
+                return Err(ApicError::InvalidLocalApicVersion);
+            }
+
+            local_nmi_lint_mask |= 1 << lint;
+        }
+    }
+
+    // Keep local timer, thermal, performance, and error vectors masked.
     write_local_register(local_base, LOCAL_APIC_TASK_PRIORITY, 0);
     write_local_register(local_base, LOCAL_APIC_LVT_TIMER, LOCAL_APIC_LVT_MASKED);
     if local_max_lvt >= 1 {
@@ -512,6 +619,7 @@ pub fn initialize(
     Ok(RouteSummary {
         timer_gsi: timer_route.gsi,
         keyboard_gsi: keyboard_route.map(|route| route.gsi),
+        local_nmi_lint_mask,
     })
 }
 

@@ -450,6 +450,10 @@ pub extern "C" fn _start() -> ! {
             serial_write_u64(info.processor_count as u64);
             serial_write(b", I/O APICs: ");
             serial_write_u64(info.io_apic_count as u64);
+            serial_write(b"\r\nACPI NMI sources: ");
+            serial_write_u64(info.nmi_source_count as u64);
+            serial_write(b", Local APIC NMI entries: ");
+            serial_write_u64(info.local_apic_nmi_count as u64);
             for io_apic in info.io_apics.iter().flatten() {
                 serial_write(b"\r\nACPI I/O APIC ID ");
                 serial_write_u64(io_apic.id as u64);
@@ -551,6 +555,11 @@ pub extern "C" fn _start() -> ! {
                     serial_write(b", keyboard GSI ");
                     serial_write_u64(gsi as u64);
                 }
+                if routes.local_nmi_lint_mask != 0 {
+                    serial_write(b"\r\nLocal APIC NMI inputs configured: LINT mask 0x");
+                    serial_write_hex(routes.local_nmi_lint_mask as u64);
+                    serial_write(b"\r\nSHINU_APIC_NMI_READY");
+                }
                 serial_write(b"\r\nSHINU_APIC_READY\r\n");
                 true
             }
@@ -560,6 +569,11 @@ pub extern "C" fn _start() -> ! {
     };
 
     if !apic_ready {
+        if let Some((info, _)) = apic_probe.as_ref() {
+            if info.nmi_source_count != 0 {
+                serial_write(b"WARNING: MADT I/O APIC NMI sources are not yet supported; leaving their routes untouched\r\n");
+            }
+        }
         if keyboard_ready {
             pic::enable_keyboard_irq();
         }

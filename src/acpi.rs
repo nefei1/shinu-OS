@@ -10,6 +10,9 @@ const MAX_RSDP_LENGTH: usize = 4096;
 const MAX_SDT_LENGTH: usize = 1024 * 1024;
 const MAX_IO_APICS: usize = 8;
 const MAX_ISA_IRQS: usize = 16;
+const MAX_LOCAL_APIC_PROCESSORS: usize = 256;
+const MAX_NMI_SOURCES: usize = 32;
+const MAX_LOCAL_APIC_NMIS: usize = 64;
 const MAX_PHYSICAL_ADDRESS_BITS: u8 = 52;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +49,27 @@ pub struct InterruptOverride {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessorApicInfo {
+    pub processor_uid: u8,
+    pub apic_id: u8,
+    pub flags: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NmiSource {
+    pub global_irq: u32,
+    pub flags: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalApicNmi {
+    pub processor_uid: u32,
+    pub flags: u16,
+    pub lint: u8,
+    pub x2apic: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AcpiInfo {
     pub rsdp_revision: u8,
     pub used_xsdt: bool,
@@ -60,6 +84,12 @@ pub struct AcpiInfo {
     pub io_apic_count: u8,
     pub io_apics: [Option<IoApicInfo>; MAX_IO_APICS],
     pub interrupt_overrides: [Option<InterruptOverride>; MAX_ISA_IRQS],
+    pub processor_apic_count: u16,
+    pub processor_apics: [Option<ProcessorApicInfo>; MAX_LOCAL_APIC_PROCESSORS],
+    pub nmi_source_count: u8,
+    pub nmi_sources: [Option<NmiSource>; MAX_NMI_SOURCES],
+    pub local_apic_nmi_count: u8,
+    pub local_apic_nmis: [Option<LocalApicNmi>; MAX_LOCAL_APIC_NMIS],
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +336,10 @@ fn read_sdt(
     })
 }
 
+fn mps_inti_flags_are_valid(flags: u16) -> bool {
+    flags & 0xFFF0 == 0 && flags & 0x03 != 0x02 && flags & 0x0C != 0x08
+}
+
 fn parse_madt(
     table: SdtInfo,
     window: &MappingWindow,
@@ -329,6 +363,12 @@ fn parse_madt(
     let mut io_apic_count = 0u8;
     let mut io_apics = [None; MAX_IO_APICS];
     let mut interrupt_overrides = [None; MAX_ISA_IRQS];
+    let mut processor_apic_count = 0usize;
+    let mut processor_apics = [None; MAX_LOCAL_APIC_PROCESSORS];
+    let mut nmi_source_count = 0u8;
+    let mut nmi_sources = [None; MAX_NMI_SOURCES];
+    let mut local_apic_nmi_count = 0u8;
+    let mut local_apic_nmis = [None; MAX_LOCAL_APIC_NMIS];
     let mut local_apic_override_seen = false;
 
     let mut offset = 44usize;
@@ -351,10 +391,30 @@ fn parse_madt(
                     return Err(AcpiError::MalformedMadt);
                 }
 
-                let flags = unsafe { read_u32(pointer, offset + 4) };
-                processor_count = processor_count.saturating_add(1);
+                let processor = ProcessorApicInfo {
+                    processor_uid: unsafe { read_u8(pointer, offset + 2) },
+                    apic_id: unsafe { read_u8(pointer, offset + 3) },
+                    flags: unsafe { read_u32(pointer, offset + 4) },
+                };
 
-                if flags & 0x3 != 0 {
+                if processor.flags & !0x3 != 0
+                    || processor_apics[..processor_apic_count]
+                        .iter()
+                        .flatten()
+                        .any(|existing: &ProcessorApicInfo| {
+                            existing.processor_uid == processor.processor_uid
+                                || existing.apic_id == processor.apic_id
+                        })
+                    || processor_apic_count == MAX_LOCAL_APIC_PROCESSORS
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                processor_apics[processor_apic_count] = Some(processor);
+                processor_apic_count += 1;
+
+                processor_count = processor_count.saturating_add(1);
+                if processor.flags & 0x3 != 0 {
                     enabled_processor_count = enabled_processor_count.saturating_add(1);
                 }
             }
@@ -416,9 +476,7 @@ fn parse_madt(
                     }
 
                     let flags = unsafe { read_u16(pointer, offset + 8) };
-                    if flags & 0xFFF0 != 0
-                        || flags & 0x0C == 0x08
-                        || flags & 0x03 == 0x02
+                    if !mps_inti_flags_are_valid(flags)
                         || interrupt_overrides[source_irq as usize].is_some()
                     {
                         return Err(AcpiError::MalformedMadt);
@@ -430,6 +488,65 @@ fn parse_madt(
                         flags,
                     });
                 }
+            }
+
+            // Non-maskable Interrupt Source structure.
+            3 => {
+                if entry_length < 8 || nmi_source_count as usize == MAX_NMI_SOURCES {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                let flags = unsafe { read_u16(pointer, offset + 2) };
+                let source = NmiSource {
+                    global_irq: unsafe { read_u32(pointer, offset + 4) },
+                    flags,
+                };
+
+                if !mps_inti_flags_are_valid(flags)
+                    || nmi_sources[..nmi_source_count as usize]
+                        .iter()
+                        .flatten()
+                        .any(|existing: &NmiSource| {
+                            existing.global_irq == source.global_irq
+                        })
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                nmi_sources[nmi_source_count as usize] = Some(source);
+                nmi_source_count += 1;
+            }
+
+            // Local APIC NMI structure.
+            4 => {
+                if entry_length < 6
+                    || local_apic_nmi_count as usize == MAX_LOCAL_APIC_NMIS
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                let nmi = LocalApicNmi {
+                    processor_uid: unsafe { read_u8(pointer, offset + 2) } as u32,
+                    flags: unsafe { read_u16(pointer, offset + 3) },
+                    lint: unsafe { read_u8(pointer, offset + 5) },
+                    x2apic: false,
+                };
+
+                if nmi.lint > 1
+                    || !mps_inti_flags_are_valid(nmi.flags)
+                    || local_apic_nmis[..local_apic_nmi_count as usize]
+                        .iter()
+                        .flatten()
+                        .any(|existing: &LocalApicNmi| {
+                            existing.processor_uid == nmi.processor_uid
+                                && existing.lint == nmi.lint
+                        })
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                local_apic_nmis[local_apic_nmi_count as usize] = Some(nmi);
+                local_apic_nmi_count += 1;
             }
 
             // Local APIC Address Override structure.
@@ -446,16 +563,56 @@ fn parse_madt(
 
             // Processor Local x2APIC structure.
             9 => {
-                if entry_length < 16 {
+                if entry_length < 16
+                    || unsafe { read_u16(pointer, offset + 2) } != 0
+                {
                     return Err(AcpiError::MalformedMadt);
                 }
 
                 let flags = unsafe { read_u32(pointer, offset + 8) };
-                processor_count = processor_count.saturating_add(1);
+                if flags & !0x3 != 0 {
+                    return Err(AcpiError::MalformedMadt);
+                }
 
+                processor_count = processor_count.saturating_add(1);
                 if flags & 0x3 != 0 {
                     enabled_processor_count = enabled_processor_count.saturating_add(1);
                 }
+            }
+
+            // Local x2APIC NMI structure.
+            10 => {
+                if entry_length < 12
+                    || local_apic_nmi_count as usize == MAX_LOCAL_APIC_NMIS
+                    || unsafe { read_u8(pointer, offset + 9) } != 0
+                    || unsafe { read_u8(pointer, offset + 10) } != 0
+                    || unsafe { read_u8(pointer, offset + 11) } != 0
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                let nmi = LocalApicNmi {
+                    processor_uid: unsafe { read_u32(pointer, offset + 4) },
+                    flags: unsafe { read_u16(pointer, offset + 2) },
+                    lint: unsafe { read_u8(pointer, offset + 8) },
+                    x2apic: true,
+                };
+
+                if nmi.lint > 1
+                    || !mps_inti_flags_are_valid(nmi.flags)
+                    || local_apic_nmis[..local_apic_nmi_count as usize]
+                        .iter()
+                        .flatten()
+                        .any(|existing: &LocalApicNmi| {
+                            existing.processor_uid == nmi.processor_uid
+                                && existing.lint == nmi.lint
+                        })
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
+                local_apic_nmis[local_apic_nmi_count as usize] = Some(nmi);
+                local_apic_nmi_count += 1;
             }
 
             _ => {}
@@ -487,6 +644,12 @@ fn parse_madt(
         io_apic_count,
         io_apics,
         interrupt_overrides,
+        processor_apic_count: processor_apic_count as u16,
+        processor_apics,
+        nmi_source_count,
+        nmi_sources,
+        local_apic_nmi_count,
+        local_apic_nmis,
     })
 }
 

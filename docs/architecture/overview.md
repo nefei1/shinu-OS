@@ -30,11 +30,11 @@ The inventory includes APIC/x2APIC, TSC and invariant TSC, MSR, PAE, SSE2, XSAVE
 
 ## ACPI discovery
 
-The kernel obtains the RSDP address through the Limine request. Because the project currently uses Limine base revision 3, the returned address is physical and is translated through the HHDM only after the physical range has been checked against the bootloader memory map.
+The kernel obtains the RSDP physical address through the Limine request. Because the project currently uses Limine base revision 3, the returned address is physical. The kernel validates each physical range against the bootloader memory map and maps ACPI data through temporary virtual windows; it does not assume that firmware tables are already present in the HHDM.
 
 The ACPI parser validates the RSDP signature and checksums, reads the extended RSDP when present, prefers the XSDT over the legacy RSDT, checks each consumed System Description Table's length and checksum, and locates the MADT. It maps ACPI physical ranges through temporary virtual windows backed by the active page tables, rather than assuming reserved firmware pages are already present in the HHDM. It extracts the Local APIC address, processor APIC identifiers and enabled flags, all discovered I/O APIC addresses/GSI bases, and the ISA interrupt-source overrides. APIC MMIO ranges are checked against the CPU physical-address width and rejected if they overlap memory reported as usable RAM. Malformed or absent ACPI data is rejected without dereferencing unchecked physical addresses; the kernel retains the legacy PIC fallback.
 
-Discovery remains separate from activation. The xAPIC driver independently checks the IA32_APIC_BASE MSR, verifies the Local APIC and I/O APIC register windows, checks I/O APIC GSI ranges for overlap, and interprets ACPI ISA polarity/trigger overrides before changing interrupt routing.
+The parser also retains Processor UID↔Local APIC ID mappings, I/O APIC NMI Source records, and Local APIC NMI/LINT records (including the x2APIC NMI format). Discovery remains separate from activation. The xAPIC driver independently checks the IA32_APIC_BASE MSR, verifies the Local APIC and I/O APIC register windows, checks I/O APIC GSI ranges for overlap, and interprets ACPI ISA polarity/trigger overrides before changing interrupt routing.
 
 ## GDT, TSS, and emergency stacks
 
@@ -76,7 +76,7 @@ When the CPU and firmware expose xAPIC mode, the kernel maps the Local APIC and 
 
 The Local APIC is enabled through its spurious-vector register, with vector 0xFF installed in the IDT. Timer and keyboard handlers send EOI through the Local APIC. The legacy 8259 PICs are masked after routes are prepared so a source is not delivered through both controller paths. In QEMU, the PIT timer is routed from ISA IRQ0 to GSI 2 and the keyboard from IRQ1 to GSI 1; CI verifies timer ticks, QMP keyboard input, and the interactive shell while xAPIC routing is active.
 
-The first driver deliberately supports only xAPIC mode. x2APIC mode, the Local APIC timer, general device IRQ registration, and MADT NMI routing remain unimplemented. LINT0/LINT1 are left as firmware configured them until the kernel parses and applies the MADT NMI structures.
+The first driver deliberately supports only xAPIC mode. It configures Local APIC LINT0/LINT1 from MADT type 4 records and verifies the programmed LVT values; the QEMU firmware's all-processor LINT1 NMI entry is covered by CI. MADT I/O APIC NMI Source entries (type 3) are parsed but currently cause a safe PIC/PIT fallback before any I/O APIC register is modified, so those firmware NMI routes are not overwritten. Local x2APIC NMI entries (type 10), x2APIC mode, the Local APIC timer, and general device IRQ registration remain unimplemented.
 
 ## Legacy PIC and PIT fallback
 
