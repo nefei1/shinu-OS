@@ -22,6 +22,12 @@ The first bootable image uses the Limine boot protocol and bootloader. The kerne
 
 A Shinu-owned boot manager or loader remains a future option. It should be designed once kernel loading requirements, memory layout, image format, and recovery requirements are better understood.
 
+## GDT, TSS, and emergency stacks
+
+Shinu installs its own ring-0 GDT and loads a 64-bit TSS with `ltr`. The TSS has a dedicated ring-0 privilege-transition stack and separate IST stacks for double fault, NMI, machine check, and page fault. The GDT register and task-register selector are read back and checked during initialization.
+
+The IDT points the corresponding vectors to their dedicated IST indexes. This ensures that critical exceptions do not depend on the stack that may have caused the fault. The IST stacks are static early-boot stacks; per-CPU allocation and guarded stacks will be introduced with CPU-local state and the scheduler.
+
 ## CPU exception handling
 
 The kernel installs a 256-entry, 16-byte-aligned x86_64 IDT and populates exception vectors 0–31 with dedicated assembly stubs. The stubs normalize the CPU stack frame by placing a vector and error code before transferring control to a common Rust diagnostic handler.

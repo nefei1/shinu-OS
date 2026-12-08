@@ -11,6 +11,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
+- **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
@@ -45,7 +46,7 @@ make run
 
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
-When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the exception-IDT marker, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the GDT/TSS and exception-IDT markers, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
 
 The dedicated exception test image is built with:
 

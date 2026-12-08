@@ -348,11 +348,11 @@ impl IdtEntry {
         reserved: 0,
     };
 
-    const fn interrupt_gate(handler: u64, selector: u16) -> Self {
+    const fn interrupt_gate(handler: u64, selector: u16, ist: u8) -> Self {
         Self {
             offset_low: handler as u16,
             selector,
-            ist: 0,
+            ist: ist & 0x7,
             attributes: 0x8E,
             offset_middle: (handler >> 16) as u16,
             offset_high: (handler >> 32) as u32,
@@ -387,7 +387,14 @@ pub fn initialize() -> bool {
 
     for (vector, handler) in HANDLERS.iter().enumerate() {
         let address = *handler as usize as u64;
-        let gate = IdtEntry::interrupt_gate(address, code_segment);
+        let ist = match vector {
+            8 => 1,  // Double fault: dedicated IST1 stack.
+            2 => 2,  // NMI: dedicated IST2 stack.
+            18 => 3, // Machine check: dedicated IST3 stack.
+            14 => 4, // Page fault: dedicated IST4 stack.
+            _ => 0,
+        };
+        let gate = IdtEntry::interrupt_gate(address, code_segment, ist);
 
         unsafe {
             gates.add(vector).write_volatile(gate);

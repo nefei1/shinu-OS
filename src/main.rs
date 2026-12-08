@@ -15,6 +15,7 @@ use limine::{
     },
 };
 
+mod gdt;
 mod interrupts;
 mod memory;
 
@@ -224,11 +225,18 @@ pub extern "C" fn _start() -> ! {
 
     serial_write(b"Limine base revision 3: supported\r\n");
 
+    if !gdt::initialize() {
+        fail(b"GDT/TSS installation verification failed");
+    }
+
+    serial_write(b"CPU GDT and TSS: loaded\r\n");
+    serial_write(b"SHINU_GDT_TSS_READY\r\n");
+
     if !interrupts::initialize() {
         fail(b"IDT installation verification failed");
     }
 
-    serial_write(b"CPU exception IDT: 32 vectors installed\r\n");
+    serial_write(b"CPU exception IDT: 32 vectors installed; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
 
     run_exception_self_test_if_requested();
