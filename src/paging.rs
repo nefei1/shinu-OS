@@ -394,7 +394,7 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
     let translated = mapper
         .translate(test_virtual + 8)?
         .ok_or(PagingError::VerificationFailed)?;
-    if translated != Some(physical_address + 8) {
+    if translated != physical_address + 8 {
         return Err(PagingError::VerificationFailed);
     }
 
