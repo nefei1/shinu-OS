@@ -349,8 +349,54 @@ fn verify_page_allocator() {
         }
     }
 
+    const CONTIGUOUS_TEST_PAGES: usize = 3;
+    let Some(contiguous_pages) = memory::allocate_zeroed_pages(CONTIGUOUS_TEST_PAGES) else {
+        fail(b"contiguous physical page allocation failed");
+    };
+    let contiguous_address = contiguous_pages.as_ptr() as usize;
+    let page_size = memory::PAGE_SIZE as usize;
+
+    for page_index in 0..CONTIGUOUS_TEST_PAGES {
+        let page_pointer = unsafe { contiguous_pages.as_ptr().add(page_index * page_size) };
+        unsafe {
+            page_pointer.write_volatile(0x31 + page_index as u8);
+            page_pointer.add(page_size - 1).write_volatile(0x71 + page_index as u8);
+        }
+        let Some(frame) = core::ptr::NonNull::new(page_pointer) else {
+            fail(b"contiguous physical page pointer was null");
+        };
+        if unsafe { memory::free_page(frame) } != Ok(()) {
+            fail(b"contiguous physical page release failed");
+        }
+    }
+
+    let Some(reused_pages) = memory::allocate_zeroed_pages(CONTIGUOUS_TEST_PAGES) else {
+        fail(b"contiguous physical page reuse failed");
+    };
+    if reused_pages.as_ptr() as usize != contiguous_address {
+        fail(b"physical allocator did not reuse the contiguous page run");
+    }
+
+    for offset in 0..(CONTIGUOUS_TEST_PAGES * page_size) {
+        if unsafe { reused_pages.as_ptr().add(offset).read_volatile() } != 0 {
+            fail(b"reused contiguous pages were not zero-filled");
+        }
+    }
+
+    for page_index in 0..CONTIGUOUS_TEST_PAGES {
+        let page_pointer = unsafe { reused_pages.as_ptr().add(page_index * page_size) };
+        let Some(frame) = core::ptr::NonNull::new(page_pointer) else {
+            fail(b"reused contiguous physical page pointer was null");
+        };
+        if unsafe { memory::free_page(frame) } != Ok(()) {
+            fail(b"reused contiguous physical page release failed");
+        }
+    }
+
     serial_write(b"Physical page allocate/free/reuse: verified\r\n");
     serial_write(b"SHINU_MEMORY_REUSE_READY\r\n");
+    serial_write(b"Physical contiguous page allocation/reuse: verified\r\n");
+    serial_write(b"SHINU_MEMORY_CONTIGUOUS_READY\r\n");
     serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 

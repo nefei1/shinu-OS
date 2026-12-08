@@ -204,36 +204,77 @@ impl Drop for FreePageLockGuard {
     }
 }
 
-fn take_reclaimed_page() -> Option<NonNull<u8>> {
-    let _guard = lock_free_pages();
-    let head = FREE_PAGE_HEAD.load(Ordering::Acquire);
-    if head.is_null() {
+fn take_reclaimed_pages(page_count: usize) -> Option<NonNull<u8>> {
+    if page_count == 0 {
         return None;
     }
 
-    let next = unsafe { (*head).next };
-    FREE_PAGE_HEAD.store(next, Ordering::Release);
-    FREE_PAGE_COUNT.fetch_sub(1, Ordering::Relaxed);
+    let byte_count = page_count.checked_mul(PAGE_SIZE as usize)?;
+    let pages = {
+        let _guard = lock_free_pages();
+        let mut previous: *mut FreePage = null_mut();
+        let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
+        let mut run_start: *mut FreePage = null_mut();
+        let mut run_previous: *mut FreePage = null_mut();
+        let mut run_length = 0usize;
+        let mut expected_next_address = None;
+        let mut result = None;
 
-    let page = head.cast::<u8>();
+        while !current.is_null() {
+            let address = current as usize;
+            if expected_next_address != Some(address) {
+                run_start = current;
+                run_previous = previous;
+                run_length = 1;
+            } else {
+                run_length += 1;
+            }
+
+            if run_length == page_count {
+                let next = unsafe { (*current).next };
+                if run_previous.is_null() {
+                    FREE_PAGE_HEAD.store(next, Ordering::Release);
+                } else {
+                    unsafe {
+                        (*run_previous).next = next;
+                    }
+                }
+                FREE_PAGE_COUNT.fetch_sub(page_count, Ordering::Relaxed);
+                result = NonNull::new(run_start.cast::<u8>());
+                break;
+            }
+
+            expected_next_address = address.checked_add(PAGE_SIZE as usize);
+            previous = current;
+            current = unsafe { (*current).next };
+        }
+
+        result
+    }?;
+
+    // Clear memory after releasing the free-list lock.
     unsafe {
-        page.write_bytes(0, PAGE_SIZE as usize);
+        pages.as_ptr().write_bytes(0, byte_count);
     }
 
-    NonNull::new(page)
+    Some(pages)
 }
 
-/// Returns one zero-filled 4 KiB page through the bootloader-provided HHDM.
+/// Returns a zero-filled run of physically contiguous 4 KiB pages through HHDM.
 ///
-/// Reclaimed frames are preferred; fresh frames are allocated from the
-/// per-region atomic bump cursors when the free-page stack is empty.
-pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
-    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED {
+/// The allocator first searches reclaimed frames for a contiguous run. If none
+/// is large enough, it reserves the run from one usable region's atomic cursor.
+pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
+    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED || page_count == 0 {
         return None;
     }
 
-    if let Some(page) = take_reclaimed_page() {
-        return Some(page);
+    let page_count_u64 = u64::try_from(page_count).ok()?;
+    let byte_count = PAGE_SIZE.checked_mul(page_count_u64)?;
+    let byte_count_usize = usize::try_from(byte_count).ok()?;
+
+    if let Some(pages) = take_reclaimed_pages(page_count) {
+        return Some(pages);
     }
 
     let region_count = REGION_COUNT.load(Ordering::Acquire);
@@ -244,13 +285,19 @@ pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
         let mut current = region.next.load(Ordering::Relaxed);
 
         loop {
-            let next = current.checked_add(PAGE_SIZE)?;
+            let Some(next) = current.checked_add(byte_count) else {
+                break;
+            };
             if next > end {
                 break;
             }
 
-            let virtual_address = hhdm_offset.checked_add(current)?;
-            let pointer = NonNull::new(virtual_address as *mut u8)?;
+            let Some(virtual_address) = hhdm_offset.checked_add(current) else {
+                break;
+            };
+            let Some(pointer) = NonNull::new(virtual_address as *mut u8) else {
+                break;
+            };
 
             match region.next.compare_exchange_weak(
                 current,
@@ -261,9 +308,7 @@ pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
                 Ok(_) => {
                     // Limine maps usable regions into the HHDM for base revision 3.
                     unsafe {
-                        pointer
-                            .as_ptr()
-                            .write_bytes(0, PAGE_SIZE as usize);
+                        pointer.as_ptr().write_bytes(0, byte_count_usize);
                     }
                     return Some(pointer);
                 }
@@ -275,13 +320,18 @@ pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
     None
 }
 
+/// Returns one zero-filled 4 KiB page through the bootloader-provided HHDM.
+pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
+    allocate_zeroed_pages(1)
+}
+
 /// Returns a page frame to the physical allocator.
 ///
 /// # Safety
 ///
 /// The caller must own the complete page frame, must have removed every
 /// mapping that could still access it, and must not use the frame again until
-/// it is returned by a later `allocate_zeroed_page` call. The frame must not
+/// it is returned by a later `allocate_zeroed_pages` call. The frame must not
 /// already have been freed. This routine validates its HHDM address, usable
 /// region, allocation cursor, alignment, and current free-list membership.
 pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
@@ -328,27 +378,33 @@ pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
     }
 
     let _guard = lock_free_pages();
+    let node = page.as_ptr().cast::<FreePage>();
+    let mut previous: *mut FreePage = null_mut();
     let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
-    while !current.is_null() {
-        if current == page.as_ptr().cast::<FreePage>() {
-            return Err(PageFreeError::AlreadyFree);
-        }
+
+    while !current.is_null() && (current as usize) < node as usize {
+        previous = current;
         current = unsafe { (*current).next };
     }
 
-    let node = page.as_ptr().cast::<FreePage>();
-    unsafe {
-        node.write(FreePage {
-            next: FREE_PAGE_HEAD.load(Ordering::Relaxed),
-        });
+    if current == node {
+        return Err(PageFreeError::AlreadyFree);
     }
-    FREE_PAGE_HEAD.store(node, Ordering::Release);
+
+    unsafe {
+        node.write(FreePage { next: current });
+        if previous.is_null() {
+            FREE_PAGE_HEAD.store(node, Ordering::Release);
+        } else {
+            (*previous).next = node;
+        }
+    }
     FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
 
     Ok(())
 }
 
-/// Number of page frames currently available in the reclaimed-page stack.
+/// Number of page frames currently available in the address-ordered free list.
 pub fn reclaimed_page_count() -> usize {
     FREE_PAGE_COUNT.load(Ordering::Acquire)
 }

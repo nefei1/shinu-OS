@@ -4,7 +4,7 @@ use core::{
     cell::UnsafeCell,
     hint::spin_loop,
     mem::{align_of, size_of},
-    ptr::{self, null_mut, NonNull},
+    ptr::{null_mut, NonNull},
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
 
@@ -47,17 +47,24 @@ impl HeapState {
         }
     }
 
-    fn grow_page(&mut self) -> bool {
-        let Some(page) = memory::allocate_zeroed_page() else {
+    fn grow_pages(&mut self, page_count: usize) -> bool {
+        let Some(size) = page_count.checked_mul(PAGE_SIZE as usize) else {
+            return false;
+        };
+        let Some(pages) = memory::allocate_zeroed_pages(page_count) else {
             return false;
         };
 
-        // The physical allocator guarantees page alignment and a complete page.
+        // The physical allocator guarantees a page-aligned contiguous range.
         unsafe {
-            self.insert_free_block(page.as_ptr(), PAGE_SIZE as usize);
+            self.insert_free_block(pages.as_ptr(), size);
         }
-        self.pages_allocated = self.pages_allocated.saturating_add(1);
+        self.pages_allocated = self.pages_allocated.saturating_add(page_count);
         true
+    }
+
+    fn grow_page(&mut self) -> bool {
+        self.grow_pages(1)
     }
 
     /// Inserts a range in address order and merges adjacent free neighbours.
@@ -312,16 +319,11 @@ impl HeapState {
         };
         let required_pages = rounded_bytes / PAGE_SIZE as usize;
 
-        for _ in 0..required_pages {
-            if !self.grow_page() {
-                return null_mut();
-            }
-            if let Some(pointer) = self.try_allocate(layout) {
-                return pointer;
-            }
+        if !self.grow_pages(required_pages) {
+            return null_mut();
         }
 
-        null_mut()
+        self.try_allocate(layout).unwrap_or(null_mut())
     }
 
     fn try_allocate(&mut self, layout: Layout) -> Option<*mut u8> {
