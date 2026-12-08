@@ -8,8 +8,9 @@ use core::{
 const MAX_TASKS: usize = 3;
 const WORKER_TASKS: usize = 2;
 const TASK_STACK_SIZE: usize = 16 * 1024;
-const SAVED_FRAME_WORDS: usize = 20;
+const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
+const KERNEL_DATA_SELECTOR: u64 = 0x10;
 const INITIAL_RFLAGS: u64 = (1 << 9) | (1 << 1);
 
 type ThreadEntry = extern "C" fn(usize) -> !;
@@ -113,12 +114,13 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
         return false;
     };
 
-    if frame_address < stack_start || frame_address & 0xF != 8 {
+    if frame_address < stack_start || (frame_address & 0xF) != 8 {
         return false;
     }
 
-    // Layout matches shinu_irq_common:
-    // r15..rax, vector, error code, RIP, CS, RFLAGS.
+    // Layout matches shinu_irq_common and the complete 64-bit IRETQ frame:
+    // r15..rax, vector, error code, RIP, CS, RFLAGS, RSP, SS.
+    // In long mode IRETQ pops RSP and SS even when returning to ring 0.
     unsafe {
         let frame = frame_address as *mut u64;
         for index in 0..SAVED_FRAME_WORDS {
@@ -130,6 +132,8 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
         frame.add(17).write(thread_trampoline as *const () as usize as u64); // RIP
         frame.add(18).write(KERNEL_CODE_SELECTOR); // CS
         frame.add(19).write(INITIAL_RFLAGS); // RFLAGS
+        frame.add(20).write(initial_stack_pointer as u64); // RSP
+        frame.add(21).write(KERNEL_DATA_SELECTOR); // SS
 
         (initial_stack_pointer as *mut u64)
             .write(thread_returned as *const () as usize as u64);
