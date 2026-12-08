@@ -403,6 +403,7 @@ fn initialize_vfs(vfs_test: bool) {
 }
 
 fn run_vfs_self_test() {
+    serial_write(b"SHINU_VFS_TEST_BEGIN\r\n");
 
     if split_two_paths(b"\"old long name.txt\" \"new long name.txt\"")
         .is_none_or(|(source, destination)| {
@@ -423,13 +424,16 @@ fn run_vfs_self_test() {
     if !crate::fat32_lfn::self_test() {
         fail_storage_self_test(b"VFAT long-name codec self-test failed");
     }
+    serial_write(b"SHINU_VFS_TEST_CODECS_OK\r\n");
 
     const EXPECTED: &[u8] = b"Shinu OS FAT32 VFS is online.\n";
+    serial_write(b"SHINU_VFS_TEST_OPEN_README\r\n");
     let mut file = match vfs::open(b"/README.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open the FAT32 test file"),
     };
 
+    serial_write(b"SHINU_VFS_TEST_OPEN_README_OK\r\n");
     if file.size() != EXPECTED.len() as u64 || file.position() != 0 {
         fail_storage_self_test(b"FAT32 file metadata did not match the test image");
     }
@@ -446,6 +450,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 file cursor did not advance after reading");
     }
 
+    serial_write(b"SHINU_VFS_TEST_READ_README_OK\r\n");
     if vfs::read(&mut file, &mut contents).ok() != Some(0) {
         fail_storage_self_test(b"FAT32 end-of-file handling failed");
     }
@@ -467,6 +472,7 @@ fn run_vfs_self_test() {
     }
 
 
+    serial_write(b"SHINU_VFS_TEST_OPEN_LFN\r\n");
     let mut existing_long_file = match vfs::open("Existing long filename.txt".as_bytes()) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not resolve a pre-existing VFAT long filename"),
@@ -483,6 +489,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"pre-existing VFAT long filename contents were incorrect");
     }
     drop(existing_long_file);
+    serial_write(b"SHINU_VFS_TEST_LFN_OK\r\n");
 
     if vfs::open(b"/MISSING.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a missing file");
