@@ -69,6 +69,9 @@ impl Terminal {
             return Err(VideoError::InvalidPitch);
         }
 
+        let stride = pitch / core::mem::size_of::<u32>();
+        stride.checked_mul(height).ok_or(VideoError::InvalidDimensions)?;
+
         let pixels = framebuffer.address().cast::<u32>();
         if pixels.is_null() || (pixels as usize) % core::mem::align_of::<u32>() != 0 {
             return Err(VideoError::NullFramebuffer);
@@ -86,11 +89,23 @@ impl Terminal {
             }
         }
 
+        let channel_mask = |size: u8, shift: u8| ((1u32 << size) - 1) << shift;
+        let red_mask = channel_mask(framebuffer.red_mask_size, framebuffer.red_mask_shift);
+        let green_mask = channel_mask(framebuffer.green_mask_size, framebuffer.green_mask_shift);
+        let blue_mask = channel_mask(framebuffer.blue_mask_size, framebuffer.blue_mask_shift);
+
+        if red_mask & green_mask != 0
+            || red_mask & blue_mask != 0
+            || green_mask & blue_mask != 0
+        {
+            return Err(VideoError::InvalidColorMasks);
+        }
+
         Ok(Self {
             pixels,
             width,
             height,
-            stride: pitch / core::mem::size_of::<u32>(),
+            stride,
             red_size: framebuffer.red_mask_size,
             red_shift: framebuffer.red_mask_shift,
             green_size: framebuffer.green_mask_size,
@@ -165,7 +180,7 @@ impl Terminal {
 
         for (row, bits) in rows.iter().enumerate() {
             for column in 0..5 {
-                if bits & (1 << (4 - column)) != 0 {
+                if *bits & (1 << (4 - column)) != 0 {
                     self.put_pixel(x + column + 1, y + row + 2, foreground);
                 }
             }
