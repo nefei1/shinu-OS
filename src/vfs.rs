@@ -21,6 +21,91 @@ static MOUNT: MountCell = MountCell(UnsafeCell::new(None));
 static MOUNTED: AtomicBool = AtomicBool::new(false);
 static VFS_LOCK: AtomicBool = AtomicBool::new(false);
 
+const OPEN_FILE_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy)]
+struct OpenFileEntry {
+    active: bool,
+    directory_sector: u64,
+    directory_offset: usize,
+}
+
+impl OpenFileEntry {
+    const EMPTY: Self = Self {
+        active: false,
+        directory_sector: 0,
+        directory_offset: 0,
+    };
+}
+
+struct OpenFileRegistry(UnsafeCell<[OpenFileEntry; OPEN_FILE_CAPACITY]>);
+
+// Access is serialized by OPEN_FILES_LOCK.
+unsafe impl Sync for OpenFileRegistry {}
+
+static OPEN_FILES: OpenFileRegistry =
+    OpenFileRegistry(UnsafeCell::new([OpenFileEntry::EMPTY; OPEN_FILE_CAPACITY]));
+static OPEN_FILES_LOCK: AtomicBool = AtomicBool::new(false);
+
+struct OpenFilesLockGuard {
+    _preemption: crate::scheduler::PreemptionGuard,
+}
+
+impl OpenFilesLockGuard {
+    fn acquire() -> Self {
+        let preemption = crate::scheduler::PreemptionGuard::new();
+        while OPEN_FILES_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            spin_loop();
+        }
+        Self {
+            _preemption: preemption,
+        }
+    }
+}
+
+impl Drop for OpenFilesLockGuard {
+    fn drop(&mut self) {
+        OPEN_FILES_LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn find_free_open_file_slot() -> Result<usize, VfsError> {
+    let _guard = OpenFilesLockGuard::acquire();
+    let entries = unsafe { &*OPEN_FILES.0.get() };
+    entries
+        .iter()
+        .position(|entry| !entry.active)
+        .ok_or(VfsError::TooManyOpenFiles)
+}
+
+fn register_open_file(inner: fat32::File, slot: usize) -> File {
+    let _guard = OpenFilesLockGuard::acquire();
+    let (directory_sector, directory_offset) = inner.directory_identity();
+    let entries = unsafe { &mut *OPEN_FILES.0.get() };
+    entries[slot] = OpenFileEntry {
+        active: true,
+        directory_sector,
+        directory_offset,
+    };
+    File {
+        inner,
+        registry_slot: slot,
+    }
+}
+
+fn is_file_open(identity: (u64, usize)) -> bool {
+    let _guard = OpenFilesLockGuard::acquire();
+    let entries = unsafe { &*OPEN_FILES.0.get() };
+    entries.iter().any(|entry| {
+        entry.active
+            && entry.directory_sector == identity.0
+            && entry.directory_offset == identity.1
+    })
+}
+
 struct VfsLockGuard {
     _preemption: crate::scheduler::PreemptionGuard,
 }
@@ -60,13 +145,26 @@ pub enum VfsError {
     Partition(PartitionError),
     Fat32(Fat32Error),
     NotMounted,
+    Busy,
+    TooManyOpenFiles,
 }
 
 pub struct File {
     inner: fat32::File,
+    registry_slot: usize,
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _guard = OpenFilesLockGuard::acquire();
+        let entries = unsafe { &mut *OPEN_FILES.0.get() };
+        entries[self.registry_slot] = OpenFileEntry::EMPTY;
+    }
 }
 
 impl File {
+    /// Returns the most recently synchronized size. Call refresh to observe changes
+    /// made through another handle.
     pub const fn size(&self) -> u64 {
         self.inner.size()
     }
@@ -77,6 +175,22 @@ impl File {
 
     pub fn rewind(&mut self) {
         self.inner.rewind();
+    }
+
+    /// Refreshes cached file metadata after another handle may have changed the file.
+    pub fn refresh(&mut self) -> Result<(), VfsError> {
+        let _guard = VfsLockGuard::acquire();
+        if !MOUNTED.load(Ordering::Acquire) {
+            return Err(VfsError::NotMounted);
+        }
+
+        let volume = unsafe { &*MOUNT.0.get() }
+            .as_ref()
+            .ok_or(VfsError::NotMounted)?;
+        let mut device = VirtioBlockDevice;
+        volume
+            .refresh_file(&mut device, &mut self.inner)
+            .map_err(VfsError::Fat32)
     }
 
     /// Moves the cursor to an existing byte position. Seeking past EOF is rejected.
@@ -152,12 +266,13 @@ pub fn open(path: &[u8]) -> Result<File, VfsError> {
         return Err(VfsError::NotMounted);
     }
 
+    let slot = find_free_open_file_slot()?;
     let volume = unsafe { &*MOUNT.0.get() }
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let inner = volume.open(&mut device, path).map_err(VfsError::Fat32)?;
-    Ok(File { inner })
+    Ok(register_open_file(inner, slot))
 }
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
@@ -182,12 +297,29 @@ pub fn create(path: &[u8]) -> Result<File, VfsError> {
         return Err(VfsError::NotMounted);
     }
 
+    let slot = find_free_open_file_slot()?;
     let volume = unsafe { &*MOUNT.0.get() }
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let inner = volume.create(&mut device, path).map_err(VfsError::Fat32)?;
-    Ok(File { inner })
+    Ok(register_open_file(inner, slot))
+}
+
+/// Appends bytes at the current EOF while holding the VFS operation lock.
+pub fn append(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .append(&mut device, &mut file.inner, input)
+        .map_err(VfsError::Fat32)
 }
 
 /// Writes bytes at the file handle's current position and updates its FAT32
@@ -235,6 +367,12 @@ pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
+    let identity = volume
+        .file_identity(&mut device, path)
+        .map_err(VfsError::Fat32)?;
+    if is_file_open(identity) {
+        return Err(VfsError::Busy);
+    }
     volume
         .remove_file(&mut device, path)
         .map_err(VfsError::Fat32)

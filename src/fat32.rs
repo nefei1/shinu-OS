@@ -49,9 +49,14 @@ pub struct File {
     offset: u64,
     directory_sector: u64,
     directory_offset: usize,
+    short_name: [u8; 11],
 }
 
 impl File {
+    pub(crate) const fn directory_identity(&self) -> (u64, usize) {
+        (self.directory_sector, self.directory_offset)
+    }
+
     pub const fn size(&self) -> u64 {
         self.size as u64
     }
@@ -618,7 +623,7 @@ impl Volume {
         name: &str,
         attributes: u8,
         first_cluster: u32,
-    ) -> Result<(u64, usize), Fat32Error> {
+    ) -> Result<(u64, usize, [u8; 11]), Fat32Error> {
         if !fat32_lfn::is_valid_name(name) {
             return Err(Fat32Error::InvalidPath);
         }
@@ -656,7 +661,7 @@ impl Volume {
             &raw_entry,
         )?;
         self.flush_if_supported(device)?;
-        Ok((short_slot.sector_lba, short_slot.offset))
+        Ok((short_slot.sector_lba, short_slot.offset, short_name))
     }
 
     fn delete_directory_entry<B: BlockDevice>(
@@ -693,6 +698,11 @@ impl Volume {
             .read_sectors(file.directory_sector, &mut sector)
             .map_err(Fat32Error::Block)?;
         let entry = &mut sector[file.directory_offset..end];
+        if entry[0] == 0 || entry[0] == 0xE5 || entry[11] == LONG_NAME_ATTRIBUTE
+            || entry[..11] != file.short_name
+        {
+            return Err(Fat32Error::NotFound);
+        }
         let cluster = file.first_cluster;
         entry[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
@@ -700,6 +710,58 @@ impl Volume {
         device
             .write_sectors(file.directory_sector, &sector)
             .map_err(Fat32Error::Block)
+    }
+
+    fn refresh_file_metadata<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        file: &mut File,
+    ) -> Result<(), Fat32Error> {
+        let end = file
+            .directory_offset
+            .checked_add(32)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        if end > SECTOR_SIZE || file.directory_offset % 32 != 0 {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let mut sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(file.directory_sector, &mut sector)
+            .map_err(Fat32Error::Block)?;
+        let entry = &sector[file.directory_offset..end];
+        if entry[0] == 0 || entry[0] == 0xE5 || entry[11] == LONG_NAME_ATTRIBUTE
+            || entry[..11] != file.short_name
+        {
+            return Err(Fat32Error::NotFound);
+        }
+        if entry[11] & DIRECTORY_ATTRIBUTE != 0 {
+            return Err(Fat32Error::IsDirectory);
+        }
+
+        let high_cluster = u32::from(read_u16(entry, 20)?);
+        let low_cluster = u32::from(read_u16(entry, 26)?);
+        let first_cluster = ((high_cluster << 16) | low_cluster) & 0x0FFF_FFFF;
+        let size = read_u32(entry, 28)?;
+        let maximum_file_size = u64::from(self.cluster_count)
+            .checked_mul(u64::from(self.sectors_per_cluster))
+            .and_then(|sectors| sectors.checked_mul(SECTOR_SIZE as u64))
+            .ok_or(Fat32Error::CorruptVolume)?;
+
+        if u64::from(size) > maximum_file_size
+            || (size > 0 && !self.is_valid_cluster(first_cluster))
+            || (first_cluster != 0 && !self.is_valid_cluster(first_cluster))
+        {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        if file.first_cluster != first_cluster {
+            file.cached_cluster = first_cluster;
+            file.cached_cluster_index = 0;
+        }
+        file.first_cluster = first_cluster;
+        file.size = size;
+        Ok(())
     }
 
     fn mark_directory_entry_deleted<B: BlockDevice>(
@@ -1044,6 +1106,7 @@ impl Volume {
                 offset: 0,
                 directory_sector: entry.directory_sector,
                 directory_offset: entry.directory_offset,
+                short_name: entry.short_name,
             });
         }
     }
@@ -1061,7 +1124,7 @@ impl Volume {
             return Err(Fat32Error::AlreadyExists);
         }
 
-        let (directory_sector, directory_offset) =
+        let (directory_sector, directory_offset, short_name) =
             self.create_directory_entry(device, directory_cluster, &name, 0x20, 0)?;
 
         Ok(File {
@@ -1072,6 +1135,7 @@ impl Volume {
             offset: 0,
             directory_sector,
             directory_offset,
+            short_name,
         })
     }
 
@@ -1177,6 +1241,22 @@ impl Volume {
         self.flush_if_supported(device)
     }
 
+    /// Returns the on-disk identity of a regular file without opening it.
+    pub fn file_identity<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        path: &[u8],
+    ) -> Result<(u64, usize), Fat32Error> {
+        let (parent_cluster, name) = self.resolve_parent_and_name(device, path)?;
+        let entry = self
+            .find_directory_entry(device, parent_cluster, &name)?
+            .ok_or(Fat32Error::NotFound)?;
+        if entry.attributes & DIRECTORY_ATTRIBUTE != 0 {
+            return Err(Fat32Error::IsDirectory);
+        }
+        Ok((entry.directory_sector, entry.directory_offset))
+    }
+
     pub fn remove_file<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -1220,12 +1300,22 @@ impl Volume {
         self.flush_if_supported(device)
     }
 
+    /// Refreshes the handle's cached size and cluster chain from its directory entry.
+    pub fn refresh_file<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        file: &mut File,
+    ) -> Result<(), Fat32Error> {
+        self.refresh_file_metadata(device, file)
+    }
+
     pub fn seek<B: BlockDevice>(
         &self,
         device: &mut B,
         file: &mut File,
         position: u64,
     ) -> Result<(), Fat32Error> {
+        self.refresh_file_metadata(device, file)?;
         if position > u64::from(file.size) {
             return Err(Fat32Error::InvalidPath);
         }
@@ -1273,6 +1363,7 @@ impl Volume {
         file: &mut File,
         output: &mut [u8],
     ) -> Result<usize, Fat32Error> {
+        self.refresh_file_metadata(device, file)?;
         if output.is_empty() || file.offset >= u64::from(file.size) {
             return Ok(0);
         }
@@ -1326,6 +1417,23 @@ impl Volume {
         Ok(copied)
     }
 
+    /// Appends data at the current on-disk EOF as one filesystem operation.
+    pub fn append<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        file: &mut File,
+        input: &[u8],
+    ) -> Result<usize, Fat32Error> {
+        if input.is_empty() {
+            return Ok(0);
+        }
+        self.refresh_file_metadata(device, file)?;
+        file.offset = u64::from(file.size);
+        file.cached_cluster = file.first_cluster;
+        file.cached_cluster_index = 0;
+        self.write(device, file, input)
+    }
+
     pub fn write<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -1335,6 +1443,7 @@ impl Volume {
         if input.is_empty() {
             return Ok(0);
         }
+        self.refresh_file_metadata(device, file)?;
 
         let end_offset = file
             .offset

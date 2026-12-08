@@ -435,6 +435,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"pre-existing VFAT long filename contents were incorrect");
     }
+    drop(existing_long_file);
 
     if vfs::open(b"/MISSING.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a missing file");
@@ -498,8 +499,127 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 append read-back contents were incorrect");
     }
 
+    if !matches!(
+        vfs::remove_file(b"/WRITE.TXT"),
+        Err(crate::vfs::VfsError::Busy)
+    ) {
+        fail_storage_self_test(b"VFS allowed deletion while a file handle was open");
+    }
+
     if vfs::create(b"/WRITE.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 create accepted an existing file");
+    }
+
+    drop(created);
+    drop(append_file);
+    drop(appended_file);
+    if vfs::remove_file(b"/WRITE.TXT").is_err() {
+        fail_storage_self_test(b"VFS did not release a file after its final handle was dropped");
+    }
+
+    let recreated = match vfs::create(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"VFS did not permit a new file after releasing old handles"),
+    };
+    drop(recreated);
+    if vfs::remove_file(b"/WRITE.TXT").is_err() {
+        fail_storage_self_test(b"VFS retained a stale open-file registry entry after handle drop");
+    }
+
+
+    const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
+    let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a shared-handle test file"),
+    };
+    let mut stale_writer = match vfs::open(SHARED_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a second handle to the same file"),
+    };
+    let mut stale_reader = match vfs::open(SHARED_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a third handle to the same file"),
+    };
+
+    const SHARED_INITIAL: [u8; 700] = [b'S'; 700];
+    if vfs::write(&mut shared_writer, &SHARED_INITIAL).ok() != Some(SHARED_INITIAL.len()) {
+        fail_storage_self_test(b"first open handle could not allocate a multi-cluster chain");
+    }
+    if stale_writer.seek(SHARED_INITIAL.len() as u64).is_err() {
+        fail_storage_self_test(b"second open handle did not refresh the file size before seeking");
+    }
+
+    const SHARED_EXTENSION_A: [u8; 100] = [b'A'; 100];
+    if vfs::write(&mut shared_writer, &SHARED_EXTENSION_A).ok()
+        != Some(SHARED_EXTENSION_A.len())
+    {
+        fail_storage_self_test(b"first open handle could not extend the file");
+    }
+
+    const SHARED_EXTENSION_B: [u8; 50] = [b'B'; 50];
+    if vfs::write(&mut stale_writer, &SHARED_EXTENSION_B).ok()
+        != Some(SHARED_EXTENSION_B.len())
+    {
+        fail_storage_self_test(b"second open handle could not use the refreshed cluster chain");
+    }
+    if stale_writer.size() != 800 {
+        fail_storage_self_test(b"second open handle overwrote a newer file size");
+    }
+
+    if !matches!(
+        vfs::remove_file(SHARED_FILE_PATH),
+        Err(crate::vfs::VfsError::Busy)
+    ) {
+        fail_storage_self_test(b"VFS deleted a file that had multiple open handles");
+    }
+
+    if stale_reader.refresh().is_err() || stale_reader.size() != 800 {
+        fail_storage_self_test(b"third open handle did not refresh the extended file size");
+    }
+    if stale_reader.seek(700).is_err() {
+        fail_storage_self_test(b"third open handle could not seek in the refreshed file");
+    }
+    let mut shared_tail = [0u8; 100];
+    let shared_tail_length = match vfs::read(&mut stale_reader, &mut shared_tail) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"third open handle could not read the extended cluster chain"),
+    };
+    let mut expected_shared_tail = [b'A'; 100];
+    expected_shared_tail[..50].fill(b'B');
+    if shared_tail_length != expected_shared_tail.len() || shared_tail != expected_shared_tail {
+        fail_storage_self_test(b"multiple open handles lost data or used stale file metadata");
+    }
+
+
+    let mut append_first = match vfs::open(SHARED_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open first concurrent-append handle"),
+    };
+    let mut append_second = match vfs::open(SHARED_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open second concurrent-append handle"),
+    };
+    if vfs::append(&mut append_first, b"+A").ok() != Some(2)
+        || vfs::append(&mut append_second, b"+B").ok() != Some(2)
+    {
+        fail_storage_self_test(b"VFS append operation failed with multiple open handles");
+    }
+    let mut appended_tail = [0u8; 4];
+    let appended_tail_length = match vfs::read(&mut stale_reader, &mut appended_tail) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read back serialized append operations"),
+    };
+    if appended_tail_length != 4 || &appended_tail != b"+A+B" {
+        fail_storage_self_test(b"append operations did not serialize at the latest EOF");
+    }
+
+    drop(shared_writer);
+    drop(stale_writer);
+    drop(stale_reader);
+    drop(append_first);
+    drop(append_second);
+    if vfs::remove_file(SHARED_FILE_PATH).is_err() {
+        fail_storage_self_test(b"VFS did not release the file after all handles were dropped");
     }
 
     if vfs::create_directory(b"/TESTDIR").is_err() {
@@ -532,6 +652,7 @@ fn run_vfs_self_test() {
     if vfs::remove_directory(b"/TESTDIR").is_ok() {
         fail_storage_self_test(b"FAT32 removed a non-empty directory");
     }
+    drop(nested);
     if vfs::remove_file(b"/TESTDIR/CHILD.TXT").is_err() {
         fail_storage_self_test(b"could not remove a FAT32 file");
     }
@@ -577,7 +698,8 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_long_file {
         fail_storage_self_test(b"directory listing did not expose a VFAT long filename");
     }
-
+    drop(long_file);
+    drop(reopened_long_file);
 
     const SECOND_LONG_FILE_PATH: &[u8] = b"/Long file name other.txt";
     let mut second_long_file = match vfs::create(SECOND_LONG_FILE_PATH) {
@@ -600,7 +722,7 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_second_long_file {
         fail_storage_self_test(b"directory listing lost the generated VFAT short-name alias");
     }
-
+    drop(second_long_file);
 
     const CROSS_CLUSTER_FILE_PATH: &[u8] = b"/Cross boundary long filename fixture.txt";
     const CROSS_CLUSTER_CONTENT: &[u8] = b"LFN directory-cluster boundary read-back.";
@@ -641,6 +763,8 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"directory listing lost an LFN sequence across directory clusters");
     }
+    drop(cross_cluster_file);
+    drop(reopened_cross_cluster_file);
 
     const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
     if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
@@ -680,6 +804,8 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_unicode_file {
         fail_storage_self_test(b"directory listing did not expose a Unicode VFAT filename");
     }
+    drop(unicode_file);
+    drop(reopened_unicode_file);
 
     if vfs::remove_file(UNICODE_FILE_PATH).is_err()
         || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
@@ -700,6 +826,7 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_FAT32_LS_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_APPEND_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_LFN_OK\r\n");
+    serial_write(b"SHINU_VFS_OPEN_FILES_OK\r\n");
 }
 
 fn parse_path_argument(argument: &[u8]) -> Option<&[u8]> {
@@ -853,12 +980,7 @@ fn execute_append(argument: &[u8]) {
             return;
         }
     };
-    let end = file.size();
-    if file.seek(end).is_err() {
-        serial_write(b"Unable to seek to end of file.\r\n");
-        return;
-    }
-    match vfs::write(&mut file, content) {
+    match vfs::append(&mut file, content) {
         Ok(written) if written == content.len() => {
             serial_write(b"File appended.\r\nSHINU_SHELL_APPEND_OK\r\n");
         }
@@ -894,6 +1016,9 @@ fn execute_rm(argument: &[u8]) {
 
     match vfs::remove_file(path) {
         Ok(()) => serial_write(b"File removed.\r\nSHINU_SHELL_RM_OK\r\n"),
+        Err(crate::vfs::VfsError::Busy) => {
+            serial_write(b"Close all open handles before removing the file.\r\n");
+        }
         Err(_) => serial_write(b"Unable to remove file. Directories require rmdir.\r\n"),
     }
 }

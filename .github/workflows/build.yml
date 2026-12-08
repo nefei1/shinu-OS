@@ -1020,7 +1020,8 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_DIRS_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_LS_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_APPEND_OK" build/qemu-shell.log
-          grep -Fq "SHINU_VFS_FAT32_LFN_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_LFN_OK"
+          grep -Fq "SHINU_VFS_OPEN_FILES_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat readme.txt" build/qemu-shell.log
           grep -Fq "Shinu OS FAT32 VFS is online." build/qemu-shell.log
           grep -Fq "SHINU_SHELL_CAT_OK" build/qemu-shell.log
@@ -1099,7 +1100,8 @@ jobs:
             grep -Fq "SHINU_VFS_FAT32_DIRS_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_LS_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_APPEND_OK" "$log_file"
-            grep -Fq "SHINU_VFS_FAT32_LFN_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_LFN_OK"
+            grep -Fq "SHINU_VFS_OPEN_FILES_OK" "$log_file"
           done
 
       - name: Upload bootable normal ISO
