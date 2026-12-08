@@ -236,6 +236,18 @@ fn run_exception_self_test_if_requested() {
     }
 }
 
+fn apic_disabled_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.apic=off")
+        })
+        .unwrap_or(false)
+}
+
 fn keyboard_test_requested() -> bool {
     EXECUTABLE_CMDLINE
         .response()
@@ -478,7 +490,13 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"SHINU_PAGING_READY\r\n");
 
     let mut apic_probe = None;
-    if cpu_info.features.apic && cpu_info.features.msr {
+    let force_legacy_pic = apic_disabled_requested();
+
+    if force_legacy_pic {
+        serial_write(b"APIC disabled by boot parameter; testing legacy PIC/PIT path\r\n");
+    }
+
+    if !force_legacy_pic && cpu_info.features.apic && cpu_info.features.msr {
         if let Some(info) = acpi_info.as_ref() {
             match apic::probe(info) {
                 Ok(summary) => {
@@ -546,6 +564,7 @@ pub extern "C" fn _start() -> ! {
             pic::enable_keyboard_irq();
         }
         serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
+        serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
     }
 
     run_keyboard_self_test(keyboard_ready);
