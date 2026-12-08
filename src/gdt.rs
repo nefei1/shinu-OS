@@ -146,7 +146,7 @@ fn make_tss_descriptor(base: u64, limit: u64) -> (u64, u64) {
 }
 
 pub fn initialize() -> bool {
-    let tss_base = unsafe { ptr::addr_of_mut!(TSS.0).cast::<u8>() };
+    let tss_base = ptr::addr_of_mut!(TSS.0).cast::<u8>();
 
     // TSS offsets follow the 64-bit layout: RSP0 at 0x04, IST1 at 0x24,
     // IST2 at 0x2C, IST3 at 0x34, IST4 at 0x3C, and I/O-map base at 0x66.
@@ -173,7 +173,7 @@ pub fn initialize() -> bool {
 
     let descriptor = Gdtr {
         limit: (size_of::<Gdt>() - 1) as u16,
-        base: unsafe { ptr::addr_of!(GDT) as u64 },
+        base: ptr::addr_of!(GDT) as u64,
     };
 
     unsafe {
