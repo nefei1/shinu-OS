@@ -13,6 +13,10 @@ const MAX_ISA_IRQS: usize = 16;
 const MAX_LOCAL_APIC_PROCESSORS: usize = 256;
 const MAX_NMI_SOURCES: usize = 32;
 const MAX_LOCAL_APIC_NMIS: usize = 64;
+pub const MAX_PCI_SEGMENTS: usize = 8;
+const MCFG_HEADER_LENGTH: usize = 44;
+const MCFG_ALLOCATION_LENGTH: usize = 16;
+const MCFG_BUS_SIZE: u64 = 1 << 20;
 const MAX_PHYSICAL_ADDRESS_BITS: u8 = 52;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,9 +33,19 @@ pub enum AcpiError {
     InvalidSdtLength,
     InvalidSdtChecksum,
     MalformedMadt,
+    MalformedMcfg,
     MadtNotFound,
     AddressOverflow,
     PagingUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PciSegmentInfo {
+    /// ECAM base corresponding to bus number zero, as specified by ACPI MCFG.
+    pub base_address: u64,
+    pub segment_group: u16,
+    pub start_bus: u8,
+    pub end_bus: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +104,10 @@ pub struct AcpiInfo {
     pub nmi_sources: [Option<NmiSource>; MAX_NMI_SOURCES],
     pub local_apic_nmi_count: u8,
     pub local_apic_nmis: [Option<LocalApicNmi>; MAX_LOCAL_APIC_NMIS],
+    pub pci_mcfg_present: bool,
+    pub pci_mcfg_valid: bool,
+    pub pci_segment_count: u8,
+    pub pci_segments: [Option<PciSegmentInfo>; MAX_PCI_SEGMENTS],
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +352,99 @@ fn read_sdt(
         revision: unsafe { read_u8(pointer, 8) },
         length,
     })
+}
+
+/// Parses the ACPI MCFG allocation structures. ECAM ranges are checked against
+/// the CPU physical-address width and must not overlap memory reported as usable.
+/// The MCFG base is defined for bus zero, even when start_bus is non-zero.
+fn parse_mcfg(
+    table: SdtInfo,
+    window: &MappingWindow,
+    entries: &[&Entry],
+    physical_address_bits: u8,
+) -> Result<([Option<PciSegmentInfo>; MAX_PCI_SEGMENTS], u8), AcpiError> {
+    if table.signature != *b"MCFG" || table.length < MCFG_HEADER_LENGTH {
+        return Err(AcpiError::MalformedMcfg);
+    }
+
+    let allocation_bytes = table.length - MCFG_HEADER_LENGTH;
+    if allocation_bytes == 0 || allocation_bytes % MCFG_ALLOCATION_LENGTH != 0 {
+        return Err(AcpiError::MalformedMcfg);
+    }
+
+    let allocation_count = allocation_bytes / MCFG_ALLOCATION_LENGTH;
+    if allocation_count > MAX_PCI_SEGMENTS {
+        return Err(AcpiError::MalformedMcfg);
+    }
+
+    let mapping = window
+        .map(table.physical_address, table.length)
+        .map_err(map_error)?;
+    let pointer = mapping.as_ptr();
+    let mut segments = [None; MAX_PCI_SEGMENTS];
+    let mut ranges = [(0u64, 0u64); MAX_PCI_SEGMENTS];
+
+    for index in 0..allocation_count {
+        let offset = MCFG_HEADER_LENGTH + index * MCFG_ALLOCATION_LENGTH;
+        let base_address = unsafe { read_u64(pointer, offset) };
+        let segment_group = unsafe { read_u16(pointer, offset + 8) };
+        let start_bus = unsafe { read_u8(pointer, offset + 10) };
+        let end_bus = unsafe { read_u8(pointer, offset + 11) };
+        let reserved = unsafe { read_u32(pointer, offset + 12) };
+
+        if reserved != 0
+            || start_bus > end_bus
+            || base_address == 0
+            || base_address & (MCFG_BUS_SIZE - 1) != 0
+        {
+            return Err(AcpiError::MalformedMcfg);
+        }
+
+        let region_start = base_address
+            .checked_add(u64::from(start_bus) * MCFG_BUS_SIZE)
+            .ok_or(AcpiError::AddressOverflow)?;
+        let bus_count = u64::from(end_bus) - u64::from(start_bus) + 1;
+        let region_length = bus_count
+            .checked_mul(MCFG_BUS_SIZE)
+            .and_then(|length| usize::try_from(length).ok())
+            .ok_or(AcpiError::AddressOverflow)?;
+        let region_end = region_start
+            .checked_add(region_length as u64)
+            .ok_or(AcpiError::AddressOverflow)?;
+
+        if !mmio_range_is_valid(
+            entries,
+            region_start,
+            region_length,
+            physical_address_bits,
+        ) {
+            return Err(AcpiError::MalformedMcfg);
+        }
+
+        for previous in 0..index {
+            let previous_segment = segments[previous].ok_or(AcpiError::MalformedMcfg)?;
+            let (previous_start, previous_end) = ranges[previous];
+            let bus_ranges_overlap = previous_segment.segment_group == segment_group
+                && start_bus <= previous_segment.end_bus
+                && previous_segment.start_bus <= end_bus;
+            let physical_ranges_overlap = region_start < previous_end
+                && previous_start < region_end;
+
+            if bus_ranges_overlap || physical_ranges_overlap {
+                return Err(AcpiError::MalformedMcfg);
+            }
+        }
+
+        segments[index] = Some(PciSegmentInfo {
+            base_address,
+            segment_group,
+            start_bus,
+            end_bus,
+        });
+        ranges[index] = (region_start, region_end);
+    }
+
+    Ok((segments, allocation_count as u8))
 }
 
 fn mps_inti_flags_are_valid(flags: u16) -> bool {
@@ -650,6 +761,10 @@ fn parse_madt(
         nmi_sources,
         local_apic_nmi_count,
         local_apic_nmis,
+        pci_mcfg_present: false,
+        pci_mcfg_valid: false,
+        pci_segment_count: 0,
+        pci_segments: [None; MAX_PCI_SEGMENTS],
     })
 }
 
@@ -719,6 +834,8 @@ pub fn discover(
 
     let mut checksummed_tables = 1u32;
     let mut madt = None;
+    let mut mcfg = None;
+    let mut duplicate_mcfg = false;
 
     for index in 0..root_table_count {
         let entry_offset = SDT_HEADER_LENGTH + index * entry_width;
@@ -738,9 +855,11 @@ pub fn discover(
 
         checksummed_tables = checksummed_tables.saturating_add(1);
 
-        if table.signature == *b"APIC" {
-            madt = Some(table);
-            break;
+        match &table.signature {
+            b"APIC" if madt.is_none() => madt = Some(table),
+            b"MCFG" if mcfg.is_none() => mcfg = Some(table),
+            b"MCFG" => duplicate_mcfg = true,
+            _ => {}
         }
     }
 
@@ -754,6 +873,18 @@ pub fn discover(
     info.root_signature = root_signature;
     info.root_table_count = root_table_count as u32;
     info.checksummed_tables = checksummed_tables;
+    if let Some(mcfg_table) = mcfg {
+        info.pci_mcfg_present = true;
+        if !duplicate_mcfg {
+            if let Ok((segments, count)) =
+                parse_mcfg(mcfg_table, &child_window, entries, physical_address_bits)
+            {
+                info.pci_mcfg_valid = true;
+                info.pci_segment_count = count;
+                info.pci_segments = segments;
+            }
+        }
+    }
 
     Ok(info)
 }
