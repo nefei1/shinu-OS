@@ -136,6 +136,32 @@ fn print_pci_devices() {
             serial_write(b"\r\n");
         }
 
+        if device.extended_capabilities.count > 0 {
+            serial_write(b"    Extended capabilities: ");
+            serial_write_u64(device.extended_capabilities.count as u64);
+            serial_write(b" (AER ");
+            serial_write_u64(device.extended_capabilities.aer_count as u64);
+            serial_write(b", DSN ");
+            serial_write_u64(device.extended_capabilities.dsn_count as u64);
+            serial_write(b", ACS ");
+            serial_write_u64(device.extended_capabilities.acs_count as u64);
+            serial_write(b", ARI ");
+            serial_write_u64(device.extended_capabilities.ari_count as u64);
+            serial_write(b", ATS ");
+            serial_write_u64(device.extended_capabilities.ats_count as u64);
+            serial_write(b", SR-IOV ");
+            serial_write_u64(device.extended_capabilities.sriov_count as u64);
+            serial_write(b", ReBAR ");
+            serial_write_u64(device.extended_capabilities.resizable_bar_count as u64);
+            serial_write(b", LTR ");
+            serial_write_u64(device.extended_capabilities.ltr_count as u64);
+            serial_write(b")");
+            if !device.extended_capabilities.chain_valid {
+                serial_write(b" [malformed chain]");
+            }
+            serial_write(b"\r\n");
+        }
+
         for bar in device.bars.iter().flatten() {
             serial_write(b"    BAR");
             serial_write_u64(bar.index as u64);
@@ -158,6 +184,9 @@ fn print_pci_devices() {
 
     if summary.capability_count > 0 {
         serial_write(b"SHINU_SHELL_PCI_CAP_OK\r\n");
+    }
+    if summary.extended_capability_count > 0 {
+        serial_write(b"SHINU_SHELL_PCI_EXT_CAP_OK\r\n");
     }
     if summary.nonzero_bar_count > 0 {
         serial_write(b"SHINU_SHELL_PCI_BAR_OK\r\n");

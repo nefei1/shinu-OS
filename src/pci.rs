@@ -6,6 +6,8 @@ use crate::{
 };
 
 const MAX_PCI_DEVICES: usize = 256;
+const EXTENDED_CAPABILITY_SLOTS: usize = 960;
+const EXTENDED_CAPABILITY_VISITED_WORDS: usize = (EXTENDED_CAPABILITY_SLOTS + 63) / 64;
 const ECAM_BUS_WINDOW_SIZE: usize = 1024 * 1024;
 const FUNCTIONS_PER_DEVICE: u8 = 8;
 const DEVICES_PER_BUS: u8 = 32;
@@ -59,6 +61,37 @@ impl PciCapabilitySummary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PciExtendedCapabilitySummary {
+    pub count: u16,
+    pub aer_count: u16,
+    pub dsn_count: u16,
+    pub acs_count: u16,
+    pub ari_count: u16,
+    pub ats_count: u16,
+    pub sriov_count: u16,
+    pub resizable_bar_count: u16,
+    pub ltr_count: u16,
+    pub chain_valid: bool,
+}
+
+impl PciExtendedCapabilitySummary {
+    pub const fn empty() -> Self {
+        Self {
+            count: 0,
+            aer_count: 0,
+            dsn_count: 0,
+            acs_count: 0,
+            ari_count: 0,
+            ats_count: 0,
+            sriov_count: 0,
+            resizable_bar_count: 0,
+            ltr_count: 0,
+            chain_valid: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PciDevice {
     pub segment_group: u16,
     pub bus: u8,
@@ -73,6 +106,7 @@ pub struct PciDevice {
     pub header_type: u8,
     pub bars: [Option<PciBar>; 6],
     pub capabilities: PciCapabilitySummary,
+    pub extended_capabilities: PciExtendedCapabilitySummary,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +125,16 @@ pub struct PciSummary {
     pub msix_capability_count: u16,
     pub pcie_capability_count: u16,
     pub malformed_capability_chain_count: u16,
+    pub extended_capability_count: u16,
+    pub aer_extended_capability_count: u16,
+    pub dsn_extended_capability_count: u16,
+    pub acs_extended_capability_count: u16,
+    pub ari_extended_capability_count: u16,
+    pub ats_extended_capability_count: u16,
+    pub sriov_extended_capability_count: u16,
+    pub resizable_bar_extended_capability_count: u16,
+    pub ltr_extended_capability_count: u16,
+    pub malformed_extended_capability_chain_count: u16,
 }
 
 impl PciSummary {
@@ -110,6 +154,16 @@ impl PciSummary {
             msix_capability_count: 0,
             pcie_capability_count: 0,
             malformed_capability_chain_count: 0,
+            extended_capability_count: 0,
+            aer_extended_capability_count: 0,
+            dsn_extended_capability_count: 0,
+            acs_extended_capability_count: 0,
+            ari_extended_capability_count: 0,
+            ats_extended_capability_count: 0,
+            sriov_extended_capability_count: 0,
+            resizable_bar_extended_capability_count: 0,
+            ltr_extended_capability_count: 0,
+            malformed_extended_capability_chain_count: 0,
         }
     }
 }
@@ -394,6 +448,140 @@ pub fn capability_decode_self_test() -> bool {
         && no_list.count == 0
 }
 
+fn extended_capability_index(offset: u16) -> Option<usize> {
+    if !(0x100..=0x0FFC).contains(&offset) || offset & 0x3 != 0 {
+        return None;
+    }
+
+    Some(usize::from(offset - 0x100) / 4)
+}
+
+fn is_absent_extended_capability_header(header: u32) -> bool {
+    header == 0 || header == u32::MAX
+}
+
+fn decode_extended_capability_chain(
+    first_offset: u16,
+    first_header: u32,
+    mut read_header: impl FnMut(u16) -> u32,
+) -> PciExtendedCapabilitySummary {
+    let mut summary = PciExtendedCapabilitySummary::empty();
+    let mut visited = [0u64; EXTENDED_CAPABILITY_VISITED_WORDS];
+    let mut offset = first_offset;
+    let mut header = first_header;
+
+    while offset != 0 {
+        let Some(index) = extended_capability_index(offset) else {
+            summary.chain_valid = false;
+            break;
+        };
+        let word = index / 64;
+        let bit = 1u64 << (index % 64);
+        if visited[word] & bit != 0 {
+            summary.chain_valid = false;
+            break;
+        }
+        visited[word] |= bit;
+
+        let id = (header & 0xFFFF) as u16;
+        if id == 0 || id == u16::MAX {
+            summary.chain_valid = false;
+            break;
+        }
+
+        summary.count = summary.count.saturating_add(1);
+        match id {
+            0x0001 => summary.aer_count = summary.aer_count.saturating_add(1),
+            0x0003 => summary.dsn_count = summary.dsn_count.saturating_add(1),
+            0x000D => summary.acs_count = summary.acs_count.saturating_add(1),
+            0x000E => summary.ari_count = summary.ari_count.saturating_add(1),
+            0x000F => summary.ats_count = summary.ats_count.saturating_add(1),
+            0x0010 => summary.sriov_count = summary.sriov_count.saturating_add(1),
+            0x0015 => summary.resizable_bar_count = summary.resizable_bar_count.saturating_add(1),
+            0x0018 => summary.ltr_count = summary.ltr_count.saturating_add(1),
+            _ => {}
+        }
+
+        // Bits 21:20 are reserved; the next-offset field is masked with 0xFFC.
+        let next = ((header >> 20) & 0x0FFC) as u16;
+        if next == 0 {
+            break;
+        }
+        if extended_capability_index(next).is_none() {
+            summary.chain_valid = false;
+            break;
+        }
+
+        offset = next;
+        header = read_header(offset);
+    }
+
+    summary
+}
+
+fn read_extended_capability_summary(
+    function: *const u8,
+    conventional: PciCapabilitySummary,
+) -> PciExtendedCapabilitySummary {
+    // Extended capability space belongs to PCI Express functions. Avoid probing
+    // offsets above the first 256 bytes on legacy PCI functions.
+    if conventional.pcie_count == 0 {
+        return PciExtendedCapabilitySummary::empty();
+    }
+
+    let first_header = unsafe { read_config_u32(function, 0x100) };
+    if is_absent_extended_capability_header(first_header) {
+        return PciExtendedCapabilitySummary::empty();
+    }
+
+    decode_extended_capability_chain(0x100, first_header, |offset| unsafe {
+        read_config_u32(function, usize::from(offset))
+    })
+}
+
+/// Validates extended-capability bounds, IDs, terminating links, and cycles.
+pub fn extended_capability_decode_self_test() -> bool {
+    // Low two Next-pointer bits are reserved and ignored by the 0xFFC mask.
+    let first_header = 0x0001 | (1 << 16) | (0x0123 << 20);
+    let valid = decode_extended_capability_chain(0x0100, first_header, |offset| match offset {
+        0x0120 => 0x0003 | (1 << 16) | (0x0180 << 20),
+        0x0180 => 0x000D | (1 << 16),
+        _ => u32::MAX,
+    });
+    let valid_chain = valid.chain_valid
+        && valid.count == 3
+        && valid.aer_count == 1
+        && valid.dsn_count == 1
+        && valid.acs_count == 1;
+
+    let cyclic_header = 0x0001 | (1 << 16) | (0x0100 << 20);
+    let cyclic = decode_extended_capability_chain(0x0100, cyclic_header, |_| cyclic_header);
+    let cycle_detected = !cyclic.chain_valid && cyclic.count == 1 && cyclic.aer_count == 1;
+
+    let invalid_next_header = 0x0001 | (1 << 16) | (0x0080 << 20);
+    let invalid_next = decode_extended_capability_chain(0x0100, invalid_next_header, |_| 0);
+    let invalid_offset_detected = !invalid_next.chain_valid && invalid_next.count == 1;
+
+    let highest_offset = decode_extended_capability_chain(0x0FFC, 0x0018 | (1 << 16), |_| 0);
+    let highest_offset_valid = highest_offset.chain_valid
+        && highest_offset.count == 1
+        && highest_offset.ltr_count == 1;
+
+    let absent_zero = is_absent_extended_capability_header(0);
+    let absent_ones = is_absent_extended_capability_header(u32::MAX);
+    let invalid_unaligned = extended_capability_index(0x0101).is_none();
+    let invalid_low = extended_capability_index(0x00FC).is_none();
+
+    valid_chain
+        && cycle_detected
+        && invalid_offset_detected
+        && highest_offset_valid
+        && absent_zero
+        && absent_ones
+        && invalid_unaligned
+        && invalid_low
+}
+
 #[inline]
 fn function_offset(device: u8, function: u8) -> usize {
     (usize::from(device) << 15) | (usize::from(function) << 12)
@@ -494,6 +682,51 @@ fn enumerate_segment(
                 let subclass = (class_register >> 16) as u8;
                 let bars = read_bars(function, header_type);
                 let capabilities = read_capability_summary(function, header_type);
+                let extended_capabilities =
+                    read_extended_capability_summary(function, capabilities);
+                state.summary.extended_capability_count = state
+                    .summary
+                    .extended_capability_count
+                    .saturating_add(extended_capabilities.count);
+                state.summary.aer_extended_capability_count = state
+                    .summary
+                    .aer_extended_capability_count
+                    .saturating_add(extended_capabilities.aer_count);
+                state.summary.dsn_extended_capability_count = state
+                    .summary
+                    .dsn_extended_capability_count
+                    .saturating_add(extended_capabilities.dsn_count);
+                state.summary.acs_extended_capability_count = state
+                    .summary
+                    .acs_extended_capability_count
+                    .saturating_add(extended_capabilities.acs_count);
+                state.summary.ari_extended_capability_count = state
+                    .summary
+                    .ari_extended_capability_count
+                    .saturating_add(extended_capabilities.ari_count);
+                state.summary.ats_extended_capability_count = state
+                    .summary
+                    .ats_extended_capability_count
+                    .saturating_add(extended_capabilities.ats_count);
+                state.summary.sriov_extended_capability_count = state
+                    .summary
+                    .sriov_extended_capability_count
+                    .saturating_add(extended_capabilities.sriov_count);
+                state.summary.resizable_bar_extended_capability_count = state
+                    .summary
+                    .resizable_bar_extended_capability_count
+                    .saturating_add(extended_capabilities.resizable_bar_count);
+                state.summary.ltr_extended_capability_count = state
+                    .summary
+                    .ltr_extended_capability_count
+                    .saturating_add(extended_capabilities.ltr_count);
+                if !extended_capabilities.chain_valid {
+                    state.summary.malformed_extended_capability_chain_count = state
+                        .summary
+                        .malformed_extended_capability_chain_count
+                        .saturating_add(1);
+                }
+
                 state.summary.capability_count = state
                     .summary
                     .capability_count
@@ -556,6 +789,7 @@ fn enumerate_segment(
                     header_type: header_type & 0x7F,
                     bars,
                     capabilities,
+                    extended_capabilities,
                 };
                 let index = state.summary.device_count;
                 state.devices[index] = Some(device_info);

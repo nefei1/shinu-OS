@@ -629,6 +629,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
+    if !pci::extended_capability_decode_self_test() {
+        fail(b"PCI Express extended-capability decoding self-test failed");
+    }
+    serial_write(b"PCI Express extended-capability decoding: verified\r\n");
+    serial_write(b"SHINU_PCI_EXT_CAPABILITY_DECODE_READY\r\n");
+
     if !pci::capability_decode_self_test() {
         fail(b"PCI conventional capability decoding self-test failed");
     }
@@ -679,10 +685,33 @@ pub extern "C" fn _start() -> ! {
     serial_write_u64(pci_summary.msix_capability_count as u64);
     serial_write(b" MSI-X), malformed chains: ");
     serial_write_u64(pci_summary.malformed_capability_chain_count as u64);
+    serial_write(b", extended capabilities: ");
+    serial_write_u64(pci_summary.extended_capability_count as u64);
+    serial_write(b" (AER ");
+    serial_write_u64(pci_summary.aer_extended_capability_count as u64);
+    serial_write(b", DSN ");
+    serial_write_u64(pci_summary.dsn_extended_capability_count as u64);
+    serial_write(b", ACS ");
+    serial_write_u64(pci_summary.acs_extended_capability_count as u64);
+    serial_write(b", ARI ");
+    serial_write_u64(pci_summary.ari_extended_capability_count as u64);
+    serial_write(b", ATS ");
+    serial_write_u64(pci_summary.ats_extended_capability_count as u64);
+    serial_write(b", SR-IOV ");
+    serial_write_u64(pci_summary.sriov_extended_capability_count as u64);
+    serial_write(b", ReBAR ");
+    serial_write_u64(pci_summary.resizable_bar_extended_capability_count as u64);
+    serial_write(b", LTR ");
+    serial_write_u64(pci_summary.ltr_extended_capability_count as u64);
+    serial_write(b"), malformed extended chains: ");
+    serial_write_u64(pci_summary.malformed_extended_capability_chain_count as u64);
     serial_write(b"\r\n");
     serial_write(b"SHINU_PCI_READY\r\n");
     if pci_summary.capability_count > 0 {
         serial_write(b"SHINU_PCI_CAPABILITY_READY\r\n");
+    }
+    if pci_summary.extended_capability_count > 0 {
+        serial_write(b"SHINU_PCI_EXT_CAPABILITY_READY\r\n");
     }
     if pci_summary.nonzero_bar_count > 0 {
         serial_write(b"SHINU_PCI_BAR_READY\r\n");
