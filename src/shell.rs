@@ -619,6 +619,7 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_TEST_HANDLE_LIFECYCLE_OK\r\n");
 
     const TRUNCATE_PATH: &[u8] = b"/TRUNCATE.TXT";
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_CREATE\r\n");
     let mut truncate_file = match vfs::create(TRUNCATE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file-size test file"),
@@ -629,10 +630,12 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not write the initial file-size test contents");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_INITIAL_WRITE_OK\r\n");
     let mut stale_truncate_handle = match vfs::open(TRUNCATE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a second file-size test handle"),
     };
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_SECOND_HANDLE_OK\r\n");
 
     if truncate_file.set_len(100).is_err()
         || truncate_file.size() != 100
@@ -641,6 +644,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 shrinking did not update file size across handles");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_SHRINK_OK\r\n");
     truncate_file.rewind();
     let mut truncated_prefix = [0u8; 128];
     let truncated_prefix_length = match vfs::read(&mut truncate_file, &mut truncated_prefix) {
@@ -652,6 +656,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 shrinking changed data before the new EOF");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_PREFIX_OK\r\n");
 
     if truncate_file.set_len(700).is_err()
         || stale_truncate_handle.refresh().is_err()
@@ -668,6 +673,7 @@ fn run_vfs_self_test() {
     if extended_gap_length != 600 || extended_gap != [0u8; 600] {
         fail_storage_self_test(b"FAT32 extension exposed stale data instead of zero-filled bytes");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_EXTEND_ZERO_FILL_OK\r\n");
 
     if truncate_file.set_len(0).is_err()
         || truncate_file.size() != 0
@@ -679,6 +685,7 @@ fn run_vfs_self_test() {
     if vfs::read(&mut stale_truncate_handle, &mut extended_gap).ok() != Some(0) {
         fail_storage_self_test(b"FAT32 zero-length file did not report EOF");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_ZERO_OK\r\n");
 
     if truncate_file.set_len(700).is_err() {
         fail_storage_self_test(b"FAT32 could not extend an empty file");
@@ -692,6 +699,7 @@ fn run_vfs_self_test() {
     if zero_extended_length != 700 || zero_extended_file != [0u8; 700] {
         fail_storage_self_test(b"FAT32 extending an empty file did not allocate zero-filled clusters");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_EMPTY_EXTEND_OK\r\n");
 
     if truncate_file.seek(0).is_err()
         || vfs::write(&mut truncate_file, b"XYZ").ok() != Some(3)
@@ -712,6 +720,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 re-extension exposed data from before a previous EOF");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_REWRITE_OK\r\n");
 
     if !matches!(
         truncate_file.set_len(u64::from(u32::MAX) + 1),
@@ -719,6 +728,7 @@ fn run_vfs_self_test() {
     ) {
         fail_storage_self_test(b"FAT32 accepted a file length beyond the 32-bit size field");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_OVERSIZE_OK\r\n");
 
     if truncate_file.set_len(0).is_err() {
         fail_storage_self_test(b"FAT32 final zero-length truncation failed");
@@ -728,6 +738,7 @@ fn run_vfs_self_test() {
     if vfs::remove_file(TRUNCATE_PATH).is_err() {
         fail_storage_self_test(b"could not remove the file-size test file");
     }
+    serial_write(b"SHINU_VFS_TEST_TRUNCATE_DONE\r\n");
 
     const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
     let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
