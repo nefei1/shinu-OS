@@ -36,6 +36,8 @@ fn print_help() {
     serial_write(b"  memory   Show physical memory information\r\n");
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");    serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
+    serial_write(b"  touch    Create an empty 8.3 file on the mounted FAT32 volume\r\n");
+    serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
@@ -266,6 +268,9 @@ fn run_block_self_test() {
         Err(BlockError::InvalidBufferLength) => {
             fail_storage_self_test(b"read buffer is not sector aligned");
         }
+        Err(BlockError::ReadOnly) => {
+            fail_storage_self_test(b"unexpected read-only block device");
+        }
         Err(BlockError::DeviceError) => {
             fail_storage_self_test(b"unspecified block device error");
         }
@@ -297,8 +302,22 @@ fn run_block_self_test() {
         fail_storage_self_test(b"non-sector-aligned read buffer was not rejected");
     }
 
-    serial_write(b"VirtIO block sectors 1-2 read and verified; bounds checked\r\n");
+    let write_marker = b"SHINU-VIRTIO-WRITE-TEST";
+    let mut write_sector = [0u8; SECTOR_SIZE];
+    write_sector[..write_marker.len()].copy_from_slice(write_marker);
+    if virtio_blk::write_sectors(3, &write_sector).is_err() {
+        fail_storage_self_test(b"VirtIO block sector write failed");
+    }
+    let mut written_sector = [0u8; SECTOR_SIZE];
+    if virtio_blk::read_sectors(3, &mut written_sector).is_err()
+        || &written_sector[..write_marker.len()] != write_marker
+    {
+        fail_storage_self_test(b"VirtIO block write/read verification failed");
+    }
+
+    serial_write(b"VirtIO block sectors 1-2 read and verified; sector 3 write/read verified; bounds checked\r\n");
     serial_write(b"SHINU_VIRTIO_BLK_READ_OK\r\n");
+    serial_write(b"SHINU_VIRTIO_BLK_WRITE_OK\r\n");
 }
 
 fn initialize_vfs(vfs_test: bool) {
@@ -374,8 +393,33 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 lookup accepted a missing file");
     }
 
-    serial_write(b"FAT32 VFS opened, read, rewound, and validated README.TXT\r\n");
+    const WRITTEN: &[u8] = b"Shinu FAT32 write support is online.\n";
+    let mut created = match vfs::create(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a FAT32 test file"),
+    };
+    if vfs::write(&mut created, WRITTEN).ok() != Some(WRITTEN.len()) {
+        fail_storage_self_test(b"FAT32 file write failed");
+    }
+    created.rewind();
+    let mut written_contents = [0u8; 64];
+    let written_length = match vfs::read(&mut created, &mut written_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read back the FAT32 test file"),
+    };
+    if written_length != WRITTEN.len()
+        || &written_contents[..written_length] != WRITTEN
+        || created.size() != WRITTEN.len() as u64
+    {
+        fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");
+    }
+    if vfs::create(b"/WRITE.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 create accepted an existing file");
+    }
+
+    serial_write(b"FAT32 VFS opened, read, rewound, created, wrote, and verified files\r\n");
     serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
 }
 
 fn execute_cat(path: &[u8]) {
@@ -405,6 +449,51 @@ fn execute_cat(path: &[u8]) {
     }
 
     serial_write(b"\r\nSHINU_SHELL_CAT_OK\r\n");
+}
+
+fn execute_touch(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: touch <path>\r\n");
+        return;
+    }
+
+    match vfs::create(path) {
+        Ok(_) => serial_write(b"File created.\r\nSHINU_SHELL_TOUCH_OK\r\n"),
+        Err(_) => serial_write(b"Unable to create file. Check the path, name, and mounted volume.\r\n"),
+    }
+}
+
+fn execute_write(argument: &[u8]) {
+    let Some(separator) = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t') else {
+        serial_write(b"Usage: write <path> <text>\r\n");
+        return;
+    };
+    let path = &argument[..separator];
+    let mut content = &argument[separator + 1..];
+    while content
+        .first()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        content = &content[1..];
+    }
+    if path.is_empty() || content.is_empty() {
+        serial_write(b"Usage: write <path> <text>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::create(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to create file; it may already exist or the path is invalid.\r\n");
+            return;
+        }
+    };
+    match vfs::write(&mut file, content) {
+        Ok(written) if written == content.len() => {
+            serial_write(b"File written.\r\nSHINU_SHELL_WRITE_OK\r\n");
+        }
+        _ => serial_write(b"File write failed.\r\n"),
+    }
 }
 
 fn print_task_info() {
@@ -502,6 +591,8 @@ fn execute_command(command: &[u8]) {
         b"pci" => print_pci_devices(),
         b"block" => print_block_info(),
         b"cat" => execute_cat(argument),
+        b"touch" => execute_touch(argument),
+        b"write" => execute_write(argument),
         b"uptime" => print_uptime(),
         b"sleep" => execute_sleep(argument),
         b"tasks" => print_task_info(),

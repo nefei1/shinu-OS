@@ -1,5 +1,6 @@
 use core::{
     cell::UnsafeCell,
+    hint::spin_loop,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -18,6 +19,32 @@ unsafe impl Sync for MountCell {}
 
 static MOUNT: MountCell = MountCell(UnsafeCell::new(None));
 static MOUNTED: AtomicBool = AtomicBool::new(false);
+static VFS_LOCK: AtomicBool = AtomicBool::new(false);
+
+struct VfsLockGuard {
+    _preemption: crate::scheduler::PreemptionGuard,
+}
+
+impl VfsLockGuard {
+    fn acquire() -> Self {
+        let preemption = crate::scheduler::PreemptionGuard::new();
+        while VFS_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            spin_loop();
+        }
+        Self {
+            _preemption: preemption,
+        }
+    }
+}
+
+impl Drop for VfsLockGuard {
+    fn drop(&mut self) {
+        VFS_LOCK.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MountInfo {
@@ -104,6 +131,7 @@ pub fn mounted_info() -> Option<MountInfo> {
 }
 
 pub fn open(path: &[u8]) -> Result<File, VfsError> {
+    let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -117,6 +145,7 @@ pub fn open(path: &[u8]) -> Result<File, VfsError> {
 }
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
+    let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -127,5 +156,37 @@ pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
     let mut device = VirtioBlockDevice;
     volume
         .read(&mut device, &mut file.inner, output)
+        .map_err(VfsError::Fat32)
+}
+
+/// Creates an empty 8.3 file in the mounted FAT32 volume.
+pub fn create(path: &[u8]) -> Result<File, VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    let inner = volume.create(&mut device, path).map_err(VfsError::Fat32)?;
+    Ok(File { inner })
+}
+
+/// Writes bytes at the file handle's current position and updates its FAT32
+/// allocation chain and directory entry.
+pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .write(&mut device, &mut file.inner, input)
         .map_err(VfsError::Fat32)
 }

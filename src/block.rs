@@ -13,6 +13,7 @@ pub struct BlockDeviceInfo {
 pub enum BlockError {
     InvalidBufferLength,
     OutOfRange,
+    ReadOnly,
     Timeout,
     DeviceError,
     InvalidCompletionId(u32),
@@ -27,5 +28,9 @@ pub trait BlockDevice {
 
     /// Reads complete 512-byte sectors into a caller-owned buffer.
     fn read_sectors(&mut self, first_sector: u64, output: &mut [u8])
+        -> Result<(), BlockError>;
+
+    /// Writes complete 512-byte sectors from a caller-owned buffer.
+    fn write_sectors(&mut self, first_sector: u64, input: &[u8])
         -> Result<(), BlockError>;
 }
