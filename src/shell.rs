@@ -320,7 +320,7 @@ fn run_block_self_test() {
     }
 
     const BATCH_SECTOR_COUNT: usize = virtio_blk::MAX_TRANSFER_SECTORS + 1;
-    let mut batch_data = [0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
+    let mut batch_data = alloc::vec![0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
     for (index, byte) in batch_data.iter_mut().enumerate() {
         *byte = (index.wrapping_mul(37).wrapping_add(index / SECTOR_SIZE)) as u8;
     }
