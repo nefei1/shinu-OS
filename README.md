@@ -11,6 +11,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
+- **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
 - **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
 - **Memory map:** Limine memory-map and HHDM discovery.

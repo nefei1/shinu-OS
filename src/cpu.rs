@@ -1,0 +1,217 @@
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CpuidRegisters {
+    eax: u32,
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+}
+
+impl From<core::arch::x86_64::CpuidResult> for CpuidRegisters {
+    fn from(registers: core::arch::x86_64::CpuidResult) -> Self {
+        Self {
+            eax: registers.eax,
+            ebx: registers.ebx,
+            ecx: registers.ecx,
+            edx: registers.edx,
+        }
+    }
+}
+
+fn query_if_supported(
+    leaf: u32,
+    subleaf: u32,
+    max_basic_leaf: u32,
+    max_extended_leaf: u32,
+) -> CpuidRegisters {
+    let supported = if leaf >= 0x8000_0000 {
+        leaf <= max_extended_leaf
+    } else {
+        leaf <= max_basic_leaf
+    };
+
+    if !supported {
+        return CpuidRegisters::default();
+    }
+
+    __cpuid_count(leaf, subleaf).into()
+}
+
+#[inline]
+fn bit(value: u32, position: u32) -> bool {
+    value & (1 << position) != 0
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuFeatures {
+    pub tsc: bool,
+    pub msr: bool,
+    pub pae: bool,
+    pub apic: bool,
+    pub x2apic: bool,
+    pub sse2: bool,
+    pub xsave: bool,
+    pub osxsave: bool,
+    pub avx: bool,
+    pub avx2: bool,
+    pub nx: bool,
+    pub page_1g: bool,
+    pub rdtscp: bool,
+    pub invariant_tsc: bool,
+    pub long_mode: bool,
+    pub fsgsbase: bool,
+    pub invpcid: bool,
+    pub smep: bool,
+    pub smap: bool,
+    pub la57: bool,
+    pub rdrand: bool,
+    pub rdseed: bool,
+    pub aes: bool,
+    pub tsc_deadline: bool,
+    pub pat: bool,
+    pub pge: bool,
+    pub hypervisor: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CpuInfo {
+    pub vendor: [u8; 12],
+    brand_bytes: [u8; 48],
+    pub family: u16,
+    pub model: u16,
+    pub stepping: u8,
+    pub physical_address_bits: u8,
+    pub linear_address_bits: u8,
+    pub max_basic_leaf: u32,
+    pub max_extended_leaf: u32,
+    pub features: CpuFeatures,
+}
+
+impl CpuInfo {
+    /// Returns the processor brand string without its trailing spaces or NULs.
+    pub fn brand(&self) -> &[u8] {
+        let mut length = self.brand_bytes.len();
+
+        while length > 0 {
+            let byte = self.brand_bytes[length - 1];
+            if byte != 0 && byte != b' ' {
+                break;
+            }
+            length -= 1;
+        }
+
+        &self.brand_bytes[..length]
+    }
+}
+
+pub fn identify() -> CpuInfo {
+    let base = __cpuid(0);
+    let max_basic_leaf = base.eax;
+
+    let mut vendor = [0u8; 12];
+    vendor[0..4].copy_from_slice(&base.ebx.to_le_bytes());
+    vendor[4..8].copy_from_slice(&base.edx.to_le_bytes());
+    vendor[8..12].copy_from_slice(&base.ecx.to_le_bytes());
+
+    let extended_root = __cpuid(0x8000_0000);
+    let max_extended_leaf = if extended_root.eax >= 0x8000_0000 {
+        extended_root.eax
+    } else {
+        0
+    };
+
+    let leaf1 = query_if_supported(1, 0, max_basic_leaf, max_extended_leaf);
+    let leaf7 = query_if_supported(7, 0, max_basic_leaf, max_extended_leaf);
+    let extended1 = query_if_supported(0x8000_0001, 0, max_basic_leaf, max_extended_leaf);
+    let extended7 = query_if_supported(0x8000_0007, 0, max_basic_leaf, max_extended_leaf);
+    let extended8 = query_if_supported(0x8000_0008, 0, max_basic_leaf, max_extended_leaf);
+
+    let base_family = ((leaf1.eax >> 8) & 0x0F) as u16;
+    let extended_family = ((leaf1.eax >> 20) & 0xFF) as u16;
+    let family = if base_family == 0x0F {
+        base_family + extended_family
+    } else {
+        base_family
+    };
+
+    let base_model = ((leaf1.eax >> 4) & 0x0F) as u16;
+    let extended_model = ((leaf1.eax >> 16) & 0x0F) as u16;
+    let model = if base_family == 0x06 || base_family == 0x0F {
+        base_model | (extended_model << 4)
+    } else {
+        base_model
+    };
+    let stepping = (leaf1.eax & 0x0F) as u8;
+
+    let mut brand_bytes = [0u8; 48];
+    if max_extended_leaf >= 0x8000_0004 {
+        for index in 0..3 {
+            let registers = query_if_supported(
+                0x8000_0002 + index,
+                0,
+                max_basic_leaf,
+                max_extended_leaf,
+            );
+            let start = (index as usize) * 16;
+            brand_bytes[start..start + 4].copy_from_slice(&registers.eax.to_le_bytes());
+            brand_bytes[start + 4..start + 8].copy_from_slice(&registers.ebx.to_le_bytes());
+            brand_bytes[start + 8..start + 12].copy_from_slice(&registers.ecx.to_le_bytes());
+            brand_bytes[start + 12..start + 16].copy_from_slice(&registers.edx.to_le_bytes());
+        }
+    }
+
+    let physical_address_bits = if max_extended_leaf >= 0x8000_0008 {
+        (extended8.eax & 0xFF) as u8
+    } else {
+        36
+    };
+    let linear_address_bits = if max_extended_leaf >= 0x8000_0008 {
+        ((extended8.eax >> 8) & 0xFF) as u8
+    } else {
+        48
+    };
+
+    let features = CpuFeatures {
+        tsc: bit(leaf1.edx, 4),
+        msr: bit(leaf1.edx, 5),
+        pae: bit(leaf1.edx, 6),
+        apic: bit(leaf1.edx, 9),
+        x2apic: bit(leaf1.ecx, 21),
+        sse2: bit(leaf1.edx, 26),
+        xsave: bit(leaf1.ecx, 26),
+        osxsave: bit(leaf1.ecx, 27),
+        avx: bit(leaf1.ecx, 28),
+        rdrand: bit(leaf1.ecx, 30),
+        aes: bit(leaf1.ecx, 25),
+        tsc_deadline: bit(leaf1.ecx, 24),
+        pat: bit(leaf1.edx, 16),
+        pge: bit(leaf1.edx, 13),
+        avx2: bit(leaf7.ebx, 5),
+        fsgsbase: bit(leaf7.ebx, 0),
+        invpcid: bit(leaf7.ebx, 10),
+        smep: bit(leaf7.ebx, 7),
+        smap: bit(leaf7.ebx, 20),
+        rdseed: bit(leaf7.ebx, 18),
+        la57: bit(leaf7.ecx, 16),
+        nx: bit(extended1.edx, 20),
+        page_1g: bit(extended1.edx, 26),
+        rdtscp: bit(extended1.edx, 27),
+        long_mode: bit(extended1.edx, 29),
+        invariant_tsc: bit(extended7.edx, 8),
+        hypervisor: bit(leaf1.ecx, 31),
+    };
+
+    CpuInfo {
+        vendor,
+        brand_bytes,
+        family,
+        model,
+        stepping,
+        physical_address_bits,
+        linear_address_bits,
+        max_basic_leaf,
+        max_extended_leaf,
+        features,
+    }
+}

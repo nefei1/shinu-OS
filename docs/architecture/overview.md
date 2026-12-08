@@ -22,6 +22,12 @@ The first bootable image uses the Limine boot protocol and bootloader. The kerne
 
 A Shinu-owned boot manager or loader remains a future option. It should be designed once kernel loading requirements, memory layout, image format, and recovery requirements are better understood.
 
+## CPU feature discovery
+
+During early boot the kernel queries CPUID leaves only when the processor reports them as supported. It records the vendor and brand strings, family/model/stepping, physical and linear address widths, and relevant features for the memory manager and later driver subsystems.
+
+The inventory includes APIC/x2APIC, TSC and invariant TSC, MSR, PAE, SSE2, XSAVE/OSXSAVE, AVX/AVX2, NX, 1 GiB pages, RDTSCP, FSGSBASE, INVPCID, SMEP, SMAP, and LA57 capability. Capability reporting is kept separate from enabling a feature: for example, CPUID reporting AVX does not mean the kernel has enabled XSAVE state management or may safely execute AVX instructions yet.
+
 ## GDT, TSS, and emergency stacks
 
 Shinu installs its own ring-0 GDT and loads a 64-bit TSS with `ltr`. The TSS has a dedicated ring-0 privilege-transition stack and separate IST stacks for double fault, NMI, machine check, and page fault. The GDT register and task-register selector are read back and checked during initialization.

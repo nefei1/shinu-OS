@@ -69,6 +69,7 @@ jobs:
             exit 1
           fi
 
+          grep -Fq "SHINU_CPU_READY" build/qemu-normal.log
           grep -Fq "SHINU_GDT_TSS_READY" build/qemu-normal.log
           grep -Fq "SHINU_IDT_READY" build/qemu-normal.log
           grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log

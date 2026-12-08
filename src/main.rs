@@ -15,6 +15,7 @@ use limine::{
     },
 };
 
+mod cpu;
 mod gdt;
 mod interrupts;
 mod memory;
@@ -142,6 +143,43 @@ fn serial_write_hex(mut value: u64) {
     serial_write(&buffer);
 }
 
+
+fn print_cpu_features(features: cpu::CpuFeatures) {
+    fn emit(name: &[u8], supported: bool) {
+        if supported {
+            serial_write(name);
+            serial_write(b" ");
+        }
+    }
+
+    emit(b"TSC", features.tsc);
+    emit(b"MSR", features.msr);
+    emit(b"PAE", features.pae);
+    emit(b"APIC", features.apic);
+    emit(b"x2APIC", features.x2apic);
+    emit(b"SSE2", features.sse2);
+    emit(b"XSAVE", features.xsave);
+    emit(b"OSXSAVE", features.osxsave);
+    emit(b"AVX", features.avx);
+    emit(b"AVX2", features.avx2);
+    emit(b"NX", features.nx);
+    emit(b"1GiB-pages", features.page_1g);
+    emit(b"RDTSCP", features.rdtscp);
+    emit(b"invariant-TSC", features.invariant_tsc);
+    emit(b"FSGSBASE", features.fsgsbase);
+    emit(b"INVPCID", features.invpcid);
+    emit(b"SMEP", features.smep);
+    emit(b"SMAP", features.smap);
+    emit(b"LA57", features.la57);
+    emit(b"RDRAND", features.rdrand);
+    emit(b"RDSEED", features.rdseed);
+    emit(b"AES", features.aes);
+    emit(b"TSCD", features.tsc_deadline);
+    emit(b"PAT", features.pat);
+    emit(b"PGE", features.pge);
+    emit(b"hypervisor", features.hypervisor);
+}
+
 fn halt() -> ! {
     loop {
         unsafe {
@@ -219,6 +257,33 @@ pub extern "C" fn _start() -> ! {
     serial_init();
     serial_write(b"\r\nShinu OS kernel\r\n");
     serial_write(b"Architecture: x86_64\r\n");
+
+    let cpu_info = cpu::identify();
+    if !cpu_info.features.long_mode {
+        fail(b"CPU does not support long mode");
+    }
+
+    serial_write(b"CPU vendor: ");
+    serial_write(&cpu_info.vendor);
+    serial_write(b"\r\nCPU brand: ");
+    serial_write(cpu_info.brand());
+    serial_write(b"\r\nCPU family/model/stepping: ");
+    serial_write_u64(cpu_info.family as u64);
+    serial_write(b"/");
+    serial_write_u64(cpu_info.model as u64);
+    serial_write(b"/");
+    serial_write_u64(cpu_info.stepping as u64);
+    serial_write(b"\r\nCPU address widths: physical ");
+    serial_write_u64(cpu_info.physical_address_bits as u64);
+    serial_write(b", linear ");
+    serial_write_u64(cpu_info.linear_address_bits as u64);
+    serial_write(b" bits\r\nCPU max CPUID leaves: basic 0x");
+    serial_write_hex(cpu_info.max_basic_leaf as u64);
+    serial_write(b", extended 0x");
+    serial_write_hex(cpu_info.max_extended_leaf as u64);
+    serial_write(b"\r\nCPU features: ");
+    print_cpu_features(cpu_info.features);
+    serial_write(b"\r\nSHINU_CPU_READY\r\n");
 
     if !BASE_REVISION.is_supported() {
         fail(b"Limine base revision 3 is not supported");
