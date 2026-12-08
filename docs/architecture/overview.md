@@ -100,7 +100,7 @@ The QEMU boot self-test allocates a frame, writes to its first and last bytes, f
 
 ## Kernel clock and timekeeping
 
-The timer backends publish elapsed periods through a controller-independent clock module. The current clock uses a nominal 100 Hz tick: xAPIC mode uses the calibrated Local APIC periodic timer, while the legacy fallback uses PIT channel 0 through the 8259 PIC. Consumers read monotonic ticks or milliseconds without depending on either interrupt controller. The initial millisecond conversion reflects the nominal timer rate; a future HPET or invariant-TSC clocksource can replace the backends without changing shell or scheduler-facing APIs.
+The timer backends publish elapsed periods through a controller-independent clock module. The 100 Hz tick remains the scheduler quantum: xAPIC mode uses the calibrated Local APIC periodic timer, while the legacy fallback uses PIT channel 0 through the 8259 PIC. Elapsed-time consumers use the separate monotonic nanosecond clocksource, which selects invariant TSC when available and otherwise falls back to the 100 Hz tick.
 
 ## Controller-independent clock and timekeeping
 
