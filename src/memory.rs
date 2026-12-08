@@ -30,6 +30,7 @@ static REGIONS: [MemoryRegion; MAX_MEMORY_REGIONS] =
     [const { MemoryRegion::new() }; MAX_MEMORY_REGIONS];
 static REGION_COUNT: AtomicUsize = AtomicUsize::new(0);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
+static USABLE_BYTES: AtomicU64 = AtomicU64::new(0);
 static INITIALIZATION_STATE: AtomicU8 = AtomicU8::new(UNINITIALIZED);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,6 +128,7 @@ fn initialize_inner(
     }
 
     HHDM_OFFSET.store(hhdm_offset, Ordering::Relaxed);
+    USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
     REGION_COUNT.store(region_count, Ordering::Release);
 
     Ok(MemorySummary {
@@ -187,4 +189,13 @@ pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
 /// Returns the HHDM offset supplied by the bootloader after memory init.
 pub fn hhdm_offset() -> u64 {
     HHDM_OFFSET.load(Ordering::Acquire)
+}
+
+
+pub fn usable_bytes() -> u64 {
+    USABLE_BYTES.load(Ordering::Acquire)
+}
+
+pub fn region_count() -> usize {
+    REGION_COUNT.load(Ordering::Acquire)
 }

@@ -75,6 +75,8 @@ jobs:
           grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
           grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
+          grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
 
       - name: Build exception self-test image
@@ -206,6 +208,100 @@ jobs:
           cat build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
+
+
+      - name: Test interactive shell through QMP
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-shell.fd
+          rm -f build/qemu-shell.log build/qmp-shell.sock
+
+          qemu-system-x86_64 \
+            -machine q35 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-shell.fd \
+            -cdrom build/shinu-normal.iso \
+            -boot order=d \
+            -serial file:build/qemu-shell.log \
+            -monitor none \
+            -qmp unix:build/qmp-shell.sock,server=on,wait=off \
+            -display none \
+            -no-reboot \
+            -no-shutdown &
+          qemu_pid=$!
+          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+
+          python3 - <<'PY'
+          import json
+          import os
+          import socket
+          import time
+
+          qmp_path = "build/qmp-shell.sock"
+          log_path = "build/qemu-shell.log"
+
+          def log_contains(marker: bytes) -> bool:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return marker in stream.read()
+              except FileNotFoundError:
+                  return False
+
+          deadline = time.monotonic() + 20
+          while not os.path.exists(qmp_path) or not log_contains(b"SHINU_SHELL_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("Shinu did not reach the interactive shell.")
+              time.sleep(0.05)
+
+          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+              connection.settimeout(5)
+              connection.connect(qmp_path)
+              stream = connection.makefile("rwb", buffering=0)
+
+              greeting = json.loads(stream.readline())
+              if "QMP" not in greeting:
+                  raise SystemExit("QMP greeting was not received.")
+
+              def command(payload, expected_id):
+                  stream.write((json.dumps(payload) + "\r\n").encode())
+                  while True:
+                      response = json.loads(stream.readline())
+                      if response.get("id") == expected_id:
+                          if "error" in response:
+                              raise SystemExit(f"QMP command failed: {response['error']}")
+                          return response
+
+              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+
+              for index, key in enumerate("help"):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"key-{index}"
+                  }, f"key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "enter"
+              }, "enter")
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_SHELL_HELP_OK"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The shell did not execute the help command.")
+              time.sleep(0.05)
+          PY
+
+          cat build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=help" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_HELP_OK" build/qemu-shell.log
 
       - name: Upload bootable normal ISO
         uses: actions/upload-artifact@v4

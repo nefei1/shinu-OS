@@ -44,11 +44,23 @@ The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the cu
 
 A separate Limine command-line boot entry invokes a controlled `ud2` instruction. CI verifies that the exception path reports vector 6, error code 0, and a non-zero instruction pointer. This tests the assembly-to-Rust stack contract instead of only checking that the IDT was loaded.
 
+## Framebuffer console
+
+The kernel requests the Limine framebuffer and initializes a minimal 32-bit RGB console when a compatible framebuffer is provided. It validates dimensions, pitch, alignment, memory model, and channel masks before touching video memory. The console renders a small built-in 5×7 bitmap font, mirrors all kernel messages to COM1, wraps text, handles backspace and tabs, and scrolls the text area without erasing its header.
+
+If the firmware or bootloader does not supply a supported framebuffer, video initialization is skipped and serial diagnostics remain available.
+
 ## PS/2 keyboard input
 
 The first keyboard driver configures the 8042-compatible controller, enables translated set-1 keyboard scanning, and receives make/break scancodes through IRQ1. A single-producer/single-consumer atomic ring buffer separates interrupt-time input capture from consumer code. The initial translator handles US-layout letters, digits, punctuation, Enter, Tab, and Backspace, with Shift and Caps Lock state.
 
 Controller initialization completes and consumes the keyboard ACK before IRQ1 is unmasked. If the controller or device is unavailable, the kernel keeps booting with IRQ1 masked. The driver is tested in QEMU by sending an `a` key over QMP and verifying that it reaches the kernel queue.
+
+## Interactive shell
+
+After hardware initialization, the kernel starts an early command shell. Input comes from the PS/2 ring buffer and output is mirrored to the framebuffer and serial console. The first built-in commands are `help`, `clear`, `info`, `memory`, `uptime`, and `version`. The shell is a kernel-mode bring-up interface; it will be replaced by a user-space shell after process isolation and system-call support exist.
+
+CI drives the shell through QEMU's QMP keyboard input path and checks that the `help` command reaches the shell parser.
 
 ## Legacy PIC and PIT timer
 

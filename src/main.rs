@@ -10,6 +10,7 @@ use limine::{
     request::{
         BootloaderInfoRequest,
         ExecutableCmdlineRequest,
+        FramebufferRequest,
         HhdmRequest,
         MemmapRequest,
     },
@@ -22,6 +23,8 @@ mod interrupts;
 mod memory;
 mod paging;
 mod pic;
+mod shell;
+mod terminal;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -46,6 +49,10 @@ static MEMORY_MAP: MemmapRequest = MemmapRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static HHDM: HhdmRequest = HhdmRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end")]
@@ -109,13 +116,15 @@ fn serial_write_byte(byte: u8) {
     port_write(SERIAL_PORT, byte);
 }
 
-fn serial_write(message: &[u8]) {
+pub(crate) fn serial_write(message: &[u8]) {
     for &byte in message {
         serial_write_byte(byte);
     }
+
+    terminal::write_bytes(message);
 }
 
-fn serial_write_u64(mut value: u64) {
+pub(crate) fn serial_write_u64(mut value: u64) {
     let mut buffer = [0u8; 20];
     let mut cursor = buffer.len();
 
@@ -336,6 +345,20 @@ pub extern "C" fn _start() -> ! {
 
     serial_write(b"Limine base revision 3: supported\r\n");
 
+    let video_ready = FRAMEBUFFER
+        .response()
+        .and_then(|response| response.framebuffers().first().and_then(|framebuffer| terminal::initialize(framebuffer).ok()));
+
+    if let Some((width, height)) = video_ready {
+        serial_write(b"Framebuffer console: ");
+        serial_write_u64(width as u64);
+        serial_write(b"x");
+        serial_write_u64(height as u64);
+        serial_write(b"\r\nSHINU_VIDEO_READY\r\n");
+    } else {
+        serial_write(b"WARNING: framebuffer unavailable; serial console remains active\r\n");
+    }
+
     if !gdt::initialize() {
         fail(b"GDT/TSS installation verification failed");
     }
@@ -432,6 +455,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"\r\nSHINU_IRQ_READY\r\n");
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
+
+    if keyboard_ready {
+        shell::run();
+    }
+
+    serial_write(b"Interactive shell unavailable because keyboard input was not initialized.\r\n");
     halt()
 }
 
