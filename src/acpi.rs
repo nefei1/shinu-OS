@@ -381,7 +381,8 @@ fn parse_mcfg(
         .map(table.physical_address, table.length)
         .map_err(map_error)?;
     let pointer = mapping.as_ptr();
-    let mut segments = [None; MAX_PCI_SEGMENTS];
+    let mut segments: [Option<PciSegmentInfo>; MAX_PCI_SEGMENTS] =
+        [None; MAX_PCI_SEGMENTS];
     let mut ranges = [(0u64, 0u64); MAX_PCI_SEGMENTS];
 
     for index in 0..allocation_count {
