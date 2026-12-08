@@ -473,7 +473,7 @@ fn run_vfs_self_test() {
 }
 
 fn execute_ls(path: &[u8]) {
-    let path = if path.is_empty() { b"/".as_slice() } else { path };
+    let path = if path.is_empty() { &b"/"[..] } else { path };
     let mut count = 0usize;
 
     match vfs::list_directory(path, |entry| {

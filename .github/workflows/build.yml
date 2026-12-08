@@ -778,6 +778,7 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_WRITE_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_DIRS_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_LS_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat readme.txt" build/qemu-shell.log
           grep -Fq "Shinu OS FAT32 VFS is online." build/qemu-shell.log
           grep -Fq "SHINU_SHELL_CAT_OK" build/qemu-shell.log
