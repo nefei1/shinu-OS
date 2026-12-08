@@ -143,7 +143,10 @@ fn print_pci_devices() {
         let Some(device) = pci::device(index) else {
             continue;
         };
-        for capability in device.capabilities.iter().flatten() {
+        for capability_index in 0..usize::from(device.capability_count) {
+            let Some(capability) = pci::capability(index, capability_index) else {
+                continue;
+            };
             serial_write(b"    CAP id=0x");
             serial_write_hex(capability.id as u64);
             serial_write(b" offset=0x");
