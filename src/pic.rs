@@ -124,7 +124,7 @@ fn handle_irq(vector: u64) {
         IRQ_BASE => {
             TICKS.fetch_add(1, Ordering::Relaxed);
         }
-        IRQ_BASE + 1 => {
+        vector if vector == IRQ_BASE + 1 => {
             keyboard::handle_interrupt();
         }
         _ => {}
