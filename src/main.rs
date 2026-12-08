@@ -18,6 +18,7 @@ use limine::{
 };
 
 mod acpi;
+mod apic;
 mod cpu;
 mod gdt;
 mod keyboard;
@@ -417,7 +418,7 @@ pub extern "C" fn _start() -> ! {
         .map(|response| response.address as u64)
         .unwrap_or(0);
 
-    match acpi::discover(
+    let acpi_info = match acpi::discover(
         rsdp_physical,
         memory_map.entries(),
         cpu_info.physical_address_bits,
@@ -456,11 +457,13 @@ pub extern "C" fn _start() -> ! {
                 }
             }
             serial_write(b"\r\nSHINU_ACPI_READY\r\n");
+            Some(info)
         }
         Err(_) => {
             serial_write(b"WARNING: ACPI discovery unavailable or invalid; keeping legacy PIC\r\n");
+            None
         }
-    }
+    };
 
     let paging_summary = match paging::initialize_and_test() {
         Ok(summary) => summary,
@@ -473,6 +476,37 @@ pub extern "C" fn _start() -> ! {
     serial_write_hex(paging_summary.physical_address);
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
+
+    if cpu_info.features.apic && cpu_info.features.msr {
+        if let Some(info) = acpi_info.as_ref() {
+            match apic::probe(info) {
+                Ok(summary) => {
+                    serial_write(b"Local APIC probe: ID ");
+                    serial_write_u64(summary.local_apic_id as u64);
+                    serial_write(b", version 0x");
+                    serial_write_hex(summary.local_apic_version as u64);
+                    serial_write(b", max LVT entry ");
+                    serial_write_u64(summary.local_apic_max_lvt as u64);
+
+                    for io_apic in summary.io_apics.iter().flatten() {
+                        serial_write(b"\r\nI/O APIC probe: ID ");
+                        serial_write_u64(io_apic.hardware_id as u64);
+                        serial_write(b", version 0x");
+                        serial_write_hex(io_apic.version as u64);
+                        serial_write(b", redirection entries ");
+                        serial_write_u64(io_apic.redirection_entries as u64);
+                    }
+
+                    serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
+                }
+                Err(_) => {
+                    serial_write(b"WARNING: APIC MMIO probe failed; keeping legacy PIC\r\n");
+                }
+            }
+        }
+    } else {
+        serial_write(b"WARNING: CPU APIC/MSR support unavailable; keeping legacy PIC\r\n");
+    }
 
     pic::initialize_timer();
     serial_write(b"Legacy PIC remapped; PIT programmed for 100 Hz\r\n");

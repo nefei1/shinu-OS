@@ -75,6 +75,7 @@ jobs:
           grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
           grep -Fq "SHINU_ACPI_READY" build/qemu-normal.log
           grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
+          grep -Fq "SHINU_APIC_PROBE_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
           grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
           grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log

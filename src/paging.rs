@@ -454,6 +454,29 @@ impl MappingWindow {
         physical_address: u64,
         length: usize,
     ) -> Result<MappedRange, PagingError> {
+        self.map_with_flags(physical_address, length, PAGE_WRITABLE)
+    }
+
+    /// Maps a device register range with cache-disable and write-through
+    /// attributes. On x86's reset PAT layout, PCD|PWT selects uncacheable.
+    pub fn map_uncached(
+        &self,
+        physical_address: u64,
+        length: usize,
+    ) -> Result<MappedRange, PagingError> {
+        self.map_with_flags(
+            physical_address,
+            length,
+            PAGE_WRITABLE | PAGE_WRITE_THROUGH | PAGE_CACHE_DISABLE,
+        )
+    }
+
+    fn map_with_flags(
+        &self,
+        physical_address: u64,
+        length: usize,
+        flags: u64,
+    ) -> Result<MappedRange, PagingError> {
         if length == 0 || length > MAX_TEMP_MAPPING_SIZE {
             return Err(PagingError::InvalidAddress);
         }
@@ -484,7 +507,7 @@ impl MappingWindow {
 
             if let Err(error) =
                 self.mapper
-                    .map_page(virtual_page, physical_page, PAGE_WRITABLE)
+                    .map_page(virtual_page, physical_page, flags)
             {
                 for rollback in 0..mapped {
                     let rollback_address =
