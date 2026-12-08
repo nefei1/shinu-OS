@@ -1,4 +1,4 @@
-use core::{arch::asm, ptr};
+use core::arch::asm;
 
 use crate::memory::{self, PAGE_SIZE};
 
@@ -392,7 +392,7 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
     }
 
     let translated = mapper
-        .translate(test_virtual + 8)
+        .translate(test_virtual + 8)?
         .ok_or(PagingError::VerificationFailed)?;
     if translated != Some(physical_address + 8) {
         return Err(PagingError::VerificationFailed);
@@ -400,7 +400,7 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
 
     mapper.unmap_page(test_virtual)?;
 
-    if mapper.translate(test_virtual)? .is_some() {
+    if mapper.translate(test_virtual)?.is_some() {
         return Err(PagingError::VerificationFailed);
     }
 
