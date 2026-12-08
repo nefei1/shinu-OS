@@ -589,12 +589,19 @@ impl VirtioBlock {
     fn transfer_sectors(
         &mut self,
         first_sector: u64,
-        buffer: &mut [u8],
-        write: bool,
+        input: &[u8],
+        output: Option<&mut [u8]>,
     ) -> Result<(), BlockError> {
-        if buffer.is_empty()
-            || buffer.len() % SECTOR_SIZE != 0
-            || buffer.len() > MAX_TRANSFER_BYTES
+        let write = output.is_none();
+        let buffer_length = match output.as_ref() {
+            Some(buffer) => buffer.len(),
+            None => input.len(),
+        };
+        if buffer_length == 0
+            || buffer_length % SECTOR_SIZE != 0
+            || buffer_length > MAX_TRANSFER_BYTES
+            || (write && input.len() != buffer_length)
+            || (!write && !input.is_empty())
         {
             return Err(BlockError::InvalidBufferLength);
         }
@@ -613,11 +620,11 @@ impl VirtioBlock {
             .checked_add(status_offset as u64)
             .ok_or(BlockError::DeviceError)?;
         let data_length =
-            u32::try_from(buffer.len()).map_err(|_| BlockError::InvalidBufferLength)?;
+            u32::try_from(buffer_length).map_err(|_| BlockError::InvalidBufferLength)?;
 
         if write {
             unsafe {
-                core::ptr::copy_nonoverlapping(buffer.as_ptr(), data_virtual, buffer.len());
+                core::ptr::copy_nonoverlapping(input.as_ptr(), data_virtual, buffer_length);
             }
         }
 
@@ -660,9 +667,9 @@ impl VirtioBlock {
             return Err(BlockError::DeviceStatus(status));
         }
 
-        if !write {
+        if let Some(output) = output {
             unsafe {
-                core::ptr::copy_nonoverlapping(data_virtual, buffer.as_mut_ptr(), buffer.len());
+                core::ptr::copy_nonoverlapping(data_virtual, output.as_mut_ptr(), buffer_length);
             }
         }
 
@@ -698,7 +705,7 @@ impl BlockDevice for VirtioBlock {
 
         let mut current_sector = first_sector;
         for chunk in output.chunks_mut(MAX_TRANSFER_BYTES) {
-            self.transfer_sectors(current_sector, chunk, false)?;
+            self.transfer_sectors(current_sector, &[], Some(chunk))?;
             current_sector = current_sector
                 .checked_add((chunk.len() / SECTOR_SIZE) as u64)
                 .ok_or(BlockError::OutOfRange)?;
@@ -733,9 +740,7 @@ impl BlockDevice for VirtioBlock {
 
         let mut current_sector = first_sector;
         for chunk in input.chunks(MAX_TRANSFER_BYTES) {
-            let mut bounce = [0u8; MAX_TRANSFER_BYTES];
-            bounce[..chunk.len()].copy_from_slice(chunk);
-            self.transfer_sectors(current_sector, &mut bounce[..chunk.len()], true)?;
+            self.transfer_sectors(current_sector, chunk, None)?;
             current_sector = current_sector
                 .checked_add((chunk.len() / SECTOR_SIZE) as u64)
                 .ok_or(BlockError::OutOfRange)?;

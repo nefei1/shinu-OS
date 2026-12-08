@@ -320,17 +320,17 @@ fn run_block_self_test() {
     }
 
     const BATCH_SECTOR_COUNT: usize = virtio_blk::MAX_TRANSFER_SECTORS + 1;
-    let mut batch_write = [0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
-    for (index, byte) in batch_write.iter_mut().enumerate() {
+    let mut batch_data = [0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
+    for (index, byte) in batch_data.iter_mut().enumerate() {
         *byte = (index.wrapping_mul(37).wrapping_add(index / SECTOR_SIZE)) as u8;
     }
     let write_marker = b"SHINU-VIRTIO-WRITE-TEST";
-    batch_write[..write_marker.len()].copy_from_slice(write_marker);
+    batch_data[..write_marker.len()].copy_from_slice(write_marker);
 
     let expected_batch_requests =
         BATCH_SECTOR_COUNT.div_ceil(virtio_blk::MAX_TRANSFER_SECTORS) as u64;
     let requests_before_write = virtio_blk::submitted_requests();
-    if virtio_blk::write_sectors(3, &batch_write).is_err() {
+    if virtio_blk::write_sectors(3, &batch_data).is_err() {
         fail_storage_self_test(b"VirtIO block multi-sector write failed");
     }
     let write_requests =
@@ -344,20 +344,30 @@ fn run_block_self_test() {
             fail_storage_self_test(b"VirtIO block flush request failed");
         }
         serial_write(b"VirtIO block cache flush: verified\r\n");
-        serial_write(b"SHINU_VIRTIO_BLK_FLUSH_OK\\r\\n");
+        serial_write(b"SHINU_VIRTIO_BLK_FLUSH_OK\r\n");
     } else {
         serial_write(b"VirtIO block cache flush: not advertised by device\r\n");
     }
 
-    let mut batch_read = [0u8; SECTOR_SIZE * BATCH_SECTOR_COUNT];
+    batch_data.fill(0);
     let requests_before_batch_read = virtio_blk::submitted_requests();
-    if virtio_blk::read_sectors(3, &mut batch_read).is_err() {
+    if virtio_blk::read_sectors(3, &mut batch_data).is_err() {
         fail_storage_self_test(b"VirtIO block multi-sector read failed");
     }
     let read_requests =
         virtio_blk::submitted_requests().wrapping_sub(requests_before_batch_read);
-    if read_requests != expected_batch_requests || batch_read != batch_write {
-        fail_storage_self_test(b"VirtIO block batched read-back or request count was incorrect");
+    if read_requests != expected_batch_requests {
+        fail_storage_self_test(b"VirtIO block read did not use the expected number of batches");
+    }
+    for (index, byte) in batch_data.iter().copied().enumerate() {
+        let expected = if index < write_marker.len() {
+            write_marker[index]
+        } else {
+            (index.wrapping_mul(37).wrapping_add(index / SECTOR_SIZE)) as u8
+        };
+        if byte != expected {
+            fail_storage_self_test(b"VirtIO block batched read-back contents were incorrect");
+        }
     }
 
     serial_write(b"VirtIO block batch: ");
