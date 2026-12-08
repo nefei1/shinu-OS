@@ -650,6 +650,25 @@ pub extern "C" fn _start() -> ! {
     pic::initialize_timer();
     serial_write(b"8259 compatibility controller prepared; PIT programmed for 100 Hz\r\n");
 
+    let tsc_frequency_hz = if cpu_info.features.invariant_tsc {
+        cpu_info
+            .tsc_frequency_hz
+            .or_else(pic::calibrate_tsc_frequency)
+    } else {
+        None
+    };
+    if clock::initialize(
+        cpu_info.features.tsc && cpu_info.features.invariant_tsc,
+        tsc_frequency_hz,
+    ) {
+        serial_write(b"Clocksource: invariant TSC, frequency ");
+        serial_write_u64(tsc_frequency_hz.unwrap_or(0));
+        serial_write(b" Hz\r\nSHINU_CLOCKSOURCE_TSC_READY\r\n");
+    } else {
+        serial_write(b"Clocksource: 100 Hz interrupt-tick fallback\r\nSHINU_CLOCKSOURCE_TICK_READY\r\n");
+    }
+    serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
+
     let keyboard_ready = match keyboard::initialize() {
         Ok(()) => {
             serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
@@ -760,6 +779,26 @@ pub extern "C" fn _start() -> ! {
     }
 
     interrupts::disable();
+    if clock::uses_invariant_tsc() {
+        let ticks_before = clock::ticks();
+        let start_nanos = clock::now_nanos();
+        let mut end_nanos = start_nanos;
+        for _ in 0..10_000 {
+            end_nanos = clock::now_nanos();
+            if end_nanos > start_nanos {
+                break;
+            }
+        }
+        let elapsed_nanos = end_nanos.saturating_sub(start_nanos);
+        if elapsed_nanos == 0 || elapsed_nanos >= 10_000_000 || clock::ticks() != ticks_before {
+            fail(b"invariant TSC did not advance monotonically within one scheduler tick");
+        }
+        serial_write(b"High-resolution clocksource: sub-tick monotonicity verified\r\n");
+        serial_write(b"SHINU_CLOCKSOURCE_SUBTICK_READY\r\n");
+    } else {
+        serial_write(b"High-resolution clocksource unavailable; tick fallback active\r\n");
+        serial_write(b"SHINU_CLOCKSOURCE_SUBTICK_FALLBACK\r\n");
+    }
     if !scheduler::self_test_passed() {
         fail(b"round-robin scheduling or kernel thread sleep/wakeup self-test failed");
     }
@@ -768,6 +807,7 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Runtime kernel task create/exit/reuse: verified\r\n");
     serial_write(b"Kernel task wait/join: verified\r\n");
     serial_write(b"FPU/SSE XMM context switching: verified\r\n");
+    serial_write(b"Monotonic nanosecond clock: verified\r\n");
     serial_write(b"SHINU_SCHEDULER_FPU_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_WAIT_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");

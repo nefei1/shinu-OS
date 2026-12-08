@@ -14,8 +14,12 @@ const PIC2_COMMAND: u16 = 0xA0;
 const PIC2_DATA: u16 = 0xA1;
 
 const PIT_CHANNEL_0: u16 = 0x40;
+const PIT_CHANNEL_2: u16 = 0x42;
 const PIT_COMMAND: u16 = 0x43;
+const PIT_SPEAKER_CONTROL: u16 = 0x61;
 const PIT_INPUT_HZ: u32 = 1_193_182;
+const PIT_MEASUREMENT_TIMEOUT: usize = 50_000_000;
+const PIT_TSC_CALIBRATION_DIVISOR: u16 = u16::MAX;
 const PIT_TARGET_HZ: u32 = 100;
 
 const PIC_EOI: u8 = 0x20;
@@ -53,6 +57,74 @@ fn outb(port: u16, value: u8) {
 #[inline]
 fn io_wait() {
     outb(0x80, 0);
+}
+
+/// Measures a counter across a one-shot PIT channel-2 interval.
+/// The speaker-control byte is restored before returning on every path.
+fn measure_pit_channel_2(
+    divisor: u16,
+    mut sample_counter: impl FnMut() -> u64,
+) -> Option<(u64, u64)> {
+    if divisor == 0 {
+        return None;
+    }
+
+    let original_speaker_control = inb(PIT_SPEAKER_CONTROL);
+    outb(PIT_SPEAKER_CONTROL, original_speaker_control & !0x01);
+    outb(PIT_COMMAND, 0xB0); // Channel 2, lobyte/hibyte, mode 0, binary.
+    outb(PIT_CHANNEL_2, divisor as u8);
+    outb(PIT_CHANNEL_2, (divisor >> 8) as u8);
+    outb(
+        PIT_SPEAKER_CONTROL,
+        (original_speaker_control & !0x02) | 0x01,
+    );
+
+    let start = sample_counter();
+    let mut saw_low = false;
+    for _ in 0..PIT_MEASUREMENT_TIMEOUT {
+        if inb(PIT_SPEAKER_CONTROL) & (1 << 5) == 0 {
+            saw_low = true;
+            break;
+        }
+    }
+
+    let mut saw_high = false;
+    if saw_low {
+        for _ in 0..PIT_MEASUREMENT_TIMEOUT {
+            if inb(PIT_SPEAKER_CONTROL) & (1 << 5) != 0 {
+                saw_high = true;
+                break;
+            }
+        }
+    }
+
+    let end = sample_counter();
+    outb(PIT_SPEAKER_CONTROL, original_speaker_control);
+
+    if saw_low && saw_high {
+        Some((start, end))
+    } else {
+        None
+    }
+}
+
+/// Calibrates invariant TSC against PIT channel 2 when CPUID leaf 0x15 does
+/// not provide a complete frequency ratio. Returns None if the PIT times out
+/// or the measured frequency falls outside the supported sanity range.
+pub fn calibrate_tsc_frequency() -> Option<u64> {
+    let (start, end) = measure_pit_channel_2(
+        PIT_TSC_CALIBRATION_DIVISOR,
+        clock::read_tsc,
+    )?;
+    let elapsed_cycles = end.wrapping_sub(start);
+    let frequency_hz = elapsed_cycles.checked_mul(u64::from(PIT_INPUT_HZ))?
+        / u64::from(PIT_TSC_CALIBRATION_DIVISOR);
+
+    if (1_000_000..=10_000_000_000).contains(&frequency_hz) {
+        Some(frequency_hz)
+    } else {
+        None
+    }
 }
 
 /// Remaps the legacy 8259 PIC and programs PIT channel 0.

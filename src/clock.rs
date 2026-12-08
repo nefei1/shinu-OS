@@ -1,11 +1,65 @@
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::{
+    arch::asm,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 /// Nominal scheduler/timekeeping tick frequency shared by all timer backends.
 pub const TICK_HZ: u64 = 100;
 
 const MILLIS_PER_SECOND: u64 = 1_000;
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+const MIN_TSC_FREQUENCY_HZ: u64 = 1_000_000;
+const MAX_TSC_FREQUENCY_HZ: u64 = 10_000_000_000;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
+static TSC_ENABLED: AtomicBool = AtomicBool::new(false);
+static TSC_START: AtomicU64 = AtomicU64::new(0);
+static TSC_FREQUENCY_HZ: AtomicU64 = AtomicU64::new(0);
+
+/// Reads the timestamp counter with execution fences on both sides.
+#[inline]
+pub fn read_tsc() -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!(
+            "lfence",
+            "rdtsc",
+            "lfence",
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// Selects an invariant TSC clocksource when the CPU advertises one and its
+/// frequency is known. Unsupported systems retain the interrupt-tick fallback.
+pub fn initialize(invariant_tsc: bool, frequency_hz: Option<u64>) -> bool {
+    TSC_ENABLED.store(false, Ordering::Relaxed);
+
+    if !invariant_tsc {
+        return false;
+    }
+
+    let Some(frequency_hz) = frequency_hz.filter(|frequency| {
+        (MIN_TSC_FREQUENCY_HZ..=MAX_TSC_FREQUENCY_HZ).contains(frequency)
+    }) else {
+        return false;
+    };
+
+    TSC_START.store(read_tsc(), Ordering::Relaxed);
+    TSC_FREQUENCY_HZ.store(frequency_hz, Ordering::Relaxed);
+    TSC_ENABLED.store(true, Ordering::Release);
+    true
+}
+
+/// Returns true when the high-resolution invariant-TSC clocksource is active.
+#[inline]
+pub fn uses_invariant_tsc() -> bool {
+    TSC_ENABLED.load(Ordering::Acquire)
+}
 
 /// Records one elapsed timer period. Called only from the timer interrupt path.
 #[inline]
@@ -27,17 +81,55 @@ pub fn ticks_to_millis(ticks: u64) -> u64 {
 
     whole_seconds
         .saturating_mul(MILLIS_PER_SECOND)
-        .saturating_add(
-            remaining_ticks.saturating_mul(MILLIS_PER_SECOND) / TICK_HZ,
-        )
+        .saturating_add(remaining_ticks.saturating_mul(MILLIS_PER_SECOND) / TICK_HZ)
+}
+
+/// Converts ticks to nanoseconds, preserving the coarse 10 ms fallback cadence.
+#[inline]
+pub fn ticks_to_nanos(ticks: u64) -> u64 {
+    let whole_seconds = ticks / TICK_HZ;
+    let remaining_ticks = ticks % TICK_HZ;
+
+    whole_seconds
+        .saturating_mul(NANOS_PER_SECOND)
+        .saturating_add(remaining_ticks.saturating_mul(NANOS_PER_SECOND) / TICK_HZ)
+}
+
+/// Returns monotonic nanoseconds since clock initialization.
+/// Uses invariant TSC where available; otherwise resolution is one scheduler tick.
+pub fn now_nanos() -> u64 {
+    if !uses_invariant_tsc() {
+        return ticks_to_nanos(ticks());
+    }
+
+    let frequency_hz = TSC_FREQUENCY_HZ.load(Ordering::Relaxed);
+    let cycles = read_tsc().wrapping_sub(TSC_START.load(Ordering::Relaxed));
+    cycles_to_nanos(cycles, frequency_hz)
+}
+
+/// Converts elapsed TSC cycles to nanoseconds without overflowing u64.
+#[inline]
+fn cycles_to_nanos(cycles: u64, frequency_hz: u64) -> u64 {
+    if frequency_hz == 0 {
+        return 0;
+    }
+
+    let whole_seconds = cycles / frequency_hz;
+    let remaining_cycles = cycles % frequency_hz;
+
+    whole_seconds
+        .saturating_mul(NANOS_PER_SECOND)
+        .saturating_add(remaining_cycles.saturating_mul(NANOS_PER_SECOND) / frequency_hz)
+}
+
+/// Returns monotonic uptime in microseconds.
+#[inline]
+pub fn uptime_micros() -> u64 {
+    now_nanos() / 1_000
 }
 
 /// Returns monotonic uptime in milliseconds.
-///
-/// The current backends both target 100 Hz. The API deliberately hides the
-/// interrupt-controller choice so PIT, Local APIC, HPET, or TSC-based sources
-/// can be exchanged without changing clock consumers.
 #[inline]
 pub fn uptime_millis() -> u64 {
-    ticks_to_millis(ticks())
+    now_nanos() / 1_000_000
 }

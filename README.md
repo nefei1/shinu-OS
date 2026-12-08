@@ -20,7 +20,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
 - **FPU/SIMD context:** enables x87/SSE and saves/restores x87, MMX, XMM, and MXCSR state with FXSAVE64/FXRSTOR64 on IRQ entry/return. AVX is disabled until extended XSAVE state management is implemented.
 - **Timer interrupts:** calibrated Local APIC periodic timer at approximately 100 Hz in xAPIC mode; PIT channel 0 remains the PIC/PIT fallback source.
-- **Kernel clock:** controller-independent monotonic tick counter and millisecond uptime API, shared by timer backends and used by the shell.
+- **Kernel clock:** controller-independent 100 Hz scheduler ticks plus a monotonic nanosecond API backed by invariant TSC when available, with PIT-calibrated frequency and a coarse tick fallback.
 - **Kernel threads:** fixed-capacity, single-CPU round-robin preemptive scheduler driven by the 100 Hz timer, with runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state.
 - **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.

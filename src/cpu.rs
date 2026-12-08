@@ -87,6 +87,7 @@ pub struct CpuInfo {
     pub linear_address_bits: u8,
     pub max_basic_leaf: u32,
     pub max_extended_leaf: u32,
+    pub tsc_frequency_hz: Option<u64>,
     pub features: CpuFeatures,
 }
 
@@ -128,6 +129,7 @@ pub fn identify() -> CpuInfo {
     let extended1 = query_if_supported(0x8000_0001, 0, max_basic_leaf, max_extended_leaf);
     let extended7 = query_if_supported(0x8000_0007, 0, max_basic_leaf, max_extended_leaf);
     let extended8 = query_if_supported(0x8000_0008, 0, max_basic_leaf, max_extended_leaf);
+    let tsc_ratio = query_if_supported(0x15, 0, max_basic_leaf, max_extended_leaf);
 
     let base_family = ((leaf1.eax >> 8) & 0x0F) as u16;
     let extended_family = ((leaf1.eax >> 20) & 0xFF) as u16;
@@ -145,6 +147,18 @@ pub fn identify() -> CpuInfo {
         base_model
     };
     let stepping = (leaf1.eax & 0x0F) as u8;
+
+    let tsc_frequency_hz = if tsc_ratio.eax != 0
+        && tsc_ratio.ebx != 0
+        && tsc_ratio.ecx != 0
+    {
+        u64::from(tsc_ratio.ecx)
+            .checked_mul(u64::from(tsc_ratio.ebx))
+            .map(|scaled_frequency| scaled_frequency / u64::from(tsc_ratio.eax))
+            .filter(|frequency| (1_000_000..=10_000_000_000).contains(frequency))
+    } else {
+        None
+    };
 
     let mut brand_bytes = [0u8; 48];
     if max_extended_leaf >= 0x8000_0004 {
@@ -216,6 +230,7 @@ pub fn identify() -> CpuInfo {
         linear_address_bits,
         max_basic_leaf,
         max_extended_leaf,
+        tsc_frequency_hz,
         features,
     }
 }
