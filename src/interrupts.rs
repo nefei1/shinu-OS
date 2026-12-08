@@ -249,6 +249,166 @@ shinu_exception_common:
     andq $-16, %rsp
     call shinu_exception_dispatch
     ud2
+    .global shinu_irq_0
+.type shinu_irq_0, @function
+shinu_irq_0:
+    pushq $0
+    pushq $32
+    jmp shinu_irq_common
+
+.global shinu_irq_1
+.type shinu_irq_1, @function
+shinu_irq_1:
+    pushq $0
+    pushq $33
+    jmp shinu_irq_common
+
+.global shinu_irq_2
+.type shinu_irq_2, @function
+shinu_irq_2:
+    pushq $0
+    pushq $34
+    jmp shinu_irq_common
+
+.global shinu_irq_3
+.type shinu_irq_3, @function
+shinu_irq_3:
+    pushq $0
+    pushq $35
+    jmp shinu_irq_common
+
+.global shinu_irq_4
+.type shinu_irq_4, @function
+shinu_irq_4:
+    pushq $0
+    pushq $36
+    jmp shinu_irq_common
+
+.global shinu_irq_5
+.type shinu_irq_5, @function
+shinu_irq_5:
+    pushq $0
+    pushq $37
+    jmp shinu_irq_common
+
+.global shinu_irq_6
+.type shinu_irq_6, @function
+shinu_irq_6:
+    pushq $0
+    pushq $38
+    jmp shinu_irq_common
+
+.global shinu_irq_7
+.type shinu_irq_7, @function
+shinu_irq_7:
+    pushq $0
+    pushq $39
+    jmp shinu_irq_common
+
+.global shinu_irq_8
+.type shinu_irq_8, @function
+shinu_irq_8:
+    pushq $0
+    pushq $40
+    jmp shinu_irq_common
+
+.global shinu_irq_9
+.type shinu_irq_9, @function
+shinu_irq_9:
+    pushq $0
+    pushq $41
+    jmp shinu_irq_common
+
+.global shinu_irq_10
+.type shinu_irq_10, @function
+shinu_irq_10:
+    pushq $0
+    pushq $42
+    jmp shinu_irq_common
+
+.global shinu_irq_11
+.type shinu_irq_11, @function
+shinu_irq_11:
+    pushq $0
+    pushq $43
+    jmp shinu_irq_common
+
+.global shinu_irq_12
+.type shinu_irq_12, @function
+shinu_irq_12:
+    pushq $0
+    pushq $44
+    jmp shinu_irq_common
+
+.global shinu_irq_13
+.type shinu_irq_13, @function
+shinu_irq_13:
+    pushq $0
+    pushq $45
+    jmp shinu_irq_common
+
+.global shinu_irq_14
+.type shinu_irq_14, @function
+shinu_irq_14:
+    pushq $0
+    pushq $46
+    jmp shinu_irq_common
+
+.global shinu_irq_15
+.type shinu_irq_15, @function
+shinu_irq_15:
+    pushq $0
+    pushq $47
+    jmp shinu_irq_common
+
+
+.global shinu_irq_common
+.type shinu_irq_common, @function
+shinu_irq_common:
+    cli
+    cld
+
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    movq %rsp, %rdi
+    movq %rsp, %r12
+    andq $-16, %rsp
+    call shinu_irq_dispatch
+    movq %r12, %rsp
+
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+
+    addq $16, %rsp
+    iretq
+
     "#,
     options(att_syntax)
 );
@@ -288,9 +448,25 @@ unsafe extern "C" {
     fn shinu_isr_29();
     fn shinu_isr_30();
     fn shinu_isr_31();
+    fn shinu_irq_0();
+    fn shinu_irq_1();
+    fn shinu_irq_2();
+    fn shinu_irq_3();
+    fn shinu_irq_4();
+    fn shinu_irq_5();
+    fn shinu_irq_6();
+    fn shinu_irq_7();
+    fn shinu_irq_8();
+    fn shinu_irq_9();
+    fn shinu_irq_10();
+    fn shinu_irq_11();
+    fn shinu_irq_12();
+    fn shinu_irq_13();
+    fn shinu_irq_14();
+    fn shinu_irq_15();
 }
 
-const HANDLERS: [Handler; 32] = [
+const HANDLERS: [Handler; 48] = [
     shinu_isr_0,
     shinu_isr_1,
     shinu_isr_2,
@@ -323,6 +499,22 @@ const HANDLERS: [Handler; 32] = [
     shinu_isr_29,
     shinu_isr_30,
     shinu_isr_31,
+    shinu_irq_0,
+    shinu_irq_1,
+    shinu_irq_2,
+    shinu_irq_3,
+    shinu_irq_4,
+    shinu_irq_5,
+    shinu_irq_6,
+    shinu_irq_7,
+    shinu_irq_8,
+    shinu_irq_9,
+    shinu_irq_10,
+    shinu_irq_11,
+    shinu_irq_12,
+    shinu_irq_13,
+    shinu_irq_14,
+    shinu_irq_15,
 ];
 
 #[repr(C, packed)]
@@ -432,6 +624,18 @@ pub fn initialize() -> bool {
     let observed_base = unsafe { ptr::addr_of!(observed.base).read_unaligned() };
 
     observed_base == expected_base && observed_limit == expected_limit
+}
+
+pub fn enable() {
+    unsafe {
+        asm!("sti", options(nomem, nostack));
+    }
+}
+
+pub fn disable() {
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
 }
 
 /// Common fatal exception path.

@@ -20,6 +20,7 @@ mod gdt;
 mod interrupts;
 mod memory;
 mod paging;
+mod pic;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -302,7 +303,7 @@ pub extern "C" fn _start() -> ! {
         fail(b"IDT installation verification failed");
     }
 
-    serial_write(b"CPU exception IDT: 32 vectors installed; IST stacks configured\r\n");
+    serial_write(b"CPU exception IDT and IRQ vectors: 48 gates installed; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
 
     run_exception_self_test_if_requested();
@@ -349,6 +350,27 @@ pub extern "C" fn _start() -> ! {
     serial_write_hex(paging_summary.physical_address);
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
+
+    pic::initialize_timer();
+    serial_write(b"Legacy PIC remapped; PIT programmed for 100 Hz\r\n");
+    let target_ticks = pic::ticks().saturating_add(5);
+    interrupts::enable();
+
+    while pic::ticks() < target_ticks {
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+
+    interrupts::disable();
+    let observed_ticks = pic::ticks();
+    if observed_ticks < target_ticks {
+        fail(b"hardware timer interrupt self-test failed");
+    }
+
+    serial_write(b"PIT IRQ0 ticks observed: ");
+    serial_write_u64(observed_ticks);
+    serial_write(b"\r\nSHINU_IRQ_READY\r\n");
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
     halt()

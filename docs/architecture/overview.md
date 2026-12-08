@@ -38,11 +38,17 @@ The IDT points the corresponding vectors to their dedicated IST indexes. This en
 
 The kernel installs a 256-entry, 16-byte-aligned x86_64 IDT and populates exception vectors 0–31 with dedicated assembly stubs. The stubs normalize the CPU stack frame by placing a vector and error code before transferring control to a common Rust diagnostic handler.
 
-The handler reports the exception vector, error code, and instruction pointer. Page faults additionally report CR2. Exceptions are fatal until the kernel has a defined recovery policy. External interrupts remain disabled until a proper interrupt-controller and device-interrupt subsystem exists.
+The handler reports the exception vector, error code, and instruction pointer. Page faults additionally report CR2. Exceptions are fatal until the kernel has a defined recovery policy. External interrupts remain disabled until the interrupt-controller bootstrap is initialized. The current controller enables only the PIT timer IRQ; all device IRQs remain masked.
 
 The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the current kernel code selector, and ring-0 interrupt gates. The implementation is based on the Intel Software Developer's Manual, Volume 3A, Interrupt and Exception Handling.
 
 A separate Limine command-line boot entry invokes a controlled `ud2` instruction. CI verifies that the exception path reports vector 6, error code 0, and a non-zero instruction pointer. This tests the assembly-to-Rust stack contract instead of only checking that the IDT was loaded.
+
+## Legacy PIC and PIT timer
+
+For the initial interrupt smoke test, the kernel remaps the dual 8259 PIC to vectors 32–47 and programs PIT channel 0 to approximately 100 Hz. Only IRQ0 is unmasked; keyboard, slave PIC, and other device IRQ lines remain masked until their handlers are implemented. The IRQ entry stubs preserve the interrupted general-purpose register state, dispatch through a common Rust handler, acknowledge the PIC, and return with IRETQ.
+
+This is a bootstrap compatibility path, not the intended long-term interrupt controller. The CPU feature inventory records APIC/x2APIC capability so an ACPI-discovered local APIC and I/O APIC implementation can replace the PIC later without changing timer consumers.
 
 ## Memory management
 
