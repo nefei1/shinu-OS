@@ -392,10 +392,9 @@ shinu_irq_common:
     pushq %r15
 
     movq %rsp, %rdi
-    movq %rsp, %r12
     andq $-16, %rsp
     call shinu_irq_dispatch
-    movq %r12, %rsp
+    movq %rax, %rsp
 
     popq %r15
     popq %r14

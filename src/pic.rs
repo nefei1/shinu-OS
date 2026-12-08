@@ -136,16 +136,22 @@ fn handle_irq(vector: u64) {
 
 /// Shared entry called by the assembly stubs for IRQ vectors 32–47.
 ///
-/// The assembly wrapper preserves all general-purpose registers and restores
-/// the interrupted RSP before executing IRETQ.
+/// Returns the interrupted frame or another kernel thread's saved frame. The
+/// assembly epilogue restores that frame and returns through IRETQ.
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_irq_dispatch(frame: *const u64) {
+pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> *const u64 {
     let vector = unsafe { frame.add(15).read_volatile() };
 
     // The APIC spurious vector is acknowledged by hardware and must not issue EOI.
     if vector == 255 {
-        return;
+        return frame;
     }
 
     handle_irq(vector);
+
+    if matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR) {
+        crate::scheduler::on_timer_interrupt(frame)
+    } else {
+        frame
+    }
 }

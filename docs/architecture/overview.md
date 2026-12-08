@@ -102,6 +102,14 @@ The QEMU boot self-test allocates a frame, writes to its first and last bytes, f
 
 The timer backends publish elapsed periods through a controller-independent clock module. The current clock uses a nominal 100 Hz tick: xAPIC mode uses the calibrated Local APIC periodic timer, while the legacy fallback uses PIT channel 0 through the 8259 PIC. Consumers read monotonic ticks or milliseconds without depending on either interrupt controller. The initial millisecond conversion reflects the nominal timer rate; a future HPET or invariant-TSC clocksource can replace the backends without changing shell or scheduler-facing APIs.
 
+## Kernel threads and round-robin scheduling
+
+The initial scheduler supports a fixed set of three ring-0 kernel threads on one CPU: the bootstrap thread and two background workers. Each worker has a dedicated, statically reserved stack and a synthetic interrupt frame prepared before interrupts are enabled. The 100 Hz timer interrupt saves the current register frame, acknowledges the active interrupt controller, selects the next ready thread in round-robin order, and returns the selected stack pointer to the assembly epilogue, which restores registers and resumes through IRETQ.
+
+The scheduler does not allocate memory in interrupt context. Task stacks and initial contexts are prepared during bootstrap. The current implementation is deliberately single-core and keeps one address space and one privilege level for every thread. It does not yet provide task creation after startup, priorities, blocking/wakeup queues, task termination, per-thread address spaces, or user-mode execution. FPU/SIMD register state is not switched yet, so scheduled kernel threads must not use x87 or SIMD state until that support is added. Stack guards and SMP synchronization are also outstanding.
+
+The QEMU boot self-test starts both workers, waits for timer-driven context switches, and verifies that both workers made progress before marking the scheduler ready. The same scheduler path is exercised with xAPIC and legacy PIC/PIT timer backends.
+
 ## Early virtual-memory mapper
 
 The kernel reads the active CR3 and modifies only an unused PML4 slot in the bootloader-provided four-level page tables. It can allocate missing page-table levels from the physical page allocator, create supervisor 4 KiB mappings, translate addresses through 4 KiB/2 MiB/1 GiB entries, and remove 4 KiB mappings with a local TLB invalidation.
@@ -114,7 +122,7 @@ The first QEMU test maps a physical page at an unused kernel-half virtual addres
 2. CPU feature discovery and interrupt/exception handling.
 3. Physical memory map and physical page allocator.
 4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
-5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, scheduler, and process/thread model.
+5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, and a fuller process/thread model built on the initial kernel-thread scheduler.
 6. Device-driver model and storage.
 7. VFS and an initial filesystem.
 8. User mode, system-call ABI, and first user-space process.

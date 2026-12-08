@@ -1,0 +1,260 @@
+use core::{
+    arch::asm,
+    cell::UnsafeCell,
+    mem::size_of,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const MAX_TASKS: usize = 3;
+const WORKER_TASKS: usize = 2;
+const TASK_STACK_SIZE: usize = 16 * 1024;
+const SAVED_FRAME_WORDS: usize = 20;
+const KERNEL_CODE_SELECTOR: u64 = 0x08;
+const INITIAL_RFLAGS: u64 = (1 << 9) | (1 << 1);
+
+type ThreadEntry = extern "C" fn(usize) -> !;
+
+#[repr(C, align(16))]
+struct ThreadStack([u8; TASK_STACK_SIZE]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskState {
+    Empty,
+    Ready,
+    Running,
+}
+
+struct Task {
+    stack: ThreadStack,
+    saved_stack_pointer: usize,
+    state: TaskState,
+}
+
+impl Task {
+    const fn new() -> Self {
+        Self {
+            stack: ThreadStack([0; TASK_STACK_SIZE]),
+            saved_stack_pointer: 0,
+            state: TaskState::Empty,
+        }
+    }
+}
+
+struct SchedulerState {
+    initialized: bool,
+    active: bool,
+    current_task: usize,
+    task_count: usize,
+    tasks: [Task; MAX_TASKS],
+}
+
+impl SchedulerState {
+    const fn new() -> Self {
+        Self {
+            initialized: false,
+            active: false,
+            current_task: 0,
+            task_count: 0,
+            tasks: [Task::new(), Task::new(), Task::new()],
+        }
+    }
+}
+
+struct SchedulerCell(UnsafeCell<SchedulerState>);
+
+// SAFETY: Shinu currently runs on one CPU. Initialization is performed with
+// interrupts disabled, and scheduling mutates this state only from the timer
+// interrupt gate, which also enters with IF cleared. SMP is not supported yet.
+unsafe impl Sync for SchedulerCell {}
+
+static SCHEDULER: SchedulerCell = SchedulerCell(UnsafeCell::new(SchedulerState::new()));
+static WORKER_PROGRESS: [AtomicU64; WORKER_TASKS] =
+    [const { AtomicU64::new(0) }; WORKER_TASKS];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SchedulerError {
+    InterruptsEnabled,
+    AlreadyInitialized,
+    NotInitialized,
+    AlreadyStarted,
+    InvalidTaskStack,
+}
+
+#[inline]
+fn interrupts_are_disabled() -> bool {
+    let flags: u64;
+    unsafe {
+        asm!(
+            "pushfq",
+            "pop {}",
+            out(reg) flags,
+            options(preserves_flags),
+        );
+    }
+    flags & (1 << 9) == 0
+}
+
+fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
+    let stack_start = task.stack.0.as_mut_ptr() as usize;
+    let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
+        return false;
+    };
+
+    // A function entered by CALL observes RSP % 16 == 8. IRETQ does not push a
+    // return address, so reserve that slot explicitly and put a halt fallback
+    // there in case a thread trampoline ever returns unexpectedly.
+    let aligned_end = stack_end & !0xF;
+    let Some(initial_stack_pointer) = aligned_end.checked_sub(size_of::<u64>()) else {
+        return false;
+    };
+    let Some(frame_address) =
+        initial_stack_pointer.checked_sub(SAVED_FRAME_WORDS * size_of::<u64>())
+    else {
+        return false;
+    };
+
+    if frame_address < stack_start || frame_address & 0xF != 8 {
+        return false;
+    }
+
+    // Layout matches shinu_irq_common:
+    // r15..rax, vector, error code, RIP, CS, RFLAGS.
+    unsafe {
+        let frame = frame_address as *mut u64;
+        for index in 0..SAVED_FRAME_WORDS {
+            frame.add(index).write(0);
+        }
+
+        frame.add(9).write(entry as *const () as usize as u64); // RDI
+        frame.add(10).write(argument as u64); // RSI
+        frame.add(17).write(thread_trampoline as *const () as usize as u64); // RIP
+        frame.add(18).write(KERNEL_CODE_SELECTOR); // CS
+        frame.add(19).write(INITIAL_RFLAGS); // RFLAGS
+
+        (initial_stack_pointer as *mut u64)
+            .write(thread_returned as *const () as usize as u64);
+    }
+
+    task.saved_stack_pointer = frame_address;
+    task.state = TaskState::Ready;
+    true
+}
+
+extern "C" fn thread_trampoline(entry: ThreadEntry, argument: usize) -> ! {
+    entry(argument)
+}
+
+extern "C" fn thread_returned() -> ! {
+    loop {
+        unsafe {
+            asm!("cli", "hlt", options(nomem, nostack));
+        }
+    }
+}
+
+extern "C" fn worker_task(argument: usize) -> ! {
+    let progress = match argument {
+        0 => &WORKER_PROGRESS[0],
+        1 => &WORKER_PROGRESS[1],
+        _ => thread_returned(),
+    };
+
+    loop {
+        progress.fetch_add(1, Ordering::Relaxed);
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
+/// Initializes a fixed set of kernel threads. Call once with interrupts disabled.
+///
+/// Task 0 is the bootstrap thread running on the Limine-provided kernel stack.
+/// Tasks 1 and 2 use dedicated static stacks and begin at thread_trampoline.
+pub fn initialize() -> Result<(), SchedulerError> {
+    if !interrupts_are_disabled() {
+        return Err(SchedulerError::InterruptsEnabled);
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if state.initialized {
+        return Err(SchedulerError::AlreadyInitialized);
+    }
+
+    if !prepare_task(&mut state.tasks[1], worker_task, 0)
+        || !prepare_task(&mut state.tasks[2], worker_task, 1)
+    {
+        return Err(SchedulerError::InvalidTaskStack);
+    }
+
+    state.tasks[0].saved_stack_pointer = 0;
+    state.tasks[0].state = TaskState::Running;
+    state.current_task = 0;
+    state.task_count = MAX_TASKS;
+    state.active = false;
+    state.initialized = true;
+
+    Ok(())
+}
+
+/// Enables timer-driven preemption. The timer backend must already be active.
+pub fn start() -> Result<(), SchedulerError> {
+    if !interrupts_are_disabled() {
+        return Err(SchedulerError::InterruptsEnabled);
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if !state.initialized {
+        return Err(SchedulerError::NotInitialized);
+    }
+    if state.active {
+        return Err(SchedulerError::AlreadyStarted);
+    }
+
+    state.active = true;
+    Ok(())
+}
+
+/// Selects the next ready kernel thread and returns its saved interrupt frame.
+///
+/// This function runs only from the timer IRQ path. It performs no allocation
+/// and must remain safe to call with maskable interrupts disabled.
+pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
+    if frame.is_null() {
+        return frame;
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if !state.active || state.task_count < 2 {
+        return frame;
+    }
+
+    let current = state.current_task;
+    if current >= state.task_count {
+        return frame;
+    }
+
+    state.tasks[current].saved_stack_pointer = frame as usize;
+    state.tasks[current].state = TaskState::Ready;
+
+    let mut next = current;
+    for offset in 1..=state.task_count {
+        let candidate = (current + offset) % state.task_count;
+        let task = &state.tasks[candidate];
+        if task.state == TaskState::Ready && task.saved_stack_pointer != 0 {
+            next = candidate;
+            break;
+        }
+    }
+
+    state.tasks[next].state = TaskState::Running;
+    state.current_task = next;
+    state.tasks[next].saved_stack_pointer as *const u64
+}
+
+/// True after both background kernel threads have been scheduled at least once.
+pub fn workers_have_progressed() -> bool {
+    WORKER_PROGRESS
+        .iter()
+        .all(|progress| progress.load(Ordering::Acquire) > 0)
+}

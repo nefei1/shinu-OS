@@ -31,6 +31,7 @@ mod interrupts;
 mod memory;
 mod paging;
 mod pic;
+mod scheduler;
 mod shell;
 mod terminal;
 
@@ -674,6 +675,14 @@ pub extern "C" fn _start() -> ! {
 
     run_keyboard_self_test(keyboard_ready);
 
+    if scheduler::initialize().is_err() {
+        fail(b"kernel scheduler initialization failed");
+    }
+    if scheduler::start().is_err() {
+        fail(b"kernel scheduler start failed");
+    }
+    serial_write(b"Round-robin kernel scheduler started with two worker threads\r\n");
+
     let target_ticks = clock::ticks().saturating_add(5);
     interrupts::enable();
 
@@ -684,6 +693,12 @@ pub extern "C" fn _start() -> ! {
     }
 
     interrupts::disable();
+    if !scheduler::workers_have_progressed() {
+        fail(b"round-robin scheduler did not run both worker threads");
+    }
+    serial_write(b"Preemptive round-robin scheduling: verified\r\n");
+    serial_write(b"SHINU_SCHEDULER_READY\r\n");
+
     let observed_ticks = clock::ticks();
     if observed_ticks < target_ticks {
         fail(b"hardware timer interrupt self-test failed");

@@ -84,6 +84,7 @@ jobs:
           grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-normal.log
           grep -Fq "SHINU_APIC_READY" build/qemu-normal.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
           grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
           grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log
@@ -213,6 +214,12 @@ jobs:
               if time.monotonic() > deadline:
                   raise SystemExit("The keyboard IRQ path did not deliver the injected key.")
               time.sleep(0.05)
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_SCHEDULER_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The timer did not preempt and schedule both kernel workers.")
+              time.sleep(0.05)
           PY
 
           cat build/qemu-keyboard.log
@@ -222,6 +229,7 @@ jobs:
           grep -Fq "SHINU_CLOCK_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
 
 
       - name: Build PIC fallback keyboard self-test image
@@ -318,6 +326,7 @@ jobs:
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
           grep -Fq "Timer IRQ ticks observed:" build/qemu-pic.log
@@ -439,6 +448,7 @@ jobs:
           grep -Fq "SHINU_SHELL_COMMAND=uptime" build/qemu-shell.log
           grep -Fq "Uptime:" build/qemu-shell.log
           grep -Fq "SHINU_CLOCK_UPTIME_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-shell.log
 
       - name: Upload bootable normal ISO
         uses: actions/upload-artifact@v4
