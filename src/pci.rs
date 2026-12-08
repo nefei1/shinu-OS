@@ -6,6 +6,7 @@ use crate::{
 };
 
 const MAX_PCI_DEVICES: usize = 256;
+const MAX_PCI_CAPABILITIES: usize = 48;
 const ECAM_BUS_WINDOW_SIZE: usize = 1024 * 1024;
 const FUNCTIONS_PER_DEVICE: u8 = 8;
 const DEVICES_PER_BUS: u8 = 32;
@@ -36,6 +37,13 @@ pub struct PciBar {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PciCapability {
+    pub id: u8,
+    pub offset: u8,
+    pub next: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PciDevice {
     pub segment_group: u16,
     pub bus: u8,
@@ -49,6 +57,9 @@ pub struct PciDevice {
     pub class_code: u8,
     pub header_type: u8,
     pub bars: [Option<PciBar>; 6],
+    pub capabilities: [Option<PciCapability>; MAX_PCI_CAPABILITIES],
+    pub capability_count: u8,
+    pub capability_chain_valid: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +72,11 @@ pub struct PciSummary {
     pub io_bar_count: u16,
     pub memory_bar_count: u16,
     pub memory_64_bar_count: u16,
+    pub capability_count: u16,
+    pub msi_capability_count: u16,
+    pub msix_capability_count: u16,
+    pub pcie_capability_count: u16,
+    pub malformed_capability_chain_count: u16,
 }
 
 impl PciSummary {
@@ -74,6 +90,11 @@ impl PciSummary {
             io_bar_count: 0,
             memory_bar_count: 0,
             memory_64_bar_count: 0,
+            capability_count: 0,
+            msi_capability_count: 0,
+            msix_capability_count: 0,
+            pcie_capability_count: 0,
+            malformed_capability_chain_count: 0,
         }
     }
 }
@@ -238,6 +259,94 @@ pub fn bar_decode_self_test() -> bool {
     endpoint_valid && bridge_valid && malformed_valid
 }
 
+fn capability_index(pointer: u8) -> Option<usize> {
+    if !(0x40..=0xFC).contains(&pointer) || pointer & 0x3 != 0 {
+        return None;
+    }
+
+    Some((usize::from(pointer) - 0x40) / 4)
+}
+
+fn claim_capability_pointer(
+    visited: &mut [bool; MAX_PCI_CAPABILITIES],
+    pointer: u8,
+) -> Option<usize> {
+    let index = capability_index(pointer)?;
+    if visited[index] {
+        return None;
+    }
+
+    visited[index] = true;
+    Some(index)
+}
+
+/// Validates conventional capability pointer bounds and cycle detection.
+pub fn capability_pointer_self_test() -> bool {
+    let mut visited = [false; MAX_PCI_CAPABILITIES];
+    claim_capability_pointer(&mut visited, 0x40) == Some(0)
+        && claim_capability_pointer(&mut visited, 0xFC) == Some(47)
+        && claim_capability_pointer(&mut visited, 0x40).is_none()
+        && capability_index(0x41).is_none()
+        && capability_index(0x3C).is_none()
+        && capability_index(0xFF).is_none()
+}
+
+fn capability_pointer_offset(header_type: u8) -> Option<usize> {
+    match header_type & 0x7F {
+        0x00 | 0x01 => Some(0x34), // Endpoint or PCI-to-PCI bridge.
+        0x02 => Some(0x14),        // CardBus bridge.
+        _ => None,
+    }
+}
+
+fn read_capabilities(
+    function: *const u8,
+    header_type: u8,
+) -> ([Option<PciCapability>; MAX_PCI_CAPABILITIES], u8, bool) {
+    let mut capabilities = [None; MAX_PCI_CAPABILITIES];
+    let status = unsafe { read_config_u32(function, 0x04) };
+    if status & (1 << 20) == 0 {
+        return (capabilities, 0, true);
+    }
+
+    let Some(pointer_offset) = capability_pointer_offset(header_type) else {
+        return (capabilities, 0, false);
+    };
+    let mut pointer = unsafe { read_config_u32(function, pointer_offset) } as u8;
+    if pointer == 0 {
+        return (capabilities, 0, false);
+    }
+
+    let mut visited = [false; MAX_PCI_CAPABILITIES];
+    let mut count = 0usize;
+    let mut valid = true;
+
+    while pointer != 0 {
+        if claim_capability_pointer(&mut visited, pointer).is_none() {
+            valid = false;
+            break;
+        }
+
+        let header = unsafe { read_config_u32(function, usize::from(pointer)) };
+        let id = header as u8;
+        let next = (header >> 8) as u8;
+        if id == 0 || id == u8::MAX {
+            valid = false;
+            break;
+        }
+
+        capabilities[count] = Some(PciCapability {
+            id,
+            offset: pointer,
+            next,
+        });
+        count += 1;
+        pointer = next;
+    }
+
+    (capabilities, count as u8, valid)
+}
+
 #[inline]
 fn function_offset(device: u8, function: u8) -> usize {
     (usize::from(device) << 15) | (usize::from(function) << 12)
@@ -337,6 +446,36 @@ fn enumerate_segment(
                 let class_code = (class_register >> 24) as u8;
                 let subclass = (class_register >> 16) as u8;
                 let bars = read_bars(function, header_type);
+                let (capabilities, capability_count, capability_chain_valid) =
+                    read_capabilities(function, header_type);
+
+                state.summary.capability_count = state
+                    .summary
+                    .capability_count
+                    .saturating_add(u16::from(capability_count));
+                if !capability_chain_valid {
+                    state.summary.malformed_capability_chain_count = state
+                        .summary
+                        .malformed_capability_chain_count
+                        .saturating_add(1);
+                }
+                for capability in capabilities.iter().flatten() {
+                    match capability.id {
+                        0x05 => {
+                            state.summary.msi_capability_count =
+                                state.summary.msi_capability_count.saturating_add(1);
+                        }
+                        0x10 => {
+                            state.summary.pcie_capability_count =
+                                state.summary.pcie_capability_count.saturating_add(1);
+                        }
+                        0x11 => {
+                            state.summary.msix_capability_count =
+                                state.summary.msix_capability_count.saturating_add(1);
+                        }
+                        _ => {}
+                    }
+                }
 
                 for bar in bars.iter().flatten() {
                     state.summary.nonzero_bar_count =
@@ -372,6 +511,9 @@ fn enumerate_segment(
                     class_code,
                     header_type: header_type & 0x7F,
                     bars,
+                    capabilities,
+                    capability_count,
+                    capability_chain_valid,
                 };
                 let index = state.summary.device_count;
                 state.devices[index] = Some(device_info);
