@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   kernel-image:
-    name: Build bootable image
+    name: Build and boot Shinu
     runs-on: ubuntu-latest
 
     steps:
@@ -22,7 +22,7 @@ jobs:
       - name: Install system tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential git xorriso
+          sudo apt-get install -y --no-install-recommends build-essential git xorriso qemu-system-x86 ovmf
 
       - name: Install Rust toolchain
         run: |
@@ -30,6 +30,45 @@ jobs:
 
       - name: Build kernel and ISO
         run: make image
+
+      - name: Smoke-test UEFI boot in QEMU
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars"
+
+          cp "$ovmf_vars" build/OVMF_VARS.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 \
+            -machine q35 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
+            -cdrom build/shinu.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            > build/qemu-serial.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-serial.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-serial.log
 
       - name: Upload bootable ISO
         uses: actions/upload-artifact@v4
