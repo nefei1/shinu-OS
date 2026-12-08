@@ -17,6 +17,7 @@ const PIT_TARGET_HZ: u32 = 100;
 
 const PIC_EOI: u8 = 0x20;
 const IRQ_BASE: u64 = 32;
+const LOCAL_APIC_TIMER_VECTOR: u64 = 34;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
@@ -127,7 +128,7 @@ fn acknowledge(vector: u64) {
 
 fn handle_irq(vector: u64) {
     match vector {
-        IRQ_BASE => {
+        IRQ_BASE | LOCAL_APIC_TIMER_VECTOR => {
             TICKS.fetch_add(1, Ordering::Relaxed);
         }
         vector if vector == IRQ_BASE + 1 => {

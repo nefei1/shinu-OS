@@ -28,18 +28,29 @@ const LOCAL_APIC_TASK_PRIORITY: usize = 0x080;
 const LOCAL_APIC_EOI: usize = 0x0B0;
 const LOCAL_APIC_SPURIOUS_VECTOR: usize = 0x0F0;
 const LOCAL_APIC_LVT_TIMER: usize = 0x320;
+const LOCAL_APIC_TIMER_INITIAL_COUNT: usize = 0x380;
+const LOCAL_APIC_TIMER_CURRENT_COUNT: usize = 0x390;
+const LOCAL_APIC_TIMER_DIVIDE_CONFIG: usize = 0x3E0;
 const LOCAL_APIC_LVT_LINT0: usize = 0x350;
 const LOCAL_APIC_LVT_LINT1: usize = 0x360;
 const LOCAL_APIC_LVT_THERMAL: usize = 0x330;
 const LOCAL_APIC_LVT_PERFORMANCE: usize = 0x340;
 const LOCAL_APIC_LVT_ERROR: usize = 0x370;
 const LOCAL_APIC_LVT_MASKED: u32 = 1 << 16;
+const LOCAL_APIC_LVT_TIMER_PERIODIC: u32 = 1 << 17;
 const LOCAL_APIC_LVT_DELIVERY_NMI: u32 = 4 << 8;
 const LOCAL_APIC_LVT_NMI_CONFIG_MASK: u32 =
     LOCAL_APIC_LVT_MASKED | (1 << 15) | (1 << 13) | (7 << 8);
 const SPURIOUS_VECTOR: u32 = 0xFF;
-const TIMER_VECTOR: u8 = 32;
+const LOCAL_APIC_TIMER_VECTOR: u8 = 34;
 const KEYBOARD_VECTOR: u8 = 33;
+const PIT_CHANNEL_2: u16 = 0x42;
+const PIT_COMMAND: u16 = 0x43;
+const PIT_SPEAKER_CONTROL: u16 = 0x61;
+const PIT_INPUT_HZ: u32 = 1_193_182;
+const PIT_CALIBRATION_HZ: u32 = 100;
+const PIT_CALIBRATION_TIMEOUT: usize = 50_000_000;
+const LOCAL_APIC_TIMER_DIVIDE_BY_16: u32 = 0x3;
 const MAX_IO_APICS: usize = 8;
 const MAX_IO_APIC_REDIRECTIONS: u16 = 120;
 
@@ -66,6 +77,7 @@ pub enum ApicError {
     UnsupportedIoApicNmiSource,
     UnsupportedX2ApicNmi,
     ProcessorIdentityMissing,
+    LocalApicTimerCalibrationFailed,
     AlreadyInitialized,
 }
 
@@ -88,7 +100,7 @@ pub struct ProbeSummary {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RouteSummary {
-    pub timer_gsi: u32,
+    pub local_timer_initial_count: u32,
     pub keyboard_gsi: Option<u32>,
     pub local_nmi_lint_mask: u8,
 }
@@ -171,6 +183,94 @@ fn write_local_register(base: *mut u8, offset: usize, value: u32) {
             .cast::<u32>()
             .write_volatile(value);
     }
+}
+
+#[inline]
+fn read_port(port: u16) -> u8 {
+    let value: u8;
+    unsafe {
+        asm!(
+            "in al, dx",
+            in("dx") port,
+            out("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    value
+}
+
+#[inline]
+fn write_port(port: u16, value: u8) {
+    unsafe {
+        asm!(
+            "out dx, al",
+            in("dx") port,
+            in("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Measures the Local APIC countdown across one 10 ms PIT channel-2 interval.
+/// The timer remains masked throughout calibration and is stopped on exit.
+fn calibrate_local_apic_timer(base: *mut u8) -> Result<u32, ApicError> {
+    let original_speaker_control = read_port(PIT_SPEAKER_CONTROL);
+    let pit_divisor = (PIT_INPUT_HZ / PIT_CALIBRATION_HZ) as u16;
+
+    write_local_register(
+        base,
+        LOCAL_APIC_TIMER_DIVIDE_CONFIG,
+        LOCAL_APIC_TIMER_DIVIDE_BY_16,
+    );
+    write_local_register(
+        base,
+        LOCAL_APIC_LVT_TIMER,
+        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_TIMER_VECTOR as u32,
+    );
+    write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, u32::MAX);
+
+    // Hold channel 2's gate low while its one-shot count is programmed.
+    write_port(PIT_SPEAKER_CONTROL, original_speaker_control & !0x01);
+    write_port(PIT_COMMAND, 0xB0); // Channel 2, lobyte/hibyte, mode 0, binary.
+    write_port(PIT_CHANNEL_2, pit_divisor as u8);
+    write_port(PIT_CHANNEL_2, (pit_divisor >> 8) as u8);
+    write_port(
+        PIT_SPEAKER_CONTROL,
+        (original_speaker_control & !0x02) | 0x01,
+    );
+
+    let mut saw_low = false;
+    for _ in 0..PIT_CALIBRATION_TIMEOUT {
+        if read_port(PIT_SPEAKER_CONTROL) & (1 << 5) == 0 {
+            saw_low = true;
+            break;
+        }
+    }
+
+    let mut saw_high = false;
+    if saw_low {
+        for _ in 0..PIT_CALIBRATION_TIMEOUT {
+            if read_port(PIT_SPEAKER_CONTROL) & (1 << 5) != 0 {
+                saw_high = true;
+                break;
+            }
+        }
+    }
+
+    let remaining = read_local_register(base, LOCAL_APIC_TIMER_CURRENT_COUNT);
+    write_port(PIT_SPEAKER_CONTROL, original_speaker_control);
+    write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, 0);
+
+    if !saw_low || !saw_high {
+        return Err(ApicError::LocalApicTimerCalibrationFailed);
+    }
+
+    let elapsed = u32::MAX.saturating_sub(remaining);
+    if !(1_000..=u32::MAX / 2).contains(&elapsed) {
+        return Err(ApicError::LocalApicTimerCalibrationFailed);
+    }
+
+    Ok(elapsed)
 }
 
 fn probe_io_apic(info: &IoApicInfo) -> Result<IoApicProbeInfo, ApicError> {
@@ -461,7 +561,6 @@ pub fn initialize(
         mapped_io_apics[index].redirection_entries = hardware.redirection_entries;
     }
 
-    let timer_route = resolve_isa_route(info, &mapped_io_apics, io_apic_count, 0, TIMER_VECTOR)?;
     let keyboard_route = if keyboard_ready {
         Some(resolve_isa_route(
             info,
@@ -473,14 +572,6 @@ pub fn initialize(
     } else {
         None
     };
-
-    if let Some(keyboard) = keyboard_route {
-        if timer_route.io_apic_index == keyboard.io_apic_index
-            && timer_route.pin == keyboard.pin
-        {
-            return Err(ApicError::ConflictingInterruptRoutes);
-        }
-    }
 
     // Create uncached device mappings and keep their guards alive for setup.
     let mut io_mappings: [Option<MappedRange>; MAX_IO_APICS] =
@@ -521,6 +612,7 @@ pub fn initialize(
     }
 
     let local_nmi_config = resolve_local_apic_nmis(info, local_id)?;
+    let local_timer_initial_count = calibrate_local_apic_timer(local_base)?;
 
     // Mask every I/O APIC input before installing any active route.
     for io_apic in mapped_io_apics.iter().take(io_apic_count) {
@@ -533,7 +625,7 @@ pub fn initialize(
     }
 
     let destination = (local_id as u32) << 24;
-    for route in [Some(timer_route), keyboard_route].into_iter().flatten() {
+    if let Some(route) = keyboard_route {
         let io_apic = mapped_io_apics[route.io_apic_index];
         let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
         let high_register = low_register + 1;
@@ -552,6 +644,26 @@ pub fn initialize(
             return Err(ApicError::InvalidIoApicVersion);
         }
     }
+
+    // Keep the PIT channel-0 input masked in the I/O APIC. Local timer setup is
+    // verified while masked; it will be started only after the EOI path exists.
+    write_local_register(
+        local_base,
+        LOCAL_APIC_LVT_TIMER,
+        LOCAL_APIC_LVT_MASKED
+            | LOCAL_APIC_LVT_TIMER_PERIODIC
+            | LOCAL_APIC_TIMER_VECTOR as u32,
+    );
+    let expected_timer_lvt = LOCAL_APIC_LVT_MASKED
+        | LOCAL_APIC_LVT_TIMER_PERIODIC
+        | LOCAL_APIC_TIMER_VECTOR as u32;
+    if read_local_register(local_base, LOCAL_APIC_LVT_TIMER)
+        & (0xFF | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_LVT_MASKED)
+        != expected_timer_lvt
+    {
+        return Err(ApicError::LocalApicTimerCalibrationFailed);
+    }
+    write_local_register(local_base, LOCAL_APIC_TIMER_INITIAL_COUNT, 0);
 
     // Configure the two LINT inputs from the MADT. Inputs without a Local APIC
     // NMI record are masked rather than inheriting an unknown firmware setting.
@@ -607,17 +719,33 @@ pub fn initialize(
     APIC_ACTIVE.store(true, Ordering::Release);
 
     // Interrupts remain disabled until the rest of the bootstrap is complete.
-    for route in [Some(timer_route), keyboard_route].into_iter().flatten() {
+    if let Some(route) = keyboard_route {
         let io_apic = mapped_io_apics[route.io_apic_index];
         let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
         write_io_register(io_apic.base, low_register, route.redirection_low);
     }
 
+    LOCAL_APIC_MMIO.store(local_base as usize, Ordering::Release);
+    APIC_ACTIVE.store(true, Ordering::Release);
+
+    // Unmask and start the calibrated 100 Hz Local APIC timer only after its
+    // vector, EOI path, and the APIC spurious-vector mechanism are installed.
+    write_local_register(
+        local_base,
+        LOCAL_APIC_LVT_TIMER,
+        LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32,
+    );
+    write_local_register(
+        local_base,
+        LOCAL_APIC_TIMER_INITIAL_COUNT,
+        local_timer_initial_count,
+    );
+
     // The Local APIC mapping must remain installed for EOI writes.
     mem::forget(local_mapping);
 
     Ok(RouteSummary {
-        timer_gsi: timer_route.gsi,
+        local_timer_initial_count,
         keyboard_gsi: keyboard_route.map(|route| route.gsi),
         local_nmi_lint_mask,
     })

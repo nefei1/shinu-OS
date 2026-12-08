@@ -566,8 +566,8 @@ pub extern "C" fn _start() -> ! {
     let apic_ready = match apic_probe {
         Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready) {
             Ok(routes) => {
-                serial_write(b"xAPIC + I/O APIC routing active; timer GSI ");
-                serial_write_u64(routes.timer_gsi as u64);
+                serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
+                serial_write_u64(routes.local_timer_initial_count as u64);
                 if let Some(gsi) = routes.keyboard_gsi {
                     serial_write(b", keyboard GSI ");
                     serial_write_u64(gsi as u64);
@@ -577,7 +577,8 @@ pub extern "C" fn _start() -> ! {
                     serial_write_hex(routes.local_nmi_lint_mask as u64);
                     serial_write(b"\r\nSHINU_APIC_NMI_READY");
                 }
-                serial_write(b"\r\nSHINU_APIC_READY\r\n");
+                serial_write(b"\r\nSHINU_LAPIC_TIMER_READY\r\n");
+                serial_write(b"SHINU_APIC_READY\r\n");
                 true
             }
             Err(_) => false,
