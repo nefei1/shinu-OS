@@ -138,39 +138,8 @@ fn print_pci_devices() {
         }
     }
 
-    let mut displayed_capabilities = 0u16;
-    for index in 0..summary.device_count {
-        let Some(device) = pci::device(index) else {
-            continue;
-        };
-        for capability_index in 0..usize::from(device.capability_count) {
-            let Some(capability) = pci::capability(index, capability_index) else {
-                continue;
-            };
-            serial_write(b"    CAP id=0x");
-            serial_write_hex(capability.id as u64);
-            serial_write(b" offset=0x");
-            serial_write_hex(capability.offset as u64);
-            serial_write(b" next=0x");
-            serial_write_hex(capability.next as u64);
-            let name: &[u8] = match capability.id {
-                0x01 => b" power-management",
-                0x05 => b" MSI",
-                0x10 => b" PCIe",
-                0x11 => b" MSI-X",
-                _ => b"",
-            };
-            serial_write(name);
-            serial_write(b"\r\n");
-            displayed_capabilities = displayed_capabilities.saturating_add(1);
-        }
-    }
-
     if summary.nonzero_bar_count > 0 {
         serial_write(b"SHINU_SHELL_PCI_BAR_OK\r\n");
-    }
-    if displayed_capabilities > 0 {
-        serial_write(b"SHINU_SHELL_PCI_CAP_OK\r\n");
     }
     serial_write(b"SHINU_SHELL_PCI_OK\r\n");
 }
