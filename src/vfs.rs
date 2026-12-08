@@ -193,6 +193,22 @@ impl File {
             .map_err(VfsError::Fat32)
     }
 
+    /// Changes the file length and updates its FAT32 cluster chain.
+    pub fn set_len(&mut self, new_size: u64) -> Result<(), VfsError> {
+        let _guard = VfsLockGuard::acquire();
+        if !MOUNTED.load(Ordering::Acquire) {
+            return Err(VfsError::NotMounted);
+        }
+
+        let volume = unsafe { &*MOUNT.0.get() }
+            .as_ref()
+            .ok_or(VfsError::NotMounted)?;
+        let mut device = VirtioBlockDevice;
+        volume
+            .set_len(&mut device, &mut self.inner, new_size)
+            .map_err(VfsError::Fat32)
+    }
+
     /// Moves the cursor to an existing byte position. Seeking past EOF is rejected.
     pub fn seek(&mut self, position: u64) -> Result<(), VfsError> {
         let _guard = VfsLockGuard::acquire();

@@ -784,6 +784,105 @@ impl Volume {
             .map_err(Fat32Error::Block)
     }
 
+    fn cluster_chain_info<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        first_cluster: u32,
+    ) -> Result<(u32, u32), Fat32Error> {
+        if first_cluster == 0 {
+            return Ok((0, 0));
+        }
+        if !self.is_valid_cluster(first_cluster) || first_cluster == self.root_cluster {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let mut cluster = first_cluster;
+        for count in 1..=self.cluster_count {
+            match self.next_cluster(device, cluster)? {
+                Some(next) => cluster = next,
+                None => return Ok((count, cluster)),
+            }
+        }
+
+        Err(Fat32Error::CorruptVolume)
+    }
+
+    fn zero_file_range<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        first_cluster: u32,
+        start: u64,
+        end: u64,
+    ) -> Result<(), Fat32Error> {
+        if start >= end {
+            return Ok(());
+        }
+        if !self.is_valid_cluster(first_cluster) || first_cluster == self.root_cluster {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let cluster_size = u64::from(self.sectors_per_cluster)
+            .checked_mul(SECTOR_SIZE as u64)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let mut cluster = first_cluster;
+        let mut cluster_index = 0u32;
+        let mut position = start;
+        let zero_sector = [0u8; SECTOR_SIZE];
+
+        while position < end {
+            let target_cluster_index = u32::try_from(position / cluster_size)
+                .map_err(|_| Fat32Error::FileTooLarge)?;
+            while cluster_index < target_cluster_index {
+                cluster = self
+                    .next_cluster(device, cluster)?
+                    .ok_or(Fat32Error::CorruptVolume)?;
+                cluster_index += 1;
+            }
+
+            let cluster_offset = position % cluster_size;
+            let sector_in_cluster = cluster_offset / SECTOR_SIZE as u64;
+            let offset_in_sector = (cluster_offset % SECTOR_SIZE as u64) as usize;
+            let bytes_to_zero = (SECTOR_SIZE - offset_in_sector)
+                .min(usize::try_from(end - position).unwrap_or(usize::MAX));
+            let lba = self
+                .cluster_lba(cluster)?
+                .checked_add(sector_in_cluster)
+                .ok_or(Fat32Error::CorruptVolume)?;
+
+            let mut sector = zero_sector;
+            if offset_in_sector != 0 || bytes_to_zero != SECTOR_SIZE {
+                device
+                    .read_sectors(lba, &mut sector)
+                    .map_err(Fat32Error::Block)?;
+            }
+            sector[offset_in_sector..offset_in_sector + bytes_to_zero].fill(0);
+            device
+                .write_sectors(lba, &sector)
+                .map_err(Fat32Error::Block)?;
+
+            position = position
+                .checked_add(bytes_to_zero as u64)
+                .ok_or(Fat32Error::CorruptVolume)?;
+        }
+
+        Ok(())
+    }
+
+    fn rollback_appended_clusters<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        original_last_cluster: u32,
+        first_new_cluster: u32,
+    ) {
+        if first_new_cluster == 0 {
+            return;
+        }
+        if original_last_cluster != 0 {
+            let _ = self.write_fat_entry(device, original_last_cluster, FAT32_EOC_MIN);
+        }
+        let _ = self.release_cluster_chain(device, first_new_cluster);
+    }
+
     fn validate_cluster_chain<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -1415,6 +1514,191 @@ impl Volume {
         }
 
         Ok(copied)
+    }
+
+    /// Changes the visible file length, allocating or releasing FAT clusters as required.
+    /// Newly exposed bytes are zero-filled; bytes hidden by shrinking are cleared within
+    /// the retained final cluster so a later extension cannot reveal stale file contents.
+    pub fn set_len<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        file: &mut File,
+        new_size: u64,
+    ) -> Result<(), Fat32Error> {
+        if new_size > u64::from(u32::MAX) {
+            return Err(Fat32Error::FileTooLarge);
+        }
+        self.refresh_file_metadata(device, file)?;
+
+        let cluster_size = u64::from(self.sectors_per_cluster)
+            .checked_mul(SECTOR_SIZE as u64)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let volume_capacity = u64::from(self.cluster_count)
+            .checked_mul(cluster_size)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let maximum_size = volume_capacity.min(u64::from(u32::MAX));
+        if new_size > maximum_size {
+            return Err(Fat32Error::FileTooLarge);
+        }
+
+        let old_size = u64::from(file.size);
+        let required_clusters = if new_size == 0 {
+            0
+        } else {
+            u32::try_from(
+                new_size
+                    .checked_add(cluster_size - 1)
+                    .ok_or(Fat32Error::FileTooLarge)?
+                    / cluster_size,
+            )
+            .map_err(|_| Fat32Error::FileTooLarge)?
+        };
+        let old_required_clusters = if old_size == 0 {
+            0
+        } else {
+            u32::try_from(
+                old_size
+                    .checked_add(cluster_size - 1)
+                    .ok_or(Fat32Error::CorruptVolume)?
+                    / cluster_size,
+            )
+            .map_err(|_| Fat32Error::CorruptVolume)?
+        };
+
+        let (mut chain_count, chain_last) =
+            self.cluster_chain_info(device, file.first_cluster)?;
+        if chain_count < old_required_clusters {
+            return Err(Fat32Error::CorruptVolume);
+        }
+        if new_size == old_size && chain_count == required_clusters {
+            return Ok(());
+        }
+
+        let original_first_cluster = file.first_cluster;
+        let original_size = file.size;
+        let original_offset = file.offset;
+        let original_cached_cluster = file.cached_cluster;
+        let original_cached_cluster_index = file.cached_cluster_index;
+        let original_last_cluster = chain_last;
+        let mut working_first_cluster = original_first_cluster;
+        let mut working_last_cluster = chain_last;
+        let mut first_new_cluster = 0u32;
+
+        while chain_count < required_clusters {
+            let new_cluster = match self.allocate_cluster(device) {
+                Ok(cluster) => cluster,
+                Err(error) => {
+                    self.rollback_appended_clusters(
+                        device,
+                        original_last_cluster,
+                        first_new_cluster,
+                    );
+                    return Err(error);
+                }
+            };
+
+            if first_new_cluster == 0 {
+                first_new_cluster = new_cluster;
+            }
+            if working_last_cluster == 0 {
+                working_first_cluster = new_cluster;
+            } else if let Err(error) =
+                self.write_fat_entry(device, working_last_cluster, new_cluster)
+            {
+                self.rollback_appended_clusters(
+                    device,
+                    original_last_cluster,
+                    first_new_cluster,
+                );
+                return Err(error);
+            }
+            working_last_cluster = new_cluster;
+            chain_count = chain_count
+                .checked_add(1)
+                .ok_or(Fat32Error::CorruptVolume)?;
+        }
+
+        // Extending a file must clear the gap before publishing the larger size.
+        if new_size > old_size {
+            if let Err(error) = self.zero_file_range(
+                device,
+                working_first_cluster,
+                old_size,
+                new_size,
+            ) {
+                self.rollback_appended_clusters(
+                    device,
+                    original_last_cluster,
+                    first_new_cluster,
+                );
+                return Err(error);
+            }
+        }
+
+        let mut retained_last_cluster = 0u32;
+        let mut first_removed_cluster = 0u32;
+        if required_clusters > 0 {
+            retained_last_cluster = working_first_cluster;
+            for _ in 1..required_clusters {
+                retained_last_cluster = self
+                    .next_cluster(device, retained_last_cluster)?
+                    .ok_or(Fat32Error::CorruptVolume)?;
+            }
+            first_removed_cluster = self.next_cluster(device, retained_last_cluster)?.unwrap_or(0);
+        }
+
+        // Publish the new first cluster and length before detaching/freeing a tail.
+        file.first_cluster = if required_clusters == 0 {
+            0
+        } else {
+            working_first_cluster
+        };
+        file.size = new_size as u32;
+        file.offset = file.offset.min(new_size);
+        file.cached_cluster = file.first_cluster;
+        file.cached_cluster_index = 0;
+        if let Err(error) = self.update_file_directory_entry(device, file) {
+            file.first_cluster = original_first_cluster;
+            file.size = original_size;
+            file.offset = original_offset;
+            file.cached_cluster = original_cached_cluster;
+            file.cached_cluster_index = original_cached_cluster_index;
+            self.rollback_appended_clusters(
+                device,
+                original_last_cluster,
+                first_new_cluster,
+            );
+            return Err(error);
+        }
+        self.flush_if_supported(device)?;
+
+        // On shrink, clear the portion of the retained final cluster after EOF.
+        if new_size < old_size && required_clusters > 0 {
+            let retained_capacity = u64::from(required_clusters)
+                .checked_mul(cluster_size)
+                .ok_or(Fat32Error::CorruptVolume)?;
+            self.zero_file_range(
+                device,
+                file.first_cluster,
+                new_size,
+                retained_capacity,
+            )?;
+        }
+
+        if first_removed_cluster != 0 {
+            // Detach first, then reclaim. A failure during reclamation can leak
+            // space, but cannot leave the visible file linked to freed clusters.
+            self.write_fat_entry(
+                device,
+                retained_last_cluster,
+                FAT32_EOC_MIN,
+            )?;
+            self.release_cluster_chain(device, first_removed_cluster)?;
+        } else if required_clusters == 0 && original_first_cluster != 0 {
+            self.release_cluster_chain(device, original_first_cluster)?;
+        }
+
+        self.flush_if_supported(device)
     }
 
     /// Appends data at the current on-disk EOF as one filesystem operation.

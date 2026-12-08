@@ -41,6 +41,7 @@ fn print_help() {
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
     serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
+    serial_write(b"  truncate Change file length: truncate <path> <size>\r\n");
     serial_write(b"  mkdir    Create a directory (quote paths containing spaces)\r\n");
     serial_write(b"  rm       Remove a file (quote paths containing spaces)\r\n");
     serial_write(b"  rmdir    Remove an empty directory (quote paths containing spaces)\r\n");
@@ -527,6 +528,118 @@ fn run_vfs_self_test() {
     }
 
 
+
+    const TRUNCATE_PATH: &[u8] = b"/TRUNCATE.TXT";
+    let mut truncate_file = match vfs::create(TRUNCATE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a file-size test file"),
+    };
+    const TRUNCATE_INITIAL: [u8; 700] = [b'R'; 700];
+    if vfs::write(&mut truncate_file, &TRUNCATE_INITIAL).ok()
+        != Some(TRUNCATE_INITIAL.len())
+    {
+        fail_storage_self_test(b"could not write the initial file-size test contents");
+    }
+    let mut stale_truncate_handle = match vfs::open(TRUNCATE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a second file-size test handle"),
+    };
+
+    if truncate_file.set_len(100).is_err()
+        || truncate_file.size() != 100
+        || stale_truncate_handle.refresh().is_err()
+        || stale_truncate_handle.size() != 100
+    {
+        fail_storage_self_test(b"FAT32 shrinking did not update file size across handles");
+    }
+    truncate_file.rewind();
+    let mut truncated_prefix = [0u8; 128];
+    let truncated_prefix_length = match vfs::read(&mut truncate_file, &mut truncated_prefix) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a shrunken FAT32 file"),
+    };
+    if truncated_prefix_length != 100
+        || truncated_prefix[..100] != [b'R'; 100]
+    {
+        fail_storage_self_test(b"FAT32 shrinking changed data before the new EOF");
+    }
+
+    if truncate_file.set_len(700).is_err()
+        || stale_truncate_handle.refresh().is_err()
+        || stale_truncate_handle.size() != 700
+        || stale_truncate_handle.seek(100).is_err()
+    {
+        fail_storage_self_test(b"FAT32 extension did not refresh the independent handle");
+    }
+    let mut extended_gap = [0xA5u8; 600];
+    let extended_gap_length = match vfs::read(&mut stale_truncate_handle, &mut extended_gap) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read the extended FAT32 file gap"),
+    };
+    if extended_gap_length != 600 || extended_gap != [0u8; 600] {
+        fail_storage_self_test(b"FAT32 extension exposed stale data instead of zero-filled bytes");
+    }
+
+    if truncate_file.set_len(0).is_err()
+        || truncate_file.size() != 0
+        || stale_truncate_handle.refresh().is_err()
+        || stale_truncate_handle.size() != 0
+    {
+        fail_storage_self_test(b"FAT32 zero-length truncation failed");
+    }
+    if vfs::read(&mut stale_truncate_handle, &mut extended_gap).ok() != Some(0) {
+        fail_storage_self_test(b"FAT32 zero-length file did not report EOF");
+    }
+
+    if truncate_file.set_len(700).is_err() {
+        fail_storage_self_test(b"FAT32 could not extend an empty file");
+    }
+    truncate_file.rewind();
+    let mut zero_extended_file = [0xA5u8; 700];
+    let zero_extended_length = match vfs::read(&mut truncate_file, &mut zero_extended_file) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read a zero-extended empty file"),
+    };
+    if zero_extended_length != 700 || zero_extended_file != [0u8; 700] {
+        fail_storage_self_test(b"FAT32 extending an empty file did not allocate zero-filled clusters");
+    }
+
+    if truncate_file.seek(0).is_err()
+        || vfs::write(&mut truncate_file, b"XYZ").ok() != Some(3)
+        || truncate_file.set_len(500).is_err()
+        || truncate_file.set_len(700).is_err()
+    {
+        fail_storage_self_test(b"FAT32 truncate/write/re-extend sequence failed");
+    }
+    truncate_file.rewind();
+    let mut rewritten_file = [0xA5u8; 700];
+    let rewritten_length = match vfs::read(&mut truncate_file, &mut rewritten_file) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read the truncate/write/re-extend result"),
+    };
+    if rewritten_length != 700
+        || &rewritten_file[..3] != b"XYZ"
+        || rewritten_file[3..] != [0u8; 697]
+    {
+        fail_storage_self_test(b"FAT32 re-extension exposed data from before a previous EOF");
+    }
+
+    if !matches!(
+        truncate_file.set_len(u64::from(u32::MAX) + 1),
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge))
+    ) {
+        fail_storage_self_test(b"FAT32 accepted a file length beyond the 32-bit size field");
+    }
+
+    if truncate_file.set_len(0).is_err() {
+        fail_storage_self_test(b"FAT32 final zero-length truncation failed");
+    }
+    drop(truncate_file);
+    drop(stale_truncate_handle);
+    if vfs::remove_file(TRUNCATE_PATH).is_err() {
+        fail_storage_self_test(b"could not remove the file-size test file");
+    }
+
     const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
     let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
         Ok(file) => file,
@@ -827,6 +940,7 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_FAT32_APPEND_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_LFN_OK\r\n");
     serial_write(b"SHINU_VFS_OPEN_FILES_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_TRUNCATE_OK\r\n");
 }
 
 fn parse_path_argument(argument: &[u8]) -> Option<&[u8]> {
@@ -988,6 +1102,33 @@ fn execute_append(argument: &[u8]) {
     }
 }
 
+
+fn execute_truncate(argument: &[u8]) {
+    let Some((path, length)) = split_path_and_text(argument) else {
+        serial_write(b"Usage: truncate <path> <size>\r\n");
+        return;
+    };
+    let Some(new_size) = parse_decimal_u64(length) else {
+        serial_write(b"Usage: truncate <path> <size> (size must be decimal)\r\n");
+        return;
+    };
+
+    let mut file = match vfs::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to open file for truncation.\r\n");
+            return;
+        }
+    };
+    match file.set_len(new_size) {
+        Ok(()) => serial_write(b"File length updated.\r\nSHINU_SHELL_TRUNCATE_OK\r\n"),
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge)) => {
+            serial_write(b"Requested file length exceeds the FAT32 limit.\r\n");
+        }
+        Err(_) => serial_write(b"Unable to change file length.\r\n"),
+    }
+}
+
 fn execute_mkdir(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
         serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\\r\\n");
@@ -1138,6 +1279,7 @@ fn execute_command(command: &[u8]) {
         b"touch" => execute_touch(argument),
         b"write" => execute_write(argument),
         b"append" => execute_append(argument),
+        b"truncate" => execute_truncate(argument),
         b"mkdir" => execute_mkdir(argument),
         b"rm" => execute_rm(argument),
         b"rmdir" => execute_rmdir(argument),
