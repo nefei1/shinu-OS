@@ -16,7 +16,7 @@ static REQUESTS_START: RequestsStartMarker = RequestsStartMarker::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
-static BASE_REVISION: BaseRevision = BaseRevision::new();
+static BASE_REVISION: BaseRevision = BaseRevision::with_revision(3);
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -105,11 +105,11 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Architecture: x86_64\r\n");
 
     if !BASE_REVISION.is_supported() {
-        serial_write(b"ERROR: Limine base revision 6 is not supported.\r\n");
+        serial_write(b"ERROR: Limine base revision 3 is not supported.\r\n");
         halt();
     }
 
-    serial_write(b"Limine base revision 6: supported\r\n");
+    serial_write(b"Limine base revision 3: supported\r\n");
 
     if BOOTLOADER_INFO.response().is_some() {
         serial_write(b"Bootloader information: available\r\n");
