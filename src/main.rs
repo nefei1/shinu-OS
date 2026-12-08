@@ -761,9 +761,15 @@ pub extern "C" fn _start() -> ! {
             serial_write_u64(info.capacity_sectors);
             serial_write(b" sectors (512-byte), ");
             if info.device_read_only {
-                serial_write(b"device read-only feature accepted");
+                serial_write(b"device read-only");
             } else {
-                serial_write(b"device writable; driver currently exposes reads only");
+                serial_write(b"device writable");
+            }
+            serial_write(b", cache flush: ");
+            if info.flush_supported {
+                serial_write(b"supported");
+            } else {
+                serial_write(b"not advertised");
             }
             serial_write(b"\r\nSHINU_VIRTIO_BLK_READY\r\n");
         }
