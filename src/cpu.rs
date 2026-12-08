@@ -19,6 +19,33 @@ impl From<core::arch::x86_64::CpuidResult> for CpuidRegisters {
     }
 }
 
+/// Converts the CPUID leaf 0x15 TSC/crystal ratio into a frequency.
+/// Returns None when the firmware leaves out required fields or reports an
+/// implausible frequency. Kept independent of CPUID so the arithmetic is testable.
+fn tsc_frequency_from_ratio(denominator: u32, numerator: u32, crystal_hz: u32) -> Option<u64> {
+    if denominator == 0 || numerator == 0 || crystal_hz == 0 {
+        return None;
+    }
+
+    let frequency_hz = u64::from(crystal_hz)
+        .checked_mul(u64::from(numerator))?
+        / u64::from(denominator);
+
+    (1_000_000..=10_000_000_000)
+        .contains(&frequency_hz)
+        .then_some(frequency_hz)
+}
+
+/// Exercises CPUID.15 ratio conversion without relying on host-specific values.
+pub fn tsc_frequency_math_self_test() -> bool {
+    tsc_frequency_from_ratio(1, 2, 1_000_000_000) == Some(2_000_000_000)
+        && tsc_frequency_from_ratio(2, 1, 1_000_000_000) == Some(500_000_000)
+        && tsc_frequency_from_ratio(0, 1, 1_000_000_000).is_none()
+        && tsc_frequency_from_ratio(1, 0, 1_000_000_000).is_none()
+        && tsc_frequency_from_ratio(1, u32::MAX, u32::MAX).is_none()
+        && tsc_frequency_from_ratio(1, 1, 1).is_none()
+}
+
 fn query_if_supported(
     leaf: u32,
     subleaf: u32,
@@ -148,17 +175,8 @@ pub fn identify() -> CpuInfo {
     };
     let stepping = (leaf1.eax & 0x0F) as u8;
 
-    let tsc_frequency_hz = if tsc_ratio.eax != 0
-        && tsc_ratio.ebx != 0
-        && tsc_ratio.ecx != 0
-    {
-        u64::from(tsc_ratio.ecx)
-            .checked_mul(u64::from(tsc_ratio.ebx))
-            .map(|scaled_frequency| scaled_frequency / u64::from(tsc_ratio.eax))
-            .filter(|frequency| (1_000_000..=10_000_000_000).contains(frequency))
-    } else {
-        None
-    };
+    let tsc_frequency_hz =
+        tsc_frequency_from_ratio(tsc_ratio.eax, tsc_ratio.ebx, tsc_ratio.ecx);
 
     let mut brand_bytes = [0u8; 48];
     if max_extended_leaf >= 0x8000_0004 {

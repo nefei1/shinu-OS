@@ -59,6 +59,32 @@ fn io_wait() {
     outb(0x80, 0);
 }
 
+fn tsc_frequency_from_pit_sample(elapsed_cycles: u64, pit_divisor: u16) -> Option<u64> {
+    if pit_divisor == 0 {
+        return None;
+    }
+
+    let scaled_cycles = elapsed_cycles.checked_mul(u64::from(PIT_INPUT_HZ))?;
+    let frequency_hz = scaled_cycles / u64::from(pit_divisor);
+    (1_000_000..=10_000_000_000)
+        .contains(&frequency_hz)
+        .then_some(frequency_hz)
+}
+
+/// Exercises PIT-based TSC calibration math without accessing PIT hardware.
+pub fn clock_calibration_math_self_test() -> bool {
+    let nominal_frequency = tsc_frequency_from_pit_sample(
+        20_000_000,
+        PIT_TSC_CALIBRATION_DIVISOR,
+    );
+
+    nominal_frequency.is_some_and(|frequency| {
+        (1_990_000_000..=2_010_000_000).contains(&frequency)
+    }) && tsc_frequency_from_pit_sample(1, 0).is_none()
+        && tsc_frequency_from_pit_sample(u64::MAX, 1).is_none()
+        && tsc_frequency_from_pit_sample(1, PIT_TSC_CALIBRATION_DIVISOR).is_none()
+}
+
 /// Measures a counter across a one-shot PIT channel-2 interval.
 /// The speaker-control byte is restored before returning on every path.
 fn measure_pit_channel_2(
@@ -117,14 +143,7 @@ pub fn calibrate_tsc_frequency() -> Option<u64> {
         clock::read_tsc,
     )?;
     let elapsed_cycles = end.wrapping_sub(start);
-    let frequency_hz = elapsed_cycles.checked_mul(u64::from(PIT_INPUT_HZ))?
-        / u64::from(PIT_TSC_CALIBRATION_DIVISOR);
-
-    if (1_000_000..=10_000_000_000).contains(&frequency_hz) {
-        Some(frequency_hz)
-    } else {
-        None
-    }
+    tsc_frequency_from_pit_sample(elapsed_cycles, PIT_TSC_CALIBRATION_DIVISOR)
 }
 
 /// Remaps the legacy 8259 PIC and programs PIT channel 0.

@@ -48,7 +48,6 @@ jobs:
           set +e
           timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
             -machine q35 \
-            -cpu max,+invtsc,tsc-freq=2000000000,-la57 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-normal.fd \
@@ -70,6 +69,7 @@ jobs:
             exit 1
           fi
 
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-normal.log
           grep -Fq "SHINU_FPU_READY" build/qemu-normal.log
           grep -Fq "SHINU_CPU_READY" build/qemu-normal.log
           grep -Fq "SHINU_GDT_TSS_READY" build/qemu-normal.log
@@ -87,8 +87,8 @@ jobs:
           grep -Fq "SHINU_APIC_READY" build/qemu-normal.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-normal.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CLOCKSOURCE_TSC_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-normal.log
@@ -231,6 +231,7 @@ jobs:
           PY
 
           cat build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-keyboard.log
@@ -336,6 +337,7 @@ jobs:
             echo "Local APIC timer unexpectedly active in PIC fallback." >&2
             exit 1
           fi
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-pic.log
           grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
@@ -365,7 +367,6 @@ jobs:
 
           qemu-system-x86_64 \
             -machine q35 \
-            -cpu max,+invtsc,tsc-freq=2000000000,-la57 \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-shell.fd \
@@ -529,6 +530,9 @@ jobs:
           grep -Fq "SHINU_SHELL_COMMAND=uptime" build/qemu-shell.log
           grep -Fq "Uptime:" build/qemu-shell.log
           grep -Fq "SHINU_CLOCK_UPTIME_OK" build/qemu-shell.log
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-shell.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-shell.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_TSC_READY" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_READY" build/qemu-shell.log

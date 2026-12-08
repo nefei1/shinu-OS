@@ -122,6 +122,17 @@ fn cycles_to_nanos(cycles: u64, frequency_hz: u64) -> u64 {
         .saturating_add(remaining_cycles.saturating_mul(NANOS_PER_SECOND) / frequency_hz)
 }
 
+/// Exercises cycle/tick conversion arithmetic independently of a hardware clocksource.
+pub fn arithmetic_self_test() -> bool {
+    cycles_to_nanos(2_000_000_000, 2_000_000_000) == 1_000_000_000
+        && cycles_to_nanos(1_000_000_000, 2_000_000_000) == 500_000_000
+        && cycles_to_nanos(3, 2) == 1_500_000_000
+        && cycles_to_nanos(1, 0) == 0
+        && ticks_to_nanos(1) == 10_000_000
+        && ticks_to_nanos(TICK_HZ) == NANOS_PER_SECOND
+        && ticks_to_nanos(u64::MAX) == u64::MAX
+}
+
 /// Returns monotonic uptime in microseconds.
 #[inline]
 pub fn uptime_micros() -> u64 {

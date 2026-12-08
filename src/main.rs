@@ -427,6 +427,15 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Architecture: x86_64\r\n");
 
     let cpu_info = cpu::identify();
+    if !cpu::tsc_frequency_math_self_test()
+        || !clock::arithmetic_self_test()
+        || !pic::clock_calibration_math_self_test()
+    {
+        fail(b"clocksource frequency or time conversion arithmetic self-test failed");
+    }
+    serial_write(b"Clocksource frequency and conversion math: verified\r\n");
+    serial_write(b"SHINU_CLOCK_MATH_READY\r\n");
+
     if !cpu_info.features.long_mode {
         fail(b"CPU does not support long mode");
     }
@@ -807,7 +816,7 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Runtime kernel task create/exit/reuse: verified\r\n");
     serial_write(b"Kernel task wait/join: verified\r\n");
     serial_write(b"FPU/SSE XMM context switching: verified\r\n");
-    serial_write(b"Monotonic nanosecond clock: verified\r\n");
+    serial_write(b"Monotonic clock API: verified\r\n");
     serial_write(b"SHINU_SCHEDULER_FPU_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_WAIT_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
