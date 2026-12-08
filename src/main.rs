@@ -462,10 +462,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Kernel heap: ");
     serial_write_u64(heap_summary.pages_allocated as u64);
     serial_write(b" pages allocated, ");
+    serial_write_u64(heap_summary.pages_reclaimed as u64);
+    serial_write(b" pages reclaimed, ");
     serial_write_u64(heap_summary.free_bytes as u64);
     serial_write(b" free bytes; Vec capacity ");
     serial_write_u64(heap_summary.vector_capacity as u64);
-    serial_write(b"\r\nSHINU_HEAP_READY\r\n");
+    serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
 
     let rsdp_physical = RSDP
         .response()

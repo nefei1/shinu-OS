@@ -4,7 +4,7 @@ use core::{
     cell::UnsafeCell,
     hint::spin_loop,
     mem::{align_of, size_of},
-    ptr::{self, null_mut},
+    ptr::{self, null_mut, NonNull},
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
 
@@ -30,6 +30,7 @@ struct HeapState {
     free_head: *mut FreeBlock,
     free_bytes: usize,
     pages_allocated: usize,
+    pages_reclaimed: usize,
     initialized: bool,
 }
 
@@ -41,6 +42,7 @@ impl HeapState {
             free_head: null_mut(),
             free_bytes: 0,
             pages_allocated: 0,
+            pages_reclaimed: 0,
             initialized: false,
         }
     }
@@ -104,6 +106,102 @@ impl HeapState {
                     (*previous).size = (*previous).size.saturating_add((*new_block).size);
                     (*previous).next = (*new_block).next;
                 }
+            }
+        }
+    }
+
+    /// Returns completely free page-sized ranges to the physical allocator.
+    ///
+    /// Free-list fragments at the edges are retained. The caller must hold
+    /// the heap lock, and no allocation may still refer to a reclaimed page.
+    fn reclaim_empty_pages(&mut self) {
+        let page_size = PAGE_SIZE as usize;
+        let mut previous: *mut FreeBlock = null_mut();
+        let mut current = self.free_head;
+
+        while !current.is_null() {
+            let block_start = current as usize;
+            let block_size = unsafe { (*current).size };
+            let Some(block_end) = block_start.checked_add(block_size) else {
+                return;
+            };
+            let Some(reclaim_start) = align_up(block_start, page_size) else {
+                return;
+            };
+            let reclaim_end = block_end & !(page_size - 1);
+
+            if reclaim_start >= reclaim_end {
+                previous = current;
+                current = unsafe { (*current).next };
+                continue;
+            }
+
+            let prefix_size = reclaim_start - block_start;
+            let suffix_size = block_end - reclaim_end;
+
+            // A fragment smaller than a FreeBlock header cannot be retained.
+            // Keep the original range intact rather than silently losing it.
+            if (prefix_size != 0 && prefix_size < MIN_FREE_BLOCK)
+                || (suffix_size != 0 && suffix_size < MIN_FREE_BLOCK)
+            {
+                previous = current;
+                current = unsafe { (*current).next };
+                continue;
+            }
+
+            let next = unsafe { (*current).next };
+            if previous.is_null() {
+                self.free_head = next;
+            } else {
+                unsafe {
+                    (*previous).next = next;
+                }
+            }
+            self.free_bytes = self.free_bytes.saturating_sub(block_size);
+
+            if prefix_size >= MIN_FREE_BLOCK {
+                unsafe {
+                    self.insert_free_block(block_start as *mut u8, prefix_size);
+                }
+            }
+            if suffix_size >= MIN_FREE_BLOCK {
+                unsafe {
+                    self.insert_free_block(reclaim_end as *mut u8, suffix_size);
+                }
+            }
+
+            let mut page_address = reclaim_start;
+            while page_address < reclaim_end {
+                let page_pointer = page_address as *mut u8;
+                let Some(page) = NonNull::new(page_pointer) else {
+                    return;
+                };
+
+                match unsafe { memory::free_page(page) } {
+                    Ok(()) => {
+                        self.pages_allocated = self.pages_allocated.saturating_sub(1);
+                        self.pages_reclaimed = self.pages_reclaimed.saturating_add(1);
+                    }
+                    Err(memory::PageFreeError::AlreadyFree) => {
+                        panic!("kernel heap attempted to release an already-free page");
+                    }
+                    Err(_) => unsafe {
+                        // Retain a frame if the physical allocator rejects it.
+                        self.insert_free_block(page_pointer, page_size);
+                    },
+                }
+
+                page_address += page_size;
+            }
+
+            // Re-insertion of rejected frames may have merged list nodes, so
+            // resume after the original address range rather than using stale
+            // pointers into the free list.
+            previous = null_mut();
+            current = self.free_head;
+            while !current.is_null() && (current as usize) < block_end {
+                previous = current;
+                current = unsafe { (*current).next };
             }
         }
     }
@@ -250,6 +348,7 @@ impl HeapState {
                     header.block_size,
                 );
             }
+            self.reclaim_empty_pages();
         }
     }
 }
@@ -363,11 +462,13 @@ pub enum HeapError {
     AlignmentVerificationFailed,
     DataVerificationFailed,
     AccountingVerificationFailed,
+    ReclamationVerificationFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeapSummary {
     pub pages_allocated: usize,
+    pub pages_reclaimed: usize,
     pub free_bytes: usize,
     pub vector_capacity: usize,
 }
@@ -378,6 +479,8 @@ pub struct HeapSummary {
 /// protected against maskable interrupt re-entry; interrupt and NMI handlers
 /// must not allocate memory.
 pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
+    let reclaimed_pages_before = memory::reclaimed_page_count();
+
     {
         let mut heap = HEAP.lock_irqsave();
         if heap.initialized {
@@ -450,20 +553,68 @@ pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
         dealloc(second, layout);
     }
 
+    let reclaimed_before_roundtrip = {
+        let heap = HEAP.lock_irqsave();
+        let total_bytes = heap
+            .pages_allocated
+            .checked_mul(PAGE_SIZE as usize)
+            .ok_or(HeapError::AccountingVerificationFailed)?;
+
+        if heap.free_bytes != total_bytes {
+            return Err(HeapError::AccountingVerificationFailed);
+        }
+        if heap.pages_allocated != 0
+            || heap.free_bytes != 0
+            || heap.pages_reclaimed == 0
+            || memory::reclaimed_page_count() <= reclaimed_pages_before
+        {
+            return Err(HeapError::ReclamationVerificationFailed);
+        }
+
+        heap.pages_reclaimed
+    };
+
+    // Prove that the heap can grow again from reclaimed frames and return the
+    // backing page after the allocation is released.
+    let probe_layout =
+        Layout::from_size_align(128, 16).map_err(|_| HeapError::AllocationFailed)?;
+    let probe = unsafe { alloc(probe_layout) };
+    if probe.is_null() {
+        return Err(HeapError::AllocationFailed);
+    }
+    unsafe {
+        probe.write_bytes(0xA5, probe_layout.size());
+    }
+    let probe_is_valid = unsafe {
+        probe.read_volatile() == 0xA5
+            && probe.add(probe_layout.size() - 1).read_volatile() == 0xA5
+    };
+    unsafe {
+        dealloc(probe, probe_layout);
+    }
+    if !probe_is_valid {
+        return Err(HeapError::DataVerificationFailed);
+    }
+
     let heap = HEAP.lock_irqsave();
     let total_bytes = heap
         .pages_allocated
         .checked_mul(PAGE_SIZE as usize)
         .ok_or(HeapError::AccountingVerificationFailed)?;
-
-    // Every test allocation was freed. No heap byte should be missing from the
-    // free list, and accounting must never claim more than the backed pages.
     if heap.free_bytes != total_bytes {
         return Err(HeapError::AccountingVerificationFailed);
+    }
+    if heap.pages_allocated != 0
+        || heap.free_bytes != 0
+        || heap.pages_reclaimed <= reclaimed_before_roundtrip
+        || memory::reclaimed_page_count() <= reclaimed_pages_before
+    {
+        return Err(HeapError::ReclamationVerificationFailed);
     }
 
     Ok(HeapSummary {
         pages_allocated: heap.pages_allocated,
+        pages_reclaimed: heap.pages_reclaimed,
         free_bytes: heap.free_bytes,
         vector_capacity,
     })
