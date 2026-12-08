@@ -4,7 +4,15 @@ use core::{
     ptr,
 };
 
-use crate::{halt, serial_write, serial_write_hex, serial_write_u64};
+use crate::{fpu::FxState, halt, serial_write, serial_write_hex, serial_write_u64};
+
+#[unsafe(no_mangle)]
+pub static mut SHINU_IRQ_FX_SCRATCH: FxState = FxState::initial();
+
+/// Returns the per-CPU interrupt scratch image used by the assembly IRQ entry.
+pub fn irq_fx_scratch_ptr() -> *const FxState {
+    ptr::addr_of!(SHINU_IRQ_FX_SCRATCH)
+}
 
 global_asm!(
     r#"
@@ -391,10 +399,12 @@ shinu_irq_common:
     pushq %r14
     pushq %r15
 
+    fxsave64 SHINU_IRQ_FX_SCRATCH(%rip)
     movq %rsp, %rdi
     andq $-16, %rsp
     call shinu_irq_dispatch
     movq %rax, %rsp
+    fxrstor64 (%rdx)
 
     popq %r15
     popq %r14

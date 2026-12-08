@@ -1,4 +1,4 @@
-use crate::clock;
+use crate::{clock, fpu::FxState};
 
 use core::{
     arch::asm,
@@ -50,6 +50,7 @@ impl TaskId {
 
 struct Task {
     stack: ThreadStack,
+    fx_state: FxState,
     saved_stack_pointer: usize,
     wake_at_tick: u64,
     generation: u64,
@@ -61,6 +62,7 @@ impl Task {
     const fn new() -> Self {
         Self {
             stack: ThreadStack([0; TASK_STACK_SIZE]),
+            fx_state: FxState::initial(),
             saved_stack_pointer: 0,
             wake_at_tick: 0,
             generation: 0,
@@ -110,6 +112,7 @@ static SCHEDULER: SchedulerCell = SchedulerCell(UnsafeCell::new(SchedulerState::
 static WORKER_PROGRESS: [AtomicU64; WORKER_TASKS] =
     [const { AtomicU64::new(0) }; WORKER_TASKS];
 static WORKER_SLEEP_ELAPSED: AtomicU64 = AtomicU64::new(0);
+static WORKER_FX_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerError {
@@ -198,6 +201,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
             .write(thread_returned as *const () as usize as u64);
     }
 
+    task.fx_state = FxState::initial();
     task.saved_stack_pointer = frame_address;
     task.wake_at_tick = 0;
     task.waiting_for = None;
@@ -240,9 +244,9 @@ pub fn exit_current() -> ! {
 }
 
 extern "C" fn worker_task(argument: usize) {
-    let progress = match argument {
-        0 => &WORKER_PROGRESS[0],
-        1 => &WORKER_PROGRESS[1],
+    let (progress, xmm0_marker) = match argument {
+        0 => (&WORKER_PROGRESS[0], 0x1357_9BDF_2468_ACE0u64),
+        1 => (&WORKER_PROGRESS[1], 0xFEDC_BA98_7654_3210u64),
         _ => exit_current(),
     };
 
@@ -259,8 +263,23 @@ extern "C" fn worker_task(argument: usize) {
 
     loop {
         progress.fetch_add(1, Ordering::Relaxed);
+        let observed_xmm0: u64;
         unsafe {
-            asm!("hlt", options(nomem, nostack));
+            // Keep the marker in XMM0 across HLT so timer-driven switches must
+            // restore this task's own FXSAVE image before returning here.
+            asm!(
+                "movq xmm0, {marker}",
+                "hlt",
+                "movq {observed}, xmm0",
+                marker = in(reg) xmm0_marker,
+                observed = lateout(reg) observed_xmm0,
+                out("xmm0") _,
+                options(nostack),
+            );
+        }
+        if observed_xmm0 != xmm0_marker {
+            WORKER_FX_FAILURES.fetch_add(1, Ordering::Relaxed);
+            exit_current();
         }
     }
 }
@@ -613,19 +632,34 @@ pub fn task_counts() -> (usize, usize, usize) {
     (active, terminated, capacity)
 }
 
-/// Selects the next ready kernel thread and returns its saved interrupt frame.
-///
-/// This function runs only from the timer IRQ path. It performs no allocation
-/// and must remain safe to call with maskable interrupts disabled.
-pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
+/// The selected kernel context returned to the IRQ assembly epilogue.
+pub struct TaskSwitch {
+    pub stack_pointer: *const u64,
+    pub fx_state: *const FxState,
+}
+
+/// Saves the interrupted task's FPU state, chooses the next ready thread, and
+/// returns matching stack/FPU contexts. Runs only with maskable IRQs disabled.
+pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSwitch {
+    let unchanged = || TaskSwitch {
+        stack_pointer: frame,
+        fx_state: saved_fx_state as *const FxState,
+    };
     if frame.is_null() {
-        return frame;
+        return unchanged();
     }
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if !state.active || state.task_count < 2 {
-        return frame;
+        return unchanged();
     }
+
+    let current = state.current_task;
+    if current >= state.task_count {
+        return unchanged();
+    }
+
+    state.tasks[current].fx_state = *saved_fx_state;
 
     let now = clock::ticks();
     for task in state.tasks.iter_mut().take(state.task_count) {
@@ -646,11 +680,6 @@ pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
         if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
             state.tasks[waiter_index].state = TaskState::Ready;
         }
-    }
-
-    let current = state.current_task;
-    if current >= state.task_count {
-        return frame;
     }
 
     state.tasks[current].saved_stack_pointer = frame as usize;
@@ -675,12 +704,18 @@ pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
             state.tasks[current].state = TaskState::Running;
         }
         // A sleeping current thread remains asleep and retries STI; HLT.
-        return frame;
+        return TaskSwitch {
+            stack_pointer: frame,
+            fx_state: core::ptr::addr_of!(state.tasks[current].fx_state),
+        };
     };
 
     state.tasks[next].state = TaskState::Running;
     state.current_task = next;
-    state.tasks[next].saved_stack_pointer as *const u64
+    TaskSwitch {
+        stack_pointer: state.tasks[next].saved_stack_pointer as *const u64,
+        fx_state: core::ptr::addr_of!(state.tasks[next].fx_state),
+    }
 }
 
 /// Verifies preemption, progress by both workers, and a complete sleep/wakeup cycle.
@@ -690,4 +725,8 @@ pub fn self_test_passed() -> bool {
         .all(|progress| progress.load(Ordering::Acquire) > 0)
         && WORKER_PROGRESS[1].load(Ordering::Acquire) >= 2
         && WORKER_SLEEP_ELAPSED.load(Ordering::Acquire) >= WORKER_SLEEP_TEST_TICKS
+        && WORKER_PROGRESS
+            .iter()
+            .all(|progress| progress.load(Ordering::Acquire) >= 2)
+        && WORKER_FX_FAILURES.load(Ordering::Acquire) == 0
 }

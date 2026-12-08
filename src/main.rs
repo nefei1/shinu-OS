@@ -30,6 +30,7 @@ mod apic;
 mod clock;
 mod cpu;
 mod gdt;
+mod fpu;
 mod heap;
 mod keyboard;
 mod interrupts;
@@ -197,6 +198,8 @@ fn print_cpu_features(features: cpu::CpuFeatures) {
     emit(b"PAE", features.pae);
     emit(b"APIC", features.apic);
     emit(b"x2APIC", features.x2apic);
+    emit(b"FXSR", features.fxsr);
+    emit(b"SSE", features.sse);
     emit(b"SSE2", features.sse2);
     emit(b"XSAVE", features.xsave);
     emit(b"OSXSAVE", features.osxsave);
@@ -427,6 +430,11 @@ pub extern "C" fn _start() -> ! {
     if !cpu_info.features.long_mode {
         fail(b"CPU does not support long mode");
     }
+    if !fpu::initialize(cpu_info.features) {
+        fail(b"CPU lacks the FXSR/SSE features required by kernel context switching");
+    }
+    serial_write(b"x87/SSE execution state enabled; AVX remains disabled until XSAVE support is implemented\r\n");
+    serial_write(b"SHINU_FPU_READY\r\n");
 
     serial_write(b"CPU vendor: ");
     serial_write(&cpu_info.vendor);
@@ -759,6 +767,8 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Kernel thread sleep/wakeup: verified\r\n");
     serial_write(b"Runtime kernel task create/exit/reuse: verified\r\n");
     serial_write(b"Kernel task wait/join: verified\r\n");
+    serial_write(b"FPU/SSE XMM context switching: verified\r\n");
+    serial_write(b"SHINU_SCHEDULER_FPU_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_WAIT_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");

@@ -1,6 +1,12 @@
 use core::arch::asm;
 
-use crate::{clock, interrupts, keyboard};
+use crate::{clock, fpu::FxState, interrupts, keyboard};
+
+#[repr(C)]
+pub struct IrqReturn {
+    pub stack_pointer: *const u64,
+    pub fx_state: *const FxState,
+}
 
 const PIC1_COMMAND: u16 = 0x20;
 const PIC1_DATA: u16 = 0x21;
@@ -136,22 +142,36 @@ fn handle_irq(vector: u64) {
 
 /// Shared entry called by the assembly stubs for IRQ vectors 32–47.
 ///
-/// Returns the interrupted frame or another kernel thread's saved frame. The
-/// assembly epilogue restores that frame and returns through IRETQ.
+/// The 16-byte C return value is returned in RAX/RDX: the selected interrupt
+/// frame and the matching FXSAVE image. The assembly epilogue restores both.
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> *const u64 {
+pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     let vector = unsafe { frame.add(15).read_volatile() };
+    let saved_fx_state = interrupts::irq_fx_scratch_ptr();
 
     // The APIC spurious vector is acknowledged by hardware and must not issue EOI.
     if vector == 255 {
-        return frame;
+        return IrqReturn {
+            stack_pointer: frame,
+            fx_state: saved_fx_state,
+        };
     }
 
     handle_irq(vector);
 
     if matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR) {
-        crate::scheduler::on_timer_interrupt(frame)
+        let switch = crate::scheduler::on_timer_interrupt(
+            frame,
+            unsafe { &*saved_fx_state },
+        );
+        IrqReturn {
+            stack_pointer: switch.stack_pointer,
+            fx_state: switch.fx_state,
+        }
     } else {
-        frame
+        IrqReturn {
+            stack_pointer: frame,
+            fx_state: saved_fx_state,
+        }
     }
 }
