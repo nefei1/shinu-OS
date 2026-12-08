@@ -18,13 +18,25 @@ The first kernel milestone is Rust-based and uses inline x86_64 assembly for ser
 
 ## Boot path
 
-The first bootable image uses the Limine boot protocol and bootloader. This is a development convenience, not a decision to base Shinu on another operating system. The kernel is a freestanding ELF executable and does not depend on Linux or BSD.
+The first bootable image uses the Limine boot protocol and bootloader. The kernel requests Limine base revision 3 to match the currently pinned v9.x binary bootloader. This is a development convenience, not a decision to base Shinu on another operating system. The kernel is a freestanding ELF executable and does not depend on Linux or BSD.
 
 A Shinu-owned boot manager or loader remains a future option. It should be designed once kernel loading requirements, memory layout, image format, and recovery requirements are better understood.
 
 ## Kernel architecture
 
 The project does not yet lock itself into a monolithic or microkernel design. Early work should establish clear subsystem boundaries and ownership first. The architecture decision should follow concrete requirements for isolation, drivers, IPC, performance, and maintainability.
+
+## Memory management
+
+The kernel obtains the physical memory map and higher-half direct-map offset from Limine. Its initial physical page allocator:
+
+- considers only page-aligned portions of `MEMMAP_USABLE` regions;
+- excludes the null page;
+- uses atomic bump cursors so concurrent allocations cannot return the same page;
+- returns zero-filled 4 KiB pages through the HHDM;
+- never allocates from reserved, kernel, bootloader, ACPI, or framebuffer regions.
+
+The initial allocator is monotonic and does not yet reclaim pages. A free-list or buddy allocator will be introduced together with page ownership and virtual-memory lifecycle rules, rather than adding unsafe freeing prematurely.
 
 ## Planned subsystem order
 

@@ -7,8 +7,10 @@ use limine::{
     BaseRevision,
     RequestsEndMarker,
     RequestsStartMarker,
-    request::BootloaderInfoRequest,
+    request::{BootloaderInfoRequest, HhdmRequest, MemmapRequest},
 };
+
+mod memory;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -21,6 +23,14 @@ static BASE_REVISION: BaseRevision = BaseRevision::with_revision(3);
 #[used]
 #[unsafe(link_section = ".requests")]
 static BOOTLOADER_INFO: BootloaderInfoRequest = BootloaderInfoRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MEMORY_MAP: MemmapRequest = MemmapRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static HHDM: HhdmRequest = HhdmRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end")]
@@ -90,12 +100,72 @@ fn serial_write(message: &[u8]) {
     }
 }
 
+fn serial_write_u64(mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+
+    if value == 0 {
+        serial_write(b"0");
+        return;
+    }
+
+    while value != 0 {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+
+    serial_write(&buffer[cursor..]);
+}
+
 fn halt() -> ! {
     loop {
         unsafe {
             asm!("cli", "hlt", options(nomem, nostack));
         }
     }
+}
+
+fn fail(message: &[u8]) -> ! {
+    serial_write(b"ERROR: ");
+    serial_write(message);
+    serial_write(b"\r\n");
+    halt()
+}
+
+fn verify_page_allocator() {
+    let Some(page) = memory::allocate_zeroed_page() else {
+        fail(b"physical page allocation failed");
+    };
+
+    let pointer = page.as_ptr();
+
+    // Check that the full page was cleared, not just its first word.
+    for offset in 0..memory::PAGE_SIZE as usize {
+        let value = unsafe { pointer.add(offset).read_volatile() };
+        if value != 0 {
+            fail(b"allocated page was not zero-filled");
+        }
+    }
+
+    unsafe {
+        pointer.write_volatile(0x53);
+        pointer
+            .add(memory::PAGE_SIZE as usize - 1)
+            .write_volatile(0xA7);
+
+        if pointer.read_volatile() != 0x53
+            || pointer
+                .add(memory::PAGE_SIZE as usize - 1)
+                .read_volatile()
+                != 0xA7
+        {
+            fail(b"allocated page read/write verification failed");
+        }
+    }
+
+    serial_write(b"Zeroed physical page allocation: verified\r\n");
+    serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 
 #[unsafe(no_mangle)]
@@ -105,17 +175,41 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Architecture: x86_64\r\n");
 
     if !BASE_REVISION.is_supported() {
-        serial_write(b"ERROR: Limine base revision 3 is not supported.\r\n");
-        halt();
+        fail(b"Limine base revision 3 is not supported");
     }
 
     serial_write(b"Limine base revision 3: supported\r\n");
 
-    if BOOTLOADER_INFO.response().is_some() {
-        serial_write(b"Bootloader information: available\r\n");
+    if let Some(info) = BOOTLOADER_INFO.response() {
+        serial_write(b"Bootloader: ");
+        serial_write(info.name().as_bytes());
+        serial_write(b" ");
+        serial_write(info.version().as_bytes());
+        serial_write(b"\r\n");
     } else {
         serial_write(b"WARNING: bootloader information was not provided\r\n");
     }
+
+    let Some(memory_map) = MEMORY_MAP.response() else {
+        fail(b"memory map response was not provided");
+    };
+
+    let Some(hhdm) = HHDM.response() else {
+        fail(b"HHDM response was not provided");
+    };
+
+    let summary = match memory::initialize(memory_map.entries(), hhdm.offset) {
+        Ok(summary) => summary,
+        Err(_) => fail(b"physical memory manager initialization failed"),
+    };
+
+    serial_write(b"Usable memory regions: ");
+    serial_write_u64(summary.region_count as u64);
+    serial_write(b"\r\nUsable memory: ");
+    serial_write_u64(summary.usable_bytes);
+    serial_write(b" bytes\r\n");
+
+    verify_page_allocator();
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
     halt()

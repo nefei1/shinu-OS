@@ -7,10 +7,12 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 ## Current foundation
 
 - **Kernel:** freestanding Rust (`no_std`).
-- **Low-level code:** x86_64 inline assembly for port I/O and CPU halt instructions.
+- **Low-level code:** x86_64 inline assembly for serial I/O and CPU halt instructions.
 - **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
+- **Memory map:** Limine memory-map and HHDM discovery.
+- **Physical memory:** early monotonic page allocator over usable physical regions, returning zero-filled 4 KiB pages.
 
 Limine is not the Shinu kernel. Keeping the early boot path simple lets kernel development start before a Shinu-owned boot manager or loader is designed.
 
@@ -41,7 +43,7 @@ make run
 
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
-When QEMU starts, its serial console should show the Shinu kernel banner and the `SHINU_KERNEL_READY` marker. The kernel then halts intentionally; this milestone validates the boot path, not a complete user experience.
+When QEMU starts, its serial console should show the Shinu kernel banner, memory-map summary, a verified zero-filled page allocation, and the `SHINU_KERNEL_READY` marker. The kernel then halts intentionally; this milestone validates the boot path and early physical-memory allocator, not a complete user experience.
 
 ## Architecture direction
 
