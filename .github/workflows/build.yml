@@ -399,31 +399,31 @@ jobs:
                   "id": "enter"
               }, "enter")
 
-          deadline = time.monotonic() + 5
-          while not log_contains(b"SHINU_SHELL_HELP_OK"):
-              if time.monotonic() > deadline:
-                  raise SystemExit("The shell did not execute the help command.")
-              time.sleep(0.05)
+              deadline = time.monotonic() + 5
+              while not log_contains(b"SHINU_SHELL_HELP_OK"):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not execute the help command.")
+                  time.sleep(0.05)
 
-          for index, key in enumerate("uptime"):
+              for index, key in enumerate("uptime"):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"uptime-key-{index}"
+                  }, f"uptime-key-{index}")
+                  time.sleep(0.12)
+
               command({
                   "execute": "human-monitor-command",
-                  "arguments": {"command-line": f"sendkey {key} 60"},
-                  "id": f"uptime-key-{index}"
-              }, f"uptime-key-{index}")
-              time.sleep(0.12)
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "uptime-enter"
+              }, "uptime-enter")
 
-          command({
-              "execute": "human-monitor-command",
-              "arguments": {"command-line": "sendkey ret 60"},
-              "id": "uptime-enter"
-          }, "uptime-enter")
-
-          deadline = time.monotonic() + 5
-          while not log_contains(b"SHINU_CLOCK_UPTIME_OK"):
-              if time.monotonic() > deadline:
-                  raise SystemExit("The shell did not execute the uptime command.")
-              time.sleep(0.05)
+              deadline = time.monotonic() + 5
+              while not log_contains(b"SHINU_CLOCK_UPTIME_OK"):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not execute the uptime command.")
+                  time.sleep(0.05)
           PY
 
           cat build/qemu-shell.log
