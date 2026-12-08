@@ -1,4 +1,4 @@
-use core::cell::UnsafeCell;
+use core::{cell::UnsafeCell, mem::size_of};
 
 use crate::{
     acpi::{AcpiInfo, PciSegmentInfo},
@@ -20,6 +20,22 @@ pub enum PciError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PciBarKind {
+    Io,
+    Memory32,
+    MemoryBelow1M,
+    Memory64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PciBar {
+    pub index: u8,
+    pub kind: PciBarKind,
+    pub base_address: u64,
+    pub prefetchable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PciDevice {
     pub segment_group: u16,
     pub bus: u8,
@@ -32,6 +48,7 @@ pub struct PciDevice {
     pub subclass: u8,
     pub class_code: u8,
     pub header_type: u8,
+    pub bars: [Option<PciBar>; 6],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +57,10 @@ pub struct PciSummary {
     pub bus_count: u16,
     pub bridge_count: u16,
     pub device_count: usize,
+    pub nonzero_bar_count: u16,
+    pub io_bar_count: u16,
+    pub memory_bar_count: u16,
+    pub memory_64_bar_count: u16,
 }
 
 impl PciSummary {
@@ -49,6 +70,10 @@ impl PciSummary {
             bus_count: 0,
             bridge_count: 0,
             device_count: 0,
+            nonzero_bar_count: 0,
+            io_bar_count: 0,
+            memory_bar_count: 0,
+            memory_64_bar_count: 0,
         }
     }
 }
@@ -80,6 +105,137 @@ static PCI_STATE: PciCell = PciCell(UnsafeCell::new(PciState::new()));
 #[inline]
 unsafe fn read_config_u32(function: *const u8, offset: usize) -> u32 {
     unsafe { function.add(offset).cast::<u32>().read_volatile() }.to_le()
+}
+
+#[inline]
+fn bar_slot_count(header_type: u8) -> usize {
+    match header_type & 0x7F {
+        0x00 => 6, // Standard endpoint.
+        0x01 => 2, // PCI-to-PCI bridge.
+        0x02 => 1, // CardBus bridge.
+        _ => 0,
+    }
+}
+
+fn decode_bars(header_type: u8, registers: [u32; 6]) -> [Option<PciBar>; 6] {
+    let mut bars = [None; 6];
+    let slot_count = bar_slot_count(header_type);
+    let mut index = 0;
+
+    while index < slot_count {
+        let raw = registers[index];
+        if raw == 0 {
+            index += 1;
+            continue;
+        }
+
+        if raw & 1 != 0 {
+            bars[index] = Some(PciBar {
+                index: index as u8,
+                kind: PciBarKind::Io,
+                base_address: u64::from(raw & !0x3),
+                prefetchable: false,
+            });
+            index += 1;
+            continue;
+        }
+
+        let prefetchable = raw & 0x8 != 0;
+        match (raw >> 1) & 0x3 {
+            0 => {
+                bars[index] = Some(PciBar {
+                    index: index as u8,
+                    kind: PciBarKind::Memory32,
+                    base_address: u64::from(raw & 0xFFFF_FFF0),
+                    prefetchable,
+                });
+                index += 1;
+            }
+            1 => {
+                bars[index] = Some(PciBar {
+                    index: index as u8,
+                    kind: PciBarKind::MemoryBelow1M,
+                    base_address: u64::from(raw & 0x000F_FFF0),
+                    prefetchable,
+                });
+                index += 1;
+            }
+            2 if index + 1 < slot_count => {
+                let base_address = (u64::from(registers[index + 1]) << 32)
+                    | u64::from(raw & 0xFFFF_FFF0);
+                bars[index] = Some(PciBar {
+                    index: index as u8,
+                    kind: PciBarKind::Memory64,
+                    base_address,
+                    prefetchable,
+                });
+                // The next dword is the upper half of this BAR, not another BAR.
+                index += 2;
+            }
+            // Reserved memory types and malformed 64-bit BARs in the final slot
+            // are ignored without touching configuration space beyond the header.
+            _ => index += 1,
+        }
+    }
+
+    bars
+}
+
+fn read_bars(function: *const u8, header_type: u8) -> [Option<PciBar>; 6] {
+    let slot_count = bar_slot_count(header_type);
+    let mut registers = [0u32; 6];
+    for (index, register) in registers.iter_mut().enumerate().take(slot_count) {
+        *register = unsafe { read_config_u32(function, 0x10 + index * size_of::<u32>()) };
+    }
+
+    decode_bars(header_type, registers)
+}
+
+/// Exercises I/O, 32-bit, below-1-MiB, 64-bit, reserved, and bridge BAR layouts.
+pub fn bar_decode_self_test() -> bool {
+    let endpoint = decode_bars(
+        0x80, // Multifunction standard endpoint; header type is masked to 0.
+        [
+            0x0000_C001, // I/O BAR at 0xC000.
+            0xFEA0_0008, // Prefetchable 32-bit memory BAR.
+            0x0000_0004, // 64-bit memory BAR, low dword.
+            0x0000_0012, // 64-bit memory BAR, high dword.
+            0x000A_B002, // Below-1-MiB memory BAR.
+            0x0000_0006, // Reserved memory BAR type.
+        ],
+    );
+    let endpoint_valid = endpoint[0].is_some_and(|bar| {
+        bar.index == 0 && bar.kind == PciBarKind::Io && bar.base_address == 0xC000
+    }) && endpoint[1].is_some_and(|bar| {
+        bar.index == 1
+            && bar.kind == PciBarKind::Memory32
+            && bar.base_address == 0xFEA0_0000
+            && bar.prefetchable
+    }) && endpoint[2].is_some_and(|bar| {
+        bar.index == 2
+            && bar.kind == PciBarKind::Memory64
+            && bar.base_address == 0x12_0000_0000
+    }) && endpoint[3].is_none()
+        && endpoint[4].is_some_and(|bar| {
+            bar.kind == PciBarKind::MemoryBelow1M && bar.base_address == 0xAB000
+        })
+        && endpoint[5].is_none();
+
+    let bridge = decode_bars(
+        0x01,
+        [0x0000_D001, 0xFEB0_0000, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF],
+    );
+    let bridge_valid = bridge[0].is_some_and(|bar| bar.kind == PciBarKind::Io)
+        && bridge[1].is_some_and(|bar| bar.kind == PciBarKind::Memory32)
+        && bridge[2..].iter().all(|bar| bar.is_none());
+
+    let malformed_64_bit = decode_bars(
+        0x00,
+        [0, 0, 0, 0, 0, 0x0000_0004], // 64-bit BAR cannot occupy the final slot alone.
+    );
+    let malformed_valid = malformed_64_bit.iter().all(|bar| bar.is_none());
+
+    endpoint_valid && bridge_valid && malformed_valid
 }
 
 #[inline]
@@ -180,6 +336,28 @@ fn enumerate_segment(
                 let header_type = ((header_register >> 16) & 0xFF) as u8;
                 let class_code = (class_register >> 24) as u8;
                 let subclass = (class_register >> 16) as u8;
+                let bars = read_bars(function, header_type);
+
+                for bar in bars.iter().flatten() {
+                    state.summary.nonzero_bar_count =
+                        state.summary.nonzero_bar_count.saturating_add(1);
+                    match bar.kind {
+                        PciBarKind::Io => {
+                            state.summary.io_bar_count =
+                                state.summary.io_bar_count.saturating_add(1);
+                        }
+                        PciBarKind::Memory32
+                        | PciBarKind::MemoryBelow1M
+                        | PciBarKind::Memory64 => {
+                            state.summary.memory_bar_count =
+                                state.summary.memory_bar_count.saturating_add(1);
+                            if bar.kind == PciBarKind::Memory64 {
+                                state.summary.memory_64_bar_count =
+                                    state.summary.memory_64_bar_count.saturating_add(1);
+                            }
+                        }
+                    }
+                }
 
                 let device_info = PciDevice {
                     segment_group: segment.segment_group,
@@ -193,6 +371,7 @@ fn enumerate_segment(
                     subclass,
                     class_code,
                     header_type: header_type & 0x7F,
+                    bars,
                 };
                 let index = state.summary.device_count;
                 state.devices[index] = Some(device_info);

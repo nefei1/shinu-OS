@@ -629,6 +629,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" (map/read/write/unmap verified)\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
+    if !pci::bar_decode_self_test() {
+        fail(b"PCI BAR register decoding self-test failed");
+    }
+    serial_write(b"PCI BAR register decoding: verified\r\n");
+    serial_write(b"SHINU_PCI_BAR_DECODE_READY\r\n");
+
     let pci_summary = match acpi_info.as_ref() {
         Some(info) => match pci::initialize(info) {
             Ok(summary) => summary,
@@ -647,8 +653,19 @@ pub extern "C" fn _start() -> ! {
     serial_write_u64(pci_summary.bus_count as u64);
     serial_write(b" bus(es), ");
     serial_write_u64(pci_summary.bridge_count as u64);
-    serial_write(b" bridge(s)\r\n");
+    serial_write(b" bridge(s), ");
+    serial_write_u64(pci_summary.nonzero_bar_count as u64);
+    serial_write(b" nonzero BAR(s) (");
+    serial_write_u64(pci_summary.io_bar_count as u64);
+    serial_write(b" I/O, ");
+    serial_write_u64(pci_summary.memory_bar_count as u64);
+    serial_write(b" memory, ");
+    serial_write_u64(pci_summary.memory_64_bar_count as u64);
+    serial_write(b" 64-bit)\r\n");
     serial_write(b"SHINU_PCI_READY\r\n");
+    if pci_summary.nonzero_bar_count > 0 {
+        serial_write(b"SHINU_PCI_BAR_READY\r\n");
+    }
     if pci_summary.device_count > 0 {
         serial_write(b"SHINU_PCI_DEVICE_READY\r\n");
     }

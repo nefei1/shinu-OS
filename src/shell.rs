@@ -117,8 +117,30 @@ fn print_pci_devices() {
             | ((device.subclass as u64) << 8)
             | device.programming_interface as u64);
         serial_write(b"\r\n");
+
+        for bar in device.bars.iter().flatten() {
+            serial_write(b"    BAR");
+            serial_write_u64(bar.index as u64);
+            serial_write(b" ");
+            let kind: &[u8] = match bar.kind {
+                pci::PciBarKind::Io => b"I/O",
+                pci::PciBarKind::Memory32 => b"memory32",
+                pci::PciBarKind::MemoryBelow1M => b"memory<1MiB",
+                pci::PciBarKind::Memory64 => b"memory64",
+            };
+            serial_write(kind);
+            serial_write(b" base=0x");
+            serial_write_hex(bar.base_address);
+            if bar.prefetchable {
+                serial_write(b" prefetchable");
+            }
+            serial_write(b"\r\n");
+        }
     }
 
+    if summary.nonzero_bar_count > 0 {
+        serial_write(b"SHINU_SHELL_PCI_BAR_OK\r\n");
+    }
     serial_write(b"SHINU_SHELL_PCI_OK\r\n");
 }
 
