@@ -413,14 +413,18 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"shell two-path parser mishandled quoted or trailing arguments");
     }
+    serial_write(b"SHINU_VFS_TEST_TWO_PATHS_OK\r\n");
     if parse_path_argument(b"\"Long filename.txt\"") != Some(&b"Long filename.txt"[..]) {
         fail_storage_self_test(b"shell quoted path parsing failed");
     }
+    serial_write(b"SHINU_VFS_TEST_QUOTED_PATH_OK\r\n");
     if split_path_and_text(b"\"Long filename.txt\" sample text")
         .is_none_or(|(path, content)| path != b"Long filename.txt" || content != b"sample text")
     {
         fail_storage_self_test(b"shell quoted path and text parsing failed");
     }
+    serial_write(b"SHINU_VFS_TEST_PATH_TEXT_OK\r\n");
+    serial_write(b"SHINU_VFS_TEST_LFN_START\r\n");
     if !crate::fat32_lfn::self_test() {
         fail_storage_self_test(b"VFAT long-name codec self-test failed");
     }
