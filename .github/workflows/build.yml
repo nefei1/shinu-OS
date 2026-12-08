@@ -72,6 +72,7 @@ jobs:
           grep -Fq "SHINU_GDT_TSS_READY" build/qemu-normal.log
           grep -Fq "SHINU_IDT_READY" build/qemu-normal.log
           grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
 
       - name: Build exception self-test image

@@ -18,6 +18,7 @@ use limine::{
 mod gdt;
 mod interrupts;
 mod memory;
+mod paging;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -271,6 +272,18 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" bytes\r\n");
 
     verify_page_allocator();
+
+    let paging_summary = match paging::initialize_and_test() {
+        Ok(summary) => summary,
+        Err(_) => fail(b"virtual memory mapping self-test failed"),
+    };
+
+    serial_write(b"Virtual page mapping: 0x");
+    serial_write_hex(paging_summary.virtual_address);
+    serial_write(b" -> physical 0x");
+    serial_write_hex(paging_summary.physical_address);
+    serial_write(b" (map/read/write/unmap verified)\r\n");
+    serial_write(b"SHINU_PAGING_READY\r\n");
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
     halt()

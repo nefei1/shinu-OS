@@ -50,6 +50,12 @@ The kernel obtains the physical memory map and higher-half direct-map offset fro
 
 The initial allocator is monotonic and does not yet reclaim pages. A free-list or buddy allocator will be introduced together with page ownership and virtual-memory lifecycle rules, rather than adding unsafe freeing prematurely.
 
+## Early virtual-memory mapper
+
+The kernel reads the active CR3 and modifies only an unused PML4 slot in the bootloader-provided four-level page tables. It can allocate missing page-table levels from the physical page allocator, create supervisor 4 KiB mappings, translate addresses through 4 KiB/2 MiB/1 GiB entries, and remove 4 KiB mappings with a local TLB invalidation.
+
+The first QEMU test maps a physical page at an unused kernel-half virtual address, verifies reads and writes through the new mapping, checks the physical translation, removes the mapping, and confirms that the HHDM alias remains valid. It does not yet replace CR3 or reclaim page-table pages. Five-level paging (LA57) is detected and rejected explicitly until a five-level walker is implemented.
+
 ## Planned subsystem order
 
 1. Reliable boot and serial diagnostics.

@@ -193,3 +193,9 @@ pub fn usable_bytes() -> u64 {
 pub fn region_count() -> usize {
     REGION_COUNT.load(Ordering::Acquire)
 }
+
+
+/// Returns the HHDM offset supplied by the bootloader after memory init.
+pub fn hhdm_offset() -> u64 {
+    HHDM_OFFSET.load(Ordering::Acquire)
+}
