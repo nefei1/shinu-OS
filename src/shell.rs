@@ -1,0 +1,880 @@
+use core::arch::asm;
+
+use crate::{
+    block::{BlockError, SECTOR_SIZE},
+    cpu,
+    interrupts,
+    clock,
+    keyboard,
+    memory,
+    scheduler,
+    pci,
+    serial_write,
+    serial_write_hex,
+    serial_write_u64,
+    terminal,
+    vfs,
+    virtio_blk,
+};
+
+const INPUT_CAPACITY: usize = 80;
+
+fn print_prompt() {
+    serial_write(b"\r\nshinu> ");
+}
+
+fn print_banner() {
+    serial_write(b"\r\nWelcome to Shinu OS.\r\n");
+    serial_write(b"Type 'help' to list available commands.\r\n");
+}
+
+fn print_help() {
+    serial_write(b"Available commands:\r\n");
+    serial_write(b"  help     Show this command list\r\n");
+    serial_write(b"  clear    Clear the console\r\n");
+    serial_write(b"  info     Show CPU information\r\n");
+    serial_write(b"  memory   Show physical memory information\r\n");
+    serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
+    serial_write(b"  block    Show detected block storage devices\r\n");
+    serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
+    serial_write(b"  ls       List a directory on the mounted FAT32 volume\r\n");
+    serial_write(b"  touch    Create an empty 8.3 file on the mounted FAT32 volume\r\n");
+    serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
+    serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
+    serial_write(b"  mkdir    Create an 8.3 directory\r\n");
+    serial_write(b"  rm       Remove a regular file\r\n");
+    serial_write(b"  rmdir    Remove an empty directory\r\n");
+    serial_write(b"  uptime   Show time since kernel start\r\n");
+    serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
+    serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
+    serial_write(b"  version  Show Shinu build information\r\n");
+}
+
+fn print_cpu_info() {
+    let info = cpu::identify();
+
+    serial_write(b"Vendor: ");
+    serial_write(&info.vendor);
+    serial_write(b"\r\nBrand: ");
+    serial_write(info.brand());
+    serial_write(b"\r\nFamily/model/stepping: ");
+    serial_write_u64(info.family as u64);
+    serial_write(b"/");
+    serial_write_u64(info.model as u64);
+    serial_write(b"/");
+    serial_write_u64(info.stepping as u64);
+    serial_write(b"\r\nPhysical address width: ");
+    serial_write_u64(info.physical_address_bits as u64);
+    serial_write(b" bits\r\nLinear address width: ");
+    serial_write_u64(info.linear_address_bits as u64);
+    serial_write(b" bits\r\n");
+}
+
+fn print_memory_info() {
+    serial_write(b"Usable regions: ");
+    serial_write_u64(memory::region_count() as u64);
+    serial_write(b"\r\nUsable physical memory: ");
+    serial_write_u64(memory::usable_bytes());
+    serial_write(b" bytes\r\nPage size: ");
+    serial_write_u64(memory::PAGE_SIZE);
+    serial_write(b" bytes\r\n");
+}
+
+fn print_uptime() {
+    let ticks = clock::ticks();
+    let uptime_millis = clock::uptime_millis();
+
+    serial_write(b"Timer ticks: ");
+    serial_write_u64(ticks);
+    serial_write(b"\r\nUptime: ");
+    serial_write_u64(uptime_millis / 1_000);
+    serial_write(b".");
+    let centiseconds = (uptime_millis % 1_000) / 10;
+    if centiseconds < 10 {
+        serial_write(b"0");
+    }
+    serial_write_u64(centiseconds);
+    serial_write(b" seconds\r\n");
+    serial_write(b"SHINU_CLOCK_UPTIME_OK\r\n");
+}
+
+fn print_pci_devices() {
+    let summary = pci::summary();
+    serial_write(b"PCIe devices: ");
+    serial_write_u64(summary.device_count as u64);
+    serial_write(b", bridges: ");
+    serial_write_u64(summary.bridge_count as u64);
+    serial_write(b", buses scanned: ");
+    serial_write_u64(summary.bus_count as u64);
+    serial_write(b"\r\n");
+
+    for index in 0..summary.device_count {
+        let Some(device) = pci::device(index) else {
+            continue;
+        };
+        serial_write(b"  ");
+        serial_write_u64(device.segment_group as u64);
+        serial_write(b":");
+        serial_write_u64(device.bus as u64);
+        serial_write(b":");
+        serial_write_u64(device.device as u64);
+        serial_write(b".");
+        serial_write_u64(device.function as u64);
+        serial_write(b" vendor=0x");
+        serial_write_hex(device.vendor_id as u64);
+        serial_write(b" device=0x");
+        serial_write_hex(device.device_id as u64);
+        serial_write(b" class=0x");
+        serial_write_hex(((device.class_code as u64) << 16)
+            | ((device.subclass as u64) << 8)
+            | device.programming_interface as u64);
+        serial_write(b"\r\n");
+
+        if device.capabilities.count > 0 {
+            serial_write(b"    Capabilities: ");
+            serial_write_u64(device.capabilities.count as u64);
+            serial_write(b" (PM ");
+            serial_write_u64(device.capabilities.power_management_count as u64);
+            serial_write(b", PCIe ");
+            serial_write_u64(device.capabilities.pcie_count as u64);
+            serial_write(b", MSI ");
+            serial_write_u64(device.capabilities.msi_count as u64);
+            serial_write(b", MSI-X ");
+            serial_write_u64(device.capabilities.msix_count as u64);
+            serial_write(b")");
+            if !device.capabilities.chain_valid {
+                serial_write(b" [malformed chain]");
+            }
+            serial_write(b"\r\n");
+        }
+
+        if device.extended_capabilities.count > 0 {
+            serial_write(b"    Extended capabilities: ");
+            serial_write_u64(device.extended_capabilities.count as u64);
+            serial_write(b" (AER ");
+            serial_write_u64(device.extended_capabilities.aer_count as u64);
+            serial_write(b", DSN ");
+            serial_write_u64(device.extended_capabilities.dsn_count as u64);
+            serial_write(b", ACS ");
+            serial_write_u64(device.extended_capabilities.acs_count as u64);
+            serial_write(b", ARI ");
+            serial_write_u64(device.extended_capabilities.ari_count as u64);
+            serial_write(b", ATS ");
+            serial_write_u64(device.extended_capabilities.ats_count as u64);
+            serial_write(b", SR-IOV ");
+            serial_write_u64(device.extended_capabilities.sriov_count as u64);
+            serial_write(b", ReBAR ");
+            serial_write_u64(device.extended_capabilities.resizable_bar_count as u64);
+            serial_write(b", LTR ");
+            serial_write_u64(device.extended_capabilities.ltr_count as u64);
+            serial_write(b")");
+            if !device.extended_capabilities.chain_valid {
+                serial_write(b" [malformed chain]");
+            }
+            serial_write(b"\r\n");
+        }
+
+        for bar in device.bars.iter().flatten() {
+            serial_write(b"    BAR");
+            serial_write_u64(bar.index as u64);
+            serial_write(b" ");
+            let kind: &[u8] = match bar.kind {
+                pci::PciBarKind::Io => b"I/O",
+                pci::PciBarKind::Memory32 => b"memory32",
+                pci::PciBarKind::MemoryBelow1M => b"memory<1MiB",
+                pci::PciBarKind::Memory64 => b"memory64",
+            };
+            serial_write(kind);
+            serial_write(b" base=0x");
+            serial_write_hex(bar.base_address);
+            if bar.prefetchable {
+                serial_write(b" prefetchable");
+            }
+            serial_write(b"\r\n");
+        }
+    }
+
+    if summary.capability_count > 0 {
+        serial_write(b"SHINU_SHELL_PCI_CAP_OK\r\n");
+    }
+    if summary.extended_capability_count > 0 {
+        serial_write(b"SHINU_SHELL_PCI_EXT_CAP_OK\r\n");
+    }
+    if summary.nonzero_bar_count > 0 {
+        serial_write(b"SHINU_SHELL_PCI_BAR_OK\r\n");
+    }
+    serial_write(b"SHINU_SHELL_PCI_OK\r\n");
+}
+
+fn print_block_info() {
+    match virtio_blk::info() {
+        Some(info) => {
+            serial_write(b"Legacy VirtIO block device: ");
+            serial_write_u64(info.capacity_sectors);
+            serial_write(b" sectors, ");
+            serial_write_u64(info.capacity_sectors.saturating_mul(SECTOR_SIZE as u64));
+            serial_write(b" bytes\r\n");
+            if info.device_read_only {
+                serial_write(b"Device advertises read-only operation\r\n");
+            } else {
+                serial_write(b"Device is writable; current driver API is read-only\r\n");
+            }
+        }
+        None => {
+            serial_write(b"No supported legacy VirtIO block device detected\r\n");
+        }
+    }
+    serial_write(b"SHINU_SHELL_BLOCK_OK\r\n");
+}
+
+fn fail_storage_self_test(message: &[u8]) -> ! {
+    serial_write(b"VIRTIO BLOCK SELF-TEST FAILED: ");
+    serial_write(message);
+    serial_write(b"\r\n");
+    interrupts::disable();
+    loop {
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
+fn run_block_self_test() {
+    let Some(info) = virtio_blk::info() else {
+        fail_storage_self_test(b"no initialized block device");
+    };
+
+    let mut sectors = [0u8; SECTOR_SIZE * 2];
+    match virtio_blk::read_sectors(1, &mut sectors) {
+        Ok(()) => {}
+        Err(BlockError::Timeout) => {
+            fail_storage_self_test(b"virtqueue completion timed out");
+        }
+        Err(BlockError::InvalidCompletionId(id)) => {
+            serial_write(b"Unexpected virtqueue completion ID: ");
+            serial_write_u64(u64::from(id));
+            serial_write(b"\r\n");
+            fail_storage_self_test(b"invalid completion descriptor ID");
+        }
+        Err(BlockError::InvalidCompletionLength(length)) => {
+            serial_write(b"Unexpected virtqueue completion length: ");
+            serial_write_u64(u64::from(length));
+            serial_write(b"\r\n");
+            fail_storage_self_test(b"invalid completion length");
+        }
+        Err(BlockError::DeviceStatus(status)) => {
+            serial_write(b"VirtIO block request status: ");
+            serial_write_u64(u64::from(status));
+            serial_write(b"\r\n");
+            fail_storage_self_test(b"device rejected the read request");
+        }
+        Err(BlockError::OutOfRange) => {
+            fail_storage_self_test(b"read request exceeded device capacity");
+        }
+        Err(BlockError::InvalidBufferLength) => {
+            fail_storage_self_test(b"read buffer is not sector aligned");
+        }
+        Err(BlockError::ReadOnly) => {
+            fail_storage_self_test(b"unexpected read-only block device");
+        }
+        Err(BlockError::UnsupportedOperation) => {
+            fail_storage_self_test(b"unexpected unsupported block operation");
+        }
+        Err(BlockError::DeviceError) => {
+            fail_storage_self_test(b"unspecified block device error");
+        }
+        Err(BlockError::NotReady) => {
+            fail_storage_self_test(b"block device is no longer ready");
+        }
+    }
+
+    const FIRST_EXPECTED: &[u8] = b"SHINU-VIRTIO-BLOCK-TEST";
+    const SECOND_EXPECTED: &[u8] = b"SHINU-VIRTIO-SECOND-SECTOR";
+    if &sectors[..FIRST_EXPECTED.len()] != FIRST_EXPECTED {
+        fail_storage_self_test(b"first sector contents did not match the test image");
+    }
+    if &sectors[SECTOR_SIZE..SECTOR_SIZE + SECOND_EXPECTED.len()] != SECOND_EXPECTED {
+        fail_storage_self_test(b"second sector contents did not match the test image");
+    }
+
+    let mut out_of_range_buffer = [0u8; SECTOR_SIZE];
+    if virtio_blk::read_sectors(info.capacity_sectors, &mut out_of_range_buffer)
+        != Err(BlockError::OutOfRange)
+    {
+        fail_storage_self_test(b"out-of-range read was not rejected");
+    }
+
+    let mut unaligned_buffer = [0u8; 1];
+    if virtio_blk::read_sectors(0, &mut unaligned_buffer)
+        != Err(BlockError::InvalidBufferLength)
+    {
+        fail_storage_self_test(b"non-sector-aligned read buffer was not rejected");
+    }
+
+    let write_marker = b"SHINU-VIRTIO-WRITE-TEST";
+    let mut write_sector = [0u8; SECTOR_SIZE];
+    write_sector[..write_marker.len()].copy_from_slice(write_marker);
+    if virtio_blk::write_sectors(3, &write_sector).is_err() {
+        fail_storage_self_test(b"VirtIO block sector write failed");
+    }
+    if info.flush_supported {
+        if virtio_blk::flush().is_err() {
+            fail_storage_self_test(b"VirtIO block flush request failed");
+        }
+        serial_write(b"VirtIO block cache flush: verified\r\n");
+        serial_write(b"SHINU_VIRTIO_BLK_FLUSH_OK\\r\\n");
+    } else {
+        serial_write(b"VirtIO block cache flush: not advertised by device\r\n");
+    }
+    let mut written_sector = [0u8; SECTOR_SIZE];
+    if virtio_blk::read_sectors(3, &mut written_sector).is_err()
+        || &written_sector[..write_marker.len()] != write_marker
+    {
+        fail_storage_self_test(b"VirtIO block write/read verification failed");
+    }
+
+    serial_write(b"VirtIO block sectors 1-2 read and verified; sector 3 write/read verified; bounds checked\r\n");
+    serial_write(b"SHINU_VIRTIO_BLK_READ_OK\r\n");
+    serial_write(b"SHINU_VIRTIO_BLK_WRITE_OK\r\n");
+}
+
+fn initialize_vfs(vfs_test: bool) {
+    match vfs::initialize() {
+        Ok(Some(info)) => {
+            serial_write(b"FAT32 root mounted at /: partition LBA ");
+            serial_write_u64(info.partition_start_lba);
+            serial_write(b", ");
+            serial_write_u64(info.total_sectors as u64);
+            serial_write(b" sectors, ");
+            serial_write_u64(info.cluster_count as u64);
+            serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
+        }
+        Ok(None) => {
+            serial_write(b"No supported MBR FAT32 partition found\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS volume was not found");
+            }
+        }
+        Err(_) => {
+            serial_write(b"WARNING: FAT32 VFS initialization failed\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+            }
+        }
+    }
+}
+
+fn run_vfs_self_test() {
+    const EXPECTED: &[u8] = b"Shinu OS FAT32 VFS is online.\n";
+    let mut file = match vfs::open(b"/README.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open the FAT32 test file"),
+    };
+
+    if file.size() != EXPECTED.len() as u64 || file.position() != 0 {
+        fail_storage_self_test(b"FAT32 file metadata did not match the test image");
+    }
+
+    let mut contents = [0u8; 64];
+    let bytes_read = match vfs::read(&mut file, &mut contents) {
+        Ok(bytes_read) => bytes_read,
+        Err(_) => fail_storage_self_test(b"FAT32 file read failed"),
+    };
+    if bytes_read != EXPECTED.len() || &contents[..bytes_read] != EXPECTED {
+        fail_storage_self_test(b"FAT32 file contents did not match the test image");
+    }
+    if file.position() != EXPECTED.len() as u64 {
+        fail_storage_self_test(b"FAT32 file cursor did not advance after reading");
+    }
+
+    if vfs::read(&mut file, &mut contents).ok() != Some(0) {
+        fail_storage_self_test(b"FAT32 end-of-file handling failed");
+    }
+
+    file.rewind();
+    if file.position() != 0 {
+        fail_storage_self_test(b"FAT32 rewind did not reset the file cursor");
+    }
+    let mut prefix = [0u8; 6];
+    let prefix_length = match vfs::read(&mut file, &mut prefix) {
+        Ok(prefix_length) => prefix_length,
+        Err(_) => fail_storage_self_test(b"FAT32 rewind/read failed"),
+    };
+    if prefix_length != prefix.len() || &prefix != b"Shinu " {
+        fail_storage_self_test(b"FAT32 rewind returned unexpected data");
+    }
+    if file.position() != prefix.len() as u64 {
+        fail_storage_self_test(b"FAT32 cursor was incorrect after the rewound read");
+    }
+
+    if vfs::open(b"/MISSING.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 lookup accepted a missing file");
+    }
+
+    const WRITTEN: [u8; 700] = [b'W'; 700];
+    let mut created = match vfs::create(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a FAT32 test file"),
+    };
+    if vfs::write(&mut created, &WRITTEN).ok() != Some(WRITTEN.len()) {
+        fail_storage_self_test(b"FAT32 file write failed");
+    }
+    created.rewind();
+    let mut written_contents = [0u8; 700];
+    let written_length = match vfs::read(&mut created, &mut written_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read back the FAT32 test file"),
+    };
+    if written_length != WRITTEN.len()
+        || written_contents != WRITTEN
+        || created.size() != WRITTEN.len() as u64
+    {
+        fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");
+    }
+
+    if created.seek(10).is_err() || created.position() != 10 {
+        fail_storage_self_test(b"FAT32 seek within an existing file failed");
+    }
+    if created.seek(WRITTEN.len() as u64 + 1).is_ok() {
+        fail_storage_self_test(b"FAT32 seek accepted a position beyond EOF");
+    }
+
+    let mut append_file = match vfs::open(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen an existing FAT32 file"),
+    };
+    if append_file.seek(append_file.size()).is_err() {
+        fail_storage_self_test(b"could not seek to EOF for FAT32 append");
+    }
+    const APPENDED: &[u8] = b"-APPENDED";
+    if vfs::write(&mut append_file, APPENDED).ok() != Some(APPENDED.len()) {
+        fail_storage_self_test(b"FAT32 append write failed");
+    }
+
+    let mut appended_file = match vfs::open(b"/WRITE.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen the appended FAT32 file"),
+    };
+    if appended_file.size() != (WRITTEN.len() + APPENDED.len()) as u64
+        || appended_file.seek(WRITTEN.len() as u64).is_err()
+    {
+        fail_storage_self_test(b"FAT32 append size or seek was incorrect");
+    }
+    let mut appended_contents = [0u8; 16];
+    let appended_length = match vfs::read(&mut appended_file, &mut appended_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read appended FAT32 bytes"),
+    };
+    if appended_length != APPENDED.len() || &appended_contents[..appended_length] != APPENDED {
+        fail_storage_self_test(b"FAT32 append read-back contents were incorrect");
+    }
+
+    if vfs::create(b"/WRITE.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 create accepted an existing file");
+    }
+
+    if vfs::create_directory(b"/TESTDIR").is_err() {
+        fail_storage_self_test(b"could not create a FAT32 subdirectory");
+    }
+    let mut saw_nested_directory = false;
+    if vfs::list_directory(b"/", |entry| {
+        if entry.name == *b"TESTDIR    " && entry.is_directory() {
+            saw_nested_directory = true;
+        }
+    }).is_err() || !saw_nested_directory {
+        fail_storage_self_test(b"FAT32 directory listing omitted a created directory");
+    }
+    let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a file in a subdirectory"),
+    };
+    const NESTED_CONTENT: &[u8] = b"Nested FAT32 file.";
+    if vfs::write(&mut nested, NESTED_CONTENT).ok() != Some(NESTED_CONTENT.len()) {
+        fail_storage_self_test(b"could not write a file in a subdirectory");
+    }
+    let mut saw_nested_file = false;
+    if vfs::list_directory(b"/TESTDIR", |entry| {
+        if entry.name == *b"CHILD   TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
+            saw_nested_file = true;
+        }
+    }).is_err() || !saw_nested_file {
+        fail_storage_self_test(b"FAT32 subdirectory listing omitted its file");
+    }
+    if vfs::remove_directory(b"/TESTDIR").is_ok() {
+        fail_storage_self_test(b"FAT32 removed a non-empty directory");
+    }
+    if vfs::remove_file(b"/TESTDIR/CHILD.TXT").is_err() {
+        fail_storage_self_test(b"could not remove a FAT32 file");
+    }
+    if vfs::open(b"/TESTDIR/CHILD.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 file lookup found a deleted file");
+    }
+    if vfs::remove_directory(b"/TESTDIR").is_err() {
+        fail_storage_self_test(b"could not remove an empty FAT32 directory");
+    }
+    if vfs::create(b"/TESTDIR/CHILD.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
+    }
+
+    serial_write(b"FAT32 VFS read/write, nested directory, and deletion operations verified\r\n");
+    serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_LS_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_APPEND_OK\r\n");
+}
+
+fn execute_ls(path: &[u8]) {
+    let path = if path.is_empty() { &b"/"[..] } else { path };
+    let mut count = 0usize;
+
+    match vfs::list_directory(path, |entry| {
+        let base_end = entry.name[..8]
+            .iter()
+            .rposition(|byte| *byte != b' ')
+            .map_or(0, |index| index + 1);
+        let extension_end = entry.name[8..]
+            .iter()
+            .rposition(|byte| *byte != b' ')
+            .map_or(0, |index| index + 1);
+
+        serial_write(b"  ");
+        serial_write(&entry.name[..base_end]);
+        if extension_end > 0 {
+            serial_write(b".");
+            serial_write(&entry.name[8..8 + extension_end]);
+        }
+        if entry.is_directory() {
+            serial_write(b"/");
+        } else {
+            serial_write(b"  ");
+            serial_write_u64(u64::from(entry.size));
+            serial_write(b" bytes");
+        }
+        serial_write(b"\r\n");
+        count = count.saturating_add(1);
+    }) {
+        Ok(()) => {
+            serial_write(b"");
+            serial_write(b"SHINU_SHELL_LS_OK entries=");
+            serial_write_u64(count as u64);
+            serial_write(b"\r\n");
+        }
+        Err(_) => serial_write(b"Unable to list directory. Check the path and mounted volume.\r\n"),
+    }
+}
+
+fn execute_cat(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: cat <path>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to open file on the mounted FAT32 volume\r\n");
+            return;
+        }
+    };
+
+    let mut buffer = [0u8; 128];
+    loop {
+        match vfs::read(&mut file, &mut buffer) {
+            Ok(0) => break,
+            Ok(bytes_read) => serial_write(&buffer[..bytes_read]),
+            Err(_) => {
+                serial_write(b"\r\nError while reading file\r\n");
+                return;
+            }
+        }
+    }
+
+    serial_write(b"\r\nSHINU_SHELL_CAT_OK\r\n");
+}
+
+fn execute_touch(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: touch <path>\r\n");
+        return;
+    }
+
+    match vfs::create(path) {
+        Ok(_) => serial_write(b"File created.\r\nSHINU_SHELL_TOUCH_OK\r\n"),
+        Err(_) => serial_write(b"Unable to create file. Check the path, name, and mounted volume.\r\n"),
+    }
+}
+
+fn execute_write(argument: &[u8]) {
+    let Some(separator) = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t') else {
+        serial_write(b"Usage: write <path> <text>\r\n");
+        return;
+    };
+    let path = &argument[..separator];
+    let mut content = &argument[separator + 1..];
+    while content
+        .first()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        content = &content[1..];
+    }
+    if path.is_empty() || content.is_empty() {
+        serial_write(b"Usage: write <path> <text>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::create(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to create file; it may already exist or the path is invalid.\r\n");
+            return;
+        }
+    };
+    match vfs::write(&mut file, content) {
+        Ok(written) if written == content.len() => {
+            serial_write(b"File written.\r\nSHINU_SHELL_WRITE_OK\r\n");
+        }
+        _ => serial_write(b"File write failed.\r\n"),
+    }
+}
+
+fn execute_append(argument: &[u8]) {
+    let Some(separator) = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t') else {
+        serial_write(b"Usage: append <path> <text>\r\n");
+        return;
+    };
+    let path = &argument[..separator];
+    let mut content = &argument[separator + 1..];
+    while content
+        .first()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        content = &content[1..];
+    }
+    if path.is_empty() || content.is_empty() {
+        serial_write(b"Usage: append <path> <text>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to open file for appending.\r\n");
+            return;
+        }
+    };
+    let end = file.size();
+    if file.seek(end).is_err() {
+        serial_write(b"Unable to seek to end of file.\r\n");
+        return;
+    }
+    match vfs::write(&mut file, content) {
+        Ok(written) if written == content.len() => {
+            serial_write(b"File appended.\r\nSHINU_SHELL_APPEND_OK\r\n");
+        }
+        _ => serial_write(b"File append failed.\r\n"),
+    }
+}
+
+fn execute_mkdir(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: mkdir <path>\r\n");
+        return;
+    }
+
+    match vfs::create_directory(path) {
+        Ok(()) => serial_write(b"Directory created.\r\nSHINU_SHELL_MKDIR_OK\r\n"),
+        Err(_) => serial_write(b"Unable to create directory. Check its path, name, and the mounted volume.\r\n"),
+    }
+}
+
+fn execute_rm(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: rm <path>\r\n");
+        return;
+    }
+
+    match vfs::remove_file(path) {
+        Ok(()) => serial_write(b"File removed.\r\nSHINU_SHELL_RM_OK\r\n"),
+        Err(_) => serial_write(b"Unable to remove file. Directories require rmdir.\r\n"),
+    }
+}
+
+fn execute_rmdir(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: rmdir <path>\r\n");
+        return;
+    }
+
+    match vfs::remove_directory(path) {
+        Ok(()) => serial_write(b"Directory removed.\r\nSHINU_SHELL_RMDIR_OK\r\n"),
+        Err(_) => serial_write(b"Unable to remove directory. It must be empty.\r\n"),
+    }
+}
+
+fn print_task_info() {
+    let (active, terminated, capacity) = scheduler::task_counts();
+
+    serial_write(b"Kernel tasks: ");
+    serial_write_u64(active as u64);
+    serial_write(b" active, ");
+    serial_write_u64(terminated as u64);
+    serial_write(b" terminated, ");
+    serial_write_u64(capacity as u64);
+    serial_write(b" slots\r\n");
+    serial_write(b"SHINU_SHELL_TASKS_OK\r\n");
+}
+
+fn parse_decimal_u64(value: &[u8]) -> Option<u64> {
+    if value.is_empty() {
+        return None;
+    }
+
+    let mut result = 0u64;
+    for &byte in value {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        result = result
+            .checked_mul(10)?
+            .checked_add((byte - b'0') as u64)?;
+    }
+
+    Some(result)
+}
+
+fn execute_sleep(argument: &[u8]) {
+    let Some(milliseconds) = parse_decimal_u64(argument) else {
+        serial_write(b"Usage: sleep <milliseconds>\r\n");
+        serial_write(b"SHINU_SHELL_SLEEP_USAGE\r\n");
+        return;
+    };
+
+    let start_tick = clock::ticks();
+    if scheduler::sleep_millis(milliseconds).is_err() {
+        serial_write(b"Unable to sleep: scheduler is not ready or interrupts are disabled.\r\n");
+        return;
+    }
+
+    let elapsed_ticks = clock::ticks().saturating_sub(start_tick);
+    serial_write(b"Slept for ");
+    serial_write_u64(milliseconds);
+    serial_write(b" ms; elapsed time: ");
+    serial_write_u64(clock::ticks_to_millis(elapsed_ticks));
+    serial_write(b" ms\r\n");
+    serial_write(b"SHINU_SHELL_SLEEP_OK\r\n");
+}
+
+fn execute_command(command: &[u8]) {
+    if command.is_empty() {
+        return;
+    }
+
+    serial_write(b"SHINU_SHELL_COMMAND=");
+    serial_write(command);
+    serial_write(b"\r\n");
+
+    let separator = command
+        .iter()
+        .position(|byte| *byte == b' ' || *byte == b'\t')
+        .unwrap_or(command.len());
+    let name = &command[..separator];
+    let mut argument = &command[separator..];
+    while argument
+        .first()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        argument = &argument[1..];
+    }
+    while argument
+        .last()
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        argument = &argument[..argument.len() - 1];
+    }
+
+    match name {
+        b"help" => {
+            print_help();
+            serial_write(b"SHINU_SHELL_HELP_OK\r\n");
+        }
+        b"clear" => {
+            let _ = terminal::clear();
+            serial_write(b"Console cleared.\r\n");
+        }
+        b"info" => print_cpu_info(),
+        b"memory" | b"mem" => print_memory_info(),
+        b"pci" => print_pci_devices(),
+        b"block" => print_block_info(),
+        b"cat" => execute_cat(argument),
+        b"ls" | b"dir" => execute_ls(argument),
+        b"touch" => execute_touch(argument),
+        b"write" => execute_write(argument),
+        b"append" => execute_append(argument),
+        b"mkdir" => execute_mkdir(argument),
+        b"rm" => execute_rm(argument),
+        b"rmdir" => execute_rmdir(argument),
+        b"uptime" => print_uptime(),
+        b"sleep" => execute_sleep(argument),
+        b"tasks" => print_task_info(),
+        b"version" => serial_write(b"Shinu OS 0.1.0-dev (x86_64)\r\n"),
+        _ => {
+            serial_write(b"Unknown command: ");
+            serial_write(command);
+            serial_write(b"\r\nType 'help' for available commands.\r\n");
+        }
+    }
+}
+
+/// Starts the early interactive shell. Input is received through the PS/2
+/// IRQ1 driver; output is mirrored to the framebuffer and COM1 serial console.
+pub fn run(block_test: bool, vfs_test: bool) -> ! {
+    print_banner();
+    let mut input = [0u8; INPUT_CAPACITY];
+    let mut length = 0usize;
+
+    interrupts::enable();
+
+    initialize_vfs(vfs_test);
+
+    if block_test {
+        run_block_self_test();
+    }
+    if vfs_test {
+        run_vfs_self_test();
+    }
+
+    serial_write(b"SHINU_SHELL_READY\r\n");
+    print_prompt();
+
+    loop {
+        if let Some(character) = keyboard::pop_char() {
+            match character {
+                b'\n' => {
+                    serial_write(b"\r\n");
+                    execute_command(&input[..length]);
+                    length = 0;
+                    print_prompt();
+                }
+                0x08 => {
+                    if length > 0 {
+                        length -= 1;
+                        serial_write(b"\x08 \x08");
+                    }
+                }
+                0x20..=0x7E => {
+                    if length < INPUT_CAPACITY {
+                        input[length] = character.to_ascii_lowercase();
+                        length += 1;
+                        serial_write(&[character]);
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            unsafe {
+                asm!("hlt", options(nomem, nostack));
+            }
+        }
+    }
+}

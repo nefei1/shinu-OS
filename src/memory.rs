@@ -1,0 +1,449 @@
+use core::{
+    arch::asm,
+    ptr::{null_mut, NonNull},
+    sync::atomic::{
+        AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    },
+};
+
+use limine::memmap::{Entry, MEMMAP_USABLE};
+
+pub const PAGE_SIZE: u64 = 4096;
+
+const MAX_MEMORY_REGIONS: usize = 256;
+const UNINITIALIZED: u8 = 0;
+const INITIALIZING: u8 = 1;
+const INITIALIZED: u8 = 2;
+
+struct MemoryRegion {
+    start: AtomicU64,
+    next: AtomicU64,
+    end: AtomicU64,
+}
+
+#[repr(C)]
+struct FreePage {
+    next: *mut FreePage,
+}
+
+static FREE_PAGE_HEAD: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
+static FREE_PAGE_LOCK: AtomicBool = AtomicBool::new(false);
+static FREE_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+impl MemoryRegion {
+    const fn new() -> Self {
+        Self {
+            start: AtomicU64::new(0),
+            next: AtomicU64::new(0),
+            end: AtomicU64::new(0),
+        }
+    }
+}
+
+static REGIONS: [MemoryRegion; MAX_MEMORY_REGIONS] =
+    [const { MemoryRegion::new() }; MAX_MEMORY_REGIONS];
+static REGION_COUNT: AtomicUsize = AtomicUsize::new(0);
+static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
+static USABLE_BYTES: AtomicU64 = AtomicU64::new(0);
+static INITIALIZATION_STATE: AtomicU8 = AtomicU8::new(UNINITIALIZED);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InitError {
+    AlreadyInitialized,
+    TooManyRegions,
+    InvalidMemoryRange,
+    AddressOverflow,
+    NoUsableMemory,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageFreeError {
+    NotInitialized,
+    Misaligned,
+    OutsideUsableRegion,
+    NotAllocated,
+    AlreadyFree,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemorySummary {
+    pub region_count: usize,
+    pub usable_bytes: u64,
+}
+
+pub fn initialize(
+    entries: &[&Entry],
+    hhdm_offset: u64,
+) -> Result<MemorySummary, InitError> {
+    INITIALIZATION_STATE
+        .compare_exchange(
+            UNINITIALIZED,
+            INITIALIZING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .map_err(|_| InitError::AlreadyInitialized)?;
+
+    let result = initialize_inner(entries, hhdm_offset);
+
+    INITIALIZATION_STATE.store(
+        if result.is_ok() {
+            INITIALIZED
+        } else {
+            UNINITIALIZED
+        },
+        Ordering::Release,
+    );
+
+    result
+}
+
+fn initialize_inner(
+    entries: &[&Entry],
+    hhdm_offset: u64,
+) -> Result<MemorySummary, InitError> {
+    let mut region_count = 0usize;
+    let mut usable_bytes = 0u64;
+
+    for entry in entries {
+        if entry.type_ != MEMMAP_USABLE || entry.length == 0 {
+            continue;
+        }
+
+        let raw_end = entry
+            .base
+            .checked_add(entry.length)
+            .ok_or(InitError::InvalidMemoryRange)?;
+
+        // Keep the null page unavailable and never return partial pages.
+        let minimum_start = entry.base.max(PAGE_SIZE);
+        let aligned_start = minimum_start
+            .checked_add(PAGE_SIZE - 1)
+            .ok_or(InitError::AddressOverflow)?
+            & !(PAGE_SIZE - 1);
+        let aligned_end = raw_end & !(PAGE_SIZE - 1);
+
+        if aligned_start >= aligned_end {
+            continue;
+        }
+
+        if region_count == MAX_MEMORY_REGIONS {
+            return Err(InitError::TooManyRegions);
+        }
+
+        let region_bytes = aligned_end - aligned_start;
+        usable_bytes = usable_bytes
+            .checked_add(region_bytes)
+            .ok_or(InitError::AddressOverflow)?;
+
+        REGIONS[region_count]
+            .start
+            .store(aligned_start, Ordering::Relaxed);
+        REGIONS[region_count]
+            .next
+            .store(aligned_start, Ordering::Relaxed);
+        REGIONS[region_count]
+            .end
+            .store(aligned_end, Ordering::Relaxed);
+
+        region_count += 1;
+    }
+
+    if region_count == 0 {
+        return Err(InitError::NoUsableMemory);
+    }
+
+    HHDM_OFFSET.store(hhdm_offset, Ordering::Relaxed);
+    FREE_PAGE_HEAD.store(null_mut(), Ordering::Relaxed);
+    FREE_PAGE_COUNT.store(0, Ordering::Relaxed);
+    USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
+    REGION_COUNT.store(region_count, Ordering::Release);
+
+    Ok(MemorySummary {
+        region_count,
+        usable_bytes,
+    })
+}
+
+struct FreePageLockGuard {
+    restore_interrupts: bool,
+}
+
+fn lock_free_pages() -> FreePageLockGuard {
+    let flags: u64;
+    unsafe {
+        asm!(
+            "pushfq",
+            "pop {}",
+            out(reg) flags,
+            options(preserves_flags),
+        );
+        asm!("cli", options(nomem, nostack));
+    }
+
+    while FREE_PAGE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+
+    FreePageLockGuard {
+        restore_interrupts: flags & (1 << 9) != 0,
+    }
+}
+
+impl Drop for FreePageLockGuard {
+    fn drop(&mut self) {
+        FREE_PAGE_LOCK.store(false, Ordering::Release);
+        if self.restore_interrupts {
+            unsafe {
+                asm!("sti", options(nomem, nostack));
+            }
+        }
+    }
+}
+
+fn take_reclaimed_pages_below(
+    page_count: usize,
+    max_physical_exclusive: u64,
+) -> Option<NonNull<u8>> {
+    if page_count == 0 {
+        return None;
+    }
+
+    let byte_count = page_count.checked_mul(PAGE_SIZE as usize)?;
+    let hhdm_offset = HHDM_OFFSET.load(Ordering::Acquire);
+    let pages = {
+        let _guard = lock_free_pages();
+        let mut previous: *mut FreePage = null_mut();
+        let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
+        let mut run_start: *mut FreePage = null_mut();
+        let mut run_previous: *mut FreePage = null_mut();
+        let mut run_length = 0usize;
+        let mut expected_next_address = None;
+        let mut result = None;
+
+        while !current.is_null() {
+            let address = current as usize;
+            let physical_address = (address as u64).checked_sub(hhdm_offset);
+            let within_limit = physical_address
+                .and_then(|physical| physical.checked_add(PAGE_SIZE))
+                .is_some_and(|end| end <= max_physical_exclusive);
+
+            if !within_limit {
+                run_length = 0;
+            } else if expected_next_address == Some(address) {
+                run_length += 1;
+            } else {
+                run_start = current;
+                run_previous = previous;
+                run_length = 1;
+            }
+
+            if run_length == page_count {
+                let next = unsafe { (*current).next };
+                if run_previous.is_null() {
+                    FREE_PAGE_HEAD.store(next, Ordering::Release);
+                } else {
+                    unsafe {
+                        (*run_previous).next = next;
+                    }
+                }
+                FREE_PAGE_COUNT.fetch_sub(page_count, Ordering::Relaxed);
+                result = NonNull::new(run_start.cast::<u8>());
+                break;
+            }
+
+            expected_next_address = if within_limit {
+                address.checked_add(PAGE_SIZE as usize)
+            } else {
+                None
+            };
+            previous = current;
+            current = unsafe { (*current).next };
+        }
+
+        result
+    }?;
+
+    // Clear memory after releasing the free-list lock.
+    unsafe {
+        pages.as_ptr().write_bytes(0, byte_count);
+    }
+
+    Some(pages)
+}
+
+/// Returns a zero-filled run of physically contiguous pages below an exclusive
+/// physical-address limit. This is used for legacy DMA interfaces with a
+/// 32-bit queue address. Reclaimed frames above the limit are left untouched.
+pub fn allocate_zeroed_pages_below(
+    page_count: usize,
+    max_physical_exclusive: u64,
+) -> Option<NonNull<u8>> {
+    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED
+        || page_count == 0
+        || max_physical_exclusive == 0
+    {
+        return None;
+    }
+
+    let page_count_u64 = u64::try_from(page_count).ok()?;
+    let byte_count = PAGE_SIZE.checked_mul(page_count_u64)?;
+    let byte_count_usize = usize::try_from(byte_count).ok()?;
+
+    if let Some(pages) = take_reclaimed_pages_below(page_count, max_physical_exclusive) {
+        return Some(pages);
+    }
+
+    let region_count = REGION_COUNT.load(Ordering::Acquire);
+    let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
+
+    for region in REGIONS.iter().take(region_count) {
+        let end = region.end.load(Ordering::Relaxed).min(max_physical_exclusive);
+        let mut current = region.next.load(Ordering::Relaxed);
+
+        loop {
+            let Some(next) = current.checked_add(byte_count) else {
+                break;
+            };
+            if next > end {
+                break;
+            }
+
+            let Some(virtual_address) = hhdm_offset.checked_add(current) else {
+                break;
+            };
+            let Some(pointer) = NonNull::new(virtual_address as *mut u8) else {
+                break;
+            };
+
+            match region.next.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    // Limine maps usable regions into the HHDM for base revision 3.
+                    unsafe {
+                        pointer.as_ptr().write_bytes(0, byte_count_usize);
+                    }
+                    return Some(pointer);
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    None
+}
+
+/// Returns a zero-filled run of physically contiguous 4 KiB pages through HHDM.
+pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
+    allocate_zeroed_pages_below(page_count, u64::MAX)
+}
+
+/// Returns one zero-filled 4 KiB page through the bootloader-provided HHDM.
+pub fn allocate_zeroed_page() -> Option<NonNull<u8>> {
+    allocate_zeroed_pages(1)
+}
+
+/// Returns a page frame to the physical allocator.
+///
+/// # Safety
+///
+/// The caller must own the complete page frame, must have removed every
+/// mapping that could still access it, and must not use the frame again until
+/// it is returned by a later `allocate_zeroed_pages` call. The frame must not
+/// already have been freed. This routine validates its HHDM address, usable
+/// region, allocation cursor, alignment, and current free-list membership.
+pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
+    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED {
+        return Err(PageFreeError::NotInitialized);
+    }
+
+    let virtual_address = page.as_ptr() as u64;
+    if virtual_address & (PAGE_SIZE - 1) != 0 {
+        return Err(PageFreeError::Misaligned);
+    }
+
+    let hhdm_offset = HHDM_OFFSET.load(Ordering::Acquire);
+    let physical_address = virtual_address
+        .checked_sub(hhdm_offset)
+        .ok_or(PageFreeError::OutsideUsableRegion)?;
+    if physical_address & (PAGE_SIZE - 1) != 0 {
+        return Err(PageFreeError::Misaligned);
+    }
+
+    let page_end = physical_address
+        .checked_add(PAGE_SIZE)
+        .ok_or(PageFreeError::OutsideUsableRegion)?;
+    let region_count = REGION_COUNT.load(Ordering::Acquire);
+    let mut belongs_to_allocated_region = false;
+
+    for region in REGIONS.iter().take(region_count) {
+        let start = region.start.load(Ordering::Acquire);
+        let end = region.end.load(Ordering::Acquire);
+        let next = region.next.load(Ordering::Acquire);
+
+        if physical_address >= start && page_end <= end {
+            if physical_address >= next {
+                return Err(PageFreeError::NotAllocated);
+            }
+
+            belongs_to_allocated_region = true;
+            break;
+        }
+    }
+
+    if !belongs_to_allocated_region {
+        return Err(PageFreeError::OutsideUsableRegion);
+    }
+
+    let _guard = lock_free_pages();
+    let node = page.as_ptr().cast::<FreePage>();
+    let mut previous: *mut FreePage = null_mut();
+    let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
+
+    while !current.is_null() && (current as usize) < node as usize {
+        previous = current;
+        current = unsafe { (*current).next };
+    }
+
+    if current == node {
+        return Err(PageFreeError::AlreadyFree);
+    }
+
+    unsafe {
+        node.write(FreePage { next: current });
+        if previous.is_null() {
+            FREE_PAGE_HEAD.store(node, Ordering::Release);
+        } else {
+            (*previous).next = node;
+        }
+    }
+    FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
+
+    Ok(())
+}
+
+/// Number of page frames currently available in the address-ordered free list.
+pub fn reclaimed_page_count() -> usize {
+    FREE_PAGE_COUNT.load(Ordering::Acquire)
+}
+
+/// Returns the HHDM offset supplied by the bootloader after memory init.
+pub fn hhdm_offset() -> u64 {
+    HHDM_OFFSET.load(Ordering::Acquire)
+}
+
+
+pub fn usable_bytes() -> u64 {
+    USABLE_BYTES.load(Ordering::Acquire)
+}
+
+pub fn region_count() -> usize {
+    REGION_COUNT.load(Ordering::Acquire)
+}

@@ -1,0 +1,84 @@
+# Shinu OS
+
+Shinu is an experimental operating system built from its own kernel. It is not a Linux distribution or a BSD derivative.
+
+The initial target is **x86_64**. The project is currently at the kernel bring-up stage; it is not suitable for daily use.
+
+## Current foundation
+
+- **Kernel:** freestanding Rust (`no_std`).
+- **Low-level code:** x86_64 inline and global assembly.
+- **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
+- **Image:** hybrid BIOS/UEFI bootable ISO.
+- **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
+- **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
+- **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `pci`, `block`, `cat <path>`, `touch <path>`, `write <path> <text>`, `uptime`, `sleep <ms>`, `tasks`, and `version`.
+- **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
+- **PCIe discovery:** validates ACPI MCFG ECAM ranges, enumerates PCI functions through configured bridges, decodes BAR resources, and inventories conventional plus extended PCI capabilities (AER, DSN, ACS, ARI, ATS, SR-IOV, ReBAR, LTR) without changing device configuration.
+- **Block storage:** a transport-independent 512-byte sector API and an initial polling driver for transitional VirtIO block devices on conventional PCI. DMA queue and bounce-buffer pages are constrained below 4 GiB; multi-sector reads/writes, request bounds, and cache flushes (when advertised) are tested against a QEMU raw disk. Read-only devices are detected and writes are rejected. FAT32 operations issue a VirtIO cache flush after metadata/data updates when the device advertises flush support.
+- **VFS and FAT32:** primary MBR FAT32 partition discovery, BPB/FAT validation, root and subdirectory traversal, 8.3 short-name lookup, file reads/writes, file and directory creation, empty-directory removal, file deletion, cluster allocation/reclamation, mirrored FAT updates, FSInfo hint invalidation, and shell `cat`, `ls`, `touch`, `write`, `append`, `mkdir`, `rm`, and `rmdir` commands; file handles support bounded seeking. QEMU verifies multi-cluster file write/read-back, nested directory creation, non-empty directory protection, and deletion on a real MBR/FAT32 disk image.
+- **ACPI discovery:** validates RSDP and SDT checksums, prefers XSDT, locates MADT, and records processor UID/APIC-ID mappings, all discovered I/O APICs, ISA overrides, and NMI routing structures.
+- **Interrupt controllers:** xAPIC Local APIC timer calibrated to 100 Hz using PIT channel 2, plus I/O APIC routing for PS/2 keyboard IRQ1; Local APIC LINT NMI inputs are configured from MADT records. The legacy 8259 PIC/PIT timer and keyboard path remains available as a fallback and can be forced with the `shinu.apic=off` boot argument. Platforms with I/O APIC NMI Source records currently retain firmware routing and use the PIC/PIT fallback; x2APIC mode is not enabled yet.
+- **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
+- **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
+- **FPU/SIMD context:** enables x87/SSE and saves/restores x87, MMX, XMM, and MXCSR state with FXSAVE64/FXRSTOR64 on IRQ entry/return. AVX is disabled until extended XSAVE state management is implemented.
+- **Timer interrupts:** calibrated Local APIC periodic timer at approximately 100 Hz in xAPIC mode; PIT channel 0 remains the PIC/PIT fallback source.
+- **Kernel clock:** controller-independent 100 Hz scheduler ticks plus a monotonic nanosecond API backed by invariant TSC when available, with PIT-calibrated frequency and a coarse tick fallback.
+- **Kernel threads:** fixed-capacity, single-CPU round-robin preemptive scheduler driven by the 100 Hz timer, with runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state.
+- **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
+- **Memory map:** Limine memory-map and HHDM discovery.
+- **Physical memory:** zero-filled 4 KiB page allocator over usable physical regions, with atomic fresh-page allocation, an address-ordered reclaimed-frame list, contiguous multi-page allocation, validated page release, double-free detection, and QEMU allocation/free/reuse verification.
+- **Kernel heap:** demand-grown first-fit free-list allocator backed by contiguous page runs, with adjacent-block coalescing, Rust GlobalAlloc integration, IRQ-save locking, automatic return of completely free backing pages to the physical allocator, and QEMU checks for Box, growing Vec, alignment, data integrity, page reclamation, and reuse.
+- **Virtual memory:** bootstrap 4-level mapper over the active CR3, with 4 KiB map/translate/unmap support and a QEMU self-test.
+- **Exception self-test:** a dedicated boot entry raises #UD and checks the normalized exception frame under QEMU.
+
+Limine is not the Shinu kernel. Keeping the early boot path simple lets kernel development start before a Shinu-owned boot manager or loader is designed.
+
+## Build environment
+
+The supported development environment for the first milestone is Linux or WSL2 with Ubuntu.
+
+Install the system tools:
+
+```bash
+sudo apt update
+sudo apt install -y build-essential git xorriso qemu-system-x86
+```
+
+Install Rust through rustup. The repository pins the required nightly toolchain and target in `rust-toolchain.toml`:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Restart the shell, then build and run:
+
+```bash
+make kernel
+make image
+make run
+```
+
+The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
+
+When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the GDT/TSS and exception-IDT markers, memory-map summary, a verified zero-filled page allocation, a virtual page map/read/write/unmap test, the `SHINU_KERNEL_READY` marker, ACPI/MADT discovery on supported firmware, and an interactive `shinu>` prompt. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+
+The dedicated exception test image is built with:
+
+```bash
+make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
+```
+
+That image intentionally executes `ud2` after installing the IDT. It is intended for QEMU testing only, not for normal use.
+
+## Architecture direction
+
+See [the architecture overview](docs/architecture/overview.md) and [the Shinu Switch design](docs/architecture/shinu-switch.md).
+
+The intended language split is:
+
+- **Rust** for kernel logic and memory-sensitive subsystems.
+- **C** for carefully scoped low-level interfaces or drivers where a C ABI or existing implementation is useful.
+- **Assembly** for CPU entry, interrupt stubs, context-switch paths, and architecture-specific instructions.
+
+The kernel architecture (for example, monolithic versus microkernel) remains an explicit design decision rather than an accidental consequence of the first boot milestone.

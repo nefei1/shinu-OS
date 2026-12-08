@@ -1,0 +1,1034 @@
+#![no_std]
+#![no_main]
+#![feature(alloc_error_handler)]
+
+extern crate alloc;
+
+use core::{
+    alloc::Layout,
+    arch::asm,
+    panic::PanicInfo,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use limine::{
+    BaseRevision,
+    RequestsEndMarker,
+    RequestsStartMarker,
+    request::{
+        BootloaderInfoRequest,
+        ExecutableCmdlineRequest,
+        FramebufferRequest,
+        HhdmRequest,
+        MemmapRequest,
+        RsdpRequest,
+    },
+};
+
+mod acpi;
+mod apic;
+mod block;
+mod clock;
+mod cpu;
+mod gdt;
+mod fpu;
+mod fat32;
+mod heap;
+mod keyboard;
+mod interrupts;
+mod memory;
+mod paging;
+mod pic;
+mod pci;
+mod partition;
+mod scheduler;
+mod shell;
+mod terminal;
+mod vfs;
+mod virtio_blk;
+
+#[used]
+#[unsafe(link_section = ".requests_start")]
+static REQUESTS_START: RequestsStartMarker = RequestsStartMarker::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static BASE_REVISION: BaseRevision = BaseRevision::with_revision(3);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static BOOTLOADER_INFO: BootloaderInfoRequest = BootloaderInfoRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static EXECUTABLE_CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MEMORY_MAP: MemmapRequest = MemmapRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static HHDM: HhdmRequest = HhdmRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static RSDP: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests_end")]
+static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
+
+static TASK_LIFECYCLE_PROGRESS: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn task_lifecycle_test(_argument: usize) {
+    for _ in 0..2 {
+        TASK_LIFECYCLE_PROGRESS.fetch_add(1, Ordering::Release);
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
+const SERIAL_PORT: u16 = 0x3F8;
+const SERIAL_LINE_STATUS: u16 = SERIAL_PORT + 5;
+
+#[inline]
+fn port_write(port: u16, value: u8) {
+    unsafe {
+        asm!(
+            "out dx, al",
+            in("dx") port,
+            in("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+#[inline]
+fn port_read(port: u16) -> u8 {
+    let value: u8;
+
+    unsafe {
+        asm!(
+            "in al, dx",
+            in("dx") port,
+            out("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+
+    value
+}
+
+fn serial_init() {
+    // Configure COM1 for 115200 baud, 8 data bits, no parity, one stop bit.
+    port_write(SERIAL_PORT + 1, 0x00);
+    port_write(SERIAL_PORT + 3, 0x80);
+    port_write(SERIAL_PORT, 0x01);
+    port_write(SERIAL_PORT + 1, 0x00);
+    port_write(SERIAL_PORT + 3, 0x03);
+    port_write(SERIAL_PORT + 2, 0xC7);
+    port_write(SERIAL_PORT + 4, 0x0B);
+}
+
+fn serial_write_byte(byte: u8) {
+    // A missing physical UART must not stall kernel startup indefinitely.
+    let mut retries = 100_000;
+
+    while retries > 0 {
+        if port_read(SERIAL_LINE_STATUS) & 0x20 != 0 {
+            break;
+        }
+
+        retries -= 1;
+        core::hint::spin_loop();
+    }
+
+    port_write(SERIAL_PORT, byte);
+}
+
+pub(crate) fn serial_write(message: &[u8]) {
+    for &byte in message {
+        serial_write_byte(byte);
+    }
+
+    terminal::write_bytes(message);
+}
+
+pub(crate) fn serial_write_u64(mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+
+    if value == 0 {
+        serial_write(b"0");
+        return;
+    }
+
+    while value != 0 {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+
+    serial_write(&buffer[cursor..]);
+}
+
+fn serial_write_hex(mut value: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut buffer = [b'0'; 16];
+
+    for index in (0..16).rev() {
+        buffer[index] = DIGITS[(value & 0xF) as usize];
+        value >>= 4;
+    }
+
+    serial_write(&buffer);
+}
+
+
+fn print_cpu_features(features: cpu::CpuFeatures) {
+    fn emit(name: &[u8], supported: bool) {
+        if supported {
+            serial_write(name);
+            serial_write(b" ");
+        }
+    }
+
+    emit(b"TSC", features.tsc);
+    emit(b"MSR", features.msr);
+    emit(b"PAE", features.pae);
+    emit(b"APIC", features.apic);
+    emit(b"x2APIC", features.x2apic);
+    emit(b"FXSR", features.fxsr);
+    emit(b"SSE", features.sse);
+    emit(b"SSE2", features.sse2);
+    emit(b"XSAVE", features.xsave);
+    emit(b"OSXSAVE", features.osxsave);
+    emit(b"AVX", features.avx);
+    emit(b"AVX2", features.avx2);
+    emit(b"NX", features.nx);
+    emit(b"1GiB-pages", features.page_1g);
+    emit(b"RDTSCP", features.rdtscp);
+    emit(b"invariant-TSC", features.invariant_tsc);
+    emit(b"FSGSBASE", features.fsgsbase);
+    emit(b"INVPCID", features.invpcid);
+    emit(b"SMEP", features.smep);
+    emit(b"SMAP", features.smap);
+    emit(b"LA57", features.la57);
+    emit(b"RDRAND", features.rdrand);
+    emit(b"RDSEED", features.rdseed);
+    emit(b"AES", features.aes);
+    emit(b"TSCD", features.tsc_deadline);
+    emit(b"PAT", features.pat);
+    emit(b"PGE", features.pge);
+    emit(b"hypervisor", features.hypervisor);
+}
+
+fn halt() -> ! {
+    loop {
+        unsafe {
+            asm!("cli", "hlt", options(nomem, nostack));
+        }
+    }
+}
+
+fn fail(message: &[u8]) -> ! {
+    serial_write(b"ERROR: ");
+    serial_write(message);
+    serial_write(b"\r\n");
+    halt()
+}
+
+/// An opt-in boot argument used only by the QEMU exception-dispatch test.
+///
+/// The normal boot entry never executes this instruction. The dedicated test
+/// entry deliberately raises #UD after the IDT is installed, verifying that
+/// the assembly stub and Rust dispatcher agree on the normalized stack frame.
+fn run_exception_self_test_if_requested() {
+    let Some(response) = EXECUTABLE_CMDLINE.response() else {
+        return;
+    };
+
+    let requested = response
+        .cmdline()
+        .split_ascii_whitespace()
+        .any(|argument| argument == "shinu.exception-test=ud2");
+
+    if requested {
+        serial_write(b"SHINU_EXCEPTION_TEST_TRIGGERED\r\n");
+        unsafe {
+            asm!("ud2", options(noreturn, nomem, nostack));
+        }
+    }
+}
+
+fn apic_disabled_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.apic=off")
+        })
+        .unwrap_or(false)
+}
+
+fn keyboard_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.keyboard-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn block_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.block-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn vfs_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.vfs-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn run_keyboard_self_test(keyboard_ready: bool) {
+    if !keyboard_test_requested() {
+        return;
+    }
+
+    if !keyboard_ready {
+        fail(b"PS/2 keyboard initialization failed");
+    }
+
+    serial_write(b"SHINU_KEYBOARD_TEST_READY\r\n");
+    interrupts::enable();
+
+    loop {
+        if let Some(character) = keyboard::pop_char() {
+            serial_write(b"SHINU_KEYBOARD_INPUT=");
+            serial_write(&[character]);
+            serial_write(b"\r\n");
+
+            if character == b'a' {
+                interrupts::disable();
+                serial_write(b"SHINU_KEYBOARD_READY\r\n");
+                return;
+            }
+        }
+
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
+fn verify_page_allocator() {
+    let Some(page) = memory::allocate_zeroed_page() else {
+        fail(b"physical page allocation failed");
+    };
+
+    let pointer = page.as_ptr();
+
+    for offset in 0..memory::PAGE_SIZE as usize {
+        let value = unsafe { pointer.add(offset).read_volatile() };
+        if value != 0 {
+            fail(b"allocated page was not zero-filled");
+        }
+    }
+
+    unsafe {
+        pointer.write_volatile(0x53);
+        pointer
+            .add(memory::PAGE_SIZE as usize - 1)
+            .write_volatile(0xA7);
+
+        if pointer.read_volatile() != 0x53
+            || pointer
+                .add(memory::PAGE_SIZE as usize - 1)
+                .read_volatile()
+                != 0xA7
+        {
+            fail(b"allocated page read/write verification failed");
+        }
+    }
+
+    let page_address = pointer as usize;
+
+    if unsafe { memory::free_page(page) } != Ok(()) {
+        fail(b"physical page release failed");
+    }
+
+    if unsafe { memory::free_page(page) } != Err(memory::PageFreeError::AlreadyFree) {
+        fail(b"physical page allocator did not reject a double free");
+    }
+
+    let Some(reused_page) = memory::allocate_zeroed_page() else {
+        fail(b"physical page reallocation failed");
+    };
+    if reused_page.as_ptr() as usize != page_address {
+        fail(b"physical page allocator did not reuse the released frame");
+    }
+
+    for offset in 0..memory::PAGE_SIZE as usize {
+        if unsafe { reused_page.as_ptr().add(offset).read_volatile() } != 0 {
+            fail(b"reused physical page was not zero-filled");
+        }
+    }
+
+    const CONTIGUOUS_TEST_PAGES: usize = 3;
+    let Some(contiguous_pages) = memory::allocate_zeroed_pages(CONTIGUOUS_TEST_PAGES) else {
+        fail(b"contiguous physical page allocation failed");
+    };
+    let contiguous_address = contiguous_pages.as_ptr() as usize;
+    let page_size = memory::PAGE_SIZE as usize;
+
+    for page_index in 0..CONTIGUOUS_TEST_PAGES {
+        let page_pointer = unsafe { contiguous_pages.as_ptr().add(page_index * page_size) };
+        unsafe {
+            page_pointer.write_volatile(0x31 + page_index as u8);
+            page_pointer.add(page_size - 1).write_volatile(0x71 + page_index as u8);
+        }
+        let Some(frame) = core::ptr::NonNull::new(page_pointer) else {
+            fail(b"contiguous physical page pointer was null");
+        };
+        if unsafe { memory::free_page(frame) } != Ok(()) {
+            fail(b"contiguous physical page release failed");
+        }
+    }
+
+    let Some(reused_pages) = memory::allocate_zeroed_pages(CONTIGUOUS_TEST_PAGES) else {
+        fail(b"contiguous physical page reuse failed");
+    };
+    if reused_pages.as_ptr() as usize != contiguous_address {
+        fail(b"physical allocator did not reuse the contiguous page run");
+    }
+
+    for offset in 0..(CONTIGUOUS_TEST_PAGES * page_size) {
+        if unsafe { reused_pages.as_ptr().add(offset).read_volatile() } != 0 {
+            fail(b"reused contiguous pages were not zero-filled");
+        }
+    }
+
+    for page_index in 0..CONTIGUOUS_TEST_PAGES {
+        let page_pointer = unsafe { reused_pages.as_ptr().add(page_index * page_size) };
+        let Some(frame) = core::ptr::NonNull::new(page_pointer) else {
+            fail(b"reused contiguous physical page pointer was null");
+        };
+        if unsafe { memory::free_page(frame) } != Ok(()) {
+            fail(b"reused contiguous physical page release failed");
+        }
+    }
+
+    serial_write(b"Physical page allocate/free/reuse: verified\r\n");
+    serial_write(b"SHINU_MEMORY_REUSE_READY\r\n");
+    serial_write(b"Physical contiguous page allocation/reuse: verified\r\n");
+    serial_write(b"SHINU_MEMORY_CONTIGUOUS_READY\r\n");
+    serial_write(b"SHINU_MEMORY_READY\r\n");
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    serial_init();
+    serial_write(b"\r\nShinu OS kernel\r\n");
+    serial_write(b"Architecture: x86_64\r\n");
+
+    let cpu_info = cpu::identify();
+    if !cpu::tsc_frequency_math_self_test()
+        || !clock::arithmetic_self_test()
+        || !pic::clock_calibration_math_self_test()
+    {
+        fail(b"clocksource frequency or time conversion arithmetic self-test failed");
+    }
+    serial_write(b"Clocksource frequency and conversion math: verified\r\n");
+    serial_write(b"SHINU_CLOCK_MATH_READY\r\n");
+
+    if !cpu_info.features.long_mode {
+        fail(b"CPU does not support long mode");
+    }
+    if !fpu::initialize(cpu_info.features) {
+        fail(b"CPU lacks the FXSR/SSE features required by kernel context switching");
+    }
+    serial_write(b"x87/SSE execution state enabled; AVX remains disabled until XSAVE support is implemented\r\n");
+    serial_write(b"SHINU_FPU_READY\r\n");
+
+    serial_write(b"CPU vendor: ");
+    serial_write(&cpu_info.vendor);
+    serial_write(b"\r\nCPU brand: ");
+    serial_write(cpu_info.brand());
+    serial_write(b"\r\nCPU family/model/stepping: ");
+    serial_write_u64(cpu_info.family as u64);
+    serial_write(b"/");
+    serial_write_u64(cpu_info.model as u64);
+    serial_write(b"/");
+    serial_write_u64(cpu_info.stepping as u64);
+    serial_write(b"\r\nCPU address widths: physical ");
+    serial_write_u64(cpu_info.physical_address_bits as u64);
+    serial_write(b", linear ");
+    serial_write_u64(cpu_info.linear_address_bits as u64);
+    serial_write(b" bits\r\nCPU max CPUID leaves: basic 0x");
+    serial_write_hex(cpu_info.max_basic_leaf as u64);
+    serial_write(b", extended 0x");
+    serial_write_hex(cpu_info.max_extended_leaf as u64);
+    serial_write(b"\r\nCPU features: ");
+    print_cpu_features(cpu_info.features);
+    serial_write(b"\r\nSHINU_CPU_READY\r\n");
+
+    if !BASE_REVISION.is_supported() {
+        fail(b"Limine base revision 3 is not supported");
+    }
+
+    serial_write(b"Limine base revision 3: supported\r\n");
+
+    let video_ready = FRAMEBUFFER
+        .response()
+        .and_then(|response| response.framebuffers().first().and_then(|framebuffer| terminal::initialize(framebuffer).ok()));
+
+    if let Some((width, height)) = video_ready {
+        serial_write(b"Framebuffer console: ");
+        serial_write_u64(width as u64);
+        serial_write(b"x");
+        serial_write_u64(height as u64);
+        serial_write(b"\r\nSHINU_VIDEO_READY\r\n");
+    } else {
+        serial_write(b"WARNING: framebuffer unavailable; serial console remains active\r\n");
+    }
+
+    if !gdt::initialize() {
+        fail(b"GDT/TSS installation verification failed");
+    }
+
+    serial_write(b"CPU GDT and TSS: loaded\r\n");
+    serial_write(b"SHINU_GDT_TSS_READY\r\n");
+
+    if !interrupts::initialize() {
+        fail(b"IDT installation verification failed");
+    }
+
+    serial_write(b"CPU exception IDT and IRQ vectors: 49 gates installed, including APIC spurious vector; IST stacks configured\r\n");
+    serial_write(b"SHINU_IDT_READY\r\n");
+
+    run_exception_self_test_if_requested();
+
+    if let Some(info) = BOOTLOADER_INFO.response() {
+        serial_write(b"Bootloader: ");
+        serial_write(info.name().as_bytes());
+        serial_write(b" ");
+        serial_write(info.version().as_bytes());
+        serial_write(b"\r\n");
+    } else {
+        serial_write(b"WARNING: bootloader information was not provided\r\n");
+    }
+
+    let Some(memory_map) = MEMORY_MAP.response() else {
+        fail(b"memory map response was not provided");
+    };
+
+    let Some(hhdm) = HHDM.response() else {
+        fail(b"HHDM response was not provided");
+    };
+
+    let summary = match memory::initialize(memory_map.entries(), hhdm.offset) {
+        Ok(summary) => summary,
+        Err(_) => fail(b"physical memory manager initialization failed"),
+    };
+
+    serial_write(b"Usable memory regions: ");
+    serial_write_u64(summary.region_count as u64);
+    serial_write(b"\r\nUsable memory: ");
+    serial_write_u64(summary.usable_bytes);
+    serial_write(b" bytes\r\n");
+
+    verify_page_allocator();
+
+    let heap_summary = match heap::initialize_and_test() {
+        Ok(summary) => summary,
+        Err(_) => fail(b"kernel heap initialization or self-test failed"),
+    };
+
+    serial_write(b"Kernel heap: ");
+    serial_write_u64(heap_summary.pages_allocated as u64);
+    serial_write(b" pages allocated, ");
+    serial_write_u64(heap_summary.pages_reclaimed as u64);
+    serial_write(b" pages reclaimed, ");
+    serial_write_u64(heap_summary.free_bytes as u64);
+    serial_write(b" free bytes; Vec capacity ");
+    serial_write_u64(heap_summary.vector_capacity as u64);
+    serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
+
+    let rsdp_physical = RSDP
+        .response()
+        .map(|response| response.address as u64)
+        .unwrap_or(0);
+
+    let acpi_info = match acpi::discover(
+        rsdp_physical,
+        memory_map.entries(),
+        cpu_info.physical_address_bits,
+    ) {
+        Ok(info) => {
+            serial_write(b"ACPI revision: ");
+            serial_write_u64(info.rsdp_revision as u64);
+            serial_write(b", root: ");
+            serial_write(&info.root_signature);
+            serial_write(b", tables: ");
+            serial_write_u64(info.root_table_count as u64);
+            serial_write(b"\r\nACPI local APIC address: 0x");
+            serial_write_hex(info.local_apic_address);
+            serial_write(b"\r\nACPI CPUs: ");
+            serial_write_u64(info.enabled_processor_count as u64);
+            serial_write(b"/");
+            serial_write_u64(info.processor_count as u64);
+            serial_write(b", I/O APICs: ");
+            serial_write_u64(info.io_apic_count as u64);
+            serial_write(b"\r\nACPI NMI sources: ");
+            serial_write_u64(info.nmi_source_count as u64);
+            serial_write(b", Local APIC NMI entries: ");
+            serial_write_u64(info.local_apic_nmi_count as u64);
+            if info.pci_mcfg_valid {
+                serial_write(b"\r\nACPI PCIe ECAM segments: ");
+                serial_write_u64(info.pci_segment_count as u64);
+                serial_write(b"\r\nSHINU_ACPI_MCFG_READY\r\n");
+            } else if info.pci_mcfg_present {
+                serial_write(b"\r\nWARNING: ACPI MCFG is present but failed validation; PCIe enumeration disabled\r\n");
+                serial_write(b"SHINU_ACPI_MCFG_INVALID\r\n");
+            } else {
+                serial_write(b"\r\nACPI MCFG not present; PCIe enumeration unavailable\r\n");
+                serial_write(b"SHINU_ACPI_MCFG_UNAVAILABLE\r\n");
+            }
+            for io_apic in info.io_apics.iter().flatten() {
+                serial_write(b"\r\nACPI I/O APIC ID ");
+                serial_write_u64(io_apic.id as u64);
+                serial_write(b": MMIO 0x");
+                serial_write_hex(io_apic.physical_address as u64);
+                serial_write(b", GSI base: ");
+                serial_write_u64(io_apic.global_irq_base as u64);
+            }
+            for (irq, override_info) in info.interrupt_overrides.iter().enumerate() {
+                if let Some(override_info) = override_info {
+                    serial_write(b"\r\nACPI ISA IRQ ");
+                    serial_write_u64(irq as u64);
+                    serial_write(b" override: GSI ");
+                    serial_write_u64(override_info.global_irq as u64);
+                    serial_write(b", flags 0x");
+                    serial_write_hex(override_info.flags as u64);
+                }
+            }
+            serial_write(b"\r\nSHINU_ACPI_READY\r\n");
+            Some(info)
+        }
+        Err(_) => {
+            serial_write(b"WARNING: ACPI discovery unavailable or invalid; keeping legacy PIC\r\n");
+            None
+        }
+    };
+
+    let paging_summary = match paging::initialize_and_test() {
+        Ok(summary) => summary,
+        Err(_) => fail(b"virtual memory mapping self-test failed"),
+    };
+
+    serial_write(b"Virtual page mapping: 0x");
+    serial_write_hex(paging_summary.virtual_address);
+    serial_write(b" -> physical 0x");
+    serial_write_hex(paging_summary.physical_address);
+    serial_write(b" (map/read/write/unmap verified)\r\n");
+    serial_write(b"SHINU_PAGING_READY\r\n");
+
+    if !pci::extended_capability_decode_self_test() {
+        fail(b"PCI Express extended-capability decoding self-test failed");
+    }
+    serial_write(b"PCI Express extended-capability decoding: verified\r\n");
+    serial_write(b"SHINU_PCI_EXT_CAPABILITY_DECODE_READY\r\n");
+
+    if !pci::capability_decode_self_test() {
+        fail(b"PCI conventional capability decoding self-test failed");
+    }
+    serial_write(b"PCI conventional capability decoding: verified\r\n");
+    serial_write(b"SHINU_PCI_CAPABILITY_DECODE_READY\r\n");
+
+    if !pci::bar_decode_self_test() {
+        fail(b"PCI BAR register decoding self-test failed");
+    }
+    serial_write(b"PCI BAR register decoding: verified\r\n");
+    serial_write(b"SHINU_PCI_BAR_DECODE_READY\r\n");
+
+    let pci_summary = match acpi_info.as_ref() {
+        Some(info) => match pci::initialize(info) {
+            Ok(summary) => summary,
+            Err(_) => {
+                serial_write(b"WARNING: PCIe ECAM enumeration failed\r\n");
+                pci::PciSummary::empty()
+            }
+        },
+        None => pci::PciSummary::empty(),
+    };
+    serial_write(b"PCIe inventory: ");
+    serial_write_u64(pci_summary.device_count as u64);
+    serial_write(b" functions across ");
+    serial_write_u64(pci_summary.segment_count as u64);
+    serial_write(b" segment(s), ");
+    serial_write_u64(pci_summary.bus_count as u64);
+    serial_write(b" bus(es), ");
+    serial_write_u64(pci_summary.bridge_count as u64);
+    serial_write(b" bridge(s), ");
+    serial_write_u64(pci_summary.nonzero_bar_count as u64);
+    serial_write(b" nonzero BAR(s) (");
+    serial_write_u64(pci_summary.io_bar_count as u64);
+    serial_write(b" I/O, ");
+    serial_write_u64(pci_summary.memory_bar_count as u64);
+    serial_write(b" memory, ");
+    serial_write_u64(pci_summary.memory_64_bar_count as u64);
+    serial_write(b" 64-bit), capabilities: ");
+    serial_write_u64(pci_summary.capability_count as u64);
+    serial_write(b" (");
+    serial_write_u64(pci_summary.power_management_capability_count as u64);
+    serial_write(b" PM, ");
+    serial_write_u64(pci_summary.pcie_capability_count as u64);
+    serial_write(b" PCIe, ");
+    serial_write_u64(pci_summary.msi_capability_count as u64);
+    serial_write(b" MSI, ");
+    serial_write_u64(pci_summary.msix_capability_count as u64);
+    serial_write(b" MSI-X), malformed chains: ");
+    serial_write_u64(pci_summary.malformed_capability_chain_count as u64);
+    serial_write(b", extended capabilities: ");
+    serial_write_u64(pci_summary.extended_capability_count as u64);
+    serial_write(b" (AER ");
+    serial_write_u64(pci_summary.aer_extended_capability_count as u64);
+    serial_write(b", DSN ");
+    serial_write_u64(pci_summary.dsn_extended_capability_count as u64);
+    serial_write(b", ACS ");
+    serial_write_u64(pci_summary.acs_extended_capability_count as u64);
+    serial_write(b", ARI ");
+    serial_write_u64(pci_summary.ari_extended_capability_count as u64);
+    serial_write(b", ATS ");
+    serial_write_u64(pci_summary.ats_extended_capability_count as u64);
+    serial_write(b", SR-IOV ");
+    serial_write_u64(pci_summary.sriov_extended_capability_count as u64);
+    serial_write(b", ReBAR ");
+    serial_write_u64(pci_summary.resizable_bar_extended_capability_count as u64);
+    serial_write(b", LTR ");
+    serial_write_u64(pci_summary.ltr_extended_capability_count as u64);
+    serial_write(b"), malformed extended chains: ");
+    serial_write_u64(pci_summary.malformed_extended_capability_chain_count as u64);
+    serial_write(b"\r\n");
+    serial_write(b"SHINU_PCI_READY\r\n");
+    if pci_summary.capability_count > 0 {
+        serial_write(b"SHINU_PCI_CAPABILITY_READY\r\n");
+    }
+    if pci_summary.extended_capability_count > 0 {
+        serial_write(b"SHINU_PCI_EXT_CAPABILITY_READY\r\n");
+    }
+    if pci_summary.nonzero_bar_count > 0 {
+        serial_write(b"SHINU_PCI_BAR_READY\r\n");
+    }
+    if pci_summary.device_count > 0 {
+        serial_write(b"SHINU_PCI_DEVICE_READY\r\n");
+    }
+    if pci_summary.bridge_count > 0 {
+        serial_write(b"SHINU_PCI_BRIDGE_READY\r\n");
+    }
+    if pci_summary.bus_count > 1 {
+        serial_write(b"SHINU_PCI_SECONDARY_BUS_READY\r\n");
+    }
+
+    match virtio_blk::initialize() {
+        Ok(Some(info)) => {
+            serial_write(b"VirtIO block device initialized: ");
+            serial_write_u64(info.capacity_sectors);
+            serial_write(b" sectors (512-byte), ");
+            if info.device_read_only {
+                serial_write(b"device read-only");
+            } else {
+                serial_write(b"device writable");
+            }
+            serial_write(b", cache flush: ");
+            if info.flush_supported {
+                serial_write(b"supported");
+            } else {
+                serial_write(b"not advertised");
+            }
+            serial_write(b"\r\nSHINU_VIRTIO_BLK_READY\r\n");
+        }
+        Ok(None) => {
+            serial_write(b"No supported legacy VirtIO block device found\r\n");
+        }
+        Err(_) => {
+            serial_write(b"WARNING: legacy VirtIO block initialization failed\r\n");
+            if block_test_requested() {
+                fail(b"requested VirtIO block self-test device could not be initialized");
+            }
+        }
+    }
+
+    let mut apic_probe = None;
+    let force_legacy_pic = apic_disabled_requested();
+
+    if force_legacy_pic {
+        serial_write(b"APIC disabled by boot parameter; testing legacy PIC/PIT path\r\n");
+    }
+
+    if !force_legacy_pic && cpu_info.features.apic && cpu_info.features.msr {
+        if let Some(info) = acpi_info.as_ref() {
+            match apic::probe(info) {
+                Ok(summary) => {
+                    serial_write(b"Local APIC probe: ID ");
+                    serial_write_u64(summary.local_apic_id as u64);
+                    serial_write(b", version 0x");
+                    serial_write_hex(summary.local_apic_version as u64);
+                    serial_write(b", max LVT entry ");
+                    serial_write_u64(summary.local_apic_max_lvt as u64);
+
+                    for io_apic in summary.io_apics.iter().flatten() {
+                        serial_write(b"\r\nI/O APIC probe: ID ");
+                        serial_write_u64(io_apic.hardware_id as u64);
+                        serial_write(b", version 0x");
+                        serial_write_hex(io_apic.version as u64);
+                        serial_write(b", redirection entries ");
+                        serial_write_u64(io_apic.redirection_entries as u64);
+                    }
+
+                    serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
+                    apic_probe = Some((*info, summary));
+                }
+                Err(_) => {
+                    serial_write(b"WARNING: APIC MMIO probe failed; keeping legacy PIC\r\n");
+                }
+            }
+        }
+    } else {
+        serial_write(b"WARNING: CPU APIC/MSR support unavailable; keeping legacy PIC\r\n");
+    }
+
+    pic::initialize_timer();
+    serial_write(b"8259 compatibility controller prepared; PIT programmed for 100 Hz\r\n");
+
+    let tsc_frequency_hz = if cpu_info.features.invariant_tsc {
+        cpu_info
+            .tsc_frequency_hz
+            .or_else(pic::calibrate_tsc_frequency)
+    } else {
+        None
+    };
+    if clock::initialize(
+        cpu_info.features.tsc && cpu_info.features.invariant_tsc,
+        tsc_frequency_hz,
+    ) {
+        serial_write(b"Clocksource: invariant TSC, frequency ");
+        serial_write_u64(tsc_frequency_hz.unwrap_or(0));
+        serial_write(b" Hz\r\nSHINU_CLOCKSOURCE_TSC_READY\r\n");
+    } else {
+        serial_write(b"Clocksource: 100 Hz interrupt-tick fallback\r\nSHINU_CLOCKSOURCE_TICK_READY\r\n");
+    }
+    serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
+
+    let keyboard_ready = match keyboard::initialize() {
+        Ok(()) => {
+            serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
+            true
+        }
+        Err(_) => {
+            serial_write(b"WARNING: PS/2 keyboard unavailable\r\n");
+            false
+        }
+    };
+
+    let apic_ready = match apic_probe {
+        Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready) {
+            Ok(routes) => {
+                serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
+                serial_write_u64(routes.local_timer_initial_count as u64);
+                if let Some(gsi) = routes.keyboard_gsi {
+                    serial_write(b", keyboard GSI ");
+                    serial_write_u64(gsi as u64);
+                }
+                if routes.local_nmi_lint_mask != 0 {
+                    serial_write(b"\r\nLocal APIC NMI inputs configured: LINT mask 0x");
+                    serial_write_hex(routes.local_nmi_lint_mask as u64);
+                    serial_write(b"\r\nSHINU_APIC_NMI_READY");
+                }
+                serial_write(b"\r\nSHINU_LAPIC_TIMER_READY\r\n");
+                serial_write(b"SHINU_APIC_READY\r\n");
+                true
+            }
+            Err(_) => false,
+        },
+        None => false,
+    };
+
+    if !apic_ready {
+        if let Some((info, _)) = apic_probe.as_ref() {
+            if info.nmi_source_count != 0 {
+                serial_write(b"WARNING: MADT I/O APIC NMI sources are not yet supported; leaving their routes untouched\r\n");
+            }
+        }
+        if keyboard_ready {
+            pic::enable_keyboard_irq();
+        }
+        serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
+        serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
+    }
+
+    run_keyboard_self_test(keyboard_ready);
+
+    if scheduler::initialize().is_err() {
+        fail(b"kernel scheduler initialization failed");
+    }
+    if scheduler::start().is_err() {
+        fail(b"kernel scheduler start failed");
+    }
+    let first_task = match scheduler::spawn(task_lifecycle_test, 0) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"runtime kernel task creation failed"),
+    };
+    serial_write(b"Round-robin kernel scheduler started; runtime task slot ");
+    serial_write_u64(first_task.slot() as u64);
+    serial_write(b" created\r\n");
+
+    let target_ticks = clock::ticks().saturating_add(5);
+    interrupts::enable();
+
+    while clock::ticks() < target_ticks {
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+
+    if scheduler::wait_for(first_task).is_err() {
+        fail(b"waiting for runtime kernel task failed");
+    }
+
+    if !scheduler::is_terminated(first_task)
+        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2
+    {
+        fail(b"runtime kernel task did not make progress");
+    }
+
+    let second_task = match scheduler::spawn(task_lifecycle_test, 1) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"terminated kernel task slot could not be reused"),
+    };
+    if second_task.slot() != first_task.slot()
+        || second_task.generation() <= first_task.generation()
+    {
+        fail(b"kernel task slot reuse did not advance its generation");
+    }
+
+    if scheduler::is_terminated(first_task) {
+        fail(b"stale kernel task ID still matched a reused task slot");
+    }
+    if scheduler::wait_for(second_task).is_err() {
+        fail(b"waiting for reused kernel task failed");
+    }
+    if !scheduler::is_terminated(second_task)
+        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
+    {
+        fail(b"runtime kernel task wait/exit self-test failed");
+    }
+
+    let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
+    if active_tasks != 3 || terminated_tasks != 1 || task_capacity != 8 {
+        fail(b"kernel task accounting self-test failed");
+    }
+
+    interrupts::disable();
+    if clock::uses_invariant_tsc() {
+        let ticks_before = clock::ticks();
+        let start_nanos = clock::now_nanos();
+        let mut end_nanos = start_nanos;
+        for _ in 0..10_000 {
+            end_nanos = clock::now_nanos();
+            if end_nanos > start_nanos {
+                break;
+            }
+        }
+        let elapsed_nanos = end_nanos.saturating_sub(start_nanos);
+        if elapsed_nanos == 0 || elapsed_nanos >= 10_000_000 || clock::ticks() != ticks_before {
+            fail(b"invariant TSC did not advance monotonically within one scheduler tick");
+        }
+        serial_write(b"High-resolution clocksource: sub-tick monotonicity verified\r\n");
+        serial_write(b"SHINU_CLOCKSOURCE_SUBTICK_READY\r\n");
+    } else {
+        serial_write(b"High-resolution clocksource unavailable; tick fallback active\r\n");
+        serial_write(b"SHINU_CLOCKSOURCE_SUBTICK_FALLBACK\r\n");
+    }
+    if !scheduler::self_test_passed() {
+        fail(b"round-robin scheduling or kernel thread sleep/wakeup self-test failed");
+    }
+    serial_write(b"Preemptive round-robin scheduling: verified\r\n");
+    serial_write(b"Kernel thread sleep/wakeup: verified\r\n");
+    serial_write(b"Runtime kernel task create/exit/reuse: verified\r\n");
+    serial_write(b"Kernel task wait/join: verified\r\n");
+    serial_write(b"FPU/SSE XMM context switching: verified\r\n");
+    serial_write(b"Monotonic clock API: verified\r\n");
+    serial_write(b"SHINU_SCHEDULER_FPU_READY\r\n");
+    serial_write(b"SHINU_SCHEDULER_WAIT_READY\r\n");
+    serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
+    serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");
+    serial_write(b"SHINU_SCHEDULER_READY\r\n");
+
+    let observed_ticks = clock::ticks();
+    if observed_ticks < target_ticks {
+        fail(b"hardware timer interrupt self-test failed");
+    }
+
+    let uptime_millis = clock::uptime_millis();
+    if observed_ticks < target_ticks || uptime_millis < 50 {
+        fail(b"monotonic kernel clock self-test failed");
+    }
+
+    serial_write(b"Timer IRQ ticks observed: ");
+    serial_write_u64(observed_ticks);
+    serial_write(b"\r\nKernel clock uptime: ");
+    serial_write_u64(uptime_millis);
+    serial_write(b" ms\r\nSHINU_CLOCK_READY\r\n");
+    serial_write(b"SHINU_IRQ_READY\r\n");
+
+    serial_write(b"SHINU_KERNEL_READY\r\n");
+
+    if keyboard_ready {
+        shell::run(block_test_requested(), vfs_test_requested());
+    }
+
+    serial_write(b"Interactive shell unavailable because keyboard input was not initialized.\r\n");
+    halt()
+}
+
+#[alloc_error_handler]
+fn allocation_error(layout: Layout) -> ! {
+    serial_write(b"\r\nKERNEL HEAP ALLOCATION FAILED: ");
+    serial_write_u64(layout.size() as u64);
+    serial_write(b" bytes, alignment ");
+    serial_write_u64(layout.align() as u64);
+    serial_write(b"\r\n");
+    halt()
+}
+
+#[panic_handler]
+fn panic(_info: &PanicInfo<'_>) -> ! {
+    serial_write(b"\r\nSHINU KERNEL PANIC\r\n");
+    halt()
+}

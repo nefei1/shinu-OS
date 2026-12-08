@@ -1,0 +1,165 @@
+# Shinu OS architecture
+
+## Product direction
+
+Shinu is intended to become a general-purpose native operating system for x86_64 computers. It will have its own kernel, system services, user environment, and software distribution model. It is not intended to be a themed Linux distribution.
+
+The first development target is x86_64. UEFI is a primary deployment path; BIOS boot remains useful for virtual-machine testing during early development.
+
+## Language responsibilities
+
+| Language | Intended responsibility |
+| --- | --- |
+| Rust | Kernel logic, memory management, core system services, and other memory-sensitive components |
+| C | Narrow low-level interfaces, hardware drivers, and interoperability where a C ABI or existing implementation is advantageous |
+| Assembly | CPU entry, interrupt stubs, context switching, and architecture-specific instructions |
+
+The first kernel milestone is Rust-based and uses inline x86_64 assembly for serial I/O and halting. C and standalone assembly modules will be introduced when there is a concrete subsystem that needs them; they are not added as empty placeholders.
+
+## Boot path
+
+The first bootable image uses the Limine boot protocol and bootloader. The kernel requests Limine base revision 3 to match the currently pinned v9.x binary bootloader. This is a development convenience, not a decision to base Shinu on another operating system. The kernel is a freestanding ELF executable and does not depend on Linux or BSD.
+
+A Shinu-owned boot manager or loader remains a future option. It should be designed once kernel loading requirements, memory layout, image format, and recovery requirements are better understood.
+
+## CPU feature discovery
+
+During early boot the kernel queries CPUID leaves only when the processor reports them as supported. It records the vendor and brand strings, family/model/stepping, physical and linear address widths, and relevant features for the memory manager and later driver subsystems.
+
+The inventory includes APIC/x2APIC, TSC and invariant TSC, MSR, PAE, SSE2, XSAVE/OSXSAVE, AVX/AVX2, NX, 1 GiB pages, RDTSCP, FSGSBASE, INVPCID, SMEP, SMAP, and LA57 capability. Capability reporting is kept separate from enabling a feature: for example, CPUID reporting AVX does not mean the kernel has enabled XSAVE state management or may safely execute AVX instructions yet.
+
+## ACPI discovery
+
+The kernel obtains the RSDP physical address through the Limine request. Because the project currently uses Limine base revision 3, the returned address is physical. The kernel validates each physical range against the bootloader memory map and maps ACPI data through temporary virtual windows; it does not assume that firmware tables are already present in the HHDM.
+
+The ACPI parser validates the RSDP signature and checksums, reads the extended RSDP when present, prefers the XSDT over the legacy RSDT, checks consumed System Description Table lengths and checksums, and locates both the MADT and MCFG. It maps ACPI physical ranges through temporary virtual windows backed by the active page tables, rather than assuming reserved firmware pages are already present in the HHDM. It extracts the Local APIC address, processor APIC identifiers and enabled flags, all discovered I/O APIC addresses/GSI bases, ISA interrupt-source overrides, and PCIe ECAM segment allocations. MCFG ranges are checked for alignment, physical-address-width limits, overlap with usable RAM, and conflicting segment/bus windows. Invalid MCFG disables PCIe enumeration without discarding otherwise valid MADT information. APIC MMIO ranges receive the same physical-range validation. Malformed or absent core ACPI data is rejected without dereferencing unchecked physical addresses; the kernel retains the legacy PIC fallback.
+
+The parser also retains Processor UID↔Local APIC ID mappings, I/O APIC NMI Source records, and Local APIC NMI/LINT records (including the x2APIC NMI format). Discovery remains separate from activation. The xAPIC driver independently checks the IA32_APIC_BASE MSR, verifies the Local APIC and I/O APIC register windows, checks I/O APIC GSI ranges for overlap, and interprets ACPI ISA polarity/trigger overrides before changing interrupt routing.
+
+## GDT, TSS, and emergency stacks
+
+Shinu installs its own ring-0 GDT and loads a 64-bit TSS with `ltr`. The TSS has a dedicated ring-0 privilege-transition stack and separate IST stacks for double fault, NMI, machine check, and page fault. The GDT register and task-register selector are read back and checked during initialization.
+
+The IDT points the corresponding vectors to their dedicated IST indexes. This ensures that critical exceptions do not depend on the stack that may have caused the fault. The IST stacks are static early-boot stacks; per-CPU allocation and guarded stacks will be introduced with CPU-local state and the scheduler.
+
+## CPU exception handling
+
+The kernel installs a 256-entry, 16-byte-aligned x86_64 IDT and populates exception vectors 0–31 with dedicated assembly stubs. The stubs normalize the CPU stack frame by placing a vector and error code before transferring control to a common Rust diagnostic handler.
+
+The handler reports the exception vector, error code, and instruction pointer. Page faults additionally report CR2. Exceptions are fatal until the kernel has a defined recovery policy. External interrupts remain disabled until the interrupt-controller bootstrap is initialized. The IDT also installs an assembly entry for Local APIC spurious vector 0xFF; that vector returns without issuing an EOI, as required by the APIC interrupt model.
+
+The IDT gate layout follows the x86-64 architecture: 16-byte descriptors, the current kernel code selector, and ring-0 interrupt gates. The implementation is based on the Intel Software Developer's Manual, Volume 3A, Interrupt and Exception Handling.
+
+A separate Limine command-line boot entry invokes a controlled `ud2` instruction. CI verifies that the exception path reports vector 6, error code 0, and a non-zero instruction pointer. This tests the assembly-to-Rust stack contract instead of only checking that the IDT was loaded.
+
+## Framebuffer console
+
+The kernel requests the Limine framebuffer and initializes a minimal 32-bit RGB console when a compatible framebuffer is provided. It validates dimensions, pitch, alignment, memory model, and channel masks before touching video memory. The console renders a small built-in 5×7 bitmap font, mirrors all kernel messages to COM1, wraps text, handles backspace and tabs, and scrolls the text area without erasing its header.
+
+If the firmware or bootloader does not supply a supported framebuffer, video initialization is skipped and serial diagnostics remain available.
+
+## PS/2 keyboard input
+
+The first keyboard driver configures the 8042-compatible controller, enables translated set-1 keyboard scanning, and receives make/break scancodes through IRQ1. A single-producer/single-consumer atomic ring buffer separates interrupt-time input capture from consumer code. The initial translator handles US-layout letters, digits, punctuation, Enter, Tab, and Backspace, with Shift and Caps Lock state.
+
+Controller initialization completes and consumes the keyboard ACK before IRQ1 is unmasked. On the xAPIC path, IRQ1 is routed through the I/O APIC using the MADT ISA override when one is present; if APIC initialization fails, the kernel unmasks the legacy PIC keyboard line instead. If the controller or device is unavailable, the kernel keeps IRQ1 masked. The driver is tested in QEMU by sending an `a` key over QMP and verifying that it reaches the kernel queue.
+
+## Interactive shell
+
+After hardware initialization, the kernel starts an early command shell. Input comes from the PS/2 ring buffer and output is mirrored to the framebuffer and serial console. The built-in commands are `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, `tasks`, and `version`. The `sleep` command blocks only the shell's kernel thread and rounds durations up to the 100 Hz scheduler tick. The `tasks` command reports active, terminated, and total task slots. The shell is a kernel-mode bring-up interface; it will be replaced by a user-space shell after process isolation and system-call support exist.
+
+CI drives the shell through QEMU's QMP keyboard input path and checks the `help`, `uptime`, `sleep`, and `tasks` commands, including invalid sleep arguments.
+
+## xAPIC and I/O APIC interrupt routing
+
+When the CPU and firmware expose xAPIC mode, the kernel maps the Local APIC and all discovered I/O APIC register windows with uncached page attributes. It reads the Local APIC ID/version and I/O APIC IDs/versions, validates the firmware GSI ranges, masks every I/O APIC input, and installs a fixed-delivery physical-destination route for the PS/2 keyboard when initialized. The Local APIC timer is the active periodic time source; the I/O APIC's PIT channel-0 input remains masked. ISA IRQ1 is translated through the MADT Interrupt Source Override table, including polarity and trigger mode.
+
+The Local APIC is enabled through its spurious-vector register, with vector 0xFF installed in the IDT. The kernel calibrates the Local APIC timer over a 10 ms PIT channel-2 one-shot interval, programs the timer in periodic mode at approximately 100 Hz, and receives its ticks on vector 34. The I/O APIC routes PS/2 keyboard IRQ1 using MADT overrides and masks all other inputs, including the PIT channel-0 IRQ0 route. Timer and keyboard handlers send EOI through the Local APIC. The legacy 8259 PICs are masked only after all APIC setup and timer calibration succeed. CI verifies the Local APIC timer marker, timer ticks, QMP keyboard input, and interactive shell while xAPIC routing is active.
+
+The first driver deliberately supports only xAPIC mode. It configures Local APIC LINT0/LINT1 from MADT type 4 records and verifies the programmed LVT values; the QEMU firmware's all-processor LINT1 NMI entry is covered by CI. MADT I/O APIC NMI Source entries (type 3) are parsed but currently cause a safe PIC/PIT fallback before any I/O APIC register is modified, so those firmware NMI routes are not overwritten. Local x2APIC NMI entries (type 10), x2APIC mode, and general device IRQ registration remain unimplemented.
+
+## Legacy PIC and PIT fallback
+
+The dual 8259 PIC is remapped to vectors 32–47 and PIT channel 0 is programmed to approximately 100 Hz. If ACPI discovery, xAPIC probing, I/O APIC keyboard routing, or Local APIC timer calibration fails, the kernel retains the PIC/PIT timer path and unmasks the PS/2 keyboard line only when its driver initialized successfully. In xAPIC mode, the PIC is masked after the Local APIC timer and keyboard route have been prepared.
+
+The IRQ entry stubs preserve the interrupted general-purpose register state, dispatch through a common Rust handler, acknowledge the active interrupt controller, and return with IRETQ.
+
+## Memory management
+
+The kernel obtains the physical memory map and higher-half direct-map offset from Limine. Its initial physical page allocator:
+
+- considers only page-aligned portions of `MEMMAP_USABLE` regions;
+- excludes the null page;
+- uses atomic bump cursors for fresh frames so concurrent allocations cannot return the same page;
+- returns zero-filled 4 KiB pages through the HHDM;
+- reclaims released frames through an address-ordered, lock-protected intrusive free list stored in each free page;
+- validates HHDM translation, physical alignment, usable-region membership, allocation-cursor bounds, and duplicate frees before accepting a released frame;
+- never allocates from reserved, kernel, bootloader, ACPI, or framebuffer regions.
+
+The QEMU boot self-test allocates a frame, writes to its first and last bytes, frees it, verifies that a duplicate free is rejected, reallocates the exact same frame, and checks that every byte has been zeroed. It also frees and reallocates a three-page run to verify address-ordered contiguous-frame reuse. Fresh page runs are reserved atomically from a single usable region when the reclaimed-frame list has no sufficiently large contiguous run. A separate demand-grown kernel heap layers an address-ordered first-fit free list over these pages, coalesces adjacent free blocks, and implements Rust's `GlobalAlloc` interface. When a free range contains complete page-aligned frames, the heap returns those frames to the physical allocator while retaining any allocatable edge fragments. Its QEMU self-test verifies that all backing pages are reclaimed after test allocations are dropped, then allocates again from the reclaimed pool and confirms that the heap can shrink back to zero backing pages. The heap lock saves and restores the interrupt-enable state to prevent same-CPU maskable interrupt re-entry; IRQ and NMI handlers must not allocate.
+
+## Kernel clock and timekeeping
+
+The timer backends publish elapsed periods through a controller-independent clock module. The 100 Hz tick remains the scheduler quantum: xAPIC mode uses the calibrated Local APIC periodic timer, while the legacy fallback uses PIT channel 0 through the 8259 PIC. Elapsed-time consumers use the separate monotonic nanosecond clocksource, which selects invariant TSC when available and otherwise falls back to the 100 Hz tick.
+
+## Controller-independent clock and timekeeping
+
+The scheduler uses a 100 Hz interrupt tick from either the Local APIC timer or the legacy PIT channel 0. This tick remains the scheduler's scheduling quantum and fallback timebase. For higher-resolution elapsed time, the kernel selects the invariant TSC only when CPUID advertises it and a plausible frequency is available. The frequency is read from CPUID leaf 0x15 when its denominator, numerator, and nominal crystal frequency are all present; otherwise the kernel measures TSC cycles across a PIT channel-2 one-shot interval. Systems without invariant TSC, or whose calibration fails validation, retain the monotonic 100 Hz tick fallback. The now_nanos and uptime_millis APIs hide the selected source from consumers.
+
+The TSC is not treated as universally reliable: the kernel does not use it when the invariant-TSC capability is absent. The current implementation is single-core, so it does not yet need to reconcile TSC offsets between CPUs. High-resolution deadline timers and cross-CPU clock synchronization remain future work.
+
+## Kernel threads and round-robin scheduling
+
+The scheduler supports eight fixed task slots on one CPU: the bootstrap thread, two initial background workers, and five slots available for runtime-created threads. The bootstrap context continues to use the Limine-provided stack; each schedulable task slot owns a dedicated 16 KiB static stack and a synthetic interrupt frame prepared before it is scheduled. A thread entry has a normal return type; returning or calling `exit_current` marks it terminated and parks its old context until the scheduler switches away. A terminated slot can then be reused, with a generation-tagged `TaskId` preventing stale IDs from matching a newer task in the same slot. The 100 Hz timer interrupt saves the current register frame, acknowledges the active interrupt controller, selects the next ready thread in round-robin order, and returns the selected stack pointer to the assembly epilogue, which restores registers and resumes through IRETQ.
+
+The scheduler does not allocate memory in interrupt context. Runtime task creation uses the pre-reserved stacks and is protected by temporarily disabling local interrupts. A thread can block for a number of 100 Hz clock ticks, or wait for a specific task generation to terminate. The timer path wakes sleepers and joiners by scanning the fixed task table. Waiting tasks retain references to their targets so a terminated slot cannot be reused until all waiters have resumed. The current implementation is deliberately single-core and keeps one address space and one privilege level for every thread. FXSAVE64/FXRSTOR64 preserves x87, MMX, XMM, and MXCSR state for each task; the IRQ entry also protects the interrupted task state from Rust device handlers. AVX and later extended state remain disabled until XSAVE/XRSTOR support is added. Priorities, general-purpose wait queues, per-thread address spaces, user-mode execution, stack guards, and SMP synchronization remain unimplemented.
+
+The QEMU boot self-test verifies timer-driven preemption, sleep/wakeup, runtime task creation and exit, generation-safe slot reuse, blocking wait/join, and independent XMM0 markers across preempted worker threads. The same scheduler path is exercised with xAPIC and legacy PIC/PIT timer backends.
+
+## PCI and PCIe device discovery
+
+The first PCI inventory uses the ACPI MCFG table to locate Enhanced Configuration Access Mechanism (ECAM) windows. Each allocation is checked for its bus range, 1 MiB alignment, reserved fields, physical-address-width limits, overlap with usable RAM, and conflicts with other segment windows. ECAM's base is treated as the address corresponding to bus zero. Enumeration reads configuration space through an uncached 1 MiB temporary mapping for one bus at a time, follows only configured secondary-bus numbers from PCI-to-PCI bridges, and records vendor/device IDs, class codes, BDF addresses, and populated BAR base addresses in a fixed boot-time inventory. BAR decoding supports I/O, 32-bit memory, below-1-MiB memory, and 64-bit memory BAR pairs for standard endpoint, bridge, and CardBus headers. The inventory counts conventional Power Management, MSI, MSI-X, and PCI Express capabilities using a bounded 64-bit visited mask. It also walks the PCIe Extended Capability list beginning at 0x100, decodes the ID/version/next-offset header, and counts AER, DSN, ACS, ARI, ATS, SR-IOV, Resizable BAR, and LTR using a 960-slot visited bitset. Invalid offsets and cyclic lists are marked malformed. Both lists are strictly read-only: the kernel does not probe BAR sizes by writing all ones, reassign resources, enable bus mastering or MSI, configure interrupt routing, or bind drivers. Systems without a valid MCFG retain boot operation but do not yet use the legacy CF8/CFC configuration mechanism.
+
+## Early virtual-memory mapper
+
+The kernel reads the active CR3 and modifies only an unused PML4 slot in the bootloader-provided four-level page tables. It can allocate missing page-table levels from the physical page allocator, create supervisor 4 KiB mappings, translate addresses through 4 KiB/2 MiB/1 GiB entries, and remove 4 KiB mappings with a local TLB invalidation.
+
+The first QEMU test maps a physical page at an unused kernel-half virtual address, verifies reads and writes through the new mapping, checks the physical translation, removes the mapping, and confirms that the HHDM alias remains valid. It does not yet replace CR3 or reclaim page-table pages. Five-level paging (LA57) is detected and rejected explicitly until a five-level walker is implemented.
+
+## Block storage and initial driver model
+
+The first storage path defines a sector-addressed block-device contract and binds a transitional VirtIO block function found through the existing PCI inventory. The initial x86_64 backend uses the legacy VirtIO PCI I/O-register interface on a conventional PCI bus; QEMU therefore places the device behind a PCIe-to-PCI bridge rather than on a PCIe root port. This keeps the first driver small while exercising the same PCI discovery, BAR decoding, bus-master setup, DMA, and storage request path used by later filesystems.
+
+The driver accepts the optional read-only feature, configures one split virtqueue, and polls its used ring instead of registering device interrupts. It uses the full device-reported queue size because the legacy PCI transport has no queue-size negotiation mechanism. Queue pages and a one-sector DMA bounce buffer are allocated from physically contiguous frames below 4 GiB because the legacy queue PFN register is 32-bit. Reads are issued as serialized 512-byte sector requests and checked against the advertised device capacity. A scheduler preemption guard protects the single-CPU device lock while leaving timer interrupts active, so I/O deadlines continue to advance. Device DMA is stopped by resetting the transport before DMA pages are reclaimed.
+
+This is a QEMU-oriented first backend, not general hardware storage support. It does not yet implement writes, flushes, modern VirtIO PCI capabilities, AHCI, NVMe, hot-plug, multiple queues, interrupt-driven completion, or a filesystem. The block-device contract is intended to remain transport-independent so later drivers can be registered without coupling the VFS to VirtIO.
+
+## Initial VFS and FAT32 reader
+
+The first VFS exposes a single read-only root mount backed by the transport-independent block-device interface. During shell startup, after the timer and scheduler are active, it discovers the first primary MBR partition of type FAT32 and mounts it. The VFS stores immutable volume metadata; each opened file receives its own cursor so independent handles do not share file position.
+
+The partition parser validates the MBR signature, partition status, non-zero range, checked LBA arithmetic, and the partition end against the block-device capacity. The FAT32 mount validates the 512-byte BPB geometry, sectors-per-cluster, reserved sectors, FAT count and size, total sectors, cluster count, FAT entry capacity, active FAT selection, and root cluster. It rejects non-FAT32 cluster counts instead of treating FAT12/FAT16 volumes as FAT32.
+
+The first file reader supports 8.3 short names, ASCII case-insensitive lookup, root and nested directories, deleted-entry and volume-label skipping, FAT cluster-chain traversal, partial reads across sector and cluster boundaries, EOF, and rewind. Directory traversal and cluster-chain operations are bounded by the volume cluster count to avoid unbounded loops on malformed media. The shell's `cat <path>` command streams file contents through a fixed-size stack buffer.
+
+This is deliberately a small read-only filesystem milestone. It does not yet support GPT, extended/logical MBR partitions, exFAT, FAT12/FAT16, long file names (LFN), Unicode names, writes, allocation, directory creation, timestamps, permissions, symlinks, mount namespaces, multiple mounts, or hot-plug. The VFS API does not expose FAT32-specific structures to the shell, so additional filesystems can later be added behind the same file-handle interface.
+
+CI creates a sparse MBR/FAT32 disk image containing `README.TXT`, attaches it as a legacy VirtIO block device in QEMU, and verifies partition discovery, FAT32 mount, file lookup, exact contents, EOF, rewind, missing-file handling, and the interactive shell's `cat readme.txt` command.
+
+## Planned subsystem order
+
+1. Reliable boot and serial diagnostics.
+2. CPU feature discovery and interrupt/exception handling.
+3. Physical memory map and physical page allocator.
+4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
+5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, and a fuller process/thread model built on the initial kernel-thread scheduler.
+6. Device-driver model and storage.
+7. Expand VFS and filesystem support; then introduce user mode, a system-call ABI, and the first user-space process.
+8. User-space shell, system services, and a graphical environment.
+9. Installer, updates, recovery, and supported hardware matrix.
+
+The order may change when a dependency or technical finding justifies it.
+
+## Shinu Switch
+
+Shinu Switch is a planned system component for two-way switching between natively installed operating systems. It is not virtualization and does not keep both kernels running. See [Shinu Switch](shinu-switch.md).
