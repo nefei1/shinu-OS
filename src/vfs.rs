@@ -240,3 +240,27 @@ pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
         .remove_directory(&mut device, path)
         .map_err(VfsError::Fat32)
 }
+
+
+/// Visits the entries in a directory. The callback executes while the global
+/// VFS operation lock is held and must not re-enter VFS.
+pub fn list_directory<F>(
+    path: &[u8],
+    visitor: F,
+) -> Result<(), VfsError>
+where
+    F: FnMut(fat32::DirectoryEntryInfo),
+{
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .visit_directory(&mut device, path, visitor)
+        .map_err(VfsError::Fat32)
+}

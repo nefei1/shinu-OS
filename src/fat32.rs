@@ -64,6 +64,19 @@ impl File {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryEntryInfo {
+    pub name: [u8; 11],
+    pub attributes: u8,
+    pub size: u32,
+}
+
+impl DirectoryEntryInfo {
+    pub const fn is_directory(&self) -> bool {
+        self.attributes & DIRECTORY_ATTRIBUTE != 0
+    }
+}
+
 #[derive(Clone, Copy)]
 struct DirectoryEntry {
     attributes: u8,
@@ -864,6 +877,92 @@ impl Volume {
             directory_sector,
             directory_offset,
         })
+    }
+
+    fn resolve_directory_cluster<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        path: &[u8],
+    ) -> Result<u32, Fat32Error> {
+        let mut directory_cluster = self.root_cluster;
+
+        for component in path.split(|byte| *byte == b'/').filter(|part| !part.is_empty()) {
+            let wanted_name = parse_short_name(component)?;
+            let entry = self
+                .find_directory_entry(device, directory_cluster, &wanted_name)?
+                .ok_or(Fat32Error::NotFound)?;
+            if entry.attributes & DIRECTORY_ATTRIBUTE == 0 {
+                return Err(Fat32Error::NotDirectory);
+            }
+            if !self.is_valid_cluster(entry.first_cluster)
+                || entry.first_cluster == self.root_cluster
+            {
+                return Err(Fat32Error::CorruptVolume);
+            }
+            directory_cluster = entry.first_cluster;
+        }
+
+        Ok(directory_cluster)
+    }
+
+    /// Visits short-name entries in a directory without allocating a list.
+    /// The callback runs synchronously while the caller owns the VFS lock.
+    pub fn visit_directory<B, F>(
+        &self,
+        device: &mut B,
+        path: &[u8],
+        mut visitor: F,
+    ) -> Result<(), Fat32Error>
+    where
+        B: BlockDevice,
+        F: FnMut(DirectoryEntryInfo),
+    {
+        let mut cluster = self.resolve_directory_cluster(device, path)?;
+        let mut traversed_clusters = 0u32;
+
+        loop {
+            let first_sector = self.cluster_lba(cluster)?;
+            for sector_index in 0..u64::from(self.sectors_per_cluster) {
+                let lba = first_sector
+                    .checked_add(sector_index)
+                    .ok_or(Fat32Error::CorruptVolume)?;
+                let mut sector = [0u8; SECTOR_SIZE];
+                device
+                    .read_sectors(lba, &mut sector)
+                    .map_err(Fat32Error::Block)?;
+
+                for entry in sector.chunks_exact(32) {
+                    if entry[0] == 0 {
+                        return Ok(());
+                    }
+                    if entry[0] == 0xE5
+                        || entry[11] == LONG_NAME_ATTRIBUTE
+                        || entry[11] & VOLUME_LABEL_ATTRIBUTE != 0
+                        || &entry[..11] == b".          "
+                        || &entry[..11] == b"..         "
+                    {
+                        continue;
+                    }
+
+                    let mut name = [0u8; 11];
+                    name.copy_from_slice(&entry[..11]);
+                    visitor(DirectoryEntryInfo {
+                        name,
+                        attributes: entry[11],
+                        size: read_u32(entry, 28)?,
+                    });
+                }
+            }
+
+            let Some(next) = self.next_cluster(device, cluster)? else {
+                return Ok(());
+            };
+            cluster = next;
+            traversed_clusters = traversed_clusters.saturating_add(1);
+            if traversed_clusters >= self.cluster_count {
+                return Err(Fat32Error::CorruptVolume);
+            }
+        }
     }
 
     pub fn create_directory<B: BlockDevice>(

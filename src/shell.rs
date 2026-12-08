@@ -37,6 +37,7 @@ fn print_help() {
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
+    serial_write(b"  ls       List a directory on the mounted FAT32 volume\r\n");
     serial_write(b"  touch    Create an empty 8.3 file on the mounted FAT32 volume\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
     serial_write(b"  mkdir    Create an 8.3 directory\r\n");
@@ -424,6 +425,14 @@ fn run_vfs_self_test() {
     if vfs::create_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not create a FAT32 subdirectory");
     }
+    let mut saw_nested_directory = false;
+    if vfs::list_directory(b"/", |entry| {
+        if entry.name == *b"TESTDIR    " && entry.is_directory() {
+            saw_nested_directory = true;
+        }
+    }).is_err() || !saw_nested_directory {
+        fail_storage_self_test(b"FAT32 directory listing omitted a created directory");
+    }
     let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file in a subdirectory"),
@@ -431,6 +440,14 @@ fn run_vfs_self_test() {
     const NESTED_CONTENT: &[u8] = b"Nested FAT32 file.";
     if vfs::write(&mut nested, NESTED_CONTENT).ok() != Some(NESTED_CONTENT.len()) {
         fail_storage_self_test(b"could not write a file in a subdirectory");
+    }
+    let mut saw_nested_file = false;
+    if vfs::list_directory(b"/TESTDIR", |entry| {
+        if entry.name == *b"CHILD   TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
+            saw_nested_file = true;
+        }
+    }).is_err() || !saw_nested_file {
+        fail_storage_self_test(b"FAT32 subdirectory listing omitted its file");
     }
     if vfs::remove_directory(b"/TESTDIR").is_ok() {
         fail_storage_self_test(b"FAT32 removed a non-empty directory");
@@ -452,6 +469,47 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_LS_OK\r\n");
+}
+
+fn execute_ls(path: &[u8]) {
+    let path = if path.is_empty() { b"/".as_slice() } else { path };
+    let mut count = 0usize;
+
+    match vfs::list_directory(path, |entry| {
+        let base_end = entry.name[..8]
+            .iter()
+            .rposition(|byte| *byte != b' ')
+            .map_or(0, |index| index + 1);
+        let extension_end = entry.name[8..]
+            .iter()
+            .rposition(|byte| *byte != b' ')
+            .map_or(0, |index| index + 1);
+
+        serial_write(b"  ");
+        serial_write(&entry.name[..base_end]);
+        if extension_end > 0 {
+            serial_write(b".");
+            serial_write(&entry.name[8..8 + extension_end]);
+        }
+        if entry.is_directory() {
+            serial_write(b"/");
+        } else {
+            serial_write(b"  ");
+            serial_write_u64(u64::from(entry.size));
+            serial_write(b" bytes");
+        }
+        serial_write(b"\r\n");
+        count = count.saturating_add(1);
+    }) {
+        Ok(()) => {
+            serial_write(b"");
+            serial_write(b"SHINU_SHELL_LS_OK entries=");
+            serial_write_u64(count as u64);
+            serial_write(b"\r\n");
+        }
+        Err(_) => serial_write(b"Unable to list directory. Check the path and mounted volume.\r\n"),
+    }
 }
 
 fn execute_cat(path: &[u8]) {
@@ -659,6 +717,7 @@ fn execute_command(command: &[u8]) {
         b"pci" => print_pci_devices(),
         b"block" => print_block_info(),
         b"cat" => execute_cat(argument),
+        b"ls" | b"dir" => execute_ls(argument),
         b"touch" => execute_touch(argument),
         b"write" => execute_write(argument),
         b"mkdir" => execute_mkdir(argument),
