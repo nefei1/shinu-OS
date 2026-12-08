@@ -272,7 +272,8 @@ fn read_gpt_copy<B: BlockDevice>(
     }
 
     let entry_size = entry_size as usize;
-    let mut first_fat32 = None;
+    let mut basic_data_fat32 = None;
+    let mut efi_system_fat32 = None;
     for entry in entries.chunks_exact(entry_size) {
         let type_guid: [u8; 16] = entry[..16]
             .try_into()
@@ -295,21 +296,107 @@ fn read_gpt_copy<B: BlockDevice>(
             return Err(PartitionError::InvalidGptPartitionArray);
         }
 
-        let fat32_type = type_guid == GPT_TYPE_EFI_SYSTEM || type_guid == GPT_TYPE_BASIC_DATA;
-        if first_fat32.is_none() && fat32_type {
-            let sector_count = last_partition_lba
-                .checked_sub(start_lba)
-                .and_then(|length| length.checked_add(1))
-                .ok_or(PartitionError::InvalidGptPartitionArray)?;
-            first_fat32 = Some(Partition {
-                start_lba,
-                sector_count,
-                kind: PartitionType::Gpt(type_guid),
-            });
+        let is_basic_data = type_guid == GPT_TYPE_BASIC_DATA;
+        let is_efi_system = type_guid == GPT_TYPE_EFI_SYSTEM;
+        if !is_basic_data && !is_efi_system {
+            continue;
+        }
+
+        let sector_count = last_partition_lba
+            .checked_sub(start_lba)
+            .and_then(|length| length.checked_add(1))
+            .ok_or(PartitionError::InvalidGptPartitionArray)?;
+        if !looks_like_fat32(device, start_lba, sector_count)? {
+            continue;
+        }
+
+        let candidate = Partition {
+            start_lba,
+            sector_count,
+            kind: PartitionType::Gpt(type_guid),
+        };
+        if is_basic_data {
+            if basic_data_fat32.is_none() {
+                basic_data_fat32 = Some(candidate);
+            }
+        } else if efi_system_fat32.is_none() {
+            efi_system_fat32 = Some(candidate);
         }
     }
 
-    Ok(first_fat32)
+    // Prefer a FAT32 Basic Data partition for the writable root volume. An
+    // EFI System Partition is a fallback when no FAT32 Basic Data exists.
+    Ok(basic_data_fat32.or(efi_system_fat32))
+}
+
+fn looks_like_fat32<B: BlockDevice>(
+    device: &mut B,
+    start_lba: u64,
+    partition_sectors: u64,
+) -> Result<bool, PartitionError> {
+    if partition_sectors == 0 {
+        return Ok(false);
+    }
+
+    let mut boot_sector = [0u8; SECTOR_SIZE];
+    device
+        .read_sectors(start_lba, &mut boot_sector)
+        .map_err(PartitionError::Block)?;
+
+    if boot_sector[510] != 0x55 || boot_sector[511] != 0xAA {
+        return Ok(false);
+    }
+
+    let bytes_per_sector = read_u16(&boot_sector, 11)?;
+    let sectors_per_cluster = boot_sector[13];
+    let reserved_sectors = u32::from(read_u16(&boot_sector, 14)?);
+    let fat_count = u32::from(boot_sector[16]);
+    let root_entry_count = read_u16(&boot_sector, 17)?;
+    let total_sectors_16 = read_u16(&boot_sector, 19)?;
+    let fat_size_16 = read_u16(&boot_sector, 22)?;
+    let total_sectors = read_u32(&boot_sector, 32)?;
+    let fat_size_sectors = read_u32(&boot_sector, 36)?;
+    let root_cluster = read_u32(&boot_sector, 44)? & 0x0FFF_FFFF;
+
+    if bytes_per_sector as usize != SECTOR_SIZE
+        || sectors_per_cluster == 0
+        || !sectors_per_cluster.is_power_of_two()
+        || sectors_per_cluster > 128
+        || reserved_sectors == 0
+        || !(1..=2).contains(&fat_count)
+        || root_entry_count != 0
+        || total_sectors_16 != 0
+        || fat_size_16 != 0
+        || total_sectors == 0
+        || u64::from(total_sectors) > partition_sectors
+        || fat_size_sectors == 0
+    {
+        return Ok(false);
+    }
+
+    let fat_area_sectors = fat_count
+        .checked_mul(fat_size_sectors)
+        .ok_or(PartitionError::InvalidGptPartitionArray)?;
+    let first_data_sector = reserved_sectors
+        .checked_add(fat_area_sectors)
+        .ok_or(PartitionError::InvalidGptPartitionArray)?;
+    if first_data_sector >= total_sectors {
+        return Ok(false);
+    }
+
+    let cluster_count = (total_sectors - first_data_sector)
+        / u32::from(sectors_per_cluster);
+    if !(65_525..=0x0FFF_FFEE).contains(&cluster_count)
+        || root_cluster < 2
+        || root_cluster >= cluster_count + 2
+    {
+        return Ok(false);
+    }
+
+    let fat_entry_capacity = u64::from(fat_size_sectors)
+        .checked_mul((SECTOR_SIZE / 4) as u64)
+        .ok_or(PartitionError::InvalidGptPartitionArray)?;
+    Ok(fat_entry_capacity >= u64::from(cluster_count) + 2)
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
