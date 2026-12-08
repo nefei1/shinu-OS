@@ -9,6 +9,7 @@ const SDT_HEADER_LENGTH: usize = 36;
 const MAX_RSDP_LENGTH: usize = 4096;
 const MAX_SDT_LENGTH: usize = 1024 * 1024;
 const MAX_IO_APICS: usize = 8;
+const MAX_ISA_IRQS: usize = 16;
 const MAX_PHYSICAL_ADDRESS_BITS: u8 = 52;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,8 +58,8 @@ pub struct AcpiInfo {
     pub processor_count: u16,
     pub enabled_processor_count: u16,
     pub io_apic_count: u8,
-    pub first_io_apic: Option<IoApicInfo>,
-    pub irq1_override: Option<InterruptOverride>,
+    pub io_apics: [Option<IoApicInfo>; MAX_IO_APICS],
+    pub interrupt_overrides: [Option<InterruptOverride>; MAX_ISA_IRQS],
 }
 
 #[derive(Clone, Copy)]
@@ -326,8 +327,9 @@ fn parse_madt(
     let mut processor_count = 0u16;
     let mut enabled_processor_count = 0u16;
     let mut io_apic_count = 0u8;
-    let mut first_io_apic = None;
-    let mut irq1_override = None;
+    let mut io_apics = [None; MAX_IO_APICS];
+    let mut interrupt_overrides = [None; MAX_ISA_IRQS];
+    let mut local_apic_override_seen = false;
 
     let mut offset = 44usize;
     while offset < table.length {
@@ -363,11 +365,26 @@ fn parse_madt(
                     return Err(AcpiError::MalformedMadt);
                 }
 
+                if unsafe { read_u8(pointer, offset + 3) } != 0 {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
                 let io_apic = IoApicInfo {
                     id: unsafe { read_u8(pointer, offset + 2) },
                     physical_address: unsafe { read_u32(pointer, offset + 4) },
                     global_irq_base: unsafe { read_u32(pointer, offset + 8) },
                 };
+
+                if io_apics[..io_apic_count as usize]
+                    .iter()
+                    .flatten()
+                    .any(|existing: &IoApicInfo| {
+                        existing.id == io_apic.id
+                            || existing.physical_address == io_apic.physical_address
+                    })
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
 
                 if !mmio_range_is_valid(
                     entries,
@@ -378,10 +395,7 @@ fn parse_madt(
                     return Err(AcpiError::MalformedMadt);
                 }
 
-                if first_io_apic.is_none() {
-                    first_io_apic = Some(io_apic);
-                }
-
+                io_apics[io_apic_count as usize] = Some(io_apic);
                 io_apic_count += 1;
             }
 
@@ -391,15 +405,26 @@ fn parse_madt(
                     return Err(AcpiError::MalformedMadt);
                 }
 
+                let bus = unsafe { read_u8(pointer, offset + 2) };
                 let source_irq = unsafe { read_u8(pointer, offset + 3) };
 
-                if source_irq == 1 {
-                    let flags = unsafe { read_u16(pointer, offset + 8) };
-                    if flags & 0x0C == 0x08 || flags & 0x03 == 0x02 {
+                // The initial I/O APIC driver routes legacy ISA interrupts.
+                // Preserve all ISA overrides; other buses are handled separately.
+                if bus == 0 {
+                    if source_irq as usize >= MAX_ISA_IRQS {
                         return Err(AcpiError::MalformedMadt);
                     }
 
-                    irq1_override = Some(InterruptOverride {
+                    let flags = unsafe { read_u16(pointer, offset + 8) };
+                    if flags & 0xFFF0 != 0
+                        || flags & 0x0C == 0x08
+                        || flags & 0x03 == 0x02
+                        || interrupt_overrides[source_irq as usize].is_some()
+                    {
+                        return Err(AcpiError::MalformedMadt);
+                    }
+
+                    interrupt_overrides[source_irq as usize] = Some(InterruptOverride {
                         source_irq,
                         global_irq: unsafe { read_u32(pointer, offset + 4) },
                         flags,
@@ -409,10 +434,14 @@ fn parse_madt(
 
             // Local APIC Address Override structure.
             5 => {
-                if entry_length < 12 {
+                if entry_length < 12
+                    || local_apic_override_seen
+                    || unsafe { read_u16(pointer, offset + 2) } != 0
+                {
                     return Err(AcpiError::MalformedMadt);
                 }
                 local_apic_address = unsafe { read_u64(pointer, offset + 4) };
+                local_apic_override_seen = true;
             }
 
             // Processor Local x2APIC structure.
@@ -456,8 +485,8 @@ fn parse_madt(
         processor_count,
         enabled_processor_count,
         io_apic_count,
-        first_io_apic,
-        irq1_override,
+        io_apics,
+        interrupt_overrides,
     })
 }
 

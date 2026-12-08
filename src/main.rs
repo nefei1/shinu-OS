@@ -437,17 +437,23 @@ pub extern "C" fn _start() -> ! {
             serial_write_u64(info.processor_count as u64);
             serial_write(b", I/O APICs: ");
             serial_write_u64(info.io_apic_count as u64);
-            if let Some(io_apic) = info.first_io_apic {
-                serial_write(b", first I/O APIC MMIO: 0x");
+            for io_apic in info.io_apics.iter().flatten() {
+                serial_write(b"\r\nACPI I/O APIC ID ");
+                serial_write_u64(io_apic.id as u64);
+                serial_write(b": MMIO 0x");
                 serial_write_hex(io_apic.physical_address as u64);
                 serial_write(b", GSI base: ");
                 serial_write_u64(io_apic.global_irq_base as u64);
             }
-            if let Some(override_info) = info.irq1_override {
-                serial_write(b"\r\nACPI IRQ1 override: GSI ");
-                serial_write_u64(override_info.global_irq as u64);
-                serial_write(b", flags 0x");
-                serial_write_hex(override_info.flags as u64);
+            for (irq, override_info) in info.interrupt_overrides.iter().enumerate() {
+                if let Some(override_info) = override_info {
+                    serial_write(b"\r\nACPI ISA IRQ ");
+                    serial_write_u64(irq as u64);
+                    serial_write(b" override: GSI ");
+                    serial_write_u64(override_info.global_irq as u64);
+                    serial_write(b", flags 0x");
+                    serial_write_hex(override_info.flags as u64);
+                }
             }
             serial_write(b"\r\nSHINU_ACPI_READY\r\n");
         }
