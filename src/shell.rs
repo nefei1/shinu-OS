@@ -570,6 +570,29 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"directory listing did not expose a VFAT long filename");
     }
 
+
+    const SECOND_LONG_FILE_PATH: &[u8] = b"/Long file name other.txt";
+    let mut second_long_file = match vfs::create(SECOND_LONG_FILE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create a second colliding long-name alias"),
+    };
+    const SECOND_LONG_CONTENT: &[u8] = b"Alias collision test.";
+    if vfs::write(&mut second_long_file, SECOND_LONG_CONTENT).ok() != Some(SECOND_LONG_CONTENT.len()) {
+        fail_storage_self_test(b"could not write a second colliding long-name alias");
+    }
+    if vfs::open(b"/LONGFI~1TXT").is_err() || vfs::open(b"/LONGFI~2TXT").is_err() {
+        fail_storage_self_test(b"VFAT short-name alias collision handling failed");
+    }
+
+    let mut saw_second_long_file = false;
+    if vfs::list_directory(b"/", |entry| {
+        if entry.name == "Long file name other.txt" && entry.short_name == *b"LONGFI~2TXT" {
+            saw_second_long_file = true;
+        }
+    }).is_err() || !saw_second_long_file {
+        fail_storage_self_test(b"directory listing lost the generated VFAT short-name alias");
+    }
+
     const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
     if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
         fail_storage_self_test(b"could not create a directory with a VFAT long name");
@@ -611,6 +634,7 @@ fn run_vfs_self_test() {
 
     if vfs::remove_file(UNICODE_FILE_PATH).is_err()
         || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
+        || vfs::remove_file(SECOND_LONG_FILE_PATH).is_err()
         || vfs::remove_file(LONG_FILE_PATH).is_err()
     {
         fail_storage_self_test(b"could not delete VFAT long-name entries");

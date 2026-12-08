@@ -379,6 +379,36 @@ pub(crate) fn self_test() -> bool {
         }
     }
 
+    let mut maximum_name = String::new();
+    for _ in 0..255 {
+        maximum_name.push('x');
+    }
+    let Some(maximum_entries) = encode(&maximum_name, &short_name) else {
+        return false;
+    };
+    if maximum_entries.len() != MAX_LFN_ENTRIES {
+        return false;
+    }
+    let mut maximum_state = LongNameState::new();
+    for (index, entry) in maximum_entries.iter().enumerate() {
+        if !maximum_state.push(
+            DirectorySlot {
+                sector_lba: 2,
+                offset: index * 32,
+            },
+            entry,
+        ) {
+            return false;
+        }
+    }
+    if maximum_state.decode(&short_name).as_deref() != Some(maximum_name.as_str()) {
+        return false;
+    }
+    maximum_name.push('x');
+    if encode(&maximum_name, &short_name).is_some() {
+        return false;
+    }
+
     !is_valid_name("")
         && !is_valid_name(" trailing")
         && !is_valid_name("trailing ")
