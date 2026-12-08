@@ -160,7 +160,9 @@ impl HeapState {
                     }
                 }
 
-                self.free_bytes = self.free_bytes.saturating_sub(allocation_size);
+                // The original free block is removed in full. Any retained
+                // prefix/suffix fragments are added back by insert_free_block.
+                self.free_bytes = self.free_bytes.saturating_sub(block_size);
 
                 if prefix_size >= MIN_FREE_BLOCK {
                     unsafe {
@@ -360,6 +362,7 @@ pub enum HeapError {
     AllocationFailed,
     AlignmentVerificationFailed,
     DataVerificationFailed,
+    AccountingVerificationFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -448,6 +451,17 @@ pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
     }
 
     let heap = HEAP.lock_irqsave();
+    let total_bytes = heap
+        .pages_allocated
+        .checked_mul(PAGE_SIZE as usize)
+        .ok_or(HeapError::AccountingVerificationFailed)?;
+
+    // Every test allocation was freed. No heap byte should be missing from the
+    // free list, and accounting must never claim more than the backed pages.
+    if heap.free_bytes != total_bytes {
+        return Err(HeapError::AccountingVerificationFailed);
+    }
+
     Ok(HeapSummary {
         pages_allocated: heap.pages_allocated,
         free_bytes: heap.free_bytes,
