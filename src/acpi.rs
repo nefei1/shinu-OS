@@ -298,7 +298,11 @@ fn parse_madt(
 
         match entry_type {
             // Processor Local APIC structure.
-            0 if entry_length >= 8 => {
+            0 => {
+                if entry_length < 8 {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
                 let flags = unsafe { read_u32(pointer, offset + 4) };
                 processor_count = processor_count.saturating_add(1);
 
@@ -308,40 +312,67 @@ fn parse_madt(
             }
 
             // I/O APIC structure.
-            1 if entry_length >= 12 => {
+            1 => {
+                if entry_length < 12 || io_apic_count as usize == MAX_IO_APICS {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
                 let io_apic = IoApicInfo {
                     id: unsafe { read_u8(pointer, offset + 2) },
                     physical_address: unsafe { read_u32(pointer, offset + 4) },
                     global_irq_base: unsafe { read_u32(pointer, offset + 8) },
                 };
 
+                if io_apic.physical_address == 0
+                    || io_apic.physical_address as u64 % 4096 != 0
+                    || !range_is_in_map(entries, io_apic.physical_address as u64, 4096)
+                {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
                 if first_io_apic.is_none() {
                     first_io_apic = Some(io_apic);
                 }
 
-                io_apic_count = io_apic_count.saturating_add(1);
+                io_apic_count += 1;
             }
 
             // Interrupt Source Override structure.
-            2 if entry_length >= 10 => {
+            2 => {
+                if entry_length < 10 {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
                 let source_irq = unsafe { read_u8(pointer, offset + 3) };
 
                 if source_irq == 1 {
+                    let flags = unsafe { read_u16(pointer, offset + 8) };
+                    if flags & 0x0C == 0x08 || flags & 0x03 == 0x02 {
+                        return Err(AcpiError::MalformedMadt);
+                    }
+
                     irq1_override = Some(InterruptOverride {
                         source_irq,
                         global_irq: unsafe { read_u32(pointer, offset + 4) },
-                        flags: unsafe { read_u16(pointer, offset + 8) },
+                        flags,
                     });
                 }
             }
 
             // Local APIC Address Override structure.
-            5 if entry_length >= 12 => {
+            5 => {
+                if entry_length < 12 {
+                    return Err(AcpiError::MalformedMadt);
+                }
                 local_apic_address = unsafe { read_u64(pointer, offset + 4) };
             }
 
             // Processor Local x2APIC structure.
-            9 if entry_length >= 16 => {
+            9 => {
+                if entry_length < 16 {
+                    return Err(AcpiError::MalformedMadt);
+                }
+
                 let flags = unsafe { read_u32(pointer, offset + 8) };
                 processor_count = processor_count.saturating_add(1);
 
@@ -356,11 +387,12 @@ fn parse_madt(
         offset += entry_length;
     }
 
-    if local_apic_address == 0 || io_apic_count as usize > MAX_IO_APICS {
+    if local_apic_address == 0
+        || local_apic_address % 4096 != 0
+        || !range_is_in_map(entries, local_apic_address, 4096)
+    {
         return Err(AcpiError::MalformedMadt);
     }
-
-    let _ = entries;
 
     Ok(AcpiInfo {
         rsdp_revision: 0,
