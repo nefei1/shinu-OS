@@ -146,20 +146,18 @@ fn make_tss_descriptor(base: u64, limit: u64) -> (u64, u64) {
 }
 
 pub fn initialize() -> bool {
-    let tss_base = ptr::addr_of_mut!(TSS.0).cast::<u8>();
+    let tss_base = unsafe { ptr::addr_of_mut!(TSS.0).cast::<u8>() };
 
     // TSS offsets follow the 64-bit layout: RSP0 at 0x04, IST1 at 0x24,
     // IST2 at 0x2C, IST3 at 0x34, IST4 at 0x3C, and I/O-map base at 0x66.
-    unsafe {
-        write_tss_u64(tss_base, 0x04, stack_top(ptr::addr_of_mut!(RING0_STACK)));
-        write_tss_u64(tss_base, 0x24, stack_top(ptr::addr_of_mut!(DOUBLE_FAULT_STACK)));
-        write_tss_u64(tss_base, 0x2C, stack_top(ptr::addr_of_mut!(NMI_STACK)));
-        write_tss_u64(tss_base, 0x34, stack_top(ptr::addr_of_mut!(MACHINE_CHECK_STACK)));
-        write_tss_u64(tss_base, 0x3C, stack_top(ptr::addr_of_mut!(PAGE_FAULT_STACK)));
+    write_tss_u64(tss_base, 0x04, stack_top(ptr::addr_of_mut!(RING0_STACK)));
+    write_tss_u64(tss_base, 0x24, stack_top(ptr::addr_of_mut!(DOUBLE_FAULT_STACK)));
+    write_tss_u64(tss_base, 0x2C, stack_top(ptr::addr_of_mut!(NMI_STACK)));
+    write_tss_u64(tss_base, 0x34, stack_top(ptr::addr_of_mut!(MACHINE_CHECK_STACK)));
+    write_tss_u64(tss_base, 0x3C, stack_top(ptr::addr_of_mut!(PAGE_FAULT_STACK)));
 
-        // No I/O permission bitmap is present; user-mode I/O is denied by default.
-        write_tss_u16(tss_base, 0x66, size_of::<TaskStateSegment>() as u16);
-    }
+    // No I/O permission bitmap is present; user-mode I/O is denied by default.
+    write_tss_u16(tss_base, 0x66, size_of::<TaskStateSegment>() as u16);
 
     let tss_address = tss_base as u64;
     let tss_limit = (size_of::<TaskStateSegment>() - 1) as u64;
