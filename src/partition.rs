@@ -411,6 +411,13 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
+fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, PartitionError> {
+    let value = bytes
+        .get(offset..offset + 2)
+        .ok_or(PartitionError::InvalidGptHeader)?;
+    Ok(u16::from_le_bytes([value[0], value[1]]))
+}
+
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, PartitionError> {
     let value = bytes
         .get(offset..offset + 4)
