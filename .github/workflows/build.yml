@@ -84,6 +84,7 @@ jobs:
           grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-normal.log
           grep -Fq "SHINU_APIC_READY" build/qemu-normal.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-normal.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
@@ -230,6 +231,7 @@ jobs:
           grep -Fq "SHINU_CLOCK_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
 
@@ -328,6 +330,7 @@ jobs:
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
@@ -516,6 +519,7 @@ jobs:
           grep -Fq "SHINU_SHELL_SLEEP_USAGE" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=sleep 50" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_SLEEP_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-shell.log
 

@@ -714,17 +714,13 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    let first_task_deadline = clock::ticks().saturating_add(40);
-    while !scheduler::is_terminated(first_task) {
-        if clock::ticks() >= first_task_deadline {
-            fail(b"runtime kernel task did not terminate");
-        }
-        unsafe {
-            asm!("hlt", options(nomem, nostack));
-        }
+    if scheduler::wait_for(first_task).is_err() {
+        fail(b"waiting for runtime kernel task failed");
     }
 
-    if TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2 {
+    if !scheduler::is_terminated(first_task)
+        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2
+    {
         fail(b"runtime kernel task did not make progress");
     }
 
@@ -738,20 +734,16 @@ pub extern "C" fn _start() -> ! {
         fail(b"kernel task slot reuse did not advance its generation");
     }
 
-    let second_task_deadline = clock::ticks().saturating_add(40);
-    while !scheduler::is_terminated(second_task) {
-        if clock::ticks() >= second_task_deadline {
-            fail(b"reused kernel task did not terminate");
-        }
-        unsafe {
-            asm!("hlt", options(nomem, nostack));
-        }
+    if scheduler::is_terminated(first_task) {
+        fail(b"stale kernel task ID still matched a reused task slot");
     }
-
-    if scheduler::is_terminated(first_task)
+    if scheduler::wait_for(second_task).is_err() {
+        fail(b"waiting for reused kernel task failed");
+    }
+    if !scheduler::is_terminated(second_task)
         || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
     {
-        fail(b"stale kernel task ID or task slot reuse self-test failed");
+        fail(b"runtime kernel task wait/exit self-test failed");
     }
 
     let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
@@ -766,6 +758,8 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Preemptive round-robin scheduling: verified\r\n");
     serial_write(b"Kernel thread sleep/wakeup: verified\r\n");
     serial_write(b"Runtime kernel task create/exit/reuse: verified\r\n");
+    serial_write(b"Kernel task wait/join: verified\r\n");
+    serial_write(b"SHINU_SCHEDULER_WAIT_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_READY\r\n");

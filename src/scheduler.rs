@@ -27,14 +27,33 @@ enum TaskState {
     Ready,
     Running,
     Sleeping,
+    Waiting,
     Terminated,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskId {
+    slot: usize,
+    generation: u64,
+}
+
+impl TaskId {
+    pub const fn slot(self) -> usize {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
+}
+
 
 struct Task {
     stack: ThreadStack,
     saved_stack_pointer: usize,
     wake_at_tick: u64,
     generation: u64,
+    waiting_for: Option<TaskId>,
     state: TaskState,
 }
 
@@ -45,6 +64,7 @@ impl Task {
             saved_stack_pointer: 0,
             wake_at_tick: 0,
             generation: 0,
+            waiting_for: None,
             state: TaskState::Empty,
         }
     }
@@ -102,20 +122,15 @@ pub enum SchedulerError {
     TaskGenerationExhausted,
 }
 
+
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TaskId {
-    slot: usize,
-    generation: u64,
-}
-
-impl TaskId {
-    pub const fn slot(self) -> usize {
-        self.slot
-    }
-
-    pub const fn generation(self) -> u64 {
-        self.generation
-    }
+pub enum WaitError {
+    InterruptsDisabled,
+    SchedulerInactive,
+    InvalidCurrentTask,
+    InvalidTaskId,
+    SelfWait,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +200,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
 
     task.saved_stack_pointer = frame_address;
     task.wake_at_tick = 0;
+    task.waiting_for = None;
     task.state = TaskState::Ready;
     true
 }
@@ -209,6 +225,7 @@ pub fn exit_current() -> ! {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_task;
         if state.initialized && current < state.task_count {
+            state.tasks[current].waiting_for = None;
             state.tasks[current].state = TaskState::Terminated;
         }
     }
@@ -396,8 +413,26 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
             Err(SchedulerError::NotInitialized)
         } else {
             let available_slot = (1..state.task_count).find(|&slot| {
-                slot != state.current_task
-                    && matches!(state.tasks[slot].state, TaskState::Empty | TaskState::Terminated)
+                if slot == state.current_task {
+                    return false;
+                }
+
+                let task = &state.tasks[slot];
+                match task.state {
+                    TaskState::Empty => true,
+                    TaskState::Terminated => {
+                        let task_id = TaskId {
+                            slot,
+                            generation: task.generation,
+                        };
+                        !state
+                            .tasks
+                            .iter()
+                            .take(state.task_count)
+                            .any(|waiter| waiter.waiting_for == Some(task_id))
+                    }
+                    _ => false,
+                }
             });
 
             match available_slot {
@@ -427,6 +462,103 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
     }
 
     result
+}
+
+/// Blocks the current thread until the exact task generation has terminated.
+///
+/// Multiple threads may wait for one task. Its slot cannot be reused until every
+/// waiter has resumed and cleared its wait reference.
+pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
+    if interrupts_are_disabled() {
+        return Err(WaitError::InterruptsDisabled);
+    }
+
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let setup = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+
+        if !state.active {
+            Err(WaitError::SchedulerInactive)
+        } else if current >= state.task_count
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(WaitError::InvalidCurrentTask)
+        } else if task_id.slot >= state.task_count
+            || state.tasks[task_id.slot].generation != task_id.generation
+            || state.tasks[task_id.slot].state == TaskState::Empty
+        {
+            Err(WaitError::InvalidTaskId)
+        } else if task_id.slot == current {
+            Err(WaitError::SelfWait)
+        } else if state.tasks[task_id.slot].state == TaskState::Terminated {
+            Ok(None)
+        } else {
+            state.tasks[current].waiting_for = Some(task_id);
+            state.tasks[current].state = TaskState::Waiting;
+            Ok(Some(current))
+        }
+    };
+
+    let current = match setup {
+        Err(error) => {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(error);
+        }
+        Ok(None) => {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Ok(());
+        }
+        Ok(Some(current)) => current,
+    };
+
+    loop {
+        unsafe {
+            asm!("cli", options(nostack));
+        }
+
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let target_is_valid = task_id.slot < state.task_count
+            && state.tasks[task_id.slot].generation == task_id.generation
+            && state.tasks[task_id.slot].state != TaskState::Empty;
+
+        if !target_is_valid {
+            state.tasks[current].waiting_for = None;
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(WaitError::InvalidTaskId);
+        }
+
+        let current_is_running = state.current_task == current
+            && state.tasks[current].state == TaskState::Running;
+        let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated;
+
+        if current_is_running && target_has_terminated {
+            state.tasks[current].waiting_for = None;
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Ok(());
+        }
+
+        if current_is_running {
+            state.tasks[current].state = TaskState::Waiting;
+        }
+
+        // The timer wakes this thread after observing the target's matching
+        // generation in Terminated state. STI;HLT avoids a lost wakeup.
+        unsafe {
+            asm!("sti", "hlt", options(nostack));
+        }
+    }
 }
 
 /// Returns true only while this exact task generation is terminated.
@@ -465,7 +597,9 @@ pub fn task_counts() -> (usize, usize, usize) {
         match task.state {
             TaskState::Empty => {}
             TaskState::Terminated => terminated += 1,
-            TaskState::Ready | TaskState::Running | TaskState::Sleeping => active += 1,
+            TaskState::Ready | TaskState::Running | TaskState::Sleeping | TaskState::Waiting => {
+                active += 1;
+            }
         }
     }
     let capacity = state.task_count;
@@ -497,6 +631,20 @@ pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
     for task in state.tasks.iter_mut().take(state.task_count) {
         if task.state == TaskState::Sleeping && now >= task.wake_at_tick {
             task.state = TaskState::Ready;
+        }
+    }
+
+    for waiter_index in 0..state.task_count {
+        let Some(target) = state.tasks[waiter_index].waiting_for else {
+            continue;
+        };
+
+        let target_has_terminated = target.slot < state.task_count
+            && state.tasks[target.slot].generation == target.generation
+            && state.tasks[target.slot].state == TaskState::Terminated;
+
+        if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
+            state.tasks[waiter_index].state = TaskState::Ready;
         }
     }
 
