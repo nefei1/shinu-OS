@@ -1,0 +1,476 @@
+use limine::memmap::Entry;
+
+const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
+const RSDP_V1_LENGTH: usize = 20;
+const RSDP_V2_MIN_LENGTH: usize = 36;
+const SDT_HEADER_LENGTH: usize = 36;
+const MAX_RSDP_LENGTH: usize = 4096;
+const MAX_SDT_LENGTH: usize = 1024 * 1024;
+const MAX_IO_APICS: usize = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AcpiError {
+    MissingRsdp,
+    InvalidRsdpSignature,
+    InvalidRsdpRange,
+    InvalidRsdpLength,
+    RsdpChecksumFailed,
+    InvalidRootTable,
+    InvalidRootChecksum,
+    InvalidRootEntrySize,
+    InvalidSdtRange,
+    InvalidSdtLength,
+    InvalidSdtChecksum,
+    MalformedMadt,
+    MadtNotFound,
+    AddressOverflow,
+    NonCanonicalHhdm,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IoApicInfo {
+    pub id: u8,
+    pub physical_address: u32,
+    pub global_irq_base: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InterruptOverride {
+    pub source_irq: u8,
+    pub global_irq: u32,
+    pub flags: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AcpiInfo {
+    pub rsdp_revision: u8,
+    pub used_xsdt: bool,
+    pub root_signature: [u8; 4],
+    pub root_table_count: u32,
+    pub checksummed_tables: u32,
+    pub madt_revision: u8,
+    pub local_apic_address: u64,
+    pub madt_flags: u32,
+    pub processor_count: u16,
+    pub enabled_processor_count: u16,
+    pub io_apic_count: u8,
+    pub first_io_apic: Option<IoApicInfo>,
+    pub irq1_override: Option<InterruptOverride>,
+}
+
+#[derive(Clone, Copy)]
+struct SdtInfo {
+    physical_address: u64,
+    signature: [u8; 4],
+    revision: u8,
+    length: usize,
+}
+
+fn is_canonical(address: u64) -> bool {
+    let sign = (address >> 47) & 1;
+    let upper = address >> 48;
+
+    if sign == 0 {
+        upper == 0
+    } else {
+        upper == 0xFFFF
+    }
+}
+
+fn range_is_in_map(entries: &[&Entry], physical: u64, length: usize) -> bool {
+    let Some(end) = physical.checked_add(length as u64) else {
+        return false;
+    };
+
+    entries.iter().any(|entry| {
+        let Some(region_end) = entry.base.checked_add(entry.length) else {
+            return false;
+        };
+
+        physical >= entry.base && end <= region_end
+    })
+}
+
+fn physical_pointer(
+    physical: u64,
+    length: usize,
+    hhdm_offset: u64,
+    entries: &[&Entry],
+) -> Result<*const u8, AcpiError> {
+    if !range_is_in_map(entries, physical, length) {
+        return Err(AcpiError::InvalidSdtRange);
+    }
+
+    let virtual_address = hhdm_offset
+        .checked_add(physical)
+        .ok_or(AcpiError::AddressOverflow)?;
+
+    if !is_canonical(virtual_address) {
+        return Err(AcpiError::NonCanonicalHhdm);
+    }
+
+    Ok(virtual_address as *const u8)
+}
+
+#[inline]
+unsafe fn read_u8(pointer: *const u8, offset: usize) -> u8 {
+    unsafe { pointer.add(offset).read_volatile() }
+}
+
+#[inline]
+unsafe fn read_u16(pointer: *const u8, offset: usize) -> u16 {
+    unsafe {
+        pointer
+            .add(offset)
+            .cast::<u16>()
+            .read_unaligned()
+    }
+    .to_le()
+}
+
+#[inline]
+unsafe fn read_u32(pointer: *const u8, offset: usize) -> u32 {
+    unsafe {
+        pointer
+            .add(offset)
+            .cast::<u32>()
+            .read_unaligned()
+    }
+    .to_le()
+}
+
+#[inline]
+unsafe fn read_u64(pointer: *const u8, offset: usize) -> u64 {
+    unsafe {
+        pointer
+            .add(offset)
+            .cast::<u64>()
+            .read_unaligned()
+    }
+    .to_le()
+}
+
+fn checksum_is_zero(pointer: *const u8, length: usize) -> bool {
+    let mut checksum = 0u8;
+
+    for offset in 0..length {
+        checksum = checksum.wrapping_add(unsafe { read_u8(pointer, offset) });
+    }
+
+    checksum == 0
+}
+
+fn read_signature(pointer: *const u8) -> [u8; 4] {
+    [
+        unsafe { read_u8(pointer, 0) },
+        unsafe { read_u8(pointer, 1) },
+        unsafe { read_u8(pointer, 2) },
+        unsafe { read_u8(pointer, 3) },
+    ]
+}
+
+fn read_sdt(
+    physical_address: u64,
+    hhdm_offset: u64,
+    entries: &[&Entry],
+) -> Result<SdtInfo, AcpiError> {
+    let header = physical_pointer(
+        physical_address,
+        SDT_HEADER_LENGTH,
+        hhdm_offset,
+        entries,
+    )?;
+
+    let length = unsafe { read_u32(header, 4) } as usize;
+    if !(SDT_HEADER_LENGTH..=MAX_SDT_LENGTH).contains(&length) {
+        return Err(AcpiError::InvalidSdtLength);
+    }
+
+    let table = physical_pointer(physical_address, length, hhdm_offset, entries)?;
+    if !checksum_is_zero(table, length) {
+        return Err(AcpiError::InvalidSdtChecksum);
+    }
+
+    Ok(SdtInfo {
+        physical_address,
+        signature: read_signature(table),
+        revision: unsafe { read_u8(table, 8) },
+        length,
+    })
+}
+
+fn read_rsdp(
+    physical_address: u64,
+    hhdm_offset: u64,
+    entries: &[&Entry],
+) -> Result<(u8, u32, Option<u64>), AcpiError> {
+    if physical_address == 0 {
+        return Err(AcpiError::MissingRsdp);
+    }
+
+    let rsdp = physical_pointer(
+        physical_address,
+        RSDP_V1_LENGTH,
+        hhdm_offset,
+        entries,
+    )
+    .map_err(|_| AcpiError::InvalidRsdpRange)?;
+
+    for index in 0..RSDP_SIGNATURE.len() {
+        if unsafe { read_u8(rsdp, index) } != RSDP_SIGNATURE[index] {
+            return Err(AcpiError::InvalidRsdpSignature);
+        }
+    }
+
+    if !checksum_is_zero(rsdp, RSDP_V1_LENGTH) {
+        return Err(AcpiError::RsdpChecksumFailed);
+    }
+
+    let revision = unsafe { read_u8(rsdp, 15) };
+    let rsdt_address = unsafe { read_u32(rsdp, 16) };
+
+    if revision < 2 {
+        return Ok((revision, rsdt_address, None));
+    }
+
+    let extended = physical_pointer(
+        physical_address,
+        RSDP_V2_MIN_LENGTH,
+        hhdm_offset,
+        entries,
+    )
+    .map_err(|_| AcpiError::InvalidRsdpRange)?;
+
+    let length = unsafe { read_u32(extended, 20) } as usize;
+    if !(RSDP_V2_MIN_LENGTH..=MAX_RSDP_LENGTH).contains(&length) {
+        return Err(AcpiError::InvalidRsdpLength);
+    }
+
+    let full = physical_pointer(physical_address, length, hhdm_offset, entries)
+        .map_err(|_| AcpiError::InvalidRsdpRange)?;
+
+    if !checksum_is_zero(full, length) {
+        return Err(AcpiError::RsdpChecksumFailed);
+    }
+
+    let xsdt_address = unsafe { read_u64(full, 24) };
+    Ok((revision, rsdt_address, (xsdt_address != 0).then_some(xsdt_address)))
+}
+
+fn parse_madt(
+    table: SdtInfo,
+    hhdm_offset: u64,
+    entries: &[&Entry],
+) -> Result<AcpiInfo, AcpiError> {
+    let pointer = physical_pointer(
+        table.physical_address,
+        table.length,
+        hhdm_offset,
+        entries,
+    )?;
+
+    if table.signature != *b"APIC" || table.length < 44 {
+        return Err(AcpiError::MalformedMadt);
+    }
+
+    let mut local_apic_address = unsafe { read_u32(pointer, 36) } as u64;
+    let madt_flags = unsafe { read_u32(pointer, 40) };
+
+    let mut processor_count = 0u16;
+    let mut enabled_processor_count = 0u16;
+    let mut io_apic_count = 0u8;
+    let mut first_io_apic = None;
+    let mut irq1_override = None;
+
+    let mut offset = 44usize;
+    while offset < table.length {
+        if table.length - offset < 2 {
+            return Err(AcpiError::MalformedMadt);
+        }
+
+        let entry_type = unsafe { read_u8(pointer, offset) };
+        let entry_length = unsafe { read_u8(pointer, offset + 1) } as usize;
+
+        if entry_length < 2 || entry_length > table.length - offset {
+            return Err(AcpiError::MalformedMadt);
+        }
+
+        match entry_type {
+            // Processor Local APIC structure.
+            0 if entry_length >= 8 => {
+                let flags = unsafe { read_u32(pointer, offset + 4) };
+                processor_count = processor_count.saturating_add(1);
+
+                if flags & 0x3 != 0 {
+                    enabled_processor_count = enabled_processor_count.saturating_add(1);
+                }
+            }
+
+            // I/O APIC structure.
+            1 if entry_length >= 12 => {
+                let io_apic = IoApicInfo {
+                    id: unsafe { read_u8(pointer, offset + 2) },
+                    physical_address: unsafe { read_u32(pointer, offset + 4) },
+                    global_irq_base: unsafe { read_u32(pointer, offset + 8) },
+                };
+
+                if first_io_apic.is_none() {
+                    first_io_apic = Some(io_apic);
+                }
+
+                io_apic_count = io_apic_count.saturating_add(1);
+            }
+
+            // Interrupt Source Override structure.
+            2 if entry_length >= 10 => {
+                let source_irq = unsafe { read_u8(pointer, offset + 3) };
+
+                if source_irq == 1 {
+                    irq1_override = Some(InterruptOverride {
+                        source_irq,
+                        global_irq: unsafe { read_u32(pointer, offset + 4) },
+                        flags: unsafe { read_u16(pointer, offset + 8) },
+                    });
+                }
+            }
+
+            // Local APIC Address Override structure.
+            5 if entry_length >= 12 => {
+                local_apic_address = unsafe { read_u64(pointer, offset + 4) };
+            }
+
+            // Processor Local x2APIC structure.
+            9 if entry_length >= 16 => {
+                let flags = unsafe { read_u32(pointer, offset + 8) };
+                processor_count = processor_count.saturating_add(1);
+
+                if flags & 0x3 != 0 {
+                    enabled_processor_count = enabled_processor_count.saturating_add(1);
+                }
+            }
+
+            _ => {}
+        }
+
+        offset += entry_length;
+    }
+
+    if local_apic_address == 0 {
+        return Err(AcpiError::MalformedMadt);
+    }
+
+    Ok(AcpiInfo {
+        rsdp_revision: 0,
+        used_xsdt: false,
+        root_signature: *b"----",
+        root_table_count: 0,
+        checksummed_tables: 0,
+        madt_revision: table.revision,
+        local_apic_address,
+        madt_flags,
+        processor_count,
+        enabled_processor_count,
+        io_apic_count,
+        first_io_apic,
+        irq1_override,
+    })
+}
+
+/// Discovers ACPI from the physical RSDP address returned by Limine.
+///
+/// Base revision 3 returns a physical RSDP address. The address is validated
+/// against the bootloader memory map before being accessed through the HHDM.
+/// Every table consumed by this parser has its length and checksum checked.
+pub fn discover(
+    rsdp_physical: u64,
+    hhdm_offset: u64,
+    entries: &[&Entry],
+) -> Result<AcpiInfo, AcpiError> {
+    let (rsdp_revision, rsdt_address, xsdt_address) =
+        read_rsdp(rsdp_physical, hhdm_offset, entries)?;
+
+    let (root_physical, used_xsdt, root_signature, entry_width) =
+        if let Some(xsdt) = xsdt_address {
+            match read_sdt(xsdt, hhdm_offset, entries) {
+                Ok(root) if root.signature == *b"XSDT" => {
+                    (xsdt, true, root.signature, 8usize)
+                }
+                _ if rsdt_address != 0 => {
+                    let root = read_sdt(rsdt_address as u64, hhdm_offset, entries)
+                        .map_err(|_| AcpiError::InvalidRootTable)?;
+                    if root.signature != *b"RSDT" {
+                        return Err(AcpiError::InvalidRootTable);
+                    }
+                    (rsdt_address as u64, false, root.signature, 4usize)
+                }
+                _ => return Err(AcpiError::InvalidRootTable),
+            }
+        } else {
+            if rsdt_address == 0 {
+                return Err(AcpiError::InvalidRootTable);
+            }
+
+            let root = read_sdt(rsdt_address as u64, hhdm_offset, entries)
+                .map_err(|_| AcpiError::InvalidRootTable)?;
+
+            if root.signature != *b"RSDT" {
+                return Err(AcpiError::InvalidRootTable);
+            }
+
+            (rsdt_address as u64, false, root.signature, 4usize)
+        };
+
+    let root = read_sdt(root_physical, hhdm_offset, entries)
+        .map_err(|_| AcpiError::InvalidRootTable)?;
+
+    let entries_length = root.length - SDT_HEADER_LENGTH;
+    if entries_length % entry_width != 0 {
+        return Err(AcpiError::InvalidRootEntrySize);
+    }
+
+    let root_table_count = entries_length / entry_width;
+    let root_pointer = physical_pointer(
+        root_physical,
+        root.length,
+        hhdm_offset,
+        entries,
+    )?;
+
+    let mut checksummed_tables = 1u32;
+    let mut madt = None;
+
+    for index in 0..root_table_count {
+        let entry_offset = SDT_HEADER_LENGTH + index * entry_width;
+        let table_physical = if entry_width == 8 {
+            unsafe { read_u64(root_pointer, entry_offset) }
+        } else {
+            unsafe { read_u32(root_pointer, entry_offset) as u64 }
+        };
+
+        if table_physical == 0 {
+            continue;
+        }
+
+        let Ok(table) = read_sdt(table_physical, hhdm_offset, entries) else {
+            continue;
+        };
+
+        checksummed_tables = checksummed_tables.saturating_add(1);
+
+        if table.signature == *b"APIC" {
+            madt = Some(table);
+            break;
+        }
+    }
+
+    let table = madt.ok_or(AcpiError::MadtNotFound)?;
+    let mut info = parse_madt(table, hhdm_offset, entries)?;
+
+    info.rsdp_revision = rsdp_revision;
+    info.used_xsdt = used_xsdt;
+    info.root_signature = root_signature;
+    info.root_table_count = root_table_count as u32;
+    info.checksummed_tables = checksummed_tables;
+
+    Ok(info)
+}

@@ -13,9 +13,11 @@ use limine::{
         FramebufferRequest,
         HhdmRequest,
         MemmapRequest,
+        RsdpRequest,
     },
 };
 
+mod acpi;
 mod cpu;
 mod gdt;
 mod keyboard;
@@ -53,6 +55,10 @@ static HHDM: HhdmRequest = HhdmRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static RSDP: RsdpRequest = RsdpRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end")]
@@ -405,6 +411,46 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" bytes\r\n");
 
     verify_page_allocator();
+
+    let rsdp_physical = RSDP
+        .response()
+        .map(|response| response.address as u64)
+        .unwrap_or(0);
+
+    match acpi::discover(rsdp_physical, hhdm.offset, memory_map.entries()) {
+        Ok(info) => {
+            serial_write(b"ACPI revision: ");
+            serial_write_u64(info.rsdp_revision as u64);
+            serial_write(b", root: ");
+            serial_write(&info.root_signature);
+            serial_write(b", tables: ");
+            serial_write_u64(info.root_table_count as u64);
+            serial_write(b"\r\nACPI local APIC address: 0x");
+            serial_write_hex(info.local_apic_address);
+            serial_write(b"\r\nACPI CPUs: ");
+            serial_write_u64(info.enabled_processor_count as u64);
+            serial_write(b"/");
+            serial_write_u64(info.processor_count as u64);
+            serial_write(b", I/O APICs: ");
+            serial_write_u64(info.io_apic_count as u64);
+            if let Some(io_apic) = info.first_io_apic {
+                serial_write(b", first I/O APIC MMIO: 0x");
+                serial_write_hex(io_apic.physical_address as u64);
+                serial_write(b", GSI base: ");
+                serial_write_u64(io_apic.global_irq_base as u64);
+            }
+            if let Some(override_info) = info.irq1_override {
+                serial_write(b"\r\nACPI IRQ1 override: GSI ");
+                serial_write_u64(override_info.global_irq as u64);
+                serial_write(b", flags 0x");
+                serial_write_hex(override_info.flags as u64);
+            }
+            serial_write(b"\r\nSHINU_ACPI_READY\r\n");
+        }
+        Err(_) => {
+            serial_write(b"WARNING: ACPI discovery unavailable or invalid; keeping legacy PIC\r\n");
+        }
+    }
 
     let paging_summary = match paging::initialize_and_test() {
         Ok(summary) => summary,

@@ -28,6 +28,14 @@ During early boot the kernel queries CPUID leaves only when the processor report
 
 The inventory includes APIC/x2APIC, TSC and invariant TSC, MSR, PAE, SSE2, XSAVE/OSXSAVE, AVX/AVX2, NX, 1 GiB pages, RDTSCP, FSGSBASE, INVPCID, SMEP, SMAP, and LA57 capability. Capability reporting is kept separate from enabling a feature: for example, CPUID reporting AVX does not mean the kernel has enabled XSAVE state management or may safely execute AVX instructions yet.
 
+## ACPI discovery
+
+The kernel obtains the RSDP address through the Limine request. Because the project currently uses Limine base revision 3, the returned address is physical and is translated through the HHDM only after the physical range has been checked against the bootloader memory map.
+
+The ACPI parser validates the RSDP signature and checksums, reads the extended RSDP when present, prefers the XSDT over the legacy RSDT, checks each consumed System Description Table's length and checksum, and locates the MADT. It extracts the Local APIC address, processor APIC identifiers and enabled flags, I/O APIC addresses/GSI bases, and the keyboard IRQ1 interrupt-source override. Malformed or absent ACPI data is rejected without dereferencing unchecked physical addresses; the kernel keeps the legacy PIC fallback.
+
+The parser does not yet enable the Local APIC or remap device interrupts. Discovery is kept separate from activation so that the later APIC driver can validate mappings and interrupt-routing policy before unmasking any new source.
+
 ## GDT, TSS, and emergency stacks
 
 Shinu installs its own ring-0 GDT and loads a 64-bit TSS with `ltr`. The TSS has a dedicated ring-0 privilege-transition stack and separate IST stacks for double fault, NMI, machine check, and page fault. The GDT register and task-register selector are read back and checked during initialization.

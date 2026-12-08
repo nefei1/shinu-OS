@@ -14,6 +14,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
 - **Interactive shell:** PS/2 keyboard-driven command prompt with `help`, `clear`, `info`, `memory`, `uptime`, and `version`.
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
+- **ACPI discovery:** validates the RSDP and root-table checksums, prefers XSDT, locates MADT, and reports CPU, Local APIC, I/O APIC, and keyboard IRQ1 routing information.
 - **CPU tables:** a private GDT and loaded 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault.
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, and page-fault address reporting.
 - **Timer interrupts:** bootstrap 8259 PIC remapping and PIT channel 0 at 100 Hz.
@@ -52,7 +53,7 @@ make run
 
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
-When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the GDT/TSS and exception-IDT markers, memory-map summary, a verified zero-filled page allocation, a virtual page map/read/write/unmap test, the `SHINU_KERNEL_READY` marker, and an interactive `shinu>` prompt. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the GDT/TSS and exception-IDT markers, memory-map summary, a verified zero-filled page allocation, a virtual page map/read/write/unmap test, the `SHINU_KERNEL_READY` marker, ACPI/MADT discovery on supported firmware, and an interactive `shinu>` prompt. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
 
 The dedicated exception test image is built with:
 
