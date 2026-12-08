@@ -384,7 +384,7 @@ pub fn initialize() -> bool {
         );
     }
 
-    let gates = ptr::addr_of_mut!(IDT.0).cast::<IdtEntry>();
+    let gates = unsafe { ptr::addr_of_mut!(IDT.0).cast::<IdtEntry>() };
 
     for (vector, handler) in HANDLERS.iter().enumerate() {
         let address = *handler as usize as u64;
