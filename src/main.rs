@@ -693,10 +693,12 @@ pub extern "C" fn _start() -> ! {
     }
 
     interrupts::disable();
-    if !scheduler::workers_have_progressed() {
-        fail(b"round-robin scheduler did not run both worker threads");
+    if !scheduler::self_test_passed() {
+        fail(b"round-robin scheduling or kernel thread sleep/wakeup self-test failed");
     }
     serial_write(b"Preemptive round-robin scheduling: verified\r\n");
+    serial_write(b"Kernel thread sleep/wakeup: verified\r\n");
+    serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_READY\r\n");
 
     let observed_ticks = clock::ticks();

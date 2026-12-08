@@ -1,3 +1,5 @@
+use crate::clock;
+
 use core::{
     arch::asm,
     cell::UnsafeCell,
@@ -12,6 +14,7 @@ const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
 const INITIAL_RFLAGS: u64 = (1 << 9) | (1 << 1);
+const WORKER_SLEEP_TEST_TICKS: u64 = 3;
 
 type ThreadEntry = extern "C" fn(usize) -> !;
 
@@ -23,11 +26,13 @@ enum TaskState {
     Empty,
     Ready,
     Running,
+    Sleeping,
 }
 
 struct Task {
     stack: ThreadStack,
     saved_stack_pointer: usize,
+    wake_at_tick: u64,
     state: TaskState,
 }
 
@@ -36,6 +41,7 @@ impl Task {
         Self {
             stack: ThreadStack([0; TASK_STACK_SIZE]),
             saved_stack_pointer: 0,
+            wake_at_tick: 0,
             state: TaskState::Empty,
         }
     }
@@ -71,6 +77,7 @@ unsafe impl Sync for SchedulerCell {}
 static SCHEDULER: SchedulerCell = SchedulerCell(UnsafeCell::new(SchedulerState::new()));
 static WORKER_PROGRESS: [AtomicU64; WORKER_TASKS] =
     [const { AtomicU64::new(0) }; WORKER_TASKS];
+static WORKER_SLEEP_ELAPSED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerError {
@@ -79,6 +86,13 @@ pub enum SchedulerError {
     NotInitialized,
     AlreadyStarted,
     InvalidTaskStack,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SleepError {
+    InterruptsDisabled,
+    SchedulerInactive,
+    InvalidCurrentTask,
 }
 
 #[inline]
@@ -163,10 +177,86 @@ extern "C" fn worker_task(argument: usize) -> ! {
         _ => thread_returned(),
     };
 
+    if argument == 0 {
+        let start_tick = clock::ticks();
+        if sleep_ticks(WORKER_SLEEP_TEST_TICKS).is_err() {
+            thread_returned();
+        }
+        WORKER_SLEEP_ELAPSED.store(
+            clock::ticks().saturating_sub(start_tick),
+            Ordering::Release,
+        );
+    }
+
     loop {
         progress.fetch_add(1, Ordering::Relaxed);
         unsafe {
             asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
+/// Blocks the current kernel thread for at least the requested number of timer ticks.
+///
+/// The scheduler must be active and maskable interrupts must be enabled. The
+/// current implementation uses the shared 100 Hz clock and scans its fixed task
+/// table during each timer interrupt; it does not allocate or use a wait queue.
+pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
+    if ticks == 0 {
+        return Ok(());
+    }
+
+    if interrupts_are_disabled() {
+        return Err(SleepError::InterruptsDisabled);
+    }
+
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let current = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.active {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(SleepError::SchedulerInactive);
+        }
+
+        let current = state.current_task;
+        if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(SleepError::InvalidCurrentTask);
+        }
+
+        state.tasks[current].wake_at_tick = clock::ticks().saturating_add(ticks);
+        state.tasks[current].state = TaskState::Sleeping;
+        current
+    };
+
+    // Keep the state check and the STI; HLT pair atomic with respect to IRQs:
+    // this prevents a timer tick from being lost between checking and sleeping.
+    loop {
+        unsafe {
+            asm!("cli", options(nostack));
+        }
+
+        let is_running = {
+            let state = unsafe { &*SCHEDULER.0.get() };
+            state.current_task == current && state.tasks[current].state == TaskState::Running
+        };
+
+        if is_running {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Ok(());
+        }
+
+        unsafe {
+            asm!("sti", "hlt", options(nostack));
         }
     }
 }
@@ -233,32 +323,49 @@ pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
         return frame;
     }
 
+    let now = clock::ticks();
+    for task in state.tasks.iter_mut().take(state.task_count) {
+        if task.state == TaskState::Sleeping && now >= task.wake_at_tick {
+            task.state = TaskState::Ready;
+        }
+    }
+
     let current = state.current_task;
     if current >= state.task_count {
         return frame;
     }
 
     state.tasks[current].saved_stack_pointer = frame as usize;
-    state.tasks[current].state = TaskState::Ready;
+    if state.tasks[current].state == TaskState::Running {
+        state.tasks[current].state = TaskState::Ready;
+    }
 
-    let mut next = current;
+    let mut next = None;
     for offset in 1..=state.task_count {
         let candidate = (current + offset) % state.task_count;
         let task = &state.tasks[candidate];
         if task.state == TaskState::Ready && task.saved_stack_pointer != 0 {
-            next = candidate;
+            next = Some(candidate);
             break;
         }
     }
+
+    let Some(next) = next else {
+        // Every other thread is blocked. Resume this frame so the sleeping
+        // thread can execute STI; HLT again until its deadline.
+        return frame;
+    };
 
     state.tasks[next].state = TaskState::Running;
     state.current_task = next;
     state.tasks[next].saved_stack_pointer as *const u64
 }
 
-/// True after both background kernel threads have been scheduled at least once.
-pub fn workers_have_progressed() -> bool {
+/// Verifies preemption, progress by both workers, and a complete sleep/wakeup cycle.
+pub fn self_test_passed() -> bool {
     WORKER_PROGRESS
         .iter()
         .all(|progress| progress.load(Ordering::Acquire) > 0)
+        && WORKER_PROGRESS[1].load(Ordering::Acquire) >= 2
+        && WORKER_SLEEP_ELAPSED.load(Ordering::Acquire) >= WORKER_SLEEP_TEST_TICKS
 }

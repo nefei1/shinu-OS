@@ -20,7 +20,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Exception handling:** a 64-bit IDT with stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
 - **Timer interrupts:** calibrated Local APIC periodic timer at approximately 100 Hz in xAPIC mode; PIT channel 0 remains the PIC/PIT fallback source.
 - **Kernel clock:** controller-independent monotonic tick counter and millisecond uptime API, shared by timer backends and used by the shell.
-- **Kernel threads:** fixed-capacity, single-CPU round-robin preemptive scheduler driven by the 100 Hz timer, with dedicated static stacks and interrupt-frame context switching.
+- **Kernel threads:** fixed-capacity, single-CPU round-robin preemptive scheduler driven by the 100 Hz timer, with dedicated static stacks, interrupt-frame context switching, and tick-based sleep/wakeup.
 - **Keyboard:** PS/2 set-1 scancode input over IRQ1 through the I/O APIC in xAPIC mode, with PIC fallback, a lock-free single-producer/single-consumer character queue, and basic US ASCII translation.
 - **Memory map:** Limine memory-map and HHDM discovery.
 - **Physical memory:** zero-filled 4 KiB page allocator over usable physical regions, with atomic fresh-page allocation, an address-ordered reclaimed-frame list, contiguous multi-page allocation, validated page release, double-free detection, and QEMU allocation/free/reuse verification.

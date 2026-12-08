@@ -657,8 +657,8 @@ pub fn disable() {
 /// Common fatal exception path.
 ///
 /// The assembly entry stubs push 15 general-purpose registers followed by the
-/// vector number, error code, and interrupted RIP. This function intentionally
-/// does not return: the current kernel has no scheduler or recovery policy yet.
+/// vector number, error code, and interrupted RIP. CPU exceptions remain fatal;
+/// this path does not attempt to recover or resume a faulting kernel thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     let vector = unsafe { frame.add(15).read_volatile() };
