@@ -322,6 +322,68 @@ pub fn create(path: &[u8]) -> Result<File, VfsError> {
     Ok(register_open_file(inner, slot))
 }
 
+/// Copies a file to a new path while holding the VFS operation lock.
+/// The destination is removed if any read or write fails.
+pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    let mut source = volume
+        .open(&mut device, source_path)
+        .map_err(VfsError::Fat32)?;
+    let mut destination = volume
+        .create(&mut device, destination_path)
+        .map_err(VfsError::Fat32)?;
+
+    let result = (|| {
+        let expected_size = source.size();
+        let mut copied = 0u64;
+        let mut buffer = [0u8; 512];
+
+        while copied < expected_size {
+            let count = usize::try_from((expected_size - copied).min(buffer.len() as u64))
+                .map_err(|_| VfsError::Fat32(Fat32Error::FileTooLarge))?;
+            let bytes_read = volume
+                .read(&mut device, &mut source, &mut buffer[..count])
+                .map_err(VfsError::Fat32)?;
+            if bytes_read == 0 {
+                return Err(VfsError::Fat32(Fat32Error::CorruptVolume));
+            }
+
+            let bytes_written = volume
+                .write(&mut device, &mut destination, &buffer[..bytes_read])
+                .map_err(VfsError::Fat32)?;
+            if bytes_written != bytes_read {
+                return Err(VfsError::Fat32(Fat32Error::CorruptVolume));
+            }
+
+            copied = copied
+                .checked_add(bytes_written as u64)
+                .ok_or(VfsError::Fat32(Fat32Error::FileTooLarge))?;
+        }
+
+        if copied != expected_size || destination.size() != expected_size {
+            return Err(VfsError::Fat32(Fat32Error::CorruptVolume));
+        }
+
+        Ok(copied)
+    })();
+
+    if result.is_err() {
+        drop(destination);
+        drop(source);
+        let _ = volume.remove_file(&mut device, destination_path);
+    }
+
+    result
+}
+
 /// Appends bytes at the current EOF while holding the VFS operation lock.
 pub fn append(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
     let _guard = VfsLockGuard::acquire();

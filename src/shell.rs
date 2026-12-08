@@ -43,6 +43,7 @@ fn print_help() {
     serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
     serial_write(b"  truncate Change file length: truncate <path> <size>\r\n");
     serial_write(b"  mv       Rename a file or directory: mv <source> <destination>\r\n");
+    serial_write(b"  cp       Copy a file: cp <source> <destination>\r\n");
     serial_write(b"  mkdir    Create a directory (quote paths containing spaces)\r\n");
     serial_write(b"  rm       Remove a file (quote paths containing spaces)\r\n");
     serial_write(b"  rmdir    Remove an empty directory (quote paths containing spaces)\r\n");
@@ -1156,7 +1157,111 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"could not remove the directory-rename test entries");
     }
 
-    serial_write(b"FAT32 VFS read/write, nested directory, deletion, rename, and VFAT long names verified\r\n");
+
+    const COPY_SOURCE_PATH: &[u8] = b"/Copy source long document.bin";
+    const COPY_DESTINATION_PATH: &[u8] = b"/Copied long document.bin";
+    const COPY_EXISTING_PATH: &[u8] = b"/Existing copy target.bin";
+    const COPY_EMPTY_SOURCE_PATH: &[u8] = b"/Empty copy source.bin";
+    const COPY_EMPTY_DESTINATION_PATH: &[u8] = b"/Empty copy destination.bin";
+    const COPY_CONTENT: [u8; 1300] = [b'C'; 1300];
+
+    let mut copy_source = match vfs::create(COPY_SOURCE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the file-copy source"),
+    };
+    if vfs::write(&mut copy_source, &COPY_CONTENT).ok() != Some(COPY_CONTENT.len()) {
+        fail_storage_self_test(b"could not write the file-copy source");
+    }
+    drop(copy_source);
+
+    let mut existing_copy_target = match vfs::create(COPY_EXISTING_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the existing copy destination"),
+    };
+    if vfs::write(&mut existing_copy_target, b"preserve").ok() != Some(8) {
+        fail_storage_self_test(b"could not write the existing copy destination");
+    }
+    drop(existing_copy_target);
+
+    if !matches!(
+        vfs::copy(COPY_SOURCE_PATH, COPY_EXISTING_PATH),
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
+    ) {
+        fail_storage_self_test(b"file copy overwrote an existing destination");
+    }
+
+    if vfs::copy(COPY_SOURCE_PATH, COPY_DESTINATION_PATH).ok()
+        != Some(COPY_CONTENT.len() as u64)
+    {
+        fail_storage_self_test(b"could not copy a multi-cluster file to a long destination name");
+    }
+
+    let mut copied_file = match vfs::open(COPY_DESTINATION_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open the copied file by its long name"),
+    };
+    if copied_file.size() != COPY_CONTENT.len() as u64 {
+        fail_storage_self_test(b"copied file size did not match the source");
+    }
+    let mut copied_contents = [0u8; 1300];
+    let mut copied_total = 0usize;
+    while copied_total < copied_contents.len() {
+        let bytes_read = match vfs::read(
+            &mut copied_file,
+            &mut copied_contents[copied_total..],
+        ) {
+            Ok(length) => length,
+            Err(_) => fail_storage_self_test(b"could not read back the copied file"),
+        };
+        if bytes_read == 0 {
+            fail_storage_self_test(b"copied file ended before its expected size");
+        }
+        copied_total += bytes_read;
+    }
+    if copied_contents != COPY_CONTENT {
+        fail_storage_self_test(b"copied file data did not match the source");
+    }
+    drop(copied_file);
+
+    let mut preserved_target = match vfs::open(COPY_EXISTING_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen the existing copy destination"),
+    };
+    let mut preserved_contents = [0u8; 8];
+    if vfs::read(&mut preserved_target, &mut preserved_contents).ok() != Some(8)
+        || &preserved_contents != b"preserve"
+    {
+        fail_storage_self_test(b"failed copy modified an existing destination");
+    }
+    drop(preserved_target);
+
+    let empty_source = match vfs::create(COPY_EMPTY_SOURCE_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the empty copy source"),
+    };
+    drop(empty_source);
+    if vfs::copy(COPY_EMPTY_SOURCE_PATH, COPY_EMPTY_DESTINATION_PATH).ok() != Some(0) {
+        fail_storage_self_test(b"could not copy an empty file");
+    }
+    let empty_copy = match vfs::open(COPY_EMPTY_DESTINATION_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open the copied empty file"),
+    };
+    if empty_copy.size() != 0 {
+        fail_storage_self_test(b"empty-file copy unexpectedly created data");
+    }
+    drop(empty_copy);
+
+    if vfs::remove_file(COPY_DESTINATION_PATH).is_err()
+        || vfs::remove_file(COPY_EXISTING_PATH).is_err()
+        || vfs::remove_file(COPY_SOURCE_PATH).is_err()
+        || vfs::remove_file(COPY_EMPTY_DESTINATION_PATH).is_err()
+        || vfs::remove_file(COPY_EMPTY_SOURCE_PATH).is_err()
+    {
+        fail_storage_self_test(b"could not remove the file-copy test entries");
+    }
+
+    serial_write(b"FAT32 VFS read/write, nested directory, deletion, rename, copy, and VFAT long names verified\r\n");
     serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_WRITE_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_DIRS_OK\r\n");
@@ -1166,6 +1271,7 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_OPEN_FILES_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_TRUNCATE_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_RENAME_OK\r\n");
+    serial_write(b"SHINU_VFS_FAT32_COPY_OK\r\n");
 }
 
 fn take_path_argument(input: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -1390,6 +1496,26 @@ fn execute_truncate(argument: &[u8]) {
 }
 
 
+
+fn execute_cp(argument: &[u8]) {
+    let Some((source, destination)) = split_two_paths(argument) else {
+        serial_write(b"Usage: cp <source> <destination> (quote paths containing spaces)\r\n");
+        return;
+    };
+
+    match vfs::copy(source, destination) {
+        Ok(bytes) => {
+            serial_write(b"File copied: ");
+            serial_write_u64(bytes);
+            serial_write(b" bytes.\r\nSHINU_SHELL_CP_OK\r\n");
+        }
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) => {
+            serial_write(b"Copy destination already exists; it was not overwritten.\r\n");
+        }
+        Err(_) => serial_write(b"Unable to copy the file. Check the source, destination, and free space.\r\n"),
+    }
+}
+
 fn execute_mv(argument: &[u8]) {
     let Some((source, destination)) = split_two_paths(argument) else {
         serial_write(b"Usage: mv <source> <destination> (quote paths containing spaces)\r\n");
@@ -1560,6 +1686,7 @@ fn execute_command(command: &[u8]) {
         b"append" => execute_append(argument),
         b"truncate" => execute_truncate(argument),
         b"mv" | b"rename" => execute_mv(argument),
+        b"cp" => execute_cp(argument),
         b"mkdir" => execute_mkdir(argument),
         b"rm" => execute_rm(argument),
         b"rmdir" => execute_rmdir(argument),

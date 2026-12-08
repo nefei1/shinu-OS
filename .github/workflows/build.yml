@@ -1039,6 +1039,54 @@ jobs:
                       raise SystemExit("The renamed FAT32 file could not be read.")
                   time.sleep(0.05)
 
+
+              cp_marker_count = log_count(b"SHINU_SHELL_CP_OK")
+              for index, key in enumerate(["c", "p", "spc", "r", "e", "n", "a", "m", "e", "d", "dot", "t", "x", "t", "spc", "c", "o", "p", "i", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"cp-key-{index}"
+                  }, f"cp-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "cp-enter"
+              }, "cp-enter")
+
+              deadline = time.monotonic() + 5
+              while log_count(b"SHINU_SHELL_CP_OK") <= cp_marker_count:
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not copy the renamed FAT32 file.")
+                  time.sleep(0.05)
+
+              cat_marker_count = log_count(b"SHINU_SHELL_CAT_OK")
+              content_marker_count = log_count(b"Shinu OS F")
+              for index, key in enumerate(["c", "a", "t", "spc", "c", "o", "p", "i", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"cat-copied-key-{index}"
+                  }, f"cat-copied-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "cat-copied-enter"
+              }, "cat-copied-enter")
+
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_SHELL_CAT_OK") <= cat_marker_count
+                  or log_count(b"Shinu OS F") <= content_marker_count
+                  or not log_contains(b"SHINU_SHELL_COMMAND=cat copied.txt")
+              ):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The copied FAT32 file could not be read.")
+                  time.sleep(0.05)
+
               for index, key in enumerate(["s", "l", "e", "e", "p", "spc", "x"]):
                   command({
                       "execute": "human-monitor-command",
@@ -1116,6 +1164,10 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TRUNCATE_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_RENAME_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_COPY_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_CP_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=cp renamed.txt copied.txt" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=cat copied.txt" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_MV_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=mv readme.txt renamed.txt" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat readme.txt" build/qemu-shell.log
@@ -1200,6 +1252,7 @@ jobs:
             grep -Fq "SHINU_VFS_OPEN_FILES_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" "$log_file"
             grep -Fq "SHINU_VFS_FAT32_RENAME_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_COPY_OK" "$log_file"
           done
 
       - name: Upload bootable normal ISO
