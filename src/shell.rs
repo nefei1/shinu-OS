@@ -846,9 +846,11 @@ fn run_vfs_self_test() {
     }
     serial_write(b"SHINU_VFS_TEST_SHARED_DONE\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_DIRECTORY_CREATE_START\r\n");
     if vfs::create_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not create a FAT32 subdirectory");
     }
+    serial_write(b"SHINU_VFS_TEST_DIRECTORY_CREATE_OK\r\n");
     let mut saw_nested_directory = false;
     if vfs::list_directory(b"/", |entry| {
         if entry.name == "TESTDIR" && entry.is_directory() {
@@ -857,14 +859,18 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_nested_directory {
         fail_storage_self_test(b"FAT32 directory listing omitted a created directory");
     }
+    serial_write(b"SHINU_VFS_TEST_DIRECTORY_LIST_OK\r\n");
+    serial_write(b"SHINU_VFS_TEST_NESTED_FILE_CREATE_START\r\n");
     let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file in a subdirectory"),
     };
+    serial_write(b"SHINU_VFS_TEST_NESTED_FILE_CREATE_OK\r\n");
     const NESTED_CONTENT: &[u8] = b"Nested FAT32 file.";
     if vfs::write(&mut nested, NESTED_CONTENT).ok() != Some(NESTED_CONTENT.len()) {
         fail_storage_self_test(b"could not write a file in a subdirectory");
     }
+    serial_write(b"SHINU_VFS_TEST_NESTED_FILE_WRITE_OK\r\n");
     let mut saw_nested_file = false;
     if vfs::list_directory(b"/TESTDIR", |entry| {
         if entry.name == "CHILD.TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
@@ -873,9 +879,11 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_nested_file {
         fail_storage_self_test(b"FAT32 subdirectory listing omitted its file");
     }
+    serial_write(b"SHINU_VFS_TEST_NESTED_DIRECTORY_LIST_OK\r\n");
     if vfs::remove_directory(b"/TESTDIR").is_ok() {
         fail_storage_self_test(b"FAT32 removed a non-empty directory");
     }
+    serial_write(b"SHINU_VFS_TEST_NONEMPTY_DIRECTORY_GUARD_OK\r\n");
     drop(nested);
     if vfs::remove_file(b"/TESTDIR/CHILD.TXT").is_err() {
         fail_storage_self_test(b"could not remove a FAT32 file");
@@ -886,10 +894,11 @@ fn run_vfs_self_test() {
     if vfs::remove_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not remove an empty FAT32 directory");
     }
+    serial_write(b"SHINU_VFS_TEST_EMPTY_DIRECTORY_REMOVE_OK\r\n");
     if vfs::create(b"/TESTDIR/CHILD.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
     }
-
+    serial_write(b"SHINU_VFS_TEST_DIRECTORY_LIFECYCLE_OK\r\n");
 
     const LONG_FILE_PATH: &[u8] = b"/Long file name with spaces.txt";
     const LONG_FILE_CONTENT: &[u8] = b"Created through VFAT long-name support.";
