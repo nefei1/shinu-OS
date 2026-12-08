@@ -580,7 +580,7 @@ fn run_vfs_self_test() {
     if vfs::write(&mut second_long_file, SECOND_LONG_CONTENT).ok() != Some(SECOND_LONG_CONTENT.len()) {
         fail_storage_self_test(b"could not write a second colliding long-name alias");
     }
-    if vfs::open(b"/LONGFI~1TXT").is_err() || vfs::open(b"/LONGFI~2TXT").is_err() {
+    if vfs::open(b"/LONGFI~1.TXT").is_err() || vfs::open(b"/LONGFI~2.TXT").is_err() {
         fail_storage_self_test(b"VFAT short-name alias collision handling failed");
     }
 
