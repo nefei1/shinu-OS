@@ -582,34 +582,41 @@ fn run_vfs_self_test() {
     }
     serial_write(b"SHINU_VFS_TEST_APPEND_READBACK_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_REMOVE_BUSY\r\n");
     if !matches!(
         vfs::remove_file(b"/WRITE.TXT"),
         Err(crate::vfs::VfsError::Busy)
     ) {
         fail_storage_self_test(b"VFS allowed deletion while a file handle was open");
     }
+    serial_write(b"SHINU_VFS_TEST_REMOVE_BUSY_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_CREATE_DUPLICATE\r\n");
     if vfs::create(b"/WRITE.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 create accepted an existing file");
     }
+    serial_write(b"SHINU_VFS_TEST_CREATE_DUPLICATE_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_DROP_HANDLES\r\n");
     drop(created);
     drop(append_file);
     drop(appended_file);
+    serial_write(b"SHINU_VFS_TEST_DROP_HANDLES_OK\r\n");
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
         fail_storage_self_test(b"VFS did not release a file after its final handle was dropped");
     }
+    serial_write(b"SHINU_VFS_TEST_REMOVE_AFTER_DROP_OK\r\n");
 
     let recreated = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"VFS did not permit a new file after releasing old handles"),
     };
     drop(recreated);
+    serial_write(b"SHINU_VFS_TEST_RECREATE_OK\r\n");
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
         fail_storage_self_test(b"VFS retained a stale open-file registry entry after handle drop");
     }
-
-
+    serial_write(b"SHINU_VFS_TEST_HANDLE_LIFECYCLE_OK\r\n");
 
     const TRUNCATE_PATH: &[u8] = b"/TRUNCATE.TXT";
     let mut truncate_file = match vfs::create(TRUNCATE_PATH) {
