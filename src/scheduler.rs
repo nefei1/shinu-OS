@@ -351,8 +351,12 @@ pub fn on_timer_interrupt(frame: *const u64) -> *const u64 {
     }
 
     let Some(next) = next else {
-        // Every other thread is blocked. Resume this frame so the sleeping
-        // thread can execute STI; HLT again until its deadline.
+        // No other thread is runnable. If the interrupted thread was running,
+        // keep it Running rather than leaving the current task marked Ready.
+        if state.tasks[current].state == TaskState::Ready {
+            state.tasks[current].state = TaskState::Running;
+        }
+        // A sleeping current thread remains asleep and retries STI; HLT.
         return frame;
     };
 
