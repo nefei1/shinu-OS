@@ -204,12 +204,16 @@ impl Drop for FreePageLockGuard {
     }
 }
 
-fn take_reclaimed_pages(page_count: usize) -> Option<NonNull<u8>> {
+fn take_reclaimed_pages_below(
+    page_count: usize,
+    max_physical_exclusive: u64,
+) -> Option<NonNull<u8>> {
     if page_count == 0 {
         return None;
     }
 
     let byte_count = page_count.checked_mul(PAGE_SIZE as usize)?;
+    let hhdm_offset = HHDM_OFFSET.load(Ordering::Acquire);
     let pages = {
         let _guard = lock_free_pages();
         let mut previous: *mut FreePage = null_mut();
@@ -222,12 +226,19 @@ fn take_reclaimed_pages(page_count: usize) -> Option<NonNull<u8>> {
 
         while !current.is_null() {
             let address = current as usize;
-            if expected_next_address != Some(address) {
+            let physical_address = (address as u64).checked_sub(hhdm_offset);
+            let within_limit = physical_address
+                .and_then(|physical| physical.checked_add(PAGE_SIZE))
+                .is_some_and(|end| end <= max_physical_exclusive);
+
+            if !within_limit {
+                run_length = 0;
+            } else if expected_next_address == Some(address) {
+                run_length += 1;
+            } else {
                 run_start = current;
                 run_previous = previous;
                 run_length = 1;
-            } else {
-                run_length += 1;
             }
 
             if run_length == page_count {
@@ -244,7 +255,11 @@ fn take_reclaimed_pages(page_count: usize) -> Option<NonNull<u8>> {
                 break;
             }
 
-            expected_next_address = address.checked_add(PAGE_SIZE as usize);
+            expected_next_address = if within_limit {
+                address.checked_add(PAGE_SIZE as usize)
+            } else {
+                None
+            };
             previous = current;
             current = unsafe { (*current).next };
         }
@@ -260,12 +275,17 @@ fn take_reclaimed_pages(page_count: usize) -> Option<NonNull<u8>> {
     Some(pages)
 }
 
-/// Returns a zero-filled run of physically contiguous 4 KiB pages through HHDM.
-///
-/// The allocator first searches reclaimed frames for a contiguous run. If none
-/// is large enough, it reserves the run from one usable region's atomic cursor.
-pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
-    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED || page_count == 0 {
+/// Returns a zero-filled run of physically contiguous pages below an exclusive
+/// physical-address limit. This is used for legacy DMA interfaces with a
+/// 32-bit queue address. Reclaimed frames above the limit are left untouched.
+pub fn allocate_zeroed_pages_below(
+    page_count: usize,
+    max_physical_exclusive: u64,
+) -> Option<NonNull<u8>> {
+    if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED
+        || page_count == 0
+        || max_physical_exclusive == 0
+    {
         return None;
     }
 
@@ -273,7 +293,7 @@ pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
     let byte_count = PAGE_SIZE.checked_mul(page_count_u64)?;
     let byte_count_usize = usize::try_from(byte_count).ok()?;
 
-    if let Some(pages) = take_reclaimed_pages(page_count) {
+    if let Some(pages) = take_reclaimed_pages_below(page_count, max_physical_exclusive) {
         return Some(pages);
     }
 
@@ -281,7 +301,7 @@ pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
     let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
 
     for region in REGIONS.iter().take(region_count) {
-        let end = region.end.load(Ordering::Relaxed);
+        let end = region.end.load(Ordering::Relaxed).min(max_physical_exclusive);
         let mut current = region.next.load(Ordering::Relaxed);
 
         loop {
@@ -318,6 +338,11 @@ pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
     }
 
     None
+}
+
+/// Returns a zero-filled run of physically contiguous 4 KiB pages through HHDM.
+pub fn allocate_zeroed_pages(page_count: usize) -> Option<NonNull<u8>> {
+    allocate_zeroed_pages_below(page_count, u64::MAX)
 }
 
 /// Returns one zero-filled 4 KiB page through the bootloader-provided HHDM.

@@ -126,6 +126,26 @@ The kernel reads the active CR3 and modifies only an unused PML4 slot in the boo
 
 The first QEMU test maps a physical page at an unused kernel-half virtual address, verifies reads and writes through the new mapping, checks the physical translation, removes the mapping, and confirms that the HHDM alias remains valid. It does not yet replace CR3 or reclaim page-table pages. Five-level paging (LA57) is detected and rejected explicitly until a five-level walker is implemented.
 
+## Block storage and initial driver model
+
+The first storage path defines a sector-addressed block-device contract and binds a transitional VirtIO block function found through the existing PCI inventory. The initial x86_64 backend uses the legacy VirtIO PCI I/O-register interface on a conventional PCI bus; QEMU therefore places the device behind a PCIe-to-PCI bridge rather than on a PCIe root port. This keeps the first driver small while exercising the same PCI discovery, BAR decoding, bus-master setup, DMA, and storage request path used by later filesystems.
+
+The driver accepts the optional read-only feature, configures one split virtqueue, and polls its used ring instead of registering device interrupts. It uses the full device-reported queue size because the legacy PCI transport has no queue-size negotiation mechanism. Queue pages and a one-sector DMA bounce buffer are allocated from physically contiguous frames below 4 GiB because the legacy queue PFN register is 32-bit. Reads are issued as serialized 512-byte sector requests and checked against the advertised device capacity. A scheduler preemption guard protects the single-CPU device lock while leaving timer interrupts active, so I/O deadlines continue to advance. Device DMA is stopped by resetting the transport before DMA pages are reclaimed.
+
+This is a QEMU-oriented first backend, not general hardware storage support. It does not yet implement writes, flushes, modern VirtIO PCI capabilities, AHCI, NVMe, hot-plug, multiple queues, interrupt-driven completion, or a filesystem. The block-device contract is intended to remain transport-independent so later drivers can be registered without coupling the VFS to VirtIO.
+
+## Initial VFS and FAT32 reader
+
+The first VFS exposes a single read-only root mount backed by the transport-independent block-device interface. During shell startup, after the timer and scheduler are active, it discovers the first primary MBR partition of type FAT32 and mounts it. The VFS stores immutable volume metadata; each opened file receives its own cursor so independent handles do not share file position.
+
+The partition parser validates the MBR signature, partition status, non-zero range, checked LBA arithmetic, and the partition end against the block-device capacity. The FAT32 mount validates the 512-byte BPB geometry, sectors-per-cluster, reserved sectors, FAT count and size, total sectors, cluster count, FAT entry capacity, active FAT selection, and root cluster. It rejects non-FAT32 cluster counts instead of treating FAT12/FAT16 volumes as FAT32.
+
+The first file reader supports 8.3 short names, ASCII case-insensitive lookup, root and nested directories, deleted-entry and volume-label skipping, FAT cluster-chain traversal, partial reads across sector and cluster boundaries, EOF, and rewind. Directory traversal and cluster-chain operations are bounded by the volume cluster count to avoid unbounded loops on malformed media. The shell's `cat <path>` command streams file contents through a fixed-size stack buffer.
+
+This is deliberately a small read-only filesystem milestone. It does not yet support GPT, extended/logical MBR partitions, exFAT, FAT12/FAT16, long file names (LFN), Unicode names, writes, allocation, directory creation, timestamps, permissions, symlinks, mount namespaces, multiple mounts, or hot-plug. The VFS API does not expose FAT32-specific structures to the shell, so additional filesystems can later be added behind the same file-handle interface.
+
+CI creates a sparse MBR/FAT32 disk image containing `README.TXT`, attaches it as a legacy VirtIO block device in QEMU, and verifies partition discovery, FAT32 mount, file lookup, exact contents, EOF, rewind, missing-file handling, and the interactive shell's `cat readme.txt` command.
+
 ## Planned subsystem order
 
 1. Reliable boot and serial diagnostics.
@@ -134,10 +154,9 @@ The first QEMU test maps a physical page at an unused kernel-half virtual addres
 4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
 5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, and a fuller process/thread model built on the initial kernel-thread scheduler.
 6. Device-driver model and storage.
-7. VFS and an initial filesystem.
-8. User mode, system-call ABI, and first user-space process.
-9. Shell, system services, and a graphical environment.
-10. Installer, updates, recovery, and supported hardware matrix.
+7. Expand VFS and filesystem support; then introduce user mode, a system-call ABI, and the first user-space process.
+8. User-space shell, system services, and a graphical environment.
+9. Installer, updates, recovery, and supported hardware matrix.
 
 The order may change when a dependency or technical finding justifies it.
 

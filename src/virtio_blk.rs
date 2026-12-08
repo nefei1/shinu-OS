@@ -1,0 +1,703 @@
+use core::{
+    arch::asm,
+    cell::UnsafeCell,
+    hint::spin_loop,
+    mem::size_of,
+    ptr::NonNull,
+    sync::atomic::{fence, AtomicBool, Ordering},
+};
+
+use crate::{
+    block::{BlockDevice, BlockDeviceInfo, BlockError, SECTOR_SIZE},
+    clock,
+    memory,
+    paging::MappingWindow,
+    pci::{self, PciBarKind, PciConfigAccess, PciDevice},
+};
+
+const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
+const VIRTIO_BLK_LEGACY_DEVICE_ID: u16 = 0x1001;
+const DMA_ADDRESS_LIMIT: u64 = 1u64 << 32;
+
+const REG_HOST_FEATURES: u16 = 0x00;
+const REG_GUEST_FEATURES: u16 = 0x04;
+const REG_QUEUE_PFN: u16 = 0x08;
+const REG_QUEUE_SIZE: u16 = 0x0C;
+const REG_QUEUE_SELECT: u16 = 0x0E;
+const REG_QUEUE_NOTIFY: u16 = 0x10;
+const REG_DEVICE_STATUS: u16 = 0x12;
+const REG_DEVICE_CONFIG_CAPACITY_LOW: u16 = 0x14;
+const REG_DEVICE_CONFIG_CAPACITY_HIGH: u16 = 0x18;
+
+const STATUS_ACKNOWLEDGE: u8 = 1;
+const STATUS_DRIVER: u8 = 2;
+const STATUS_DRIVER_OK: u8 = 4;
+const STATUS_FAILED: u8 = 128;
+
+const FEATURE_BLK_READ_ONLY: u32 = 1 << 5;
+
+const DESC_NEXT: u16 = 1;
+const DESC_DEVICE_WRITE: u16 = 2;
+
+const QUEUE_ALIGNMENT: usize = 4096;
+const MIN_QUEUE_SIZE: u16 = 4;
+const REQUEST_DATA_OFFSET: usize = 64;
+const IO_TIMEOUT_TICKS: u64 = 500;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VirtioBlockError {
+    AlreadyInitialized,
+    PciMappingUnavailable,
+    PciConfigurationUnavailable,
+    InvalidIoBar,
+    DmaUnavailable,
+    InvalidQueue,
+    DeviceRejected,
+    InvalidDeviceCapacity,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VirtqueueDescriptor {
+    address: u64,
+    length: u32,
+    flags: u16,
+    next: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VirtqueueUsedElement {
+    id: u32,
+    length: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BlockRequestHeader {
+    request_type: u32,
+    reserved: u32,
+    sector: u64,
+}
+
+struct DmaRegion {
+    pointer: NonNull<u8>,
+    page_count: usize,
+}
+
+impl DmaRegion {
+    fn allocate(page_count: usize) -> Result<Self, VirtioBlockError> {
+        let pointer = memory::allocate_zeroed_pages_below(page_count, DMA_ADDRESS_LIMIT)
+            .ok_or(VirtioBlockError::DmaUnavailable)?;
+        Ok(Self {
+            pointer,
+            page_count,
+        })
+    }
+
+    fn physical_address(&self) -> Result<u64, VirtioBlockError> {
+        let physical = (self.pointer.as_ptr() as u64)
+            .checked_sub(memory::hhdm_offset())
+            .ok_or(VirtioBlockError::DmaUnavailable)?;
+        let length = (self.page_count as u64)
+            .checked_mul(memory::PAGE_SIZE)
+            .ok_or(VirtioBlockError::DmaUnavailable)?;
+        let end = physical
+            .checked_add(length)
+            .ok_or(VirtioBlockError::DmaUnavailable)?;
+
+        if physical == 0
+            || physical & (memory::PAGE_SIZE - 1) != 0
+            || end > DMA_ADDRESS_LIMIT
+        {
+            return Err(VirtioBlockError::DmaUnavailable);
+        }
+
+        Ok(physical)
+    }
+}
+
+impl Drop for DmaRegion {
+    fn drop(&mut self) {
+        for index in 0..self.page_count {
+            let pointer = unsafe {
+                self.pointer
+                    .as_ptr()
+                    .add(index * memory::PAGE_SIZE as usize)
+            };
+            if let Some(page) = NonNull::new(pointer) {
+                let _ = unsafe { memory::free_page(page) };
+            }
+        }
+    }
+}
+
+struct DeviceResetGuard {
+    io_base: u16,
+    armed: bool,
+}
+
+impl Drop for DeviceResetGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            io_write_u8(self.io_base + REG_DEVICE_STATUS, 0);
+        }
+    }
+}
+
+struct VirtioBlock {
+    io_base: u16,
+    info: BlockDeviceInfo,
+    queue: DmaRegion,
+    request: DmaRegion,
+    queue_size: u16,
+    descriptor_bytes: usize,
+    used_ring_offset: usize,
+    available_index: u16,
+    used_index: u16,
+}
+
+impl Drop for VirtioBlock {
+    fn drop(&mut self) {
+        // Reset the device before its DMA memory is reclaimed.
+        io_write_u8(self.io_base + REG_DEVICE_STATUS, 0);
+    }
+}
+
+struct DeviceSlot(UnsafeCell<Option<VirtioBlock>>);
+
+// Access is serialized by DEVICE_LOCK. The kernel is currently single-CPU.
+unsafe impl Sync for DeviceSlot {}
+
+static DEVICE: DeviceSlot = DeviceSlot(UnsafeCell::new(None));
+static DEVICE_LOCK: AtomicBool = AtomicBool::new(false);
+
+struct DeviceLockGuard {
+    // Drop releases the preemption guard after the device lock itself.
+    _preemption: crate::scheduler::PreemptionGuard,
+}
+
+impl DeviceLockGuard {
+    fn acquire() -> Self {
+        // Timer interrupts continue to advance the timeout clock while task
+        // switching is deferred for the duration of a device transaction.
+        let preemption = crate::scheduler::PreemptionGuard::new();
+        while DEVICE_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            spin_loop();
+        }
+
+        Self {
+            _preemption: preemption,
+        }
+    }
+}
+
+impl Drop for DeviceLockGuard {
+    fn drop(&mut self) {
+        DEVICE_LOCK.store(false, Ordering::Release);
+    }
+}
+
+#[inline]
+fn io_read_u8(port: u16) -> u8 {
+    let value: u8;
+    unsafe {
+        asm!(
+            "in al, dx",
+            in("dx") port,
+            out("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    value
+}
+
+#[inline]
+fn io_read_u16(port: u16) -> u16 {
+    let value: u16;
+    unsafe {
+        asm!(
+            "in ax, dx",
+            in("dx") port,
+            out("ax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    u16::from_le(value)
+}
+
+#[inline]
+fn io_read_u32(port: u16) -> u32 {
+    let value: u32;
+    unsafe {
+        asm!(
+            "in eax, dx",
+            in("dx") port,
+            out("eax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    u32::from_le(value)
+}
+
+#[inline]
+fn io_write_u8(port: u16, value: u8) {
+    unsafe {
+        asm!(
+            "out dx, al",
+            in("dx") port,
+            in("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+#[inline]
+fn io_write_u16(port: u16, value: u16) {
+    unsafe {
+        asm!(
+            "out dx, ax",
+            in("dx") port,
+            in("ax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+#[inline]
+fn io_write_u32(port: u16, value: u32) {
+    unsafe {
+        asm!(
+            "out dx, eax",
+            in("dx") port,
+            in("eax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+fn choose_queue_size(maximum: u16) -> Option<u16> {
+    // The legacy PCI transport exposes a read-only Queue Size register.
+    // It has no mechanism to negotiate a smaller queue, so the complete
+    // device-reported queue must be represented in guest memory.
+    (maximum >= MIN_QUEUE_SIZE && maximum.is_power_of_two()).then_some(maximum)
+}
+
+fn queue_layout(queue_size: u16) -> Option<(usize, usize)> {
+    let descriptor_bytes = usize::from(queue_size).checked_mul(size_of::<VirtqueueDescriptor>())?;
+    let available_bytes = 6usize.checked_add(usize::from(queue_size).checked_mul(2)?)?;
+    let used_unaligned = descriptor_bytes.checked_add(available_bytes)?;
+    let used_ring_offset = used_unaligned
+        .checked_add(QUEUE_ALIGNMENT - 1)?
+        & !(QUEUE_ALIGNMENT - 1);
+    let used_bytes = 6usize.checked_add(usize::from(queue_size).checked_mul(
+        size_of::<VirtqueueUsedElement>(),
+    )?)?;
+    let total_bytes = used_ring_offset.checked_add(used_bytes)?;
+    let rounded_bytes = total_bytes.checked_add(QUEUE_ALIGNMENT - 1)?;
+    let queue_pages = rounded_bytes / QUEUE_ALIGNMENT;
+
+    Some((used_ring_offset, queue_pages))
+}
+
+fn find_io_base(device: &PciDevice) -> Result<u16, VirtioBlockError> {
+    let bar = device
+        .bars
+        .iter()
+        .flatten()
+        .find(|bar| bar.kind == PciBarKind::Io)
+        .ok_or(VirtioBlockError::InvalidIoBar)?;
+
+    let base = u16::try_from(bar.base_address).map_err(|_| VirtioBlockError::InvalidIoBar)?;
+    if base == 0 || base.checked_add(REG_DEVICE_CONFIG_CAPACITY_HIGH + 4).is_none() {
+        return Err(VirtioBlockError::InvalidIoBar);
+    }
+
+    Ok(base)
+}
+
+fn enable_pci_io_and_bus_master(
+    config: &PciConfigAccess,
+) -> Result<(), VirtioBlockError> {
+    const PCI_COMMAND: u16 = 0x04;
+    const PCI_COMMAND_IO_SPACE: u16 = 1 << 0;
+    const PCI_COMMAND_BUS_MASTER: u16 = 1 << 2;
+
+    let command = config
+        .read_u16(PCI_COMMAND)
+        .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
+    let enabled = command | PCI_COMMAND_IO_SPACE | PCI_COMMAND_BUS_MASTER;
+
+    if !config.write_u16(PCI_COMMAND, enabled) {
+        return Err(VirtioBlockError::PciConfigurationUnavailable);
+    }
+
+    let readback = config
+        .read_u16(PCI_COMMAND)
+        .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
+    if readback & (PCI_COMMAND_IO_SPACE | PCI_COMMAND_BUS_MASTER)
+        != (PCI_COMMAND_IO_SPACE | PCI_COMMAND_BUS_MASTER)
+    {
+        return Err(VirtioBlockError::DeviceRejected);
+    }
+
+    Ok(())
+}
+
+impl VirtioBlock {
+    fn initialize(io_base: u16) -> Result<Self, VirtioBlockError> {
+        io_write_u8(io_base + REG_DEVICE_STATUS, 0);
+
+        let mut reset_complete = false;
+        for _ in 0..100_000 {
+            if io_read_u8(io_base + REG_DEVICE_STATUS) == 0 {
+                reset_complete = true;
+                break;
+            }
+            spin_loop();
+        }
+        if !reset_complete {
+            return Err(VirtioBlockError::DeviceRejected);
+        }
+
+        let mut reset_guard = DeviceResetGuard {
+            io_base,
+            armed: true,
+        };
+
+        io_write_u8(io_base + REG_DEVICE_STATUS, STATUS_ACKNOWLEDGE);
+        io_write_u8(
+            io_base + REG_DEVICE_STATUS,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER,
+        );
+
+        let host_features = io_read_u32(io_base + REG_HOST_FEATURES);
+        let negotiated_features = host_features & FEATURE_BLK_READ_ONLY;
+        io_write_u32(io_base + REG_GUEST_FEATURES, negotiated_features);
+
+        if io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_FAILED != 0 {
+            return Err(VirtioBlockError::DeviceRejected);
+        }
+
+        io_write_u16(io_base + REG_QUEUE_SELECT, 0);
+        if io_read_u32(io_base + REG_QUEUE_PFN) != 0 {
+            return Err(VirtioBlockError::InvalidQueue);
+        }
+
+        let maximum_queue_size = io_read_u16(io_base + REG_QUEUE_SIZE);
+        let queue_size =
+            choose_queue_size(maximum_queue_size).ok_or(VirtioBlockError::InvalidQueue)?;
+        let (used_ring_offset, queue_pages) =
+            queue_layout(queue_size).ok_or(VirtioBlockError::InvalidQueue)?;
+
+        let queue = DmaRegion::allocate(queue_pages)?;
+        let request = DmaRegion::allocate(1)?;
+        let queue_physical = queue.physical_address()?;
+        let request_physical = request.physical_address()?;
+        let queue_page_number = u32::try_from(queue_physical / memory::PAGE_SIZE)
+            .map_err(|_| VirtioBlockError::DmaUnavailable)?;
+
+        let mut device = Self {
+            io_base,
+            info: BlockDeviceInfo {
+                capacity_sectors: 0,
+                device_read_only: negotiated_features & FEATURE_BLK_READ_ONLY != 0,
+            },
+            queue,
+            request,
+            queue_size,
+            descriptor_bytes: usize::from(queue_size) * size_of::<VirtqueueDescriptor>(),
+            used_ring_offset,
+            available_index: 0,
+            used_index: 0,
+        };
+
+        // VirtIO's legacy PCI transport uses a 4 KiB used-ring alignment.
+        let available_ring = unsafe {
+            device
+                .queue
+                .pointer
+                .as_ptr()
+                .add(device.descriptor_bytes)
+                .cast::<u16>()
+        };
+        unsafe {
+            available_ring.write_volatile(1u16); // Suppress device interrupts; requests are polled.
+            available_ring.add(1).write_volatile(0);
+        }
+
+        io_write_u32(io_base + REG_QUEUE_PFN, queue_page_number);
+
+        let capacity = read_capacity(io_base);
+        if capacity == 0 {
+            return Err(VirtioBlockError::InvalidDeviceCapacity);
+        }
+        device.info.capacity_sectors = capacity;
+
+        device.used_index = device.read_used_index();
+
+        io_write_u8(
+            io_base + REG_DEVICE_STATUS,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
+        );
+        if io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_DRIVER_OK == 0
+            || io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_FAILED != 0
+        {
+            return Err(VirtioBlockError::DeviceRejected);
+        }
+
+        // From here on VirtioBlock::drop owns reset and DMA reclamation.
+        reset_guard.armed = false;
+        let _ = request_physical;
+        Ok(device)
+    }
+
+    fn read_used_index(&self) -> u16 {
+        let pointer = unsafe {
+            self.queue
+                .pointer
+                .as_ptr()
+                .add(self.used_ring_offset + 2)
+                .cast::<u16>()
+        };
+        u16::from_le(unsafe { pointer.read_volatile() })
+    }
+
+    fn read_one_sector(
+        &mut self,
+        sector: u64,
+        output: &mut [u8],
+    ) -> Result<(), BlockError> {
+        let request_virtual = self.request.pointer.as_ptr();
+        let request_physical = (request_virtual as u64)
+            .checked_sub(memory::hhdm_offset())
+            .ok_or(BlockError::DeviceError)?;
+
+        let data_virtual = unsafe { request_virtual.add(REQUEST_DATA_OFFSET) };
+        let data_physical = request_physical
+            .checked_add(REQUEST_DATA_OFFSET as u64)
+            .ok_or(BlockError::DeviceError)?;
+
+        let header = BlockRequestHeader {
+            request_type: 0u32.to_le(), // VIRTIO_BLK_T_IN
+            reserved: 0,
+            sector: sector.to_le(),
+        };
+        unsafe {
+            request_virtual
+                .cast::<BlockRequestHeader>()
+                .write_volatile(header);
+            request_virtual.add(size_of::<BlockRequestHeader>()).write_volatile(0xFF);
+        }
+
+        let descriptors = self.queue.pointer.as_ptr().cast::<VirtqueueDescriptor>();
+        unsafe {
+            descriptors.add(0).write_volatile(VirtqueueDescriptor {
+                address: request_physical.to_le(),
+                length: size_of::<BlockRequestHeader>() as u32,
+                flags: DESC_NEXT.to_le(),
+                next: 1u16.to_le(),
+            });
+            descriptors.add(1).write_volatile(VirtqueueDescriptor {
+                address: data_physical.to_le(),
+                length: SECTOR_SIZE as u32,
+                flags: (DESC_NEXT | DESC_DEVICE_WRITE).to_le(),
+                next: 2u16.to_le(),
+            });
+            descriptors.add(2).write_volatile(VirtqueueDescriptor {
+                address: (request_physical + size_of::<BlockRequestHeader>() as u64).to_le(),
+                length: 1u32,
+                flags: DESC_DEVICE_WRITE.to_le(),
+                next: 0u16,
+            });
+        }
+
+        let available_ring = unsafe {
+            self.queue
+                .pointer
+                .as_ptr()
+                .add(self.descriptor_bytes)
+                .cast::<u16>()
+        };
+        let ring_slot = usize::from(self.available_index % self.queue_size);
+        unsafe {
+            available_ring.add(2 + ring_slot).write_volatile(0u16);
+            fence(Ordering::Release);
+            self.available_index = self.available_index.wrapping_add(1);
+            available_ring.add(1).write_volatile(self.available_index.to_le());
+        }
+
+        io_write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
+
+        let start_tick = clock::ticks();
+        loop {
+            let observed = self.read_used_index();
+            if observed != self.used_index {
+                break;
+            }
+            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
+                return Err(BlockError::Timeout);
+            }
+            spin_loop();
+        }
+
+        fence(Ordering::Acquire);
+
+        let used_elements = unsafe {
+            self.queue
+                .pointer
+                .as_ptr()
+                .add(self.used_ring_offset + 4)
+                .cast::<VirtqueueUsedElement>()
+        };
+        let used_slot = usize::from(self.used_index % self.queue_size);
+        let completed = unsafe { used_elements.add(used_slot).read_volatile() };
+
+        self.used_index = self.used_index.wrapping_add(1);
+        let completed_id = u32::from_le(completed.id);
+        if completed_id != 0 {
+            return Err(BlockError::InvalidCompletionId(completed_id));
+        }
+
+        let completed_length = u32::from_le(completed.length);
+        if completed_length != (SECTOR_SIZE + 1) as u32 {
+            return Err(BlockError::InvalidCompletionLength(completed_length));
+        }
+
+        let status_pointer = unsafe {
+            request_virtual
+                .add(size_of::<BlockRequestHeader>())
+                .cast::<u8>()
+        };
+        let status = unsafe { status_pointer.read_volatile() };
+        if status != 0 {
+            return Err(BlockError::DeviceStatus(status));
+        }
+
+        unsafe {
+            core::ptr::copy_nonoverlapping(data_virtual, output.as_mut_ptr(), SECTOR_SIZE);
+        }
+
+        Ok(())
+    }
+}
+
+impl BlockDevice for VirtioBlock {
+    fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
+        Ok(self.info)
+    }
+
+    fn read_sectors(
+        &mut self,
+        first_sector: u64,
+        output: &mut [u8],
+    ) -> Result<(), BlockError> {
+        if output.len() % SECTOR_SIZE != 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        if output.is_empty() {
+            return Ok(());
+        }
+
+        let sector_count = u64::try_from(output.len() / SECTOR_SIZE)
+            .map_err(|_| BlockError::OutOfRange)?;
+        let end_sector = first_sector
+            .checked_add(sector_count)
+            .ok_or(BlockError::OutOfRange)?;
+        if end_sector > self.info.capacity_sectors {
+            return Err(BlockError::OutOfRange);
+        }
+
+        for (index, sector_buffer) in output.chunks_exact_mut(SECTOR_SIZE).enumerate() {
+            self.read_one_sector(first_sector + index as u64, sector_buffer)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn read_capacity(io_base: u16) -> u64 {
+    for _ in 0..8 {
+        let high_before = io_read_u32(io_base + REG_DEVICE_CONFIG_CAPACITY_HIGH);
+        let low = io_read_u32(io_base + REG_DEVICE_CONFIG_CAPACITY_LOW);
+        let high_after = io_read_u32(io_base + REG_DEVICE_CONFIG_CAPACITY_HIGH);
+        if high_before == high_after {
+            return (u64::from(high_after) << 32) | u64::from(low);
+        }
+    }
+
+    0
+}
+
+pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
+    let _guard = DeviceLockGuard::acquire();
+    if unsafe { (*DEVICE.0.get()).is_some() } {
+        return Err(VirtioBlockError::AlreadyInitialized);
+    }
+
+    let device_count = pci::summary().device_count;
+    let mut candidate = None;
+    for index in 0..device_count {
+        let Some(device) = pci::device(index) else {
+            continue;
+        };
+        if device.vendor_id == VIRTIO_VENDOR_ID
+            && device.device_id == VIRTIO_BLK_LEGACY_DEVICE_ID
+        {
+            candidate = Some(device);
+            break;
+        }
+    }
+
+    let Some(device) = candidate else {
+        return Ok(None);
+    };
+
+    let io_base = find_io_base(&device)?;
+    let window = MappingWindow::new()
+        .map_err(|_| VirtioBlockError::PciMappingUnavailable)?;
+    let config = pci::open_config(&device, &window)
+        .map_err(|_| VirtioBlockError::PciConfigurationUnavailable)?;
+    enable_pci_io_and_bus_master(&config)?;
+
+    let driver = VirtioBlock::initialize(io_base)?;
+    let info = driver.info;
+    unsafe {
+        *DEVICE.0.get() = Some(driver);
+    }
+
+    Ok(Some(info))
+}
+
+pub fn info() -> Option<BlockDeviceInfo> {
+    let _guard = DeviceLockGuard::acquire();
+    unsafe { (*DEVICE.0.get()).as_ref().map(|device| device.info) }
+}
+
+pub fn read_sectors(first_sector: u64, output: &mut [u8]) -> Result<(), BlockError> {
+    let _guard = DeviceLockGuard::acquire();
+    let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
+    device.read_sectors(first_sector, output)
+}
+
+/// Zero-sized adapter that exposes the initialized VirtIO disk through the
+/// transport-independent block-device contract.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtioBlockDevice;
+
+impl BlockDevice for VirtioBlockDevice {
+    fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
+        crate::virtio_blk::info().ok_or(BlockError::NotReady)
+    }
+
+    fn read_sectors(
+        &mut self,
+        first_sector: u64,
+        output: &mut [u8],
+    ) -> Result<(), BlockError> {
+        crate::virtio_blk::read_sectors(first_sector, output)
+    }
+}

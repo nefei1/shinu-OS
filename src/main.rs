@@ -27,10 +27,12 @@ use limine::{
 
 mod acpi;
 mod apic;
+mod block;
 mod clock;
 mod cpu;
 mod gdt;
 mod fpu;
+mod fat32;
 mod heap;
 mod keyboard;
 mod interrupts;
@@ -38,9 +40,12 @@ mod memory;
 mod paging;
 mod pic;
 mod pci;
+mod partition;
 mod scheduler;
 mod shell;
 mod terminal;
+mod vfs;
+mod virtio_blk;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -282,6 +287,30 @@ fn keyboard_test_requested() -> bool {
                 .cmdline()
                 .split_ascii_whitespace()
                 .any(|argument| argument == "shinu.keyboard-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn block_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.block-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn vfs_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.vfs-test=1")
         })
         .unwrap_or(false)
 }
@@ -726,6 +755,29 @@ pub extern "C" fn _start() -> ! {
         serial_write(b"SHINU_PCI_SECONDARY_BUS_READY\r\n");
     }
 
+    match virtio_blk::initialize() {
+        Ok(Some(info)) => {
+            serial_write(b"VirtIO block device initialized: ");
+            serial_write_u64(info.capacity_sectors);
+            serial_write(b" sectors (512-byte), ");
+            if info.device_read_only {
+                serial_write(b"device read-only feature accepted");
+            } else {
+                serial_write(b"device writable; driver currently exposes reads only");
+            }
+            serial_write(b"\r\nSHINU_VIRTIO_BLK_READY\r\n");
+        }
+        Ok(None) => {
+            serial_write(b"No supported legacy VirtIO block device found\r\n");
+        }
+        Err(_) => {
+            serial_write(b"WARNING: legacy VirtIO block initialization failed\r\n");
+            if block_test_requested() {
+                fail(b"requested VirtIO block self-test device could not be initialized");
+            }
+        }
+    }
+
     let mut apic_probe = None;
     let force_legacy_pic = apic_disabled_requested();
 
@@ -952,7 +1004,7 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"SHINU_KERNEL_READY\r\n");
 
     if keyboard_ready {
-        shell::run();
+        shell::run(block_test_requested(), vfs_test_requested());
     }
 
     serial_write(b"Interactive shell unavailable because keyboard input was not initialized.\r\n");

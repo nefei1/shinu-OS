@@ -1,6 +1,7 @@
 use core::arch::asm;
 
 use crate::{
+    block::{BlockError, SECTOR_SIZE},
     cpu,
     interrupts,
     clock,
@@ -12,6 +13,8 @@ use crate::{
     serial_write_hex,
     serial_write_u64,
     terminal,
+    vfs,
+    virtio_blk,
 };
 
 const INPUT_CAPACITY: usize = 80;
@@ -32,6 +35,7 @@ fn print_help() {
     serial_write(b"  info     Show CPU information\r\n");
     serial_write(b"  memory   Show physical memory information\r\n");
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
+    serial_write(b"  block    Show detected block storage devices\r\n");    serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
@@ -194,6 +198,215 @@ fn print_pci_devices() {
     serial_write(b"SHINU_SHELL_PCI_OK\r\n");
 }
 
+fn print_block_info() {
+    match virtio_blk::info() {
+        Some(info) => {
+            serial_write(b"Legacy VirtIO block device: ");
+            serial_write_u64(info.capacity_sectors);
+            serial_write(b" sectors, ");
+            serial_write_u64(info.capacity_sectors.saturating_mul(SECTOR_SIZE as u64));
+            serial_write(b" bytes\r\n");
+            if info.device_read_only {
+                serial_write(b"Device advertises read-only operation\r\n");
+            } else {
+                serial_write(b"Device is writable; current driver API is read-only\r\n");
+            }
+        }
+        None => {
+            serial_write(b"No supported legacy VirtIO block device detected\r\n");
+        }
+    }
+    serial_write(b"SHINU_SHELL_BLOCK_OK\r\n");
+}
+
+fn fail_storage_self_test(message: &[u8]) -> ! {
+    serial_write(b"VIRTIO BLOCK SELF-TEST FAILED: ");
+    serial_write(message);
+    serial_write(b"\r\n");
+    interrupts::disable();
+    loop {
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
+
+fn run_block_self_test() {
+    let Some(info) = virtio_blk::info() else {
+        fail_storage_self_test(b"no initialized block device");
+    };
+
+    let mut sectors = [0u8; SECTOR_SIZE * 2];
+    match virtio_blk::read_sectors(1, &mut sectors) {
+        Ok(()) => {}
+        Err(BlockError::Timeout) => {
+            fail_storage_self_test(b"virtqueue completion timed out");
+        }
+        Err(BlockError::InvalidCompletionId(id)) => {
+            serial_write(b"Unexpected virtqueue completion ID: ");
+            serial_write_u64(u64::from(id));
+            serial_write(b"\r\n");
+            fail_storage_self_test(b"invalid completion descriptor ID");
+        }
+        Err(BlockError::InvalidCompletionLength(length)) => {
+            serial_write(b"Unexpected virtqueue completion length: ");
+            serial_write_u64(u64::from(length));
+            serial_write(b"\r\n");
+            fail_storage_self_test(b"invalid completion length");
+        }
+        Err(BlockError::DeviceStatus(status)) => {
+            serial_write(b"VirtIO block request status: ");
+            serial_write_u64(u64::from(status));
+            serial_write(b"\r\n");
+            fail_storage_self_test(b"device rejected the read request");
+        }
+        Err(BlockError::OutOfRange) => {
+            fail_storage_self_test(b"read request exceeded device capacity");
+        }
+        Err(BlockError::InvalidBufferLength) => {
+            fail_storage_self_test(b"read buffer is not sector aligned");
+        }
+        Err(BlockError::DeviceError) => {
+            fail_storage_self_test(b"unspecified block device error");
+        }
+        Err(BlockError::NotReady) => {
+            fail_storage_self_test(b"block device is no longer ready");
+        }
+    }
+
+    const FIRST_EXPECTED: &[u8] = b"SHINU-VIRTIO-BLOCK-TEST";
+    const SECOND_EXPECTED: &[u8] = b"SHINU-VIRTIO-SECOND-SECTOR";
+    if &sectors[..FIRST_EXPECTED.len()] != FIRST_EXPECTED {
+        fail_storage_self_test(b"first sector contents did not match the test image");
+    }
+    if &sectors[SECTOR_SIZE..SECTOR_SIZE + SECOND_EXPECTED.len()] != SECOND_EXPECTED {
+        fail_storage_self_test(b"second sector contents did not match the test image");
+    }
+
+    let mut out_of_range_buffer = [0u8; SECTOR_SIZE];
+    if virtio_blk::read_sectors(info.capacity_sectors, &mut out_of_range_buffer)
+        != Err(BlockError::OutOfRange)
+    {
+        fail_storage_self_test(b"out-of-range read was not rejected");
+    }
+
+    let mut unaligned_buffer = [0u8; 1];
+    if virtio_blk::read_sectors(0, &mut unaligned_buffer)
+        != Err(BlockError::InvalidBufferLength)
+    {
+        fail_storage_self_test(b"non-sector-aligned read buffer was not rejected");
+    }
+
+    serial_write(b"VirtIO block sectors 1-2 read and verified; bounds checked\r\n");
+    serial_write(b"SHINU_VIRTIO_BLK_READ_OK\r\n");
+}
+
+fn initialize_vfs(vfs_test: bool) {
+    match vfs::initialize() {
+        Ok(Some(info)) => {
+            serial_write(b"FAT32 root mounted at /: partition LBA ");
+            serial_write_u64(info.partition_start_lba);
+            serial_write(b", ");
+            serial_write_u64(info.total_sectors as u64);
+            serial_write(b" sectors, ");
+            serial_write_u64(info.cluster_count as u64);
+            serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
+        }
+        Ok(None) => {
+            serial_write(b"No supported MBR FAT32 partition found\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS volume was not found");
+            }
+        }
+        Err(_) => {
+            serial_write(b"WARNING: FAT32 VFS initialization failed\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+            }
+        }
+    }
+}
+
+fn run_vfs_self_test() {
+    const EXPECTED: &[u8] = b"Shinu OS FAT32 VFS is online.\n";
+    let mut file = match vfs::open(b"/README.TXT") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open the FAT32 test file"),
+    };
+
+    if file.size() != EXPECTED.len() as u64 || file.position() != 0 {
+        fail_storage_self_test(b"FAT32 file metadata did not match the test image");
+    }
+
+    let mut contents = [0u8; 64];
+    let bytes_read = match vfs::read(&mut file, &mut contents) {
+        Ok(bytes_read) => bytes_read,
+        Err(_) => fail_storage_self_test(b"FAT32 file read failed"),
+    };
+    if bytes_read != EXPECTED.len() || &contents[..bytes_read] != EXPECTED {
+        fail_storage_self_test(b"FAT32 file contents did not match the test image");
+    }
+    if file.position() != EXPECTED.len() as u64 {
+        fail_storage_self_test(b"FAT32 file cursor did not advance after reading");
+    }
+
+    if vfs::read(&mut file, &mut contents).ok() != Some(0) {
+        fail_storage_self_test(b"FAT32 end-of-file handling failed");
+    }
+
+    file.rewind();
+    if file.position() != 0 {
+        fail_storage_self_test(b"FAT32 rewind did not reset the file cursor");
+    }
+    let mut prefix = [0u8; 6];
+    let prefix_length = match vfs::read(&mut file, &mut prefix) {
+        Ok(prefix_length) => prefix_length,
+        Err(_) => fail_storage_self_test(b"FAT32 rewind/read failed"),
+    };
+    if prefix_length != prefix.len() || &prefix != b"Shinu " {
+        fail_storage_self_test(b"FAT32 rewind returned unexpected data");
+    }
+    if file.position() != prefix.len() as u64 {
+        fail_storage_self_test(b"FAT32 cursor was incorrect after the rewound read");
+    }
+
+    if vfs::open(b"/MISSING.TXT").is_ok() {
+        fail_storage_self_test(b"FAT32 lookup accepted a missing file");
+    }
+
+    serial_write(b"FAT32 VFS opened, read, rewound, and validated README.TXT\r\n");
+    serial_write(b"SHINU_VFS_FAT32_READ_OK\r\n");
+}
+
+fn execute_cat(path: &[u8]) {
+    if path.is_empty() {
+        serial_write(b"Usage: cat <path>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to open file on the mounted FAT32 volume\r\n");
+            return;
+        }
+    };
+
+    let mut buffer = [0u8; 128];
+    loop {
+        match vfs::read(&mut file, &mut buffer) {
+            Ok(0) => break,
+            Ok(bytes_read) => serial_write(&buffer[..bytes_read]),
+            Err(_) => {
+                serial_write(b"\r\nError while reading file\r\n");
+                return;
+            }
+        }
+    }
+
+    serial_write(b"\r\nSHINU_SHELL_CAT_OK\r\n");
+}
+
 fn print_task_info() {
     let (active, terminated, capacity) = scheduler::task_counts();
 
@@ -287,6 +500,8 @@ fn execute_command(command: &[u8]) {
         b"info" => print_cpu_info(),
         b"memory" | b"mem" => print_memory_info(),
         b"pci" => print_pci_devices(),
+        b"block" => print_block_info(),
+        b"cat" => execute_cat(argument),
         b"uptime" => print_uptime(),
         b"sleep" => execute_sleep(argument),
         b"tasks" => print_task_info(),
@@ -301,15 +516,24 @@ fn execute_command(command: &[u8]) {
 
 /// Starts the early interactive shell. Input is received through the PS/2
 /// IRQ1 driver; output is mirrored to the framebuffer and COM1 serial console.
-pub fn run() -> ! {
+pub fn run(block_test: bool, vfs_test: bool) -> ! {
     print_banner();
-    serial_write(b"SHINU_SHELL_READY\r\n");
-    print_prompt();
-
     let mut input = [0u8; INPUT_CAPACITY];
     let mut length = 0usize;
 
     interrupts::enable();
+
+    initialize_vfs(vfs_test);
+
+    if block_test {
+        run_block_self_test();
+    }
+    if vfs_test {
+        run_vfs_self_test();
+    }
+
+    serial_write(b"SHINU_SHELL_READY\r\n");
+    print_prompt();
 
     loop {
         if let Some(character) = keyboard::pop_char() {

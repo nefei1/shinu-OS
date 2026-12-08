@@ -4,7 +4,7 @@ use core::{
     arch::asm,
     cell::UnsafeCell,
     mem::size_of,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 const MAX_TASKS: usize = 8;
@@ -113,6 +113,48 @@ static WORKER_PROGRESS: [AtomicU64; WORKER_TASKS] =
     [const { AtomicU64::new(0) }; WORKER_TASKS];
 static WORKER_SLEEP_ELAPSED: AtomicU64 = AtomicU64::new(0);
 static WORKER_FX_FAILURES: AtomicU64 = AtomicU64::new(0);
+static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+
+/// Prevents the single-CPU scheduler from switching tasks while a short,
+/// non-sleeping critical section is active. Hardware interrupts and clock ticks
+/// remain enabled; only context switching is deferred.
+#[must_use = "preemption is re-enabled when the guard is dropped"]
+pub struct PreemptionGuard;
+
+impl PreemptionGuard {
+    pub fn new() -> Self {
+        let restore_interrupts = !interrupts_are_disabled();
+        unsafe {
+            asm!("cli", options(nomem, nostack));
+        }
+        PREEMPTION_DISABLE_DEPTH.fetch_add(1, Ordering::AcqRel);
+        if restore_interrupts {
+            unsafe {
+                asm!("sti", options(nomem, nostack));
+            }
+        }
+        Self
+    }
+}
+
+impl Drop for PreemptionGuard {
+    fn drop(&mut self) {
+        let restore_interrupts = !interrupts_are_disabled();
+        unsafe {
+            asm!("cli", options(nomem, nostack));
+        }
+        let previous = PREEMPTION_DISABLE_DEPTH.fetch_sub(1, Ordering::AcqRel);
+        if previous == 0 {
+            // Recover from a corrupted nesting count without wrapping to usize::MAX.
+            PREEMPTION_DISABLE_DEPTH.store(0, Ordering::Release);
+        }
+        if restore_interrupts {
+            unsafe {
+                asm!("sti", options(nomem, nostack));
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerError {
@@ -645,7 +687,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         stack_pointer: frame,
         fx_state: saved_fx_state as *const FxState,
     };
-    if frame.is_null() {
+    if frame.is_null() || PREEMPTION_DISABLE_DEPTH.load(Ordering::Acquire) != 0 {
         return unchanged();
     }
 

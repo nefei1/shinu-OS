@@ -2,7 +2,7 @@ use core::{cell::UnsafeCell, mem::size_of};
 
 use crate::{
     acpi::{AcpiInfo, PciSegmentInfo},
-    paging::MappingWindow,
+    paging::{MappedRange, MappingWindow},
 };
 
 const MAX_PCI_DEVICES: usize = 256;
@@ -97,6 +97,8 @@ pub struct PciDevice {
     pub bus: u8,
     pub device: u8,
     pub function: u8,
+    /// Physical base of this function's 1 MiB ECAM bus window.
+    pub config_bus_address: u64,
     pub vendor_id: u16,
     pub device_id: u16,
     pub revision_id: u8,
@@ -182,6 +184,62 @@ impl PciState {
             devices: [None; MAX_PCI_DEVICES],
         }
     }
+}
+
+/// Temporary, uncached access to one PCI function's ECAM configuration space.
+pub struct PciConfigAccess {
+    mapping: MappedRange,
+    function_offset: usize,
+}
+
+impl PciConfigAccess {
+    fn register_pointer(&self, offset: u16, size: usize) -> Option<*mut u8> {
+        let offset = self.function_offset.checked_add(usize::from(offset))?;
+        let end = offset.checked_add(size)?;
+        if end > ECAM_BUS_WINDOW_SIZE {
+            return None;
+        }
+
+        // The MappingWindow guard owns this mapping until this accessor drops.
+        Some(unsafe { self.mapping.as_ptr().add(offset) as *mut u8 })
+    }
+
+    pub fn read_u16(&self, offset: u16) -> Option<u16> {
+        if offset & 1 != 0 {
+            return None;
+        }
+
+        let pointer = self.register_pointer(offset, size_of::<u16>())?;
+        Some(unsafe { pointer.cast::<u16>().read_volatile() }.to_le())
+    }
+
+    pub fn write_u16(&self, offset: u16, value: u16) -> bool {
+        if offset & 1 != 0 {
+            return false;
+        }
+
+        let Some(pointer) = self.register_pointer(offset, size_of::<u16>()) else {
+            return false;
+        };
+        unsafe {
+            pointer.cast::<u16>().write_volatile(value.to_le());
+        }
+        true
+    }
+}
+
+pub fn open_config(
+    device: &PciDevice,
+    window: &MappingWindow,
+) -> Result<PciConfigAccess, PciError> {
+    let mapping = window
+        .map_uncached(device.config_bus_address, ECAM_BUS_WINDOW_SIZE)
+        .map_err(|_| PciError::MappingUnavailable)?;
+
+    Ok(PciConfigAccess {
+        mapping,
+        function_offset: function_offset(device.device, device.function),
+    })
 }
 
 struct PciCell(UnsafeCell<PciState>);
@@ -780,6 +838,7 @@ fn enumerate_segment(
                     bus,
                     device: device_number,
                     function: function_number,
+                    config_bus_address: physical_address,
                     vendor_id,
                     device_id: (identity >> 16) as u16,
                     revision_id: class_register as u8,
