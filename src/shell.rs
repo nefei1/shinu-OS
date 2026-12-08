@@ -36,14 +36,14 @@ fn print_help() {
     serial_write(b"  memory   Show physical memory information\r\n");
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");
-    serial_write(b"  cat      Print a file from the mounted FAT32 volume\r\n");
-    serial_write(b"  ls       List a directory on the mounted FAT32 volume\r\n");
+    serial_write(b"  cat      Print a file (quote paths containing spaces)\r\n");
+    serial_write(b"  ls       List a directory (quote paths containing spaces)\r\n");
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
     serial_write(b"  append   Append text to an existing file: append <path> <text>\r\n");
     serial_write(b"  mkdir    Create a directory (quote paths containing spaces)\r\n");
-    serial_write(b"  rm       Remove a regular file\r\n");
-    serial_write(b"  rmdir    Remove an empty directory\r\n");
+    serial_write(b"  rm       Remove a file (quote paths containing spaces)\r\n");
+    serial_write(b"  rmdir    Remove an empty directory (quote paths containing spaces)\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
@@ -365,6 +365,14 @@ fn initialize_vfs(vfs_test: bool) {
 }
 
 fn run_vfs_self_test() {
+    if parse_path_argument(b"\"Long filename.txt\"") != Some(&b"Long filename.txt"[..]) {
+        fail_storage_self_test(b"shell quoted path parsing failed");
+    }
+    if split_path_and_text(b"\"Long filename.txt\" sample text")
+        .is_none_or(|(path, content)| path != b"Long filename.txt" || content != b"sample text")
+    {
+        fail_storage_self_test(b"shell quoted path and text parsing failed");
+    }
     if !crate::fat32_lfn::self_test() {
         fail_storage_self_test(b"VFAT long-name codec self-test failed");
     }
@@ -652,7 +660,28 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_FAT32_LFN_OK\r\n");
 }
 
-fn execute_ls(path: &[u8]) {
+fn parse_path_argument(argument: &[u8]) -> Option<&[u8]> {
+    if argument.first() == Some(&b'"') {
+        if argument.len() < 2 || argument.last() != Some(&b'"') {
+            return None;
+        }
+        let path = &argument[1..argument.len() - 1];
+        if path.contains(&b'"') {
+            return None;
+        }
+        Some(path)
+    } else if argument.contains(&b'"') {
+        None
+    } else {
+        Some(argument)
+    }
+}
+
+fn execute_ls(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: ls <path> (quote paths containing spaces)\r\n");
+        return;
+    };
     let path = if path.is_empty() { &b"/"[..] } else { path };
     let mut count = 0usize;
 
@@ -679,7 +708,11 @@ fn execute_ls(path: &[u8]) {
     }
 }
 
-fn execute_cat(path: &[u8]) {
+fn execute_cat(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: cat <path> (quote paths containing spaces)\\r\\n");
+        return;
+    };
     if path.is_empty() {
         serial_write(b"Usage: cat <path>\r\n");
         return;
@@ -708,7 +741,11 @@ fn execute_cat(path: &[u8]) {
     serial_write(b"\r\nSHINU_SHELL_CAT_OK\r\n");
 }
 
-fn execute_touch(path: &[u8]) {
+fn execute_touch(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: touch <path> (quote paths containing spaces)\\r\\n");
+        return;
+    };
     if path.is_empty() {
         serial_write(b"Usage: touch <path>\r\n");
         return;
@@ -787,7 +824,11 @@ fn execute_append(argument: &[u8]) {
     }
 }
 
-fn execute_mkdir(path: &[u8]) {
+fn execute_mkdir(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\\r\\n");
+        return;
+    };
     if path.is_empty() {
         serial_write(b"Usage: mkdir <path>\r\n");
         return;
@@ -799,7 +840,11 @@ fn execute_mkdir(path: &[u8]) {
     }
 }
 
-fn execute_rm(path: &[u8]) {
+fn execute_rm(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: rm <path> (quote paths containing spaces)\\r\\n");
+        return;
+    };
     if path.is_empty() {
         serial_write(b"Usage: rm <path>\r\n");
         return;
@@ -811,7 +856,11 @@ fn execute_rm(path: &[u8]) {
     }
 }
 
-fn execute_rmdir(path: &[u8]) {
+fn execute_rmdir(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: rmdir <path> (quote paths containing spaces)\\r\\n");
+        return;
+    };
     if path.is_empty() {
         serial_write(b"Usage: rmdir <path>\r\n");
         return;
