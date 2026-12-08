@@ -1,4 +1,4 @@
-use limine::memmap::Entry;
+use limine::memmap::{Entry, MEMMAP_USABLE};
 
 use crate::paging::MappingWindow;
 
@@ -9,6 +9,7 @@ const SDT_HEADER_LENGTH: usize = 36;
 const MAX_RSDP_LENGTH: usize = 4096;
 const MAX_SDT_LENGTH: usize = 1024 * 1024;
 const MAX_IO_APICS: usize = 8;
+const MAX_PHYSICAL_ADDRESS_BITS: u8 = 52;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AcpiError {
@@ -79,6 +80,50 @@ fn range_is_in_map(entries: &[&Entry], physical: u64, length: usize) -> bool {
         };
 
         physical >= entry.base && end <= region_end
+    })
+}
+
+/// Validates firmware-described MMIO without assuming that it is ordinary RAM.
+///
+/// Firmware memory maps may describe APIC windows as reserved, and some
+/// bootloader maps omit device-MMIO holes entirely. The address must still fit
+/// the CPU's physical-address width and must not alias memory reported usable.
+fn mmio_range_is_valid(
+    entries: &[&Entry],
+    physical: u64,
+    length: usize,
+    physical_address_bits: u8,
+) -> bool {
+    if physical == 0
+        || physical & 4095 != 0
+        || length == 0
+        || physical_address_bits == 0
+        || physical_address_bits > MAX_PHYSICAL_ADDRESS_BITS
+    {
+        return false;
+    }
+
+    let Some(address_limit) = 1u64.checked_shl(physical_address_bits as u32) else {
+        return false;
+    };
+    let Some(end) = physical.checked_add(length as u64) else {
+        return false;
+    };
+
+    if end > address_limit {
+        return false;
+    }
+
+    entries.iter().all(|entry| {
+        if entry.type_ != MEMMAP_USABLE {
+            return true;
+        }
+
+        let Some(region_end) = entry.base.checked_add(entry.length) else {
+            return false;
+        };
+
+        end <= entry.base || physical >= region_end
     })
 }
 
@@ -264,6 +309,7 @@ fn parse_madt(
     table: SdtInfo,
     window: &MappingWindow,
     entries: &[&Entry],
+    physical_address_bits: u8,
 ) -> Result<AcpiInfo, AcpiError> {
     let pointer = window
         .map(table.physical_address, table.length)
@@ -323,10 +369,12 @@ fn parse_madt(
                     global_irq_base: unsafe { read_u32(pointer, offset + 8) },
                 };
 
-                if io_apic.physical_address == 0
-                    || io_apic.physical_address as u64 % 4096 != 0
-                    || !range_is_in_map(entries, io_apic.physical_address as u64, 4096)
-                {
+                if !mmio_range_is_valid(
+                    entries,
+                    io_apic.physical_address as u64,
+                    4096,
+                    physical_address_bits,
+                ) {
                     return Err(AcpiError::MalformedMadt);
                 }
 
@@ -387,10 +435,12 @@ fn parse_madt(
         offset += entry_length;
     }
 
-    if local_apic_address == 0
-        || local_apic_address % 4096 != 0
-        || !range_is_in_map(entries, local_apic_address, 4096)
-    {
+    if !mmio_range_is_valid(
+        entries,
+        local_apic_address,
+        4096,
+        physical_address_bits,
+    ) {
         return Err(AcpiError::MalformedMadt);
     }
 
@@ -421,6 +471,7 @@ fn parse_madt(
 pub fn discover(
     rsdp_physical: u64,
     entries: &[&Entry],
+    physical_address_bits: u8,
 ) -> Result<AcpiInfo, AcpiError> {
     let rsdp_window = MappingWindow::new().map_err(map_error)?;
     let root_window = MappingWindow::new().map_err(map_error)?;
@@ -504,7 +555,7 @@ pub fn discover(
     drop(root_mapping);
 
     let table = madt.ok_or(AcpiError::MadtNotFound)?;
-    let mut info = parse_madt(table, &child_window, entries)?;
+    let mut info = parse_madt(table, &child_window, entries, physical_address_bits)?;
 
     info.rsdp_revision = rsdp_revision;
     info.used_xsdt = used_xsdt;
