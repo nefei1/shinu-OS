@@ -2409,6 +2409,9 @@ jobs:
           grep -Fq "SHINU_SHELL_COMMAND=exec init.elf" build/qemu-shell.log
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_PARENT_OK" build/qemu-shell.log
+          grep -Fq "SHINU_PROCESS_ORPHAN_SPAWNED" build/qemu-shell.log
+          grep -Fq "SHINU_PROCESS_ORPHAN_ENTRY_OK" build/qemu-shell.log
+          ! grep -Fq "SHINU_PROCESS_ORPHAN_ARG_BAD" build/qemu-shell.log
           test "$(grep -o "SHINU_PROCESS_CHILD_OK" build/qemu-shell.log | wc -l)" -eq 3
           grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
           grep -Fq "SHINU_STDERR_OK" build/qemu-shell.log
