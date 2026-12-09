@@ -11,12 +11,13 @@ use crate::{
     block::{BlockDevice, BlockDeviceInfo, BlockError, SECTOR_SIZE},
     clock,
     memory,
-    paging::MappingWindow,
+    paging::{MappedRange, MappingWindow},
     pci::{self, PciBarKind, PciConfigAccess, PciDevice},
 };
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_BLK_LEGACY_DEVICE_ID: u16 = 0x1001;
+const VIRTIO_BLK_MODERN_DEVICE_ID: u16 = 0x1042;
 
 const PCI_STATUS_CAPABILITIES_LIST: u16 = 1 << 4;
 const PCI_CAPABILITY_POINTER: u16 = 0x34;
@@ -45,15 +46,38 @@ const REG_DEVICE_STATUS: u16 = 0x12;
 const REG_DEVICE_CONFIG_CAPACITY_LOW: u16 = 0x14;
 const REG_DEVICE_CONFIG_CAPACITY_HIGH: u16 = 0x18;
 
+const COMMON_DEVICE_FEATURE_SELECT: usize = 0x00;
+const COMMON_DEVICE_FEATURE: usize = 0x04;
+const COMMON_DRIVER_FEATURE_SELECT: usize = 0x08;
+const COMMON_DRIVER_FEATURE: usize = 0x0C;
+const COMMON_DEVICE_STATUS: usize = 0x14;
+const COMMON_CONFIG_GENERATION: usize = 0x15;
+const COMMON_QUEUE_SELECT: usize = 0x16;
+const COMMON_QUEUE_SIZE: usize = 0x18;
+const COMMON_QUEUE_MSIX_VECTOR: usize = 0x1A;
+const COMMON_QUEUE_ENABLE: usize = 0x1C;
+const COMMON_QUEUE_NOTIFY_OFF: usize = 0x1E;
+const COMMON_QUEUE_DESC: usize = 0x20;
+const COMMON_QUEUE_DRIVER: usize = 0x28;
+const COMMON_QUEUE_DEVICE: usize = 0x30;
+
+const PCI_COMMAND: u16 = 0x04;
+const PCI_COMMAND_IO_SPACE: u16 = 1 << 0;
+const PCI_COMMAND_MEMORY_SPACE: u16 = 1 << 1;
+const PCI_COMMAND_BUS_MASTER: u16 = 1 << 2;
+const MAX_VIRTIO_MMIO_REGION_SIZE: usize = 1024 * 1024;
+
 const STATUS_ACKNOWLEDGE: u8 = 1;
 const STATUS_DRIVER: u8 = 2;
 const STATUS_DRIVER_OK: u8 = 4;
+const STATUS_FEATURES_OK: u8 = 8;
 const STATUS_DEVICE_NEEDS_RESET: u8 = 64;
 const STATUS_FAILED: u8 = 128;
 const STATUS_ERROR_MASK: u8 = STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED;
 
 const FEATURE_BLK_READ_ONLY: u32 = 1 << 5;
 const FEATURE_BLK_FLUSH: u32 = 1 << 9;
+const FEATURE_VERSION_1: u32 = 1 << 0;
 const REQUEST_TYPE_FLUSH: u32 = 4;
 
 const DESC_NEXT: u16 = 1;
@@ -330,6 +354,10 @@ pub enum VirtioBlockError {
     PciMappingUnavailable,
     PciConfigurationUnavailable,
     InvalidIoBar,
+    InvalidMmioBar,
+    InvalidModernCapability,
+    ModernFeatureNotSupported,
+    MmioMappingUnavailable,
     DmaUnavailable,
     InvalidQueue,
     DeviceRejected,
@@ -619,6 +647,332 @@ fn io_write_u32(port: u16, value: u32) {
             in("eax") value,
             options(nomem, nostack, preserves_flags),
         );
+    }
+}
+
+struct MmioRegion {
+    mapping: MappedRange,
+    length: usize,
+}
+
+impl MmioRegion {
+    fn map(
+        device: &PciDevice,
+        capability: VirtioPciRegionCapability,
+    ) -> Result<Self, VirtioBlockError> {
+        let bar = device
+            .bars
+            .iter()
+            .flatten()
+            .find(|bar| bar.index == capability.bar)
+            .ok_or(VirtioBlockError::InvalidMmioBar)?;
+        if !matches!(bar.kind, PciBarKind::Memory32 | PciBarKind::Memory64)
+            || bar.base_address == 0
+        {
+            return Err(VirtioBlockError::InvalidMmioBar);
+        }
+
+        let length = usize::try_from(capability.length)
+            .map_err(|_| VirtioBlockError::InvalidModernCapability)?;
+        if length == 0 || length > MAX_VIRTIO_MMIO_REGION_SIZE {
+            return Err(VirtioBlockError::InvalidModernCapability);
+        }
+
+        let physical_address = bar
+            .base_address
+            .checked_add(u64::from(capability.offset))
+            .ok_or(VirtioBlockError::InvalidMmioBar)?;
+        physical_address
+            .checked_add(u64::from(capability.length))
+            .ok_or(VirtioBlockError::InvalidMmioBar)?;
+
+        let window = MappingWindow::new()
+            .map_err(|_| VirtioBlockError::MmioMappingUnavailable)?;
+        let mapping = window
+            .map_uncached(physical_address, length)
+            .map_err(|_| VirtioBlockError::MmioMappingUnavailable)?;
+
+        Ok(Self { mapping, length })
+    }
+
+    fn register_pointer(
+        &self,
+        offset: usize,
+        size: usize,
+        alignment: usize,
+    ) -> Option<*mut u8> {
+        if alignment == 0 || offset & (alignment - 1) != 0 {
+            return None;
+        }
+        let end = offset.checked_add(size)?;
+        if end > self.length {
+            return None;
+        }
+        Some(unsafe { self.mapping.as_ptr().add(offset) as *mut u8 })
+    }
+
+    fn read_u8(&self, offset: usize) -> Option<u8> {
+        let pointer = self.register_pointer(offset, size_of::<u8>(), 1)?;
+        Some(unsafe { pointer.read_volatile() })
+    }
+
+    fn read_u16(&self, offset: usize) -> Option<u16> {
+        let pointer = self.register_pointer(offset, size_of::<u16>(), 2)?;
+        Some(u16::from_le(unsafe { pointer.cast::<u16>().read_volatile() }))
+    }
+
+    fn read_u32(&self, offset: usize) -> Option<u32> {
+        let pointer = self.register_pointer(offset, size_of::<u32>(), 4)?;
+        Some(u32::from_le(unsafe { pointer.cast::<u32>().read_volatile() }))
+    }
+
+    fn write_u8(&self, offset: usize, value: u8) -> bool {
+        let Some(pointer) = self.register_pointer(offset, size_of::<u8>(), 1) else {
+            return false;
+        };
+        unsafe { pointer.write_volatile(value) };
+        true
+    }
+
+    fn write_u16(&self, offset: usize, value: u16) -> bool {
+        let Some(pointer) = self.register_pointer(offset, size_of::<u16>(), 2) else {
+            return false;
+        };
+        unsafe { pointer.cast::<u16>().write_volatile(value.to_le()) };
+        true
+    }
+
+    fn write_u32(&self, offset: usize, value: u32) -> bool {
+        let Some(pointer) = self.register_pointer(offset, size_of::<u32>(), 4) else {
+            return false;
+        };
+        unsafe { pointer.cast::<u32>().write_volatile(value.to_le()) };
+        true
+    }
+
+    fn write_u64(&self, offset: usize, value: u64) -> bool {
+        let Some(pointer) = self.register_pointer(offset, size_of::<u64>(), 8) else {
+            return false;
+        };
+        unsafe { pointer.cast::<u64>().write_volatile(value.to_le()) };
+        true
+    }
+}
+
+struct ModernVirtioPci {
+    common: MmioRegion,
+    notify: MmioRegion,
+    device: MmioRegion,
+    notify_multiplier: u32,
+}
+
+impl ModernVirtioPci {
+    fn map(
+        device: &PciDevice,
+        capabilities: VirtioPciCapabilities,
+    ) -> Result<Self, VirtioBlockError> {
+        Ok(Self {
+            common: MmioRegion::map(device, capabilities.common)?,
+            notify: MmioRegion::map(device, capabilities.notify)?,
+            device: MmioRegion::map(device, capabilities.device)?,
+            notify_multiplier: capabilities.notify_multiplier,
+        })
+    }
+
+    fn read_capacity(&self) -> Option<u64> {
+        for _ in 0..8 {
+            let generation_before = self.common.read_u8(COMMON_CONFIG_GENERATION)?;
+            let low = self.device.read_u32(0)?;
+            let high = self.device.read_u32(4)?;
+            let generation_after = self.common.read_u8(COMMON_CONFIG_GENERATION)?;
+            if generation_before == generation_after {
+                return Some((u64::from(high) << 32) | u64::from(low));
+            }
+        }
+        None
+    }
+
+    fn notify_queue(&self, queue_index: u16) -> bool {
+        let Some(queue_notify_offset) = self.common.read_u16(COMMON_QUEUE_NOTIFY_OFF) else {
+            return false;
+        };
+        let byte_offset = u64::from(queue_notify_offset)
+            .checked_mul(u64::from(self.notify_multiplier));
+        let Some(byte_offset) = byte_offset.and_then(|value| usize::try_from(value).ok()) else {
+            return false;
+        };
+        self.notify.write_u16(byte_offset, queue_index)
+    }
+
+    fn configure_queue(
+        &self,
+        queue_size: u16,
+        descriptor_address: u64,
+        driver_address: u64,
+        device_address: u64,
+    ) -> bool {
+        self.common.write_u16(COMMON_QUEUE_SIZE, queue_size)
+            && self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX)
+            && self.common.write_u64(COMMON_QUEUE_DESC, descriptor_address)
+            && self.common.write_u64(COMMON_QUEUE_DRIVER, driver_address)
+            && self.common.write_u64(COMMON_QUEUE_DEVICE, device_address)
+            && self.common.write_u16(COMMON_QUEUE_ENABLE, 1)
+            && self.common.read_u16(COMMON_QUEUE_ENABLE) == Some(1)
+    }
+}
+
+enum VirtioTransport {
+    LegacyIo { io_base: u16 },
+    ModernPci(ModernVirtioPci),
+}
+
+impl VirtioTransport {
+    fn read_status(&self) -> u8 {
+        match self {
+            Self::LegacyIo { io_base } => io_read_u8(*io_base + REG_DEVICE_STATUS),
+            Self::ModernPci(modern) => modern
+                .common
+                .read_u8(COMMON_DEVICE_STATUS)
+                .unwrap_or(STATUS_FAILED),
+        }
+    }
+
+    fn write_status(&self, status: u8) -> bool {
+        match self {
+            Self::LegacyIo { io_base } => {
+                io_write_u8(*io_base + REG_DEVICE_STATUS, status);
+                true
+            }
+            Self::ModernPci(modern) => modern.common.write_u8(COMMON_DEVICE_STATUS, status),
+        }
+    }
+
+    fn reset(&self) -> bool {
+        if !self.write_status(0) {
+            return false;
+        }
+        for _ in 0..DEVICE_RESET_POLL_LIMIT {
+            if self.read_status() == 0 {
+                return true;
+            }
+            spin_loop();
+        }
+        false
+    }
+
+    fn read_device_features(&self, selector: u32) -> Option<u32> {
+        match self {
+            Self::LegacyIo { io_base } => {
+                if selector == 0 {
+                    Some(io_read_u32(*io_base + REG_HOST_FEATURES))
+                } else {
+                    Some(0)
+                }
+            }
+            Self::ModernPci(modern) => {
+                if !modern
+                    .common
+                    .write_u32(COMMON_DEVICE_FEATURE_SELECT, selector)
+                {
+                    return None;
+                }
+                modern.common.read_u32(COMMON_DEVICE_FEATURE)
+            }
+        }
+    }
+
+    fn write_driver_features(&self, selector: u32, features: u32) -> bool {
+        match self {
+            Self::LegacyIo { io_base } => {
+                if selector != 0 {
+                    return features == 0;
+                }
+                io_write_u32(*io_base + REG_GUEST_FEATURES, features);
+                true
+            }
+            Self::ModernPci(modern) => {
+                modern
+                    .common
+                    .write_u32(COMMON_DRIVER_FEATURE_SELECT, selector)
+                    && modern
+                        .common
+                        .write_u32(COMMON_DRIVER_FEATURE, features)
+            }
+        }
+    }
+
+    fn select_queue_zero(&self) -> bool {
+        match self {
+            Self::LegacyIo { io_base } => {
+                io_write_u16(*io_base + REG_QUEUE_SELECT, 0);
+                true
+            }
+            Self::ModernPci(modern) => modern.common.write_u16(COMMON_QUEUE_SELECT, 0),
+        }
+    }
+
+    fn queue_size(&self) -> Option<u16> {
+        match self {
+            Self::LegacyIo { io_base } => Some(io_read_u16(*io_base + REG_QUEUE_SIZE)),
+            Self::ModernPci(modern) => modern.common.read_u16(COMMON_QUEUE_SIZE),
+        }
+    }
+
+    fn queue_is_unconfigured(&self) -> bool {
+        match self {
+            Self::LegacyIo { io_base } => {
+                io_read_u32(*io_base + REG_QUEUE_PFN) == 0
+            }
+            Self::ModernPci(modern) => {
+                modern.common.read_u16(COMMON_QUEUE_ENABLE) == Some(0)
+            }
+        }
+    }
+
+    fn configure_queue(
+        &self,
+        queue_size: u16,
+        queue_page_number: u32,
+        descriptor_address: u64,
+        driver_address: u64,
+        device_address: u64,
+    ) -> bool {
+        match self {
+            Self::LegacyIo { io_base } => {
+                io_write_u32(*io_base + REG_QUEUE_PFN, queue_page_number);
+                io_read_u32(*io_base + REG_QUEUE_PFN) == queue_page_number
+            }
+            Self::ModernPci(modern) => modern.configure_queue(
+                queue_size,
+                descriptor_address,
+                driver_address,
+                device_address,
+            ),
+        }
+    }
+
+    fn capacity_sectors(&self) -> Option<u64> {
+        match self {
+            Self::LegacyIo { io_base } => {
+                let capacity = read_capacity(*io_base);
+                (capacity != 0).then_some(capacity)
+            }
+            Self::ModernPci(modern) => modern.read_capacity().filter(|capacity| *capacity != 0),
+        }
+    }
+
+    fn notify_queue(&self, queue_index: u16) -> bool {
+        match self {
+            Self::LegacyIo { io_base } => {
+                io_write_u16(*io_base + REG_QUEUE_NOTIFY, queue_index);
+                true
+            }
+            Self::ModernPci(modern) => modern.notify_queue(queue_index),
+        }
+    }
+
+    const fn is_modern(&self) -> bool {
+        matches!(self, Self::ModernPci(_))
     }
 }
 
