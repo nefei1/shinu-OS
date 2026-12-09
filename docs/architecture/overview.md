@@ -158,6 +158,10 @@ User software enters the initial system-call ABI through interrupt vector 0x80, 
 
 The kernel validates every page touched by a write buffer against the active address space before reading it, and validates writable user permissions before copying file data into a read buffer. The QEMU user-mode test verifies that an unmapped write source and a read destination in a read-only executable page are rejected with a bad-address error. A second test writes to the user stack and then attempts to execute stack memory, verifying that it is writable but NX. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The kernel loads static x86-64 ELF64 `ET_EXEC` files from FAT32 through `exec <path>`. Only bounded `PT_LOAD` images are supported: at most 44 load pages and a 1 MiB file, with dynamic linking, interpreters, TLS, PIE/`ET_DYN`, overlapping segment pages, process arguments, shared memory, and a complete syscall service layer not yet implemented. The QEMU fixture has separate RX text and RW/NX BSS segments; it checks that BSS starts zeroed, can be written, and that the process can write to the kernel and exit with status zero. A second sparse ELF uses all 16 allowed PT_LOAD headers, maps 32 pages across 16 distinct PML4-boundary crossings, and verifies that those 96 segment page-table frames plus the three-frame stack path can be allocated together.
 
+## Initial TTY and standard streams
+
+The current ring-3 foundation has file-backed descriptors but no standard input descriptor. The kernel shell consumes the PS/2 character queue directly, while user processes cannot read keyboard input. The next process-runtime feature is a shared canonical TTY for the kernel shell and user processes, with descriptors 0/1/2, bounded line editing, and scheduler-backed blocking reads. The design and implementation contract are documented in [User-space terminal I/O](user-console.md).
+
 ## Planned subsystem order
 
 1. Reliable boot and serial diagnostics.
@@ -166,9 +170,10 @@ The kernel validates every page touched by a write buffer against the active add
 4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
 5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, and a fuller process/thread model built on the initial kernel-thread scheduler.
 6. Device-driver model and storage.
-7. Load static ELF64 executables from the VFS and expand process lifecycle and syscall support.
-8. Build a user-space shell, system services, shared memory, and a graphical environment.
-9. Installer, updates, recovery, and supported hardware matrix.
+7. Load bounded static ELF64 executables from the VFS and establish the initial per-process syscall ABI.
+8. Add the shared TTY service, standard streams, canonical input, and event-driven blocking reads.
+9. Build a user-space shell, system services, IPC, shared memory, and a graphical environment.
+10. Installer, updates, recovery, and supported hardware matrix.
 
 The order may change when a dependency or technical finding justifies it.
 
