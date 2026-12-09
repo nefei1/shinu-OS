@@ -1474,14 +1474,15 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                     if child.parent != Some(parent_id) || child.completion_consumed {
                         Err(WaitError::NotChild)
                     } else if child.state == TaskState::Terminated {
-                        child
-                            .exit_code
-                            .map(|exit_code| {
-                                state.tasks[slot].parent = None;
-                                state.tasks[slot].completion_consumed = true;
-                                (current, child_id, Some(exit_code))
-                            })
-                            .ok_or(WaitError::MissingExitCode)
+                        match child.exit_code {
+                            Some(exit_code) => {
+                                // The parent is current and the child is no longer executing,
+                                // so its files, address space, and user frames can be reaped now.
+                                release_user_resources(&mut state.tasks[slot]);
+                                Ok((current, child_id, Some(exit_code)))
+                            }
+                            None => Err(WaitError::MissingExitCode),
+                        }
                     } else {
                         state.tasks[current].waiting_for = Some(child_id);
                         state.tasks[current].state = TaskState::Waiting;
@@ -1539,14 +1540,21 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
         let child_has_terminated = state.tasks[child_id.slot].state == TaskState::Terminated;
 
         if current_is_running && child_has_terminated {
-            let exit_code = state.tasks[child_id.slot].exit_code;
+            let Some(exit_code) = state.tasks[child_id.slot].exit_code else {
+                state.tasks[current].waiting_for = None;
+                unsafe {
+                    asm!("sti", options(nostack));
+                }
+                return Err(WaitError::MissingExitCode);
+            };
             state.tasks[current].waiting_for = None;
-            state.tasks[child_id.slot].parent = None;
-            state.tasks[child_id.slot].completion_consumed = true;
+            // The scheduler has switched back to the parent's CR3 and kernel
+            // stack. Releasing the terminated child's resources is now safe.
+            release_user_resources(&mut state.tasks[child_id.slot]);
             unsafe {
                 asm!("sti", options(nostack));
             }
-            return exit_code.ok_or(WaitError::MissingExitCode);
+            return Ok(exit_code);
         }
 
         if current_is_running {
