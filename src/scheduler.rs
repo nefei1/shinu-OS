@@ -73,7 +73,11 @@ pub struct ProcessId(u64);
 impl ProcessId {
     /// Converts the syscall representation into an opaque token. Zero is reserved.
     pub const fn from_raw(raw: u64) -> Option<Self> {
-        if raw == 0 { None } else { Some(Self(raw)) }
+        if raw == 0 || raw > i64::MAX as u64 {
+            None
+        } else {
+            Some(Self(raw))
+        }
     }
 
     pub const fn as_raw(self) -> u64 {
@@ -1064,7 +1068,11 @@ fn enqueue_user_task(
                     Some(generation) => {
                         let process_id = NEXT_PROCESS_ID
                             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                                current.checked_add(1)
+                                if current <= i64::MAX as u64 {
+                                    current.checked_add(1)
+                                } else {
+                                    None
+                                }
                             })
                             .map_err(|_| SchedulerError::ProcessIdExhausted);
 
