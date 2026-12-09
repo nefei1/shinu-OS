@@ -12,6 +12,7 @@ pub const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 pub enum ProcessError {
     InvalidPath,
     InvalidArguments,
+    TooManyArguments,
     NotUserTask,
     NotFound,
     IsDirectory,
@@ -44,21 +45,27 @@ pub fn spawn(path: &[u8], argv: &[&[u8]]) -> Result<ProcessId, ProcessError> {
     if path.is_empty() || path.len() > 255 || path.contains(&0) {
         return Err(ProcessError::InvalidPath);
     }
-    if argv.is_empty() || argv.len() > scheduler::MAX_PROCESS_ARGUMENTS || argv[0].is_empty() {
+    if argv.is_empty() || argv[0].is_empty() {
         return Err(ProcessError::InvalidArguments);
+    }
+    if argv.len() > scheduler::MAX_PROCESS_ARGUMENTS {
+        return Err(ProcessError::TooManyArguments);
     }
 
     let mut argument_bytes = 0usize;
     for argument in argv {
-        if argument.len() > scheduler::MAX_PROCESS_ARGUMENT_LENGTH || argument.contains(&0) {
+        if argument.contains(&0) {
             return Err(ProcessError::InvalidArguments);
+        }
+        if argument.len() > scheduler::MAX_PROCESS_ARGUMENT_LENGTH {
+            return Err(ProcessError::TooManyArguments);
         }
         argument_bytes = argument_bytes
             .checked_add(argument.len())
             .and_then(|size| size.checked_add(1))
-            .ok_or(ProcessError::InvalidArguments)?;
+            .ok_or(ProcessError::TooManyArguments)?;
         if argument_bytes > scheduler::MAX_PROCESS_ARGUMENT_BYTES {
-            return Err(ProcessError::InvalidArguments);
+            return Err(ProcessError::TooManyArguments);
         }
     }
 
