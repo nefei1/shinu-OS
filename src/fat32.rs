@@ -1514,6 +1514,96 @@ impl Volume {
         }
     }
 
+    /// Checks whether the short-name slot is already marked deleted.
+    ///
+    /// This read-back resolves block devices that report a write error after
+    /// the sector has actually reached the device.
+    fn directory_slot_is_deleted<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        slot: DirectorySlot,
+    ) -> Result<bool, Fat32Error> {
+        if slot.offset.checked_add(32).is_none_or(|end| end > SECTOR_SIZE)
+            || slot.offset % 32 != 0
+        {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let mut sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(slot.sector_lba, &mut sector)
+            .map_err(Fat32Error::Block)?;
+        Ok(sector[slot.offset] == 0xE5)
+    }
+
+    /// Removes a moved entry from its old parent without exposing a duplicate.
+    ///
+    /// The SFN is the namespace commit point and is deleted before any LFN
+    /// records. Once the SFN is gone, leftover LFN records are unreachable
+    /// metadata, not a second directory entry. Cleanup of those records is
+    /// best-effort so a partial LFN cleanup cannot turn a completed move into
+    /// an apparent failure.
+    fn delete_moved_directory_entry<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        entry: &DirectoryEntry,
+    ) -> Result<(), Fat32Error> {
+        let short_slot = DirectorySlot {
+            sector_lba: entry.directory_sector,
+            offset: entry.directory_offset,
+        };
+
+        if let Err(error) = self.mark_directory_entry_deleted(
+            device,
+            short_slot.sector_lba,
+            short_slot.offset,
+        ) {
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+
+        if let Err(error) = self.flush_if_supported(device) {
+            // Do not roll the move back if the SFN is already gone: doing so
+            // could make the old parent visible again after the commit point.
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+
+        for slot in entry.lfn_slots.iter().take(entry.lfn_count as usize) {
+            let _ = self.mark_directory_entry_deleted(device, slot.sector_lba, slot.offset);
+        }
+        let _ = self.flush_if_supported(device);
+        Ok(())
+    }
+
+    /// Removes a newly-published entry during move rollback, SFN first.
+    ///
+    /// The caller restores the moved directory's ".." entry only after this
+    /// method confirms that the destination SFN is no longer visible.
+    fn delete_directory_slots_short_first<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        slots: &[DirectorySlot],
+    ) -> Result<(), Fat32Error> {
+        let short_slot = slots.last().copied().ok_or(Fat32Error::CorruptVolume)?;
+        if let Err(error) = self.mark_directory_entry_deleted(
+            device,
+            short_slot.sector_lba,
+            short_slot.offset,
+        ) {
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+
+        for slot in &slots[..slots.len() - 1] {
+            let _ = self.mark_directory_entry_deleted(device, slot.sector_lba, slot.offset);
+        }
+        self.flush_if_supported(device)
+    }
+
     /// Marks a partially-created or newly-published directory entry sequence as deleted.
     fn delete_directory_slots<B: BlockDevice>(
         &self,
@@ -1670,9 +1760,27 @@ impl Volume {
             }
         }
 
+        // The old SFN is removed first: that is the namespace commit point.
+        // If it cannot be removed, unpublish the destination before restoring
+        // ".." so the directory is never intentionally exposed in two parents.
+        if let Err(error) = self.delete_moved_directory_entry(device, &source_entry) {
+            if self.delete_directory_slots_short_first(device, &slots).is_ok() {
+                if is_directory && source_parent != destination_parent {
+                    let _ = self.update_directory_parent(
+                        device,
+                        source_entry.first_cluster,
+                        destination_parent,
+                        source_parent,
+                    );
+                }
+            }
+            return Err(error);
+        }
+
         // Do not reclaim or copy the entry's cluster chain: the new SFN points
-        // to the same data. Only the old LFN/SFN records are removed.
-        self.delete_directory_entry(device, &source_entry)
+        // to the same data. The old SFN is already gone; any LFN cleanup failure
+        // leaves only unreachable LFN records and does not undo the move.
+        Ok(())
     }
 
     /// Returns the on-disk identity of a regular file without opening it.
