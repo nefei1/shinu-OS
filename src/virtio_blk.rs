@@ -32,7 +32,9 @@ const REG_DEVICE_CONFIG_CAPACITY_HIGH: u16 = 0x18;
 const STATUS_ACKNOWLEDGE: u8 = 1;
 const STATUS_DRIVER: u8 = 2;
 const STATUS_DRIVER_OK: u8 = 4;
+const STATUS_DEVICE_NEEDS_RESET: u8 = 64;
 const STATUS_FAILED: u8 = 128;
+const STATUS_ERROR_MASK: u8 = STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED;
 
 const FEATURE_BLK_READ_ONLY: u32 = 1 << 5;
 const FEATURE_BLK_FLUSH: u32 = 1 << 9;
@@ -45,6 +47,7 @@ const QUEUE_ALIGNMENT: usize = 4096;
 const MIN_QUEUE_SIZE: u16 = 4;
 const REQUEST_DATA_OFFSET: usize = 64;
 const IO_TIMEOUT_TICKS: u64 = 500;
+const DEVICE_RESET_POLL_LIMIT: usize = 100_000;
 
 /// Maximum number of contiguous sectors that fit in one request DMA page.
 pub const MAX_TRANSFER_SECTORS: usize =
@@ -139,6 +142,17 @@ impl Drop for DmaRegion {
     }
 }
 
+fn reset_device(io_base: u16) -> bool {
+    io_write_u8(io_base + REG_DEVICE_STATUS, 0);
+    for _ in 0..DEVICE_RESET_POLL_LIMIT {
+        if io_read_u8(io_base + REG_DEVICE_STATUS) == 0 {
+            return true;
+        }
+        spin_loop();
+    }
+    false
+}
+
 struct DeviceResetGuard {
     io_base: u16,
     armed: bool,
@@ -147,7 +161,7 @@ struct DeviceResetGuard {
 impl Drop for DeviceResetGuard {
     fn drop(&mut self) {
         if self.armed {
-            io_write_u8(self.io_base + REG_DEVICE_STATUS, 0);
+            let _ = reset_device(self.io_base);
         }
     }
 }
@@ -155,20 +169,59 @@ impl Drop for DeviceResetGuard {
 struct VirtioBlock {
     io_base: u16,
     info: BlockDeviceInfo,
-    queue: DmaRegion,
-    request: DmaRegion,
+    queue: Option<DmaRegion>,
+    request: Option<DmaRegion>,
     queue_size: u16,
     descriptor_bytes: usize,
     used_ring_offset: usize,
     available_index: u16,
     used_index: u16,
     requests_submitted: u64,
+    failed: bool,
+}
+
+impl VirtioBlock {
+    fn queue_dma(&self) -> &DmaRegion {
+        self.queue.as_ref().expect("active VirtIO queue DMA region")
+    }
+
+    fn request_dma(&self) -> &DmaRegion {
+        self.request.as_ref().expect("active VirtIO request DMA region")
+    }
+
+    fn ensure_operational(&mut self) -> Result<(), BlockError> {
+        if self.failed {
+            return Err(BlockError::NotReady);
+        }
+
+        let status = io_read_u8(self.io_base + REG_DEVICE_STATUS);
+        if status & STATUS_ERROR_MASK != 0 {
+            // The device may still own an in-flight descriptor. Latch the
+            // failure so no queue or request memory is reused.
+            self.failed = true;
+            return Err(BlockError::DeviceError);
+        }
+
+        Ok(())
+    }
 }
 
 impl Drop for VirtioBlock {
     fn drop(&mut self) {
-        // Reset the device before its DMA memory is reclaimed.
-        io_write_u8(self.io_base + REG_DEVICE_STATUS, 0);
+        if reset_device(self.io_base) {
+            // The device has acknowledged reset and can no longer access DMA.
+            drop(self.queue.take());
+            drop(self.request.take());
+        } else {
+            // Keep DMA pages reserved if reset completion cannot be proven.
+            // Releasing either region could let the device DMA into reused RAM.
+            if let Some(queue) = self.queue.take() {
+                core::mem::forget(queue);
+            }
+            if let Some(request) = self.request.take() {
+                core::mem::forget(request);
+            }
+        }
     }
 }
 
@@ -415,15 +468,18 @@ impl VirtioBlock {
                 device_read_only: negotiated_features & FEATURE_BLK_READ_ONLY != 0,
                 flush_supported: negotiated_features & FEATURE_BLK_FLUSH != 0,
             },
-            queue,
-            request,
+            queue: Some(queue),
+            request: Some(request),
             queue_size,
             descriptor_bytes: usize::from(queue_size) * size_of::<VirtqueueDescriptor>(),
             used_ring_offset,
             available_index: 0,
             used_index: 0,
             requests_submitted: 0,
+            failed: false,
         };
+        // VirtioBlock now owns reset and DMA reclamation.
+        reset_guard.armed = false;
 
         // VirtIO's legacy PCI transport uses a 4 KiB used-ring alignment.
         let available_ring = unsafe {
@@ -453,21 +509,20 @@ impl VirtioBlock {
             io_base + REG_DEVICE_STATUS,
             STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
         );
-        if io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_DRIVER_OK == 0
-            || io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_FAILED != 0
+        let device_status = io_read_u8(io_base + REG_DEVICE_STATUS);
+        if device_status & STATUS_DRIVER_OK == 0
+            || device_status & STATUS_ERROR_MASK != 0
         {
             return Err(VirtioBlockError::DeviceRejected);
         }
 
-        // From here on VirtioBlock::drop owns reset and DMA reclamation.
-        reset_guard.armed = false;
         let _ = request_physical;
         Ok(device)
     }
 
     fn read_used_index(&self) -> u16 {
         let pointer = unsafe {
-            self.queue
+            self.queue_dma()
                 .pointer
                 .as_ptr()
                 .add(self.used_ring_offset + 2)
@@ -477,8 +532,9 @@ impl VirtioBlock {
     }
 
     fn submit_request(&mut self) -> Result<(), BlockError> {
+        self.ensure_operational()?;
         let available_ring = unsafe {
-            self.queue
+            self.queue_dma()
                 .pointer
                 .as_ptr()
                 .add(self.descriptor_bytes)
@@ -498,10 +554,18 @@ impl VirtioBlock {
 
         let start_tick = clock::ticks();
         loop {
+            let status = io_read_u8(self.io_base + REG_DEVICE_STATUS);
+            if status & STATUS_ERROR_MASK != 0 {
+                self.failed = true;
+                return Err(BlockError::DeviceError);
+            }
             if self.read_used_index() != self.used_index {
                 break;
             }
             if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
+                // A late completion may still DMA into the request page. Do
+                // not permit this queue or its buffers to be used again.
+                self.failed = true;
                 return Err(BlockError::Timeout);
             }
             spin_loop();
@@ -509,7 +573,7 @@ impl VirtioBlock {
 
         fence(Ordering::Acquire);
         let used_elements = unsafe {
-            self.queue
+            self.queue_dma()
                 .pointer
                 .as_ptr()
                 .add(self.used_ring_offset + 4)
@@ -521,6 +585,7 @@ impl VirtioBlock {
 
         let completed_id = u32::from_le(completed.id);
         if completed_id != 0 {
+            self.failed = true;
             return Err(BlockError::InvalidCompletionId(completed_id));
         }
 
@@ -531,11 +596,12 @@ impl VirtioBlock {
     }
 
     fn flush_request(&mut self) -> Result<(), BlockError> {
+        self.ensure_operational()?;
         if !self.info.flush_supported {
             return Err(BlockError::UnsupportedOperation);
         }
 
-        let request_virtual = self.request.pointer.as_ptr();
+        let request_virtual = self.request_dma().pointer.as_ptr();
         let request_physical = (request_virtual as u64)
             .checked_sub(memory::hhdm_offset())
             .ok_or(BlockError::DeviceError)?;
@@ -557,7 +623,7 @@ impl VirtioBlock {
                 .write_volatile(0xFF);
         }
 
-        let descriptors = self.queue.pointer.as_ptr().cast::<VirtqueueDescriptor>();
+        let descriptors = self.queue_dma().pointer.as_ptr().cast::<VirtqueueDescriptor>();
         unsafe {
             descriptors.add(0).write_volatile(VirtqueueDescriptor {
                 address: request_physical.to_le(),
@@ -592,6 +658,7 @@ impl VirtioBlock {
         input: &[u8],
         output: Option<&mut [u8]>,
     ) -> Result<(), BlockError> {
+        self.ensure_operational()?;
         let write = output.is_none();
         let buffer_length = match output.as_ref() {
             Some(buffer) => buffer.len(),
@@ -606,7 +673,7 @@ impl VirtioBlock {
             return Err(BlockError::InvalidBufferLength);
         }
 
-        let request_virtual = self.request.pointer.as_ptr();
+        let request_virtual = self.request_dma().pointer.as_ptr();
         let request_physical = (request_virtual as u64)
             .checked_sub(memory::hhdm_offset())
             .ok_or(BlockError::DeviceError)?;
@@ -638,7 +705,7 @@ impl VirtioBlock {
             status_virtual.write_volatile(0xFF);
         }
 
-        let descriptors = self.queue.pointer.as_ptr().cast::<VirtqueueDescriptor>();
+        let descriptors = self.queue_dma().pointer.as_ptr().cast::<VirtqueueDescriptor>();
         unsafe {
             descriptors.add(0).write_volatile(VirtqueueDescriptor {
                 address: request_physical.to_le(),
@@ -679,7 +746,11 @@ impl VirtioBlock {
 
 impl BlockDevice for VirtioBlock {
     fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
-        Ok(self.info)
+        if self.failed {
+            Err(BlockError::NotReady)
+        } else {
+            Ok(self.info)
+        }
     }
 
     fn read_sectors(
@@ -687,6 +758,7 @@ impl BlockDevice for VirtioBlock {
         first_sector: u64,
         output: &mut [u8],
     ) -> Result<(), BlockError> {
+        self.ensure_operational()?;
         if output.len() % SECTOR_SIZE != 0 {
             return Err(BlockError::InvalidBufferLength);
         }
@@ -719,6 +791,7 @@ impl BlockDevice for VirtioBlock {
         first_sector: u64,
         input: &[u8],
     ) -> Result<(), BlockError> {
+        self.ensure_operational()?;
         if self.info.device_read_only {
             return Err(BlockError::ReadOnly);
         }
