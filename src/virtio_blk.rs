@@ -484,7 +484,7 @@ impl VirtioBlock {
         // VirtIO's legacy PCI transport uses a 4 KiB used-ring alignment.
         let available_ring = unsafe {
             device
-                .queue
+                .queue_dma()
                 .pointer
                 .as_ptr()
                 .add(device.descriptor_bytes)
@@ -882,7 +882,12 @@ pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
 
 pub fn info() -> Option<BlockDeviceInfo> {
     let _guard = DeviceLockGuard::acquire();
-    unsafe { (*DEVICE.0.get()).as_ref().map(|device| device.info) }
+    unsafe {
+        (*DEVICE.0.get())
+            .as_ref()
+            .filter(|device| !device.failed)
+            .map(|device| device.info)
+    }
 }
 
 pub fn read_sectors(first_sector: u64, output: &mut [u8]) -> Result<(), BlockError> {
