@@ -30,6 +30,7 @@ mod apic;
 mod block;
 mod clock;
 mod cpu;
+mod elf;
 mod gdt;
 mod fpu;
 mod fat32;

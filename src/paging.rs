@@ -591,7 +591,7 @@ impl AddressSpace {
         self.map_user_page_with_permissions(virtual_address, physical_address, false, true)
     }
 
-    fn map_user_page_with_permissions(
+    pub fn map_user_page_with_permissions(
         &mut self,
         virtual_address: u64,
         physical_address: u64,
