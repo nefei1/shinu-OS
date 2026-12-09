@@ -10,7 +10,8 @@ const PAGE_CACHE_DISABLE: u64 = 1 << 4;
 const PAGE_LARGE: u64 = 1 << 7;
 const PAGE_GLOBAL: u64 = 1 << 8;
 const PAGE_NO_EXECUTE: u64 = 1 << 63;
-const MAX_ADDRESS_SPACE_TABLES: usize = 64;
+// Six page-table frames per PT_LOAD segment cover the worst case where a segment crosses a 512 GiB boundary.
+const MAX_ADDRESS_SPACE_TABLES: usize = 96;
 
 const CR4_LA57: u64 = 1 << 12;
 const PHYSICAL_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
