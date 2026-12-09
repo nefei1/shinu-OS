@@ -756,6 +756,20 @@ pub fn is_active() -> bool {
     APIC_ACTIVE.load(Ordering::Acquire)
 }
 
+/// Returns the xAPIC destination ID used by MSI/MSI-X message addresses.
+pub fn local_apic_id() -> Option<u8> {
+    if !is_active() {
+        return None;
+    }
+
+    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire);
+    if base == 0 {
+        return None;
+    }
+
+    Some((read_local_register(base as *mut u8, LOCAL_APIC_ID) >> 24) as u8)
+}
+
 /// Sends the xAPIC end-of-interrupt command for the currently serviced vector.
 pub fn end_of_interrupt() {
     let base = LOCAL_APIC_MMIO.load(Ordering::Acquire);

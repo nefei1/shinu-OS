@@ -4,7 +4,7 @@ use core::{
     hint::spin_loop,
     mem::size_of,
     ptr::NonNull,
-    sync::atomic::{fence, AtomicBool, Ordering},
+    sync::atomic::{fence, AtomicBool, AtomicU64, Ordering},
 };
 
 use crate::{
@@ -619,6 +619,24 @@ unsafe impl Sync for DeviceSlot {}
 
 static DEVICE: DeviceSlot = DeviceSlot(UnsafeCell::new(None));
 static DEVICE_LOCK: AtomicBool = AtomicBool::new(false);
+static COMPLETION_PENDING: AtomicBool = AtomicBool::new(false);
+static COMPLETION_INTERRUPT_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Interrupt entry point for the dedicated VirtIO block MSI-X vector.
+///
+/// Keep this path lock-free and allocation-free: it only records the event.
+/// The request owner consumes the notification and validates the used ring.
+pub fn handle_completion_interrupt() {
+    COMPLETION_INTERRUPT_COUNT.fetch_add(1, Ordering::Relaxed);
+    COMPLETION_PENDING.store(true, Ordering::Release);
+}
+
+/// Number of queue-completion MSI-X interrupts observed since boot.
+pub fn completion_interrupt_count() -> u64 {
+    COMPLETION_INTERRUPT_COUNT.load(Ordering::Acquire)
+}
+
+
 
 struct DeviceLockGuard {
     // Drop releases the preemption guard after the device lock itself.
