@@ -8,6 +8,13 @@ global_asm!(
 .global shinu_user_program_end
 .type shinu_user_program_start, @function
 shinu_user_program_start:
+    // Prove the private ring-3 stack is user-writable before testing its NX bit.
+    movabsq $0x1122334455667788, %rax
+    pushq %rax
+    popq %rbx
+    cmpq %rax, %rbx
+    jne shinu_user_program_write_failed
+
     // The syscall must reject an unmapped user pointer without dereferencing it.
     movq $1, %rax
     movq $0x1000, %rdi
@@ -57,4 +64,15 @@ pub fn program() -> &'static [u8] {
 /// A tiny test image that should terminate through the user exception path.
 pub const fn fault_program() -> &'static [u8] {
     &[0x0F, 0x0B] // UD2
+}
+
+
+/// Writes UD2 into the user stack and jumps to it. The stack is deliberately
+/// mapped writable but NX, so the instruction fetch must raise #PF (vector 14).
+pub const fn nx_fault_program() -> &'static [u8] {
+    &[
+        0x48, 0x8D, 0x44, 0x24, 0xFE, // lea -2(%rsp), %rax
+        0x66, 0xC7, 0x00, 0x0F, 0x0B, // movw $0x0B0F, (%rax)
+        0xFF, 0xE0, // jmp *%rax
+    ]
 }

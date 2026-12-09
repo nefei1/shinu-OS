@@ -146,13 +146,13 @@ CI creates test FAT32 disks in MBR and GPT form and verifies file operations in 
 
 ## User mode and initial syscall ABI
 
-The first ring-3 execution path uses a private four-level address space per user task. Kernel-half mappings are shared as supervisor-only entries; the user half begins empty. A test process receives one read-only executable code page and one private writable, non-executable stack page. Timer-driven scheduling switches CR3 between the kernel root and the selected user root. The scheduler updates TSS.RSP0 to the selected user task's kernel stack before returning to CPL3, so subsequent interrupts and exceptions enter a task-owned kernel stack.
+The kernel explicitly enables and verifies EFER.NXE before relying on page-level Execute Disable permissions. The first ring-3 execution path uses a private four-level address space per user task. Kernel-half mappings are shared as supervisor-only entries; the user half begins empty. A test process receives one read-only executable code page and one private writable, non-executable stack page. Timer-driven scheduling switches CR3 between the kernel root and the selected user root. The scheduler updates TSS.RSP0 to the selected user task's kernel stack before returning to CPL3, so subsequent interrupts and exceptions enter a task-owned kernel stack.
 
 User software enters the initial system-call ABI through interrupt vector 0x80, whose IDT gate is callable from CPL3. RAX selects the operation and RDI/RSI carry arguments:
 - syscall 0: exit(status), with status in RDI;
 - syscall 1: write(buffer, length), with a maximum length of 256 bytes; RAX returns the written byte count or a negative error.
 
-The kernel validates every page touched by a write buffer against the active address space before reading it; the QEMU user-mode test also verifies that an unmapped pointer is rejected with a bad-address error. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The initial test image is a position-independent built-in program, not yet an ELF loader. Process arguments, shared memory, a filesystem-backed executable format, full syscall services, and privilege-aware device drivers remain future work.
+The kernel validates every page touched by a write buffer against the active address space before reading it; the QEMU user-mode test also verifies that an unmapped pointer is rejected with a bad-address error. A second test writes to the user stack and then attempts to execute stack memory, verifying that it is writable but NX. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The initial test image is a position-independent built-in program, not yet an ELF loader. Process arguments, shared memory, a filesystem-backed executable format, full syscall services, and privilege-aware device drivers remain future work.
 
 ## Planned subsystem order
 

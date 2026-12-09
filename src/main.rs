@@ -460,6 +460,10 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Architecture: x86_64\r\n");
 
     let cpu_info = cpu::identify();
+    if !cpu::enable_nx(cpu_info.features) {
+        fail(b"CPU does not support or could not enable NX page protections");
+    }
+    serial_write(b"Execute Disable (NX): enabled and verified\r\nSHINU_NX_READY\r\n");
     if !cpu::tsc_frequency_math_self_test()
         || !clock::arithmetic_self_test()
         || !pic::clock_calibration_math_self_test()
@@ -1049,6 +1053,19 @@ pub extern "C" fn _start() -> ! {
     }
     serial_write(b"Ring-3 invalid-opcode exception terminated only its process: verified\r\n");
     serial_write(b"SHINU_USERMODE_FAULT_ISOLATED\r\n");
+
+    let nx_task = match scheduler::spawn_user(user::nx_fault_program()) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"could not create the user-mode NX self-test process"),
+    };
+    if scheduler::wait_for(nx_task).is_err() {
+        fail(b"waiting for the user-mode NX self-test process failed");
+    }
+    if scheduler::task_exit_code(nx_task) != Some(-15) {
+        fail(b"user stack was executable or its NX protection could not be verified");
+    }
+    serial_write(b"User stack writes succeeded and instruction fetch was blocked: verified\r\n");
+    serial_write(b"SHINU_USERMODE_NX_ENFORCED\r\n");
     interrupts::disable();
 
     let observed_ticks = clock::ticks();
