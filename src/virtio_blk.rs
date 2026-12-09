@@ -145,7 +145,11 @@ where
         return Err(VirtioPciCapabilityError::MissingCapabilityList);
     }
 
-    let mut offset = first_capability & !0x03;
+    if first_capability != 0 && first_capability & 0x03 != 0 {
+        return Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+    }
+
+    let mut offset = first_capability;
     let mut visited = [false; PCI_CAPABILITY_SLOTS];
     let mut common = None;
     let mut notify = None;
@@ -213,7 +217,9 @@ where
                         if common.is_some() {
                             return Err(VirtioPciCapabilityError::DuplicateCapability);
                         }
-                        if region_length < VIRTIO_COMMON_CFG_MIN_LENGTH {
+                        if region_length < VIRTIO_COMMON_CFG_MIN_LENGTH
+                            || region_offset & 0x03 != 0
+                        {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
                         common = Some(region);
@@ -224,12 +230,17 @@ where
                         }
                         if capability_length < PCI_NOTIFY_CAP_MIN_LENGTH
                             || region_length < VIRTIO_NOTIFY_CFG_MIN_LENGTH
+                            || region_offset & 0x01 != 0
                         {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
                         let multiplier = read_u32_from_config(&mut read, pointer + 16)
                             .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
-                        if multiplier == 0 {
+                        // VirtIO allows zero (shared notification address) or
+                        // an even power-of-two byte stride.
+                        if multiplier != 0
+                            && (multiplier < 2 || !multiplier.is_power_of_two())
+                        {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
                         notify = Some(region);
@@ -239,7 +250,9 @@ where
                         if device.is_some() {
                             return Err(VirtioPciCapabilityError::DuplicateCapability);
                         }
-                        if region_length < VIRTIO_DEVICE_CFG_MIN_LENGTH {
+                        if region_length < VIRTIO_DEVICE_CFG_MIN_LENGTH
+                            || region_offset & 0x03 != 0
+                        {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
                         device = Some(region);
@@ -351,7 +364,76 @@ pub fn capability_decode_self_test() -> bool {
         |offset| config.get(usize::from(offset)).copied(),
     ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
 
-    valid_chain && cycle_detected && invalid_pointer_detected && short_capability_detected
+    let unaligned_head_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x41,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+    let missing_list_detected = decode_virtio_pci_capabilities(
+        0,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::MissingCapabilityList);
+
+    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
+    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
+    config[0x57] = VIRTIO_PCI_CAP_COMMON_CFG;
+    let duplicate_common_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::DuplicateCapability);
+
+    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
+    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
+    config[0x44] = 6;
+    let invalid_bar_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+
+    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
+    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
+    config[0x48..0x4C].copy_from_slice(&u32::MAX.to_le_bytes());
+    let overflowing_region_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+
+    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
+    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
+    config[0x54 + 16..0x54 + 20].copy_from_slice(&0u32.to_le_bytes());
+    let zero_multiplier_accepted = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    )
+    .is_ok_and(|caps| caps.notify_multiplier == 0);
+
+    config[0x54 + 16..0x54 + 20].copy_from_slice(&1u32.to_le_bytes());
+    let invalid_multiplier_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+
+    valid_chain
+        && cycle_detected
+        && invalid_pointer_detected
+        && short_capability_detected
+        && unaligned_head_detected
+        && missing_list_detected
+        && duplicate_common_detected
+        && invalid_bar_detected
+        && overflowing_region_detected
+        && zero_multiplier_accepted
+        && invalid_multiplier_detected
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -728,9 +810,11 @@ impl MmioRegion {
         Some(u32::from_le(unsafe { pointer.cast::<u32>().read_volatile() }))
     }
 
-    fn read_u64(&self, offset: usize) -> Option<u64> {
-        let pointer = self.register_pointer(offset, size_of::<u64>(), 8)?;
-        Some(u64::from_le(unsafe { pointer.cast::<u64>().read_volatile() }))
+    fn read_u64_pair(&self, low_offset: usize) -> Option<u64> {
+        let high_offset = low_offset.checked_add(size_of::<u32>())?;
+        let low = self.read_u32(low_offset)?;
+        let high = self.read_u32(high_offset)?;
+        Some((u64::from(high) << 32) | u64::from(low))
     }
 
     fn write_u8(&self, offset: usize, value: u8) -> bool {
@@ -757,12 +841,14 @@ impl MmioRegion {
         true
     }
 
-    fn write_u64(&self, offset: usize, value: u64) -> bool {
-        let Some(pointer) = self.register_pointer(offset, size_of::<u64>(), 8) else {
+    fn write_u64_pair(&self, low_offset: usize, value: u64) -> bool {
+        let Some(high_offset) = low_offset.checked_add(size_of::<u32>()) else {
             return false;
         };
-        unsafe { pointer.cast::<u64>().write_volatile(value.to_le()) };
-        true
+        // The common config ABI defines each queue address as adjacent
+        // little-endian 32-bit low/high registers.
+        self.write_u32(low_offset, value as u32)
+            && self.write_u32(high_offset, (value >> 32) as u32)
     }
 }
 
@@ -820,17 +906,17 @@ impl ModernVirtioPci {
     ) -> bool {
         if !self.common.write_u16(COMMON_QUEUE_SIZE, queue_size)
             || !self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX)
-            || !self.common.write_u64(COMMON_QUEUE_DESC, descriptor_address)
-            || !self.common.write_u64(COMMON_QUEUE_DRIVER, driver_address)
-            || !self.common.write_u64(COMMON_QUEUE_DEVICE, device_address)
+            || !self.common.write_u64_pair(COMMON_QUEUE_DESC, descriptor_address)
+            || !self.common.write_u64_pair(COMMON_QUEUE_DRIVER, driver_address)
+            || !self.common.write_u64_pair(COMMON_QUEUE_DEVICE, device_address)
         {
             return false;
         }
 
         if self.common.read_u16(COMMON_QUEUE_SIZE) != Some(queue_size)
-            || self.common.read_u64(COMMON_QUEUE_DESC) != Some(descriptor_address)
-            || self.common.read_u64(COMMON_QUEUE_DRIVER) != Some(driver_address)
-            || self.common.read_u64(COMMON_QUEUE_DEVICE) != Some(device_address)
+            || self.common.read_u64_pair(COMMON_QUEUE_DESC) != Some(descriptor_address)
+            || self.common.read_u64_pair(COMMON_QUEUE_DRIVER) != Some(driver_address)
+            || self.common.read_u64_pair(COMMON_QUEUE_DEVICE) != Some(device_address)
         {
             return false;
         }
