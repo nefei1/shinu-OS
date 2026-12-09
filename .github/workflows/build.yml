@@ -1237,6 +1237,9 @@ jobs:
             exit 1
           fi
 
+          echo "Modern-only VirtIO serial output:"
+          cat build/qemu-modern.log
+
           grep -Fq "SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY" build/qemu-modern.log
           grep -Fq "SHINU_VIRTIO_PCI_MODERN_READY" build/qemu-modern.log
           grep -Fq "SHINU_VIRTIO_MSIX_READY" build/qemu-modern.log
