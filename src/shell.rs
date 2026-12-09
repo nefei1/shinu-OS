@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::arch::asm;
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
 };
 
 const INPUT_CAPACITY: usize = 80;
+const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 
 fn print_prompt() {
     serial_write(b"\r\nshinu> ");
@@ -37,6 +39,7 @@ fn print_help() {
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file (quote paths containing spaces)\r\n");
+    serial_write(b"  exec     Load and run a static ELF64 executable from FAT32\r\n");
     serial_write(b"  ls       List a directory (quote paths containing spaces)\r\n");
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
@@ -1516,6 +1519,91 @@ fn execute_cat(argument: &[u8]) {
     serial_write(b"\r\nSHINU_SHELL_CAT_OK\r\n");
 }
 
+fn execute_exec(argument: &[u8]) {
+    let Some(path) = parse_path_argument(argument) else {
+        serial_write(b"Usage: exec <path> (quote paths containing spaces)\r\n");
+        return;
+    };
+    if path.is_empty() {
+        serial_write(b"Usage: exec <path>\r\n");
+        return;
+    }
+
+    let mut file = match vfs::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"Unable to open executable from the mounted FAT32 volume.\r\n");
+            return;
+        }
+    };
+
+    let file_size = file.size();
+    let Ok(file_size) = usize::try_from(file_size) else {
+        serial_write(b"Executable is too large to load.\r\n");
+        return;
+    };
+    if !(64..=MAX_EXECUTABLE_FILE_SIZE).contains(&file_size) {
+        serial_write(b"Executable size is outside the supported range.\r\n");
+        return;
+    }
+
+    let mut image = Vec::new();
+    if image.try_reserve_exact(file_size).is_err() {
+        serial_write(b"Not enough kernel heap memory to read the executable.\r\n");
+        return;
+    }
+    image.resize(file_size, 0);
+
+    let mut offset = 0usize;
+    while offset < image.len() {
+        let remaining = &mut image[offset..];
+        match vfs::read(&mut file, remaining) {
+            Ok(0) => {
+                serial_write(b"Executable ended before its recorded file size.\r\n");
+                return;
+            }
+            Ok(read) if read <= remaining.len() => offset += read,
+            Ok(_) | Err(_) => {
+                serial_write(b"Could not read the complete executable.\r\n");
+                return;
+            }
+        }
+    }
+    drop(file);
+
+    let task = match scheduler::spawn_elf(&image) {
+        Ok(task) => task,
+        Err(scheduler::SchedulerError::Elf(_)) => {
+            serial_write(b"File is not a supported static ELF64 executable.\r\n");
+            serial_write(b"SHINU_SHELL_EXEC_INVALID\r\n");
+            return;
+        }
+        Err(_) => {
+            serial_write(b"Could not create the ELF64 process (memory or task capacity).\r\n");
+            return;
+        }
+    };
+
+    serial_write(b"ELF64 process started.\r\n");
+    match scheduler::wait_for(task) {
+        Ok(0) => {
+            serial_write(b"ELF64 process exited successfully.\r\n");
+            serial_write(b"SHINU_SHELL_EXEC_OK\r\n");
+        }
+        Ok(status) => {
+            serial_write(b"ELF64 process exited with status ");
+            if status < 0 {
+                serial_write(b"-");
+                serial_write_u64(status.unsigned_abs());
+            } else {
+                serial_write_u64(status as u64);
+            }
+            serial_write(b".\r\nSHINU_SHELL_EXEC_NONZERO\r\n");
+        }
+        Err(_) => serial_write(b"Unable to wait for the ELF64 process to exit.\r\n"),
+    }
+}
+
 fn execute_touch(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
         serial_write(b"Usage: touch <path> (quote paths containing spaces)\\r\\n");
@@ -1803,6 +1891,7 @@ fn execute_command(command: &[u8]) {
         b"pci" => print_pci_devices(),
         b"block" => print_block_info(),
         b"cat" => execute_cat(argument),
+        b"exec" => execute_exec(argument),
         b"ls" | b"dir" => execute_ls(argument),
         b"touch" => execute_touch(argument),
         b"write" => execute_write(argument),

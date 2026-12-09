@@ -66,7 +66,7 @@ Controller initialization completes and consumes the keyboard ACK before IRQ1 is
 
 ## Interactive shell
 
-After hardware initialization, the kernel starts an early command shell. Input comes from the PS/2 ring buffer and output is mirrored to the framebuffer and serial console. The built-in commands are `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, `tasks`, and `version`. The `sleep` command blocks only the shell's kernel thread and rounds durations up to the 100 Hz scheduler tick. The `tasks` command reports active, terminated, and total task slots. The shell is a kernel-mode bring-up interface; it will be replaced by a user-space shell after process isolation and system-call support exist.
+After hardware initialization, the kernel starts an early command shell. Input comes from the PS/2 ring buffer and output is mirrored to the framebuffer and serial console. The built-in commands include `help`, `clear`, `info`, `memory`, `uptime`, `sleep <ms>`, `tasks`, and `version`; the filesystem shell additionally provides `exec <path>` for static ELF64 programs. The `sleep` command blocks only the shell's kernel thread and rounds durations up to the 100 Hz scheduler tick. The `tasks` command reports active, terminated, and total task slots. The shell remains a kernel-mode bring-up interface while the user-space shell and system services are developed.
 
 CI drives the shell through QEMU's QMP keyboard input path and checks the `help`, `uptime`, `sleep`, and `tasks` commands, including invalid sleep arguments.
 
@@ -146,13 +146,13 @@ CI creates test FAT32 disks in MBR and GPT form and verifies file operations in 
 
 ## User mode and initial syscall ABI
 
-The kernel explicitly enables and verifies EFER.NXE before relying on page-level Execute Disable permissions. The first ring-3 execution path uses a private four-level address space per user task. Kernel-half mappings are shared as supervisor-only entries; the user half begins empty. A test process receives one read-only executable code page and one private writable, non-executable stack page. Timer-driven scheduling switches CR3 between the kernel root and the selected user root. The scheduler updates TSS.RSP0 to the selected user task's kernel stack before returning to CPL3, so subsequent interrupts and exceptions enter a task-owned kernel stack.
+The kernel explicitly enables and verifies EFER.NXE before relying on page-level Execute Disable permissions. The first ring-3 execution path uses a private four-level address space per user task. Kernel-half mappings are shared as supervisor-only entries; the user half begins empty. A built-in transition test receives one read-only executable code page and one private writable, non-executable stack page. Filesystem-backed processes instead receive one page for every validated `PT_LOAD` page, mapped according to that segment's permissions, plus a private writable/NX stack. Timer-driven scheduling switches CR3 between the kernel root and the selected user root. The scheduler updates TSS.RSP0 to the selected user task's kernel stack before returning to CPL3, so subsequent interrupts and exceptions enter a task-owned kernel stack.
 
 User software enters the initial system-call ABI through interrupt vector 0x80, whose IDT gate is callable from CPL3. RAX selects the operation and RDI/RSI carry arguments:
 - syscall 0: exit(status), with status in RDI;
 - syscall 1: write(buffer, length), with a maximum length of 256 bytes; RAX returns the written byte count or a negative error.
 
-The kernel validates every page touched by a write buffer against the active address space before reading it; the QEMU user-mode test also verifies that an unmapped pointer is rejected with a bad-address error. A second test writes to the user stack and then attempts to execute stack memory, verifying that it is writable but NX. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The initial test image is a position-independent built-in program, not yet an ELF loader. Process arguments, shared memory, a filesystem-backed executable format, full syscall services, and privilege-aware device drivers remain future work.
+The kernel validates every page touched by a write buffer against the active address space before reading it; the QEMU user-mode test also verifies that an unmapped pointer is rejected with a bad-address error. A second test writes to the user stack and then attempts to execute stack memory, verifying that it is writable but NX. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The kernel loads static x86-64 ELF64 `ET_EXEC` files from FAT32 through `exec <path>`. Only bounded `PT_LOAD` images are supported: at most 44 load pages and a 1 MiB file, with dynamic linking, interpreters, TLS, PIE/`ET_DYN`, overlapping segment pages, process arguments, shared memory, and a complete syscall service layer not yet implemented. The QEMU fixture has separate RX text and RW/NX BSS segments; it checks that BSS starts zeroed, can be written, and that the process can write to the kernel and exit with status zero.
 
 ## Planned subsystem order
 
@@ -162,8 +162,8 @@ The kernel validates every page touched by a write buffer against the active add
 4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
 5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, and a fuller process/thread model built on the initial kernel-thread scheduler.
 6. Device-driver model and storage.
-7. Introduce user mode, isolated process address spaces, a system-call ABI, and the first user-space process.
-8. Expand VFS and filesystem support for user processes, then build a user-space shell, system services, and a graphical environment.
+7. Load static ELF64 executables from the VFS and expand process lifecycle and syscall support.
+8. Build a user-space shell, system services, shared memory, and a graphical environment.
 9. Installer, updates, recovery, and supported hardware matrix.
 
 The order may change when a dependency or technical finding justifies it.
