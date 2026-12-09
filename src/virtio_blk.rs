@@ -440,17 +440,6 @@ impl Drop for DmaRegion {
     }
 }
 
-fn reset_device(io_base: u16) -> bool {
-    io_write_u8(io_base + REG_DEVICE_STATUS, 0);
-    for _ in 0..DEVICE_RESET_POLL_LIMIT {
-        if io_read_u8(io_base + REG_DEVICE_STATUS) == 0 {
-            return true;
-        }
-        spin_loop();
-    }
-    false
-}
-
 fn device_status_is_operational(status: u8) -> bool {
     status & STATUS_DRIVER_OK != 0 && status & STATUS_ERROR_MASK == 0
 }
@@ -463,21 +452,21 @@ pub fn status_contract_self_test() -> bool {
         && !device_status_is_operational(STATUS_DRIVER_OK | STATUS_FAILED)
 }
 
-struct DeviceResetGuard {
-    io_base: u16,
+struct DeviceResetGuard<'a> {
+    transport: &'a VirtioTransport,
     armed: bool,
 }
 
-impl Drop for DeviceResetGuard {
+impl Drop for DeviceResetGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let _ = reset_device(self.io_base);
+            let _ = self.transport.reset();
         }
     }
 }
 
 struct VirtioBlock {
-    io_base: u16,
+    transport: VirtioTransport,
     info: BlockDeviceInfo,
     queue: Option<DmaRegion>,
     request: Option<DmaRegion>,
@@ -504,7 +493,7 @@ impl VirtioBlock {
             return Err(BlockError::NotReady);
         }
 
-        let status = io_read_u8(self.io_base + REG_DEVICE_STATUS);
+        let status = self.transport.read_status();
         if !device_status_is_operational(status) {
             // The device may still own an in-flight descriptor. Latch the
             // failure so no queue or request memory is reused.
@@ -518,7 +507,7 @@ impl VirtioBlock {
 
 impl Drop for VirtioBlock {
     fn drop(&mut self) {
-        if reset_device(self.io_base) {
+        if self.transport.reset() {
             // The device has acknowledged reset and can no longer access DMA.
             drop(self.queue.take());
             drop(self.request.take());
@@ -1045,46 +1034,69 @@ fn enable_pci_io_and_bus_master(
 }
 
 impl VirtioBlock {
-    fn initialize(io_base: u16) -> Result<Self, VirtioBlockError> {
-        io_write_u8(io_base + REG_DEVICE_STATUS, 0);
-
-        let mut reset_complete = false;
-        for _ in 0..100_000 {
-            if io_read_u8(io_base + REG_DEVICE_STATUS) == 0 {
-                reset_complete = true;
-                break;
-            }
-            spin_loop();
-        }
-        if !reset_complete {
+    fn initialize(transport: VirtioTransport) -> Result<Self, VirtioBlockError> {
+        if !transport.reset() {
             return Err(VirtioBlockError::DeviceRejected);
         }
 
         let mut reset_guard = DeviceResetGuard {
-            io_base,
+            transport: &transport,
             armed: true,
         };
 
-        io_write_u8(io_base + REG_DEVICE_STATUS, STATUS_ACKNOWLEDGE);
-        io_write_u8(
-            io_base + REG_DEVICE_STATUS,
-            STATUS_ACKNOWLEDGE | STATUS_DRIVER,
-        );
-
-        let host_features = io_read_u32(io_base + REG_HOST_FEATURES);
-        let negotiated_features = host_features & (FEATURE_BLK_READ_ONLY | FEATURE_BLK_FLUSH);
-        io_write_u32(io_base + REG_GUEST_FEATURES, negotiated_features);
-
-        if io_read_u8(io_base + REG_DEVICE_STATUS) & STATUS_FAILED != 0 {
+        if !transport.write_status(STATUS_ACKNOWLEDGE)
+            || !transport.write_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER)
+        {
+            return Err(VirtioBlockError::DeviceRejected);
+        }
+        let driver_status = transport.read_status();
+        if driver_status & (STATUS_ACKNOWLEDGE | STATUS_DRIVER)
+            != (STATUS_ACKNOWLEDGE | STATUS_DRIVER)
+            || driver_status & STATUS_ERROR_MASK != 0
+        {
             return Err(VirtioBlockError::DeviceRejected);
         }
 
-        io_write_u16(io_base + REG_QUEUE_SELECT, 0);
-        if io_read_u32(io_base + REG_QUEUE_PFN) != 0 {
-            return Err(VirtioBlockError::InvalidQueue);
+        let modern = transport.is_modern();
+        let host_features_low = transport
+            .read_device_features(0)
+            .ok_or(VirtioBlockError::DeviceRejected)?;
+        let host_features_high = transport
+            .read_device_features(1)
+            .ok_or(VirtioBlockError::DeviceRejected)?;
+        if modern && host_features_high & FEATURE_VERSION_1 == 0 {
+            return Err(VirtioBlockError::ModernFeatureNotSupported);
         }
 
-        let maximum_queue_size = io_read_u16(io_base + REG_QUEUE_SIZE);
+        let negotiated_features_low =
+            host_features_low & (FEATURE_BLK_READ_ONLY | FEATURE_BLK_FLUSH);
+        let negotiated_features_high = if modern { FEATURE_VERSION_1 } else { 0 };
+        if !transport.write_driver_features(0, negotiated_features_low)
+            || !transport.write_driver_features(1, negotiated_features_high)
+        {
+            return Err(VirtioBlockError::DeviceRejected);
+        }
+
+        if modern {
+            if !transport.write_status(
+                STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
+            ) {
+                return Err(VirtioBlockError::DeviceRejected);
+            }
+            let features_status = transport.read_status();
+            if features_status & STATUS_FEATURES_OK == 0
+                || features_status & STATUS_ERROR_MASK != 0
+            {
+                return Err(VirtioBlockError::DeviceRejected);
+            }
+        }
+
+        if !transport.select_queue_zero() || !transport.queue_is_unconfigured() {
+            return Err(VirtioBlockError::InvalidQueue);
+        }
+        let maximum_queue_size = transport
+            .queue_size()
+            .ok_or(VirtioBlockError::InvalidQueue)?;
         let queue_size =
             choose_queue_size(maximum_queue_size).ok_or(VirtioBlockError::InvalidQueue)?;
         let (used_ring_offset, queue_pages) =
@@ -1093,31 +1105,45 @@ impl VirtioBlock {
         let queue = DmaRegion::allocate(queue_pages)?;
         let request = DmaRegion::allocate(1)?;
         let queue_physical = queue.physical_address()?;
-        let request_physical = request.physical_address()?;
         let queue_page_number = u32::try_from(queue_physical / memory::PAGE_SIZE)
             .map_err(|_| VirtioBlockError::DmaUnavailable)?;
+        let descriptor_bytes = usize::from(queue_size) * size_of::<VirtqueueDescriptor>();
+        let driver_address = queue_physical
+            .checked_add(
+                u64::try_from(descriptor_bytes)
+                    .map_err(|_| VirtioBlockError::DmaUnavailable)?,
+            )
+            .ok_or(VirtioBlockError::DmaUnavailable)?;
+        let device_address = queue_physical
+            .checked_add(
+                u64::try_from(used_ring_offset)
+                    .map_err(|_| VirtioBlockError::DmaUnavailable)?,
+            )
+            .ok_or(VirtioBlockError::DmaUnavailable)?;
+
+        // No queue is active until it is explicitly configured below. Once
+        // the guard is disarmed, VirtioBlock owns transport reset and DMA.
+        reset_guard.armed = false;
+        drop(reset_guard);
 
         let mut device = Self {
-            io_base,
+            transport,
             info: BlockDeviceInfo {
                 capacity_sectors: 0,
-                device_read_only: negotiated_features & FEATURE_BLK_READ_ONLY != 0,
-                flush_supported: negotiated_features & FEATURE_BLK_FLUSH != 0,
+                device_read_only: negotiated_features_low & FEATURE_BLK_READ_ONLY != 0,
+                flush_supported: negotiated_features_low & FEATURE_BLK_FLUSH != 0,
             },
             queue: Some(queue),
             request: Some(request),
             queue_size,
-            descriptor_bytes: usize::from(queue_size) * size_of::<VirtqueueDescriptor>(),
+            descriptor_bytes,
             used_ring_offset,
             available_index: 0,
             used_index: 0,
             requests_submitted: 0,
             failed: false,
         };
-        // VirtioBlock now owns reset and DMA reclamation.
-        reset_guard.armed = false;
 
-        // VirtIO's legacy PCI transport uses a 4 KiB used-ring alignment.
         let available_ring = unsafe {
             device
                 .queue_dma()
@@ -1131,29 +1157,39 @@ impl VirtioBlock {
             available_ring.add(1).write_volatile(0);
         }
 
-        io_write_u32(io_base + REG_QUEUE_PFN, queue_page_number);
-
-        let capacity = read_capacity(io_base);
-        if capacity == 0 {
-            return Err(VirtioBlockError::InvalidDeviceCapacity);
+        if !device.transport.configure_queue(
+            queue_size,
+            queue_page_number,
+            queue_physical,
+            driver_address,
+            device_address,
+        ) {
+            return Err(VirtioBlockError::InvalidQueue);
         }
-        device.info.capacity_sectors = capacity;
 
+        let capacity = device
+            .transport
+            .capacity_sectors()
+            .ok_or(VirtioBlockError::InvalidDeviceCapacity)?;
+        device.info.capacity_sectors = capacity;
         device.used_index = device.read_used_index();
 
-        io_write_u8(
-            io_base + REG_DEVICE_STATUS,
-            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
-        );
-        let device_status = io_read_u8(io_base + REG_DEVICE_STATUS);
-        if !device_status_is_operational(device_status) {
+        let ready_status = STATUS_ACKNOWLEDGE
+            | STATUS_DRIVER
+            | if modern { STATUS_FEATURES_OK } else { 0 }
+            | STATUS_DRIVER_OK;
+        if !device.transport.write_status(ready_status) {
+            return Err(VirtioBlockError::DeviceRejected);
+        }
+        let device_status = device.transport.read_status();
+        if !device_status_is_operational(device_status)
+            || (modern && device_status & STATUS_FEATURES_OK == 0)
+        {
             return Err(VirtioBlockError::DeviceRejected);
         }
 
-        let _ = request_physical;
         Ok(device)
     }
-
     fn read_used_index(&self) -> u16 {
         let pointer = unsafe {
             self.queue_dma()
@@ -1184,11 +1220,14 @@ impl VirtioBlock {
         }
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
-        io_write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
+        if !self.transport.notify_queue(0) {
+            self.failed = true;
+            return Err(BlockError::DeviceError);
+        }
 
         let start_tick = clock::ticks();
         loop {
-            let status = io_read_u8(self.io_base + REG_DEVICE_STATUS);
+            let status = self.transport.read_status();
             if !device_status_is_operational(status) {
                 self.failed = true;
                 return Err(BlockError::DeviceError);
