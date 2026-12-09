@@ -1950,6 +1950,12 @@ jobs:
               deadline = time.monotonic() + 5
               while log_count(b"SHINU_TTY_WAITING") <= tty_wait_marker_count:
                   if time.monotonic() > deadline:
+                      print("The ring-3 process did not reach its blocking stdin read; serial output follows:")
+                      try:
+                          with open(log_path, "rb") as stream:
+                              print(stream.read()[-12000:].decode(errors="replace"))
+                      except FileNotFoundError:
+                          print("QEMU serial log was not created.")
                       raise SystemExit("The ring-3 process did not reach its blocking stdin read.")
                   time.sleep(0.05)
 
