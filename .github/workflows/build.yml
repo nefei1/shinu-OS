@@ -671,6 +671,18 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
+              # The child owns its own descriptor table and leaves fd 3 open
+              # so both normal wait and orphan exit exercise file cleanup.
+              elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")         # open existing file
+              elf_code += b"\x48\xBF" + bytes(8)
+              child_file_path_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")        # OPEN_READ
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 03")                 # fd 3
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               elf_code += bytes.fromhex("48 C7 C0 08 00 00 00")         # getpid()
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 85 C0")                     # PID != 0
@@ -1144,7 +1156,7 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # exit(0) without wait
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
-              elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # fallback exit(0)
+
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
               failure_offset = len(elf_code)
@@ -1178,6 +1190,7 @@ jobs:
               missing_path_virtual_address = child_path_virtual_address + len(elf_child_path)
               parent_message_virtual_address = missing_path_virtual_address + len(elf_missing_path)
               struct.pack_into("<Q", elf_code, child_message_immediate, child_message_virtual_address)
+              struct.pack_into("<Q", elf_code, child_file_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv0_immediate, child_argv0_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv1_immediate, child_argv1_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv2_immediate, child_argv2_virtual_address)
