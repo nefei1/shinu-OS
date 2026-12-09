@@ -1635,10 +1635,15 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
         } else if task_id.slot == current {
             Err(WaitError::SelfWait)
         } else if state.tasks[task_id.slot].state == TaskState::Terminated {
-            state.tasks[task_id.slot]
-                .exit_code
-                .map(|exit_code| (current, Some(exit_code)))
-                .ok_or(WaitError::MissingExitCode)
+            match state.tasks[task_id.slot].exit_code {
+                Some(exit_code) => {
+                    if state.tasks[task_id.slot].user_mode {
+                        release_user_resources(&mut state.tasks[task_id.slot]);
+                    }
+                    Ok((current, Some(exit_code)))
+                }
+                None => Err(WaitError::MissingExitCode),
+            }
         } else {
             state.tasks[current].waiting_for = Some(task_id);
             state.tasks[current].state = TaskState::Waiting;
@@ -1686,10 +1691,13 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
         let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated;
 
         if current_is_running && target_has_terminated {
-            // Copy the result before dropping the wait reference. Slot reuse is
-            // allowed immediately after this reference is cleared.
+            // Copy the result before dropping the wait reference. User tasks
+            // can then release their address space and owned frames immediately.
             let exit_code = state.tasks[task_id.slot].exit_code;
             state.tasks[current].waiting_for = None;
+            if state.tasks[task_id.slot].user_mode {
+                release_user_resources(&mut state.tasks[task_id.slot]);
+            }
             unsafe {
                 asm!("sti", options(nostack));
             }
