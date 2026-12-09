@@ -153,6 +153,10 @@ fn reset_device(io_base: u16) -> bool {
     false
 }
 
+fn device_status_is_operational(status: u8) -> bool {
+    status & STATUS_DRIVER_OK != 0 && status & STATUS_ERROR_MASK == 0
+}
+
 struct DeviceResetGuard {
     io_base: u16,
     armed: bool,
@@ -195,7 +199,7 @@ impl VirtioBlock {
         }
 
         let status = io_read_u8(self.io_base + REG_DEVICE_STATUS);
-        if status & STATUS_ERROR_MASK != 0 {
+        if !device_status_is_operational(status) {
             // The device may still own an in-flight descriptor. Latch the
             // failure so no queue or request memory is reused.
             self.failed = true;
@@ -510,9 +514,7 @@ impl VirtioBlock {
             STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
         );
         let device_status = io_read_u8(io_base + REG_DEVICE_STATUS);
-        if device_status & STATUS_DRIVER_OK == 0
-            || device_status & STATUS_ERROR_MASK != 0
-        {
+        if !device_status_is_operational(device_status) {
             return Err(VirtioBlockError::DeviceRejected);
         }
 
@@ -555,7 +557,7 @@ impl VirtioBlock {
         let start_tick = clock::ticks();
         loop {
             let status = io_read_u8(self.io_base + REG_DEVICE_STATUS);
-            if status & STATUS_ERROR_MASK != 0 {
+            if !device_status_is_operational(status) {
                 self.failed = true;
                 return Err(BlockError::DeviceError);
             }
