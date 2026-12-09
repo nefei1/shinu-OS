@@ -1374,21 +1374,17 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Change argv[2] so the orphan skips stdin and can be reaped
-              # without competing with the kernel shell's next console read.
+              # Build a separate argv table for the detached child. Keep the
+              # original parent's argv vector unchanged after the two waitable runs.
               elf_code += bytes.fromhex("48 B8") + bytes(8)
-              orphan_argv2_immediate = len(elf_code) - 8
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410110)
-
-              # Verify the parent sees the updated argv[2] before spawn.
-              elf_code += b"\x48\xA1" + struct.pack("<Q", 0x00410110)
-              elf_code += bytes.fromhex("48 89 C7")                    # rdi = argv[2]
-              elf_code += bytes.fromhex("48 C7 C6 06 00 00 00")        # rsi = 6
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 06")
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              orphan_argv0_table_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x004101B0)
+              elf_code += bytes.fromhex("48 B8") + bytes(8)
+              orphan_argv1_table_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x004101B8)
+              elf_code += bytes.fromhex("48 B8") + bytes(8)
+              orphan_argv2_table_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x004101C0)
 
               # Leave one final child running while the parent exits. This
               # exercises orphan detachment and automatic resource reclamation.
@@ -1396,7 +1392,7 @@ jobs:
               elf_code += b"\x48\xBF" + bytes(8)
               orphan_child_path_immediate = len(elf_code) - 8
               elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
-              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410100)
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x004101B0)
               elf_code += bytes.fromhex("48 C7 C1 03 00 00 00")
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 85 C0")
@@ -1487,7 +1483,9 @@ jobs:
               struct.pack_into("<Q", elf_code, orphan_spawn_message_immediate, orphan_spawn_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_argument_bad_message_immediate, orphan_argument_bad_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_child_path_immediate, child_path_virtual_address)
-              struct.pack_into("<Q", elf_code, orphan_argv2_immediate, child_argv2_orphan_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_argv0_table_immediate, child_argv0_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_argv1_table_immediate, child_argv1_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_argv2_table_immediate, child_argv2_orphan_virtual_address)
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
               struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
