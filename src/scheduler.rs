@@ -296,8 +296,99 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     true
 }
 
+/// Builds the minimal System V AMD64 process-entry stack inside the private user page.
+///
+/// Layout: argc, argv pointers and terminator, envp terminator, then auxiliary
+/// vector entries for AT_PAGESZ, AT_ENTRY, and AT_NULL.
+fn build_initial_user_stack(
+    stack_page: &UserPage,
+    argv0: &[u8],
+    entry_point: u64,
+) -> Result<u64, SchedulerError> {
+    const MAX_ARGUMENT_LENGTH: usize = 255;
+    const AT_PAGESZ: u64 = 6;
+    const AT_ENTRY: u64 = 9;
+    const AT_NULL: u64 = 0;
+
+    if argv0.is_empty() || argv0.len() > MAX_ARGUMENT_LENGTH || argv0.contains(&0) {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+
+    let page_size = memory::PAGE_SIZE as usize;
+    let string_size = argv0
+        .len()
+        .checked_add(1)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let string_offset = page_size
+        .checked_sub(string_size)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+
+    let argv0_address = USER_STACK_BASE
+        .checked_add(string_offset as u64)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+
+    // The page was freshly zeroed, but write the NUL terminator explicitly.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            argv0.as_ptr(),
+            stack_page.0.as_ptr().add(string_offset),
+            argv0.len(),
+        );
+        stack_page
+            .0
+            .as_ptr()
+            .add(string_offset + argv0.len())
+            .write(0);
+    }
+
+    let initial_words = [
+        1u64,                 // argc
+        argv0_address,       // argv[0]
+        0,                   // argv[1] terminator
+        0,                   // envp[0] terminator
+        AT_PAGESZ,
+        memory::PAGE_SIZE,
+        AT_ENTRY,
+        entry_point,
+        AT_NULL,
+        0,
+    ];
+    let table_size = initial_words
+        .len()
+        .checked_mul(size_of::<u64>())
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let unaligned_offset = string_offset
+        .checked_sub(table_size)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let table_offset = unaligned_offset & !0xF;
+    let stack_pointer = USER_STACK_BASE
+        .checked_add(table_offset as u64)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+
+    if stack_pointer < USER_STACK_BASE
+        || stack_pointer >= USER_STACK_TOP
+        || stack_pointer & 0xF != 0
+    {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            initial_words.as_ptr(),
+            stack_page.0.as_ptr().add(table_offset).cast::<u64>(),
+            initial_words.len(),
+        );
+    }
+
+    Ok(stack_pointer)
+}
+
 /// Builds an interrupt frame that returns directly to a ring-3 entry point.
-fn prepare_user_task(task: &mut Task, entry_point: u64) -> bool {
+fn prepare_user_task(
+    task: &mut Task,
+    entry_point: u64,
+    user_stack_pointer: u64,
+) -> bool {
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -308,7 +399,12 @@ fn prepare_user_task(task: &mut Task, entry_point: u64) -> bool {
     else {
         return false;
     };
-    if frame_address < stack_start || frame_address & 0xF != 0 {
+    if frame_address < stack_start
+        || frame_address & 0xF != 0
+        || user_stack_pointer < USER_STACK_BASE
+        || user_stack_pointer > USER_STACK_TOP
+        || user_stack_pointer & 0xF != 0
+    {
         return false;
     }
 
@@ -322,7 +418,7 @@ fn prepare_user_task(task: &mut Task, entry_point: u64) -> bool {
         frame.add(17).write(entry_point);
         frame.add(18).write(gdt::USER_CODE_SELECTOR);
         frame.add(19).write(INITIAL_RFLAGS);
-        frame.add(20).write(USER_STACK_TOP);
+        frame.add(20).write(user_stack_pointer);
         frame.add(21).write(gdt::USER_DATA_SELECTOR);
     }
 
@@ -641,6 +737,7 @@ fn enqueue_user_task(
     address_space: paging::AddressSpace,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
     entry_point: u64,
+    user_stack_pointer: u64,
 ) -> Result<TaskId, SchedulerError> {
     let mut address_space = Some(address_space);
     let restore_interrupts = !interrupts_are_disabled();
@@ -663,7 +760,7 @@ fn enqueue_user_task(
                         None => Err(SchedulerError::TaskGenerationExhausted),
                         Some(generation) => {
                             release_user_resources(task);
-                            if prepare_user_task(task, entry_point) {
+                            if prepare_user_task(task, entry_point, user_stack_pointer) {
                                 task.address_space = address_space.take();
                                 task.user_pages = user_pages;
                                 task.user_mode = true;
@@ -730,7 +827,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     let mut user_pages = core::array::from_fn(|_| None);
     user_pages[0] = Some(code_page);
     user_pages[1] = Some(stack_page);
-    enqueue_user_task(address_space, user_pages, USER_CODE_BASE)
+    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP)
 }
 
 /// Loads a validated static ELF64 executable into an isolated address space.
@@ -739,7 +836,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// frames are zero-filled first, which supplies the required zero-filled
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
-pub fn spawn_elf(bytes: &[u8]) -> Result<TaskId, SchedulerError> {
+pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
     let image = elf::parse(bytes).map_err(SchedulerError::Elf)?;
     let mut address_space =
         paging::AddressSpace::new().map_err(SchedulerError::Paging)?;
@@ -805,6 +902,7 @@ pub fn spawn_elf(bytes: &[u8]) -> Result<TaskId, SchedulerError> {
     }
 
     let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+    let user_stack_pointer = build_initial_user_stack(&stack_page, argv0, image.entry_point)?;
     let stack_physical = stack_page
         .physical_address()
         .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
@@ -813,7 +911,7 @@ pub fn spawn_elf(bytes: &[u8]) -> Result<TaskId, SchedulerError> {
         .map_err(SchedulerError::Paging)?;
     user_pages[page_index] = Some(stack_page);
 
-    enqueue_user_task(address_space, user_pages, image.entry_point)
+    enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer)
 }
 
 /// Blocks the current thread until the exact task generation has terminated.

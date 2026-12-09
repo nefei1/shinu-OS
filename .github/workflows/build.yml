@@ -587,10 +587,39 @@ jobs:
               # A static ELF64 ET_EXEC fixture with separate RX text and RW BSS pages.
               elf_message = b"SHINU_ELF_EXEC_OK\n"
               elf_code = bytearray()
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401000)  # movabs $BSS, %rbx
-              elf_code += b"\x80\x3B\x00"                             # cmpb $0, (%rbx)
-              nonzero_branch = len(elf_code)
-              elf_code += b"\x75\x00"                                 # jne failure (patched below)
+              failure_branches = []
+
+              # Validate argc == 1 and argv[0] points to "init.elf".
+              elf_code += bytes.fromhex("48 83 3C 24 01")               # cmpq $1, (%rsp)
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 8B 44 24 08")               # mov 8(%rsp), %rax
+              elf_code += bytes.fromhex("80 38 69")                     # cmpb $'i', (%rax)
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 83 7C 24 10 00")            # argv[1] == NULL
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 83 7C 24 18 00")            # envp[0] == NULL
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 83 7C 24 20 06")            # auxv AT_PAGESZ
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 81 7C 24 28 00 10 00 00")  # auxv page size == 4096
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 83 7C 24 30 09")            # auxv AT_ENTRY
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+              elf_code += bytes.fromhex("48 81 7C 24 38 00 00 40 00")  # auxv entry == 0x400000
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
+
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401000) # movabs $BSS, %rbx
+              elf_code += b"\x80\x3B\x00"                            # cmpb $0, (%rbx)
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x75\x00"
               elf_code += b"\xC6\x03\x42"                             # movb $'B', (%rbx)
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write(message)
               message_immediate = len(elf_code) + 2
@@ -605,7 +634,8 @@ jobs:
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
               failure_offset = len(elf_code)
-              elf_code[nonzero_branch + 1] = failure_offset - (nonzero_branch + 2)
+              for branch_offset in failure_branches:
+                  elf_code[branch_offset + 1] = failure_offset - (branch_offset + 2)
               elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")       # exit(42) if BSS is dirty
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
