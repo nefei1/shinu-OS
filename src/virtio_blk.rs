@@ -1590,11 +1590,11 @@ pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
     }
 
     if modern {
-        crate::serial_write(b"VirtIO PCI transport: modern\n");
-        crate::serial_write(b"SHINU_VIRTIO_PCI_MODERN_READY\n");
+        crate::serial_write(b"VirtIO PCI transport: modern\r\n");
+        crate::serial_write(b"SHINU_VIRTIO_PCI_MODERN_READY\r\n");
     } else {
-        crate::serial_write(b"VirtIO PCI transport: legacy\n");
-        crate::serial_write(b"SHINU_VIRTIO_PCI_LEGACY_READY\n");
+        crate::serial_write(b"VirtIO PCI transport: legacy\r\n");
+        crate::serial_write(b"SHINU_VIRTIO_PCI_LEGACY_READY\r\n");
     }
 
     Ok(Some(info))
