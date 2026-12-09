@@ -700,8 +700,20 @@ impl AddressSpace {
 
 impl Drop for AddressSpace {
     fn drop(&mut self) {
-        // This abstraction does not expose CR3 switching yet, so the root is
-        // guaranteed inactive while its privately owned page tables are freed.
+        // Be defensive if CR3 switching is added later: leaking an active root is
+        // safer than returning any of its paging structures to the allocator.
+        let active_cr3: u64;
+        unsafe {
+            asm!(
+                "mov {}, cr3",
+                out(reg) active_cr3,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        if active_cr3 & PHYSICAL_ADDRESS_MASK == self.root_physical {
+            return;
+        }
+
         for index in (0..self.owned_table_count).rev() {
             if let Some(page) = self.owned_tables[index].take() {
                 unsafe {
