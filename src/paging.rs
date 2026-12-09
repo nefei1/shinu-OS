@@ -1,4 +1,4 @@
-use core::arch::asm;
+use core::{arch::asm, ptr::NonNull};
 
 use crate::memory::{self, PAGE_SIZE};
 
@@ -10,6 +10,7 @@ const PAGE_CACHE_DISABLE: u64 = 1 << 4;
 const PAGE_LARGE: u64 = 1 << 7;
 const PAGE_GLOBAL: u64 = 1 << 8;
 const PAGE_NO_EXECUTE: u64 = 1 << 63;
+const MAX_ADDRESS_SPACE_TABLES: usize = 64;
 
 const CR4_LA57: u64 = 1 << 12;
 const PHYSICAL_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
@@ -35,14 +36,24 @@ pub enum PagingError {
     NotMapped,
     HugePageConflict,
     ReadOnlyIntermediate,
+    UserAccessConflict,
     NoVirtualRegion,
     VerificationFailed,
+    AddressSpaceCreationFailed,
+    AddressSpaceKernelMappingFailed,
+    AddressSpaceUserMappingFailed,
+    AddressSpaceUnmapFailed,
+    AddressSpaceCleanupFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PagingSummary {
     pub virtual_address: u64,
     pub physical_address: u64,
+    pub user_virtual_address: u64,
+    pub supervisor_virtual_address: u64,
+    pub address_space_root: u64,
+    pub isolated_user_address: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -135,15 +146,17 @@ impl PageMapper {
         &self,
         parent: *mut PageTable,
         index: usize,
+        user_accessible: bool,
     ) -> Result<*mut PageTable, PagingError> {
         let entry = Self::read_entry(parent, index);
+        let user_flag = if user_accessible { PAGE_USER } else { 0 };
 
         if entry & PAGE_PRESENT == 0 {
             let (new_table, physical_address) = self.allocate_table()?;
             Self::write_entry(
                 parent,
                 index,
-                physical_address | PAGE_PRESENT | PAGE_WRITABLE,
+                physical_address | PAGE_PRESENT | PAGE_WRITABLE | user_flag,
             );
             return Ok(new_table);
         }
@@ -152,13 +165,53 @@ impl PageMapper {
             return Err(PagingError::HugePageConflict);
         }
 
-        // Do not widen a pre-existing read-only parent: doing so could expose
-        // unrelated leaf mappings that happen to sit below the same entry.
         if entry & PAGE_WRITABLE == 0 {
             return Err(PagingError::ReadOnlyIntermediate);
         }
 
+        // Never widen an existing supervisor-only branch: it may contain
+        // dormant user leaves that must remain inaccessible from ring 3.
+        if user_accessible && entry & PAGE_USER == 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+
         self.table_pointer(entry & PHYSICAL_ADDRESS_MASK)
+    }
+
+    fn is_user_accessible(&self, virtual_address: u64) -> Result<bool, PagingError> {
+        if !is_canonical(virtual_address) {
+            return Err(PagingError::InvalidAddress);
+        }
+        let root = self.table_pointer(self.root_physical)?;
+        let pml4e = Self::read_entry(root, ((virtual_address >> 39) & 0x1FF) as usize);
+        if pml4e & PAGE_PRESENT == 0 || pml4e & PAGE_USER == 0 {
+            return Ok(false);
+        }
+        if pml4e & PAGE_LARGE != 0 {
+            return Err(PagingError::HugePageConflict);
+        }
+
+        let pdpt = self.table_pointer(pml4e & PHYSICAL_ADDRESS_MASK)?;
+        let pdpte = Self::read_entry(pdpt, ((virtual_address >> 30) & 0x1FF) as usize);
+        if pdpte & PAGE_PRESENT == 0 || pdpte & PAGE_USER == 0 {
+            return Ok(false);
+        }
+        if pdpte & PAGE_LARGE != 0 {
+            return Ok(true);
+        }
+
+        let pd = self.table_pointer(pdpte & PHYSICAL_ADDRESS_MASK)?;
+        let pde = Self::read_entry(pd, ((virtual_address >> 21) & 0x1FF) as usize);
+        if pde & PAGE_PRESENT == 0 || pde & PAGE_USER == 0 {
+            return Ok(false);
+        }
+        if pde & PAGE_LARGE != 0 {
+            return Ok(true);
+        }
+
+        let pt = self.table_pointer(pde & PHYSICAL_ADDRESS_MASK)?;
+        let pte = Self::read_entry(pt, ((virtual_address >> 12) & 0x1FF) as usize);
+        Ok(pte & PAGE_PRESENT != 0 && pte & PAGE_USER != 0)
     }
 
     fn translate(&self, virtual_address: u64) -> Result<Option<u64>, PagingError> {
@@ -230,9 +283,20 @@ impl PageMapper {
             return Err(PagingError::PhysicalAddressOutOfRange);
         }
 
-        // This bootstrap mapper currently creates supervisor-only mappings.
-        // User mappings need the U/S bit propagated through every level.
-        if flags & PAGE_USER != 0 {
+        let user_accessible = flags & PAGE_USER != 0;
+        // Ring 3 can address only the lower canonical half of the address space.
+        if user_accessible && virtual_address & (1 << 47) != 0 {
+            return Err(PagingError::InvalidAddress);
+        }
+
+        let allowed_flags = PAGE_PRESENT
+            | PAGE_WRITABLE
+            | PAGE_USER
+            | PAGE_WRITE_THROUGH
+            | PAGE_CACHE_DISABLE
+            | PAGE_GLOBAL
+            | PAGE_NO_EXECUTE;
+        if flags & !allowed_flags != 0 {
             return Err(PagingError::InvalidAddress);
         }
 
@@ -242,23 +306,12 @@ impl PageMapper {
         let pd_index = ((virtual_address >> 21) & 0x1FF) as usize;
         let pt_index = ((virtual_address >> 12) & 0x1FF) as usize;
 
-        let pdpt = self.ensure_child(root, pml4_index)?;
-        let pd = self.ensure_child(pdpt, pdpt_index)?;
-        let pt = self.ensure_child(pd, pd_index)?;
+        let pdpt = self.ensure_child(root, pml4_index, user_accessible)?;
+        let pd = self.ensure_child(pdpt, pdpt_index, user_accessible)?;
+        let pt = self.ensure_child(pd, pd_index, user_accessible)?;
 
         if Self::read_entry(pt, pt_index) & PAGE_PRESENT != 0 {
             return Err(PagingError::AlreadyMapped);
-        }
-
-        let allowed_flags = PAGE_PRESENT
-            | PAGE_WRITABLE
-            | PAGE_WRITE_THROUGH
-            | PAGE_CACHE_DISABLE
-            | PAGE_GLOBAL
-            | PAGE_NO_EXECUTE;
-
-        if flags & !allowed_flags != 0 {
-            return Err(PagingError::InvalidAddress);
         }
 
         Self::write_entry(
@@ -322,6 +375,23 @@ impl PageMapper {
         Ok(())
     }
 
+    fn find_unused_user_address(&self) -> Result<u64, PagingError> {
+        let root = self.table_pointer(self.root_physical)?;
+
+        // Keep user mappings below the canonical split and avoid PML4[0],
+        // where firmware or bootloader identity mappings may reside.
+        for index in 1usize..256usize {
+            if Self::read_entry(root, index) == 0 {
+                let virtual_address = (index as u64) << 39;
+                if is_canonical(virtual_address) && virtual_address & (1 << 47) == 0 {
+                    return Ok(virtual_address);
+                }
+            }
+        }
+
+        Err(PagingError::NoVirtualRegion)
+    }
+
     fn find_unused_test_address(&self) -> Result<u64, PagingError> {
         let root = self.table_pointer(self.root_physical)?;
 
@@ -338,6 +408,342 @@ impl PageMapper {
         }
 
         Err(PagingError::NoVirtualRegion)
+    }
+}
+
+
+struct TemporaryPage(NonNull<u8>);
+
+impl TemporaryPage {
+    fn allocate() -> Result<Self, PagingError> {
+        memory::allocate_zeroed_page()
+            .map(Self)
+            .ok_or(PagingError::OutOfMemory)
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for TemporaryPage {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = memory::free_page(self.0);
+        }
+    }
+}
+
+/// An inactive, independently rooted user address space.
+///
+/// The upper canonical half is shared with the active kernel page tables so
+/// kernel code, stacks, and the HHDM remain mapped. The lower half starts empty
+/// and is owned by this object. This stage deliberately does not load CR3.
+pub struct AddressSpace {
+    root_page: NonNull<u8>,
+    root_physical: u64,
+    hhdm_offset: u64,
+    owned_tables: [Option<NonNull<u8>>; MAX_ADDRESS_SPACE_TABLES],
+    owned_table_count: usize,
+}
+
+impl AddressSpace {
+    /// Creates a fresh four-level root with the active kernel-half mappings.
+    pub fn new() -> Result<Self, PagingError> {
+        let active = PageMapper::current()?;
+        let root_page = memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory)?;
+        let root_virtual = root_page.as_ptr() as u64;
+        let Some(root_physical) = root_virtual.checked_sub(active.hhdm_offset) else {
+            unsafe {
+                let _ = memory::free_page(root_page);
+            }
+            return Err(PagingError::AddressOverflow);
+        };
+
+        if root_physical == 0
+            || root_physical & (PAGE_SIZE - 1) != 0
+            || root_physical & !PHYSICAL_ADDRESS_MASK != 0
+        {
+            unsafe {
+                let _ = memory::free_page(root_page);
+            }
+            return Err(PagingError::PhysicalAddressOutOfRange);
+        }
+
+        let active_root = match active.table_pointer(active.root_physical) {
+            Ok(root) => root,
+            Err(error) => {
+                unsafe {
+                    let _ = memory::free_page(root_page);
+                }
+                return Err(error);
+            }
+        };
+        let new_root = root_page.as_ptr().cast::<PageTable>();
+
+        // PML4[256..512] contains the kernel half on the current four-level
+        // layout. Preserve it exactly; never copy lower-half identity mappings
+        // from the bootloader into an address space intended for ring 3.
+        for index in 256..512 {
+            let entry = PageMapper::read_entry(active_root, index);
+            // Enforce supervisor access at the highest level in the new root,
+            // even if the bootloader left U/S set on an intermediate entry.
+            PageMapper::write_entry(new_root, index, entry & !PAGE_USER);
+        }
+
+        Ok(Self {
+            root_page,
+            root_physical,
+            hhdm_offset: active.hhdm_offset,
+            owned_tables: [None; MAX_ADDRESS_SPACE_TABLES],
+            owned_table_count: 0,
+        })
+    }
+
+    fn table_pointer(&self, physical_address: u64) -> Result<*mut PageTable, PagingError> {
+        if physical_address & (PAGE_SIZE - 1) != 0 {
+            return Err(PagingError::UnalignedAddress);
+        }
+        let virtual_address = self
+            .hhdm_offset
+            .checked_add(physical_address)
+            .ok_or(PagingError::AddressOverflow)?;
+        if !is_canonical(virtual_address) {
+            return Err(PagingError::InvalidAddress);
+        }
+        Ok(virtual_address as *mut PageTable)
+    }
+
+    fn allocate_table(&mut self) -> Result<(*mut PageTable, u64), PagingError> {
+        if self.owned_table_count == MAX_ADDRESS_SPACE_TABLES {
+            return Err(PagingError::OutOfMemory);
+        }
+
+        let page = memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory)?;
+        let virtual_address = page.as_ptr() as u64;
+        let Some(physical_address) = virtual_address.checked_sub(self.hhdm_offset) else {
+            unsafe {
+                let _ = memory::free_page(page);
+            }
+            return Err(PagingError::AddressOverflow);
+        };
+        if physical_address == 0
+            || physical_address & (PAGE_SIZE - 1) != 0
+            || physical_address & !PHYSICAL_ADDRESS_MASK != 0
+        {
+            unsafe {
+                let _ = memory::free_page(page);
+            }
+            return Err(PagingError::PhysicalAddressOutOfRange);
+        }
+
+        self.owned_tables[self.owned_table_count] = Some(page);
+        self.owned_table_count += 1;
+        Ok((page.as_ptr().cast::<PageTable>(), physical_address))
+    }
+
+    fn ensure_user_child(
+        &mut self,
+        parent: *mut PageTable,
+        index: usize,
+    ) -> Result<*mut PageTable, PagingError> {
+        let entry = PageMapper::read_entry(parent, index);
+        if entry & PAGE_PRESENT == 0 {
+            let (child, physical_address) = self.allocate_table()?;
+            PageMapper::write_entry(
+                parent,
+                index,
+                physical_address | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER,
+            );
+            return Ok(child);
+        }
+
+        if entry & PAGE_LARGE != 0 {
+            return Err(PagingError::HugePageConflict);
+        }
+        if entry & PAGE_USER == 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+        if entry & PAGE_WRITABLE == 0 {
+            return Err(PagingError::ReadOnlyIntermediate);
+        }
+
+        self.table_pointer(entry & PHYSICAL_ADDRESS_MASK)
+    }
+
+    /// Maps one user-readable, user-writable, non-executable 4 KiB page.
+    ///
+    /// The physical frame remains owned by the caller. The address-space owns
+    /// only the page-table frames allocated to describe the mapping.
+    pub fn map_user_page(
+        &mut self,
+        virtual_address: u64,
+        physical_address: u64,
+    ) -> Result<(), PagingError> {
+        if !is_canonical(virtual_address)
+            || virtual_address & (1 << 47) != 0
+            || virtual_address == 0
+        {
+            return Err(PagingError::InvalidAddress);
+        }
+        if virtual_address & (PAGE_SIZE - 1) != 0
+            || physical_address & (PAGE_SIZE - 1) != 0
+        {
+            return Err(PagingError::UnalignedAddress);
+        }
+        if physical_address == 0 || physical_address & !PHYSICAL_ADDRESS_MASK != 0 {
+            return Err(PagingError::PhysicalAddressOutOfRange);
+        }
+
+        let root = self.root_page.as_ptr().cast::<PageTable>();
+        let pml4_index = ((virtual_address >> 39) & 0x1FF) as usize;
+        let pdpt_index = ((virtual_address >> 30) & 0x1FF) as usize;
+        let pd_index = ((virtual_address >> 21) & 0x1FF) as usize;
+        let pt_index = ((virtual_address >> 12) & 0x1FF) as usize;
+
+        let pdpt = self.ensure_user_child(root, pml4_index)?;
+        let pd = self.ensure_user_child(pdpt, pdpt_index)?;
+        let pt = self.ensure_user_child(pd, pd_index)?;
+
+        if PageMapper::read_entry(pt, pt_index) & PAGE_PRESENT != 0 {
+            return Err(PagingError::AlreadyMapped);
+        }
+
+        PageMapper::write_entry(
+            pt,
+            pt_index,
+            physical_address | PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE,
+        );
+        Ok(())
+    }
+
+    /// Removes a user leaf mapping. Intermediate tables stay owned until drop.
+    pub fn unmap_user_page(&mut self, virtual_address: u64) -> Result<(), PagingError> {
+        if !is_canonical(virtual_address)
+            || virtual_address & (1 << 47) != 0
+            || virtual_address == 0
+        {
+            return Err(PagingError::InvalidAddress);
+        }
+        if virtual_address & (PAGE_SIZE - 1) != 0 {
+            return Err(PagingError::UnalignedAddress);
+        }
+
+        let root = self.root_page.as_ptr().cast::<PageTable>();
+        let pml4e = PageMapper::read_entry(root, ((virtual_address >> 39) & 0x1FF) as usize);
+        if pml4e & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pml4e & PAGE_USER == 0 || pml4e & PAGE_LARGE != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+
+        let pdpt = self.table_pointer(pml4e & PHYSICAL_ADDRESS_MASK)?;
+        let pdpte = PageMapper::read_entry(pdpt, ((virtual_address >> 30) & 0x1FF) as usize);
+        if pdpte & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pdpte & PAGE_USER == 0 || pdpte & PAGE_LARGE != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+
+        let pd = self.table_pointer(pdpte & PHYSICAL_ADDRESS_MASK)?;
+        let pde = PageMapper::read_entry(pd, ((virtual_address >> 21) & 0x1FF) as usize);
+        if pde & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pde & PAGE_USER == 0 || pde & PAGE_LARGE != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+
+        let pt = self.table_pointer(pde & PHYSICAL_ADDRESS_MASK)?;
+        let index = ((virtual_address >> 12) & 0x1FF) as usize;
+        let pte = PageMapper::read_entry(pt, index);
+        if pte & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pte & PAGE_USER == 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+
+        PageMapper::write_entry(pt, index, 0);
+        Ok(())
+    }
+
+    pub fn translate(&self, virtual_address: u64) -> Result<Option<u64>, PagingError> {
+        PageMapper {
+            root_physical: self.root_physical,
+            hhdm_offset: self.hhdm_offset,
+        }
+        .translate(virtual_address)
+    }
+
+    pub fn is_user_accessible(&self, virtual_address: u64) -> Result<bool, PagingError> {
+        PageMapper {
+            root_physical: self.root_physical,
+            hhdm_offset: self.hhdm_offset,
+        }
+        .is_user_accessible(virtual_address)
+    }
+
+    fn owned_table_count(&self) -> usize {
+        self.owned_table_count
+    }
+
+    fn root_physical(&self) -> u64 {
+        self.root_physical
+    }
+}
+
+pub fn error_message(error: PagingError) -> &'static [u8] {
+    match error {
+        PagingError::UnsupportedFiveLevelPaging => b"five-level paging is unsupported",
+        PagingError::InvalidAddress => b"invalid paging address",
+        PagingError::UnalignedAddress => b"unaligned paging address",
+        PagingError::PhysicalAddressOutOfRange => b"paging physical address out of range",
+        PagingError::AddressOverflow => b"paging address overflow",
+        PagingError::OutOfMemory => b"paging allocator exhausted",
+        PagingError::AlreadyMapped => b"page already mapped",
+        PagingError::NotMapped => b"page is not mapped",
+        PagingError::HugePageConflict => b"page-table huge-page conflict",
+        PagingError::ReadOnlyIntermediate => b"page-table intermediate is read-only",
+        PagingError::UserAccessConflict => b"user mapping conflicts with supervisor table",
+        PagingError::NoVirtualRegion => b"no virtual address region available",
+        PagingError::VerificationFailed => b"paging verification failed",
+        PagingError::AddressSpaceCreationFailed => b"independent address-space creation failed",
+        PagingError::AddressSpaceKernelMappingFailed => b"independent address-space kernel mapping check failed",
+        PagingError::AddressSpaceUserMappingFailed => b"independent address-space user mapping check failed",
+        PagingError::AddressSpaceUnmapFailed => b"independent address-space unmap check failed",
+        PagingError::AddressSpaceCleanupFailed => b"independent address-space cleanup check failed",
+    }
+}
+
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        // Be defensive if CR3 switching is added later: leaking an active root is
+        // safer than returning any of its paging structures to the allocator.
+        let active_cr3: u64;
+        unsafe {
+            asm!(
+                "mov {}, cr3",
+                out(reg) active_cr3,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        if active_cr3 & PHYSICAL_ADDRESS_MASK == self.root_physical {
+            return;
+        }
+
+        for index in (0..self.owned_table_count).rev() {
+            if let Some(page) = self.owned_tables[index].take() {
+                unsafe {
+                    let _ = memory::free_page(page);
+                }
+            }
+        }
+        unsafe {
+            let _ = memory::free_page(self.root_page);
+        }
     }
 }
 
@@ -413,9 +819,155 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         return Err(PagingError::VerificationFailed);
     }
 
+    let user_region = mapper.find_unused_user_address()?;
+    let user_virtual = user_region
+        .checked_add(PAGE_SIZE)
+        .ok_or(PagingError::AddressOverflow)?;
+    let supervisor_virtual = user_region
+        .checked_add(PAGE_SIZE * 2)
+        .ok_or(PagingError::AddressOverflow)?;
+
+    // Exercise both permissions under the same user-enabled ancestors. The
+    // supervisor leaf must remain inaccessible from CPL 3 because its own U/S
+    // bit is clear, even though its parent entries are user-accessible.
+    mapper.map_page(
+        user_virtual,
+        physical_address,
+        PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE,
+    )?;
+    mapper.map_page(
+        supervisor_virtual,
+        physical_address,
+        PAGE_WRITABLE | PAGE_NO_EXECUTE,
+    )?;
+
+    let user_translation = mapper
+        .translate(user_virtual)?
+        .ok_or(PagingError::VerificationFailed)?;
+    let supervisor_translation = mapper
+        .translate(supervisor_virtual)?
+        .ok_or(PagingError::VerificationFailed)?;
+    if user_translation != physical_address
+        || supervisor_translation != physical_address
+        || !mapper.is_user_accessible(user_virtual)?
+        || mapper.is_user_accessible(supervisor_virtual)?
+    {
+        return Err(PagingError::VerificationFailed);
+    }
+
+    mapper.unmap_page(user_virtual)?;
+    mapper.unmap_page(supervisor_virtual)?;
+    if mapper.translate(user_virtual)?.is_some()
+        || mapper.translate(supervisor_virtual)?.is_some()
+        || mapper.is_user_accessible(user_virtual)?
+        || mapper.is_user_accessible(supervisor_virtual)?
+    {
+        return Err(PagingError::VerificationFailed);
+    }
+
+    if !matches!(
+        mapper.map_page(test_virtual, physical_address, PAGE_USER | PAGE_WRITABLE),
+        Err(PagingError::InvalidAddress)
+    ) {
+        return Err(PagingError::VerificationFailed);
+    }
+
+    // A user mapping must not promote a pre-existing supervisor-only branch.
+    let protected_region = mapper.find_unused_user_address()?;
+    let protected_supervisor = protected_region
+        .checked_add(PAGE_SIZE)
+        .ok_or(PagingError::AddressOverflow)?;
+    let rejected_user = protected_region
+        .checked_add(PAGE_SIZE * 2)
+        .ok_or(PagingError::AddressOverflow)?;
+    mapper.map_page(
+        protected_supervisor,
+        physical_address,
+        PAGE_WRITABLE | PAGE_NO_EXECUTE,
+    )?;
+    if !matches!(
+        mapper.map_page(
+            rejected_user,
+            physical_address,
+            PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE,
+        ),
+        Err(PagingError::UserAccessConflict)
+    ) || mapper.is_user_accessible(protected_supervisor)?
+        || mapper.is_user_accessible(rejected_user)?
+        || mapper.translate(rejected_user)?.is_some()
+    {
+        return Err(PagingError::VerificationFailed);
+    }
+    mapper.unmap_page(protected_supervisor)?;
+
+    // Exercise a separate CR3 root without ever making it active. It must
+    // share supervisor kernel mappings while keeping its user half isolated.
+    let reclaimed_before = memory::reclaimed_page_count();
+    let backing_page = TemporaryPage::allocate()?;
+    let backing_virtual = backing_page.as_ptr() as u64;
+    let backing_physical = backing_virtual
+        .checked_sub(mapper.hhdm_offset)
+        .ok_or(PagingError::AddressOverflow)?;
+    let kernel_text_virtual = initialize_and_test as *const () as usize as u64;
+    let kernel_text_physical = mapper
+        .translate(kernel_text_virtual)?
+        .ok_or(PagingError::VerificationFailed)?;
+    let isolated_region = mapper.find_unused_user_address()?;
+    let isolated_user_virtual = isolated_region
+        .checked_add(PAGE_SIZE)
+        .ok_or(PagingError::AddressOverflow)?;
+
+    let mut address_space = AddressSpace::new()
+        .map_err(|_| PagingError::AddressSpaceCreationFailed)?;
+    if address_space.root_physical() == mapper.root_physical
+        || address_space.translate(kernel_text_virtual)? != Some(kernel_text_physical)
+        || address_space.translate(backing_virtual)? != Some(backing_physical)
+        || address_space.is_user_accessible(kernel_text_virtual)?
+        || address_space.is_user_accessible(backing_virtual)?
+        || address_space.translate(isolated_user_virtual)?.is_some()
+    {
+        return Err(PagingError::AddressSpaceKernelMappingFailed);
+    }
+
+    address_space
+        .map_user_page(isolated_user_virtual, backing_physical)
+        .map_err(|_| PagingError::AddressSpaceUserMappingFailed)?;
+    if address_space.translate(isolated_user_virtual)? != Some(backing_physical)
+        || !address_space.is_user_accessible(isolated_user_virtual)?
+        || mapper.translate(isolated_user_virtual)?.is_some()
+        || address_space.owned_table_count() != 3
+    {
+        return Err(PagingError::AddressSpaceUserMappingFailed);
+    }
+
+    address_space
+        .unmap_user_page(isolated_user_virtual)
+        .map_err(|_| PagingError::AddressSpaceUnmapFailed)?;
+    if address_space.translate(isolated_user_virtual)?.is_some()
+        || address_space.is_user_accessible(isolated_user_virtual)?
+    {
+        return Err(PagingError::AddressSpaceUnmapFailed);
+    }
+    let address_space_root = address_space.root_physical();
+    drop(address_space);
+    drop(backing_page);
+
+    let active_after_test = PageMapper::current()?;
+    if active_after_test.root_physical != mapper.root_physical
+        || active_after_test.translate(kernel_text_virtual)? != Some(kernel_text_physical)
+        || active_after_test.translate(isolated_user_virtual)?.is_some()
+        || memory::reclaimed_page_count() < reclaimed_before
+    {
+        return Err(PagingError::AddressSpaceCleanupFailed);
+    }
+
     Ok(PagingSummary {
         virtual_address: test_virtual,
         physical_address,
+        user_virtual_address: user_virtual,
+        supervisor_virtual_address: supervisor_virtual,
+        address_space_root,
+        isolated_user_address: isolated_user_virtual,
     })
 }
 
@@ -438,9 +990,9 @@ impl MappingWindow {
         // their first page must not cause them to select the same address.
         let root = mapper.table_pointer(mapper.root_physical)?;
         let pml4_index = ((base >> 39) & 0x1FF) as usize;
-        let pdpt = mapper.ensure_child(root, pml4_index)?;
-        let pd = mapper.ensure_child(pdpt, 0)?;
-        let _pt = mapper.ensure_child(pd, 0)?;
+        let pdpt = mapper.ensure_child(root, pml4_index, false)?;
+        let pd = mapper.ensure_child(pdpt, 0, false)?;
+        let _pt = mapper.ensure_child(pd, 0, false)?;
 
         Ok(Self { mapper, base })
     }

@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "feat/**"
+      - "fix/**"
   pull_request:
 
 permissions:
@@ -83,6 +84,8 @@ jobs:
           grep -Fq "SHINU_HEAP_RECLAIM_READY" build/qemu-normal.log
           grep -Fq "SHINU_ACPI_READY" build/qemu-normal.log
           grep -Fq "SHINU_ACPI_MCFG_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PAGING_USER_READY" build/qemu-normal.log
+          grep -Fq "SHINU_ADDRESS_SPACE_READY" build/qemu-normal.log
           grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
           grep -Fq "SHINU_APIC_PROBE_READY" build/qemu-normal.log
           grep -Fq "Local APIC NMI inputs configured: LINT mask 0x0000000000000002" build/qemu-normal.log
@@ -489,7 +492,7 @@ jobs:
               write_sector(first_fat_lba, fat)
               write_sector(second_fat_lba, fat)
 
-              # Root directory cluster 2 contains README.TXT in cluster 3.
+              # Root directory cluster 2 contains README.TXT and one LFN fixture.
               data_start = 32 + 2 * fat_size_sectors
               root = bytearray(sector_size)
               directory_entry = bytearray(32)
@@ -500,11 +503,272 @@ jobs:
               file_contents = b"Shinu OS FAT32 VFS is online.\n"
               struct.pack_into("<I", directory_entry, 28, len(file_contents))
               root[:32] = directory_entry
+
+              def lfn_checksum(short_name: bytes) -> int:
+                  checksum = 0
+                  for byte in short_name:
+                      checksum = (((checksum & 1) << 7) | (checksum >> 1))
+                      checksum = (checksum + byte) & 0xFF
+                  return checksum
+
+              def make_lfn_entries(name: str, short_name: bytes) -> list[bytes]:
+                  encoded = name.encode("utf-16le")
+                  units = list(struct.unpack("<" + "H" * (len(encoded) // 2), encoded))
+                  if len(units) > 255:
+                      raise ValueError("LFN fixture is too long")
+                  if len(units) % 13:
+                      units.append(0)
+                  units.extend([0xFFFF] * ((13 - len(units) % 13) % 13))
+                  chunks = [units[offset:offset + 13] for offset in range(0, len(units), 13)]
+                  checksum = lfn_checksum(short_name)
+                  offsets = (1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
+                  records = []
+                  for physical_index, ordinal in enumerate(range(len(chunks), 0, -1)):
+                      record = bytearray(32)
+                      record[0] = ordinal | (0x40 if physical_index == 0 else 0)
+                      record[11] = 0x0F
+                      record[13] = checksum
+                      for unit, offset in zip(chunks[ordinal - 1], offsets):
+                          struct.pack_into("<H", record, offset, unit)
+                      records.append(bytes(record))
+                  return records
+
+              existing_name = "Existing long filename.txt"
+              existing_alias = b"EXISTI~1TXT"
+              existing_lfn = make_lfn_entries(existing_name, existing_alias)
+              for index, record in enumerate(existing_lfn, start=1):
+                  root[index * 32:(index + 1) * 32] = record
+
+              existing_entry = bytearray(32)
+              existing_entry[:11] = existing_alias
+              existing_entry[11] = 0x20
+              struct.pack_into("<H", existing_entry, 26, 4)
+              existing_contents = b"Pre-existing VFAT long filename is readable.\n"
+              struct.pack_into("<I", existing_entry, 28, len(existing_contents))
+              sfn_offset = (len(existing_lfn) + 1) * 32
+              root[sfn_offset:sfn_offset + 32] = existing_entry
+
+              # A valid stale-alias fixture: COLLIS~1 is free, while the
+              # visible LFN collis~1.txt is stored under its generated
+              # COLLIS~2 short alias from when COLLIS~1 was occupied.
+              alias_name = "collis~1.txt"
+              alias_short_name = b"COLLIS~2TXT"
+              alias_lfn_entries = make_lfn_entries(alias_name, alias_short_name)
+              alias_lfn_offset = sfn_offset + 32
+              for index, record in enumerate(alias_lfn_entries):
+                  start = alias_lfn_offset + index * 32
+                  root[start:start + 32] = record
+
+              alias_short_entry = bytearray(32)
+              alias_short_entry[:11] = alias_short_name
+              alias_short_entry[11] = 0x20
+              alias_short_offset = alias_lfn_offset + len(alias_lfn_entries) * 32
+              root[alias_short_offset:alias_short_offset + 32] = alias_short_entry
               write_sector(partition_start + data_start, root)
 
               file_sector = bytearray(sector_size)
               file_sector[:len(file_contents)] = file_contents
               write_sector(partition_start + data_start + 1, file_sector)
+
+              existing_file_sector = bytearray(sector_size)
+              existing_file_sector[:len(existing_contents)] = existing_contents
+              write_sector(partition_start + data_start + 2, existing_file_sector)
+
+              # Cluster 4 stores the long-name fixture file.
+              struct.pack_into("<I", fat, 16, 0x0FFFFFFF)
+              write_sector(first_fat_lba, fat)
+              write_sector(second_fat_lba, fat)
+
+          # Build a GPT copy of the same FAT32 volume. Leave enough trailing
+          # sectors for the backup entry array and backup header.
+          import shutil
+          import zlib
+
+          gpt_path = Path("build/virtio-gpt-primary.img")
+          shutil.copyfile(image_path, gpt_path)
+          gpt_last_lba = image_sectors + 63
+          backup_entries_lba = gpt_last_lba - 32
+          last_usable_lba = backup_entries_lba - 1
+          gpt_disk_guid = bytes.fromhex("6F8D21B43C5A4E8791A2B3C4D5E6F708")
+          partition_guid = bytes.fromhex("1029384756ABCDEF8899AABBCCDDEEFF")
+
+          entries = bytearray(128 * 128)
+          entry = memoryview(entries)[:128]
+          entry[:16] = bytes.fromhex("A2A0D0EBE5B9334487C068B6B72699C7")
+          entry[16:32] = partition_guid
+          struct.pack_into("<Q", entry, 32, partition_start)
+          struct.pack_into("<Q", entry, 40, partition_start + volume_sectors - 1)
+          struct.pack_into("<Q", entry, 48, 0)
+          entry[56:78] = "SHINU FAT32".encode("utf-16le")
+
+          def make_gpt_header(current_lba: int, alternate_lba: int, entries_lba: int) -> bytes:
+              header = bytearray(sector_size)
+              header[:8] = b"EFI PART"
+              struct.pack_into("<II", header, 8, 0x00010000, 92)
+              struct.pack_into("<I", header, 16, 0)
+              struct.pack_into("<I", header, 20, 0)
+              struct.pack_into(
+                  "<QQQQ", header, 24,
+                  current_lba, alternate_lba, 34, last_usable_lba
+              )
+              header[56:72] = gpt_disk_guid
+              struct.pack_into("<QII", header, 72, entries_lba, 128, 128)
+              struct.pack_into("<I", header, 88, zlib.crc32(entries) & 0xFFFFFFFF)
+              struct.pack_into("<I", header, 16, zlib.crc32(header[:92]) & 0xFFFFFFFF)
+              return bytes(header)
+
+          with gpt_path.open("r+b") as gpt_disk:
+              gpt_disk.truncate((gpt_last_lba + 1) * sector_size)
+
+              def write_gpt_sector(lba: int, data: bytes) -> None:
+                  if len(data) != sector_size:
+                      raise ValueError("GPT sector payload must be exactly 512 bytes")
+                  gpt_disk.seek(lba * sector_size)
+                  gpt_disk.write(data)
+
+              protective_mbr = bytearray(sector_size)
+              mbr_entry = 446
+              protective_mbr[mbr_entry + 1:mbr_entry + 4] = bytes((0, 2, 0))
+              protective_mbr[mbr_entry + 4] = 0xEE
+              protective_mbr[mbr_entry + 5:mbr_entry + 8] = bytes((255, 255, 255))
+              struct.pack_into(
+                  "<II", protective_mbr, mbr_entry + 8,
+                  1, min(gpt_last_lba, 0xFFFFFFFF)
+              )
+              protective_mbr[510:512] = bytes((0x55, 0xAA))
+              write_gpt_sector(0, protective_mbr)
+
+              for offset in range(0, len(entries), sector_size):
+                  chunk = entries[offset:offset + sector_size]
+                  write_gpt_sector(2 + offset // sector_size, chunk)
+                  write_gpt_sector(
+                      backup_entries_lba + offset // sector_size, chunk
+                  )
+
+              write_gpt_sector(
+                  1, make_gpt_header(1, gpt_last_lba, 2)
+              )
+              write_gpt_sector(
+                  gpt_last_lba,
+                  make_gpt_header(gpt_last_lba, 1, backup_entries_lba)
+              )
+
+          # Damage the primary header's disk GUID without updating its CRC.
+          # The otherwise well-formed header must fail its checksum validation.
+          backup_fallback_path = Path("build/virtio-gpt-backup-fallback.img")
+          shutil.copyfile(gpt_path, backup_fallback_path)
+          with backup_fallback_path.open("r+b") as gpt_disk:
+              gpt_disk.seek(sector_size)
+              primary_header = bytearray(gpt_disk.read(sector_size))
+              primary_header[56] ^= 0x01
+              gpt_disk.seek(sector_size)
+              gpt_disk.write(primary_header)
+
+          # Damage an unused primary entry while leaving the GPT header intact.
+          # This forces recovery through the backup entry-array CRC.
+          backup_array_fallback_path = Path("build/virtio-gpt-backup-array-fallback.img")
+          shutil.copyfile(gpt_path, backup_array_fallback_path)
+          with backup_array_fallback_path.open("r+b") as gpt_disk:
+              damaged_entry_offset = 2 * sector_size + 128
+              gpt_disk.seek(damaged_entry_offset)
+              damaged_byte = gpt_disk.read(1)
+              gpt_disk.seek(damaged_entry_offset)
+              gpt_disk.write(bytes((damaged_byte[0] ^ 0x01,)))
+
+          # Create a GPT disk with an earlier Basic Data partition that is
+          # not FAT32, followed by the actual Shinu FAT32 data partition.
+          skip_path = Path("build/virtio-gpt-skip-unsupported.img")
+          ntfs_partition_start = 2048
+          ntfs_partition_sectors = 1024
+          fat_partition_start = 4096
+          skip_last_lba = fat_partition_start + volume_sectors + 63
+          skip_backup_entries_lba = skip_last_lba - 32
+          skip_last_usable_lba = skip_backup_entries_lba - 1
+          skip_entries = bytearray(128 * 128)
+          basic_data_guid = bytes.fromhex("A2A0D0EBE5B9334487C068B6B72699C7")
+
+          def write_skip_entry(index: int, unique_guid: bytes, start_lba: int, end_lba: int, name: str) -> None:
+              offset = index * 128
+              skip_entries[offset:offset + 16] = basic_data_guid
+              skip_entries[offset + 16:offset + 32] = unique_guid
+              struct.pack_into("<QQQ", skip_entries, offset + 32, start_lba, end_lba, 0)
+              encoded_name = name.encode("utf-16le")[:72]
+              skip_entries[offset + 56:offset + 56 + len(encoded_name)] = encoded_name
+
+          write_skip_entry(
+              0, bytes.fromhex("11111111222233334444555555555555"),
+              ntfs_partition_start, ntfs_partition_start + ntfs_partition_sectors - 1,
+              "NON-FAT32"
+          )
+          write_skip_entry(
+              1, bytes.fromhex("66666666777788889999AAAAAAAAAAAA"),
+              fat_partition_start, fat_partition_start + volume_sectors - 1,
+              "SHINU FAT32"
+          )
+
+          with image_path.open("rb") as source_disk:
+              source_disk.seek(partition_start * sector_size)
+              fat_volume = source_disk.read(volume_sectors * sector_size)
+          if len(fat_volume) != volume_sectors * sector_size:
+              raise ValueError("could not read the complete FAT32 volume")
+
+          shutil.copyfile(image_path, skip_path)
+          with skip_path.open("r+b") as disk:
+              disk.truncate((skip_last_lba + 1) * sector_size)
+
+              disk.seek(ntfs_partition_start * sector_size)
+              disk.write(bytes(ntfs_partition_sectors * sector_size))
+              disk.seek(fat_partition_start * sector_size)
+              disk.write(fat_volume)
+              disk.seek(fat_partition_start * sector_size + 28)
+              disk.write(struct.pack("<I", fat_partition_start))
+
+              def write_skip_sector(lba: int, data: bytes) -> None:
+                  if len(data) != sector_size:
+                      raise ValueError("GPT sector payload must be exactly 512 bytes")
+                  disk.seek(lba * sector_size)
+                  disk.write(data)
+
+              protective_mbr = bytearray(sector_size)
+              mbr_entry = 446
+              protective_mbr[mbr_entry + 1:mbr_entry + 4] = bytes((0, 2, 0))
+              protective_mbr[mbr_entry + 4] = 0xEE
+              protective_mbr[mbr_entry + 5:mbr_entry + 8] = bytes((255, 255, 255))
+              struct.pack_into("<II", protective_mbr, mbr_entry + 8, 1, skip_last_lba)
+              protective_mbr[510:512] = bytes((0x55, 0xAA))
+              write_skip_sector(0, protective_mbr)
+
+              for offset in range(0, len(skip_entries), sector_size):
+                  chunk = skip_entries[offset:offset + sector_size]
+                  write_skip_sector(2 + offset // sector_size, chunk)
+                  write_skip_sector(
+                      skip_backup_entries_lba + offset // sector_size, chunk
+                  )
+
+              def make_skip_header(current_lba: int, alternate_lba: int, entries_lba: int) -> bytes:
+                  header = bytearray(sector_size)
+                  header[:8] = b"EFI PART"
+                  struct.pack_into("<II", header, 8, 0x00010000, 92)
+                  struct.pack_into("<I", header, 20, 0)
+                  struct.pack_into(
+                      "<QQQQ", header, 24,
+                      current_lba, alternate_lba, 34, skip_last_usable_lba
+                  )
+                  header[56:72] = bytes.fromhex("ABCDEF01234567899876543210FEDCBA")
+                  struct.pack_into("<QII", header, 72, entries_lba, 128, 128)
+                  struct.pack_into("<I", header, 88, zlib.crc32(skip_entries) & 0xFFFFFFFF)
+                  struct.pack_into("<I", header, 16, zlib.crc32(header[:92]) & 0xFFFFFFFF)
+                  return bytes(header)
+
+              write_skip_sector(1, make_skip_header(1, skip_last_lba, 2))
+              write_skip_sector(
+                  skip_last_lba,
+                  make_skip_header(skip_last_lba, 1, skip_backup_entries_lba)
+              )
+
+          # Preserve the pristine FAT32 fixture for a modern-only transport boot.
+          import shutil
+          shutil.copyfile(image_path, "build/virtio-modern-disk.img")
           PY
 
       - name: Test interactive shell through QMP
@@ -555,6 +819,13 @@ jobs:
                       return marker in stream.read()
               except FileNotFoundError:
                   return False
+
+          def log_count(marker: bytes) -> int:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return stream.read().count(marker)
+              except FileNotFoundError:
+                  return 0
 
           deadline = time.monotonic() + 20
           while not os.path.exists(qmp_path) or not log_contains(b"SHINU_SHELL_READY"):
@@ -708,6 +979,121 @@ jobs:
                       raise SystemExit("The shell did not read the FAT32 file.")
                   time.sleep(0.05)
 
+
+              for index, key in enumerate(["t", "r", "u", "n", "c", "a", "t", "e", "spc", "r", "e", "a", "d", "m", "e", "dot", "t", "x", "t", "spc", "1", "0"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"truncate-key-{index}"
+                  }, f"truncate-key-{index}")
+                  time.sleep(0.12)
+    
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "truncate-enter"
+              }, "truncate-enter")
+    
+              deadline = time.monotonic() + 5
+              while not log_contains(b"SHINU_SHELL_TRUNCATE_OK"):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not truncate the FAT32 file.")
+                  time.sleep(0.05)
+
+              for index, key in enumerate(["m", "v", "spc", "r", "e", "a", "d", "m", "e", "dot", "t", "x", "t", "spc", "r", "e", "n", "a", "m", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"mv-key-{index}"
+                  }, f"mv-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "mv-enter"
+              }, "mv-enter")
+
+              deadline = time.monotonic() + 5
+              while not log_contains(b"SHINU_SHELL_MV_OK"):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not rename the FAT32 file.")
+                  time.sleep(0.05)
+
+              cat_marker_count = log_count(b"SHINU_SHELL_CAT_OK")
+              content_marker_count = log_count(b"Shinu OS F")
+              for index, key in enumerate(["c", "a", "t", "spc", "r", "e", "n", "a", "m", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"cat-renamed-key-{index}"
+                  }, f"cat-renamed-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "cat-renamed-enter"
+              }, "cat-renamed-enter")
+
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_SHELL_CAT_OK") <= cat_marker_count
+                  or log_count(b"Shinu OS F") <= content_marker_count
+                  or not log_contains(b"SHINU_SHELL_COMMAND=cat renamed.txt")
+              ):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The renamed FAT32 file could not be read.")
+                  time.sleep(0.05)
+
+
+              cp_marker_count = log_count(b"SHINU_SHELL_CP_OK")
+              for index, key in enumerate(["c", "p", "spc", "r", "e", "n", "a", "m", "e", "d", "dot", "t", "x", "t", "spc", "c", "o", "p", "i", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"cp-key-{index}"
+                  }, f"cp-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "cp-enter"
+              }, "cp-enter")
+
+              deadline = time.monotonic() + 5
+              while log_count(b"SHINU_SHELL_CP_OK") <= cp_marker_count:
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The shell did not copy the renamed FAT32 file.")
+                  time.sleep(0.05)
+
+              cat_marker_count = log_count(b"SHINU_SHELL_CAT_OK")
+              content_marker_count = log_count(b"Shinu OS F")
+              for index, key in enumerate(["c", "a", "t", "spc", "c", "o", "p", "i", "e", "d", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"cat-copied-key-{index}"
+                  }, f"cat-copied-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "cat-copied-enter"
+              }, "cat-copied-enter")
+
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_SHELL_CAT_OK") <= cat_marker_count
+                  or log_count(b"Shinu OS F") <= content_marker_count
+                  or not log_contains(b"SHINU_SHELL_COMMAND=cat copied.txt")
+              ):
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The copied FAT32 file could not be read.")
+                  time.sleep(0.05)
+
               for index, key in enumerate(["s", "l", "e", "e", "p", "spc", "x"]):
                   command({
                       "execute": "human-monitor-command",
@@ -773,6 +1159,7 @@ jobs:
           grep -Fq "SHINU_VIRTIO_BLK_READY" build/qemu-shell.log
           grep -Fq "SHINU_VIRTIO_BLK_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_VIRTIO_BLK_WRITE_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VIRTIO_BLK_BATCH_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_BLOCK_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_READY" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_READ_OK" build/qemu-shell.log
@@ -780,6 +1167,17 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_DIRS_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_LS_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_APPEND_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_LFN_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_OPEN_FILES_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_TRUNCATE_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_RENAME_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_COPY_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_CP_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=cp renamed.txt copied.txt" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=cat copied.txt" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_MV_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=mv readme.txt renamed.txt" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat readme.txt" build/qemu-shell.log
           grep -Fq "Shinu OS FAT32 VFS is online." build/qemu-shell.log
           grep -Fq "SHINU_SHELL_CAT_OK" build/qemu-shell.log
@@ -795,11 +1193,136 @@ jobs:
           grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_BAR_READY" build/qemu-shell.log
+          grep -Fq "SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-shell.log
           grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-shell.log
+
+      - name: Test modern-only VirtIO PCI transport in QEMU
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-modern.fd
+          rm -f build/qemu-modern.log
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 30s qemu-system-x86_64 \
+            -machine q35 \
+            -drive id=blockdisk,file=build/virtio-modern-disk.img,if=none,format=raw \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+            -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+            -device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-modern.fd \
+            -cdrom build/shinu-virtio-blk-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-modern.log \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown
+          qemu_status=$?
+          set -e
+
+          if [ "$qemu_status" -ne 124 ]; then
+            cat build/qemu-modern.log
+            echo "Modern-only VirtIO QEMU test exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          echo "Modern-only VirtIO serial output:"
+          cat build/qemu-modern.log
+
+          grep -Fq "SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_PCI_MODERN_READY" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_MSIX_READY" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_MSIX_COMPLETION_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_BLK_READY" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_BLK_BATCH_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_BLK_READ_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VIRTIO_BLK_WRITE_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_READY" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_READ_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_WRITE_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_DIRS_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_LFN_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_RENAME_OK" build/qemu-modern.log
+          grep -Fq "SHINU_VFS_FAT32_COPY_OK" build/qemu-modern.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-modern.log
+
+      - name: Build GPT partition self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-gpt-test.conf ISO_IMAGE=build/shinu-gpt-test.iso
+
+      - name: Verify GPT primary and backup partition tables in QEMU
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+
+          for variant in primary backup-fallback backup-array-fallback skip-unsupported; do
+            disk_image="build/virtio-gpt-${variant}.img"
+            log_file="build/qemu-gpt-${variant}.log"
+            vars_file="build/OVMF_VARS-gpt-${variant}.fd"
+            cp "$ovmf_vars" "$vars_file"
+            rm -f "$log_file"
+
+            qemu_args=(
+              -machine q35
+              -drive "id=blockdisk,file=$disk_image,if=none,format=raw"
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1
+              -device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-modern=on
+              -netdev user,id=net-rp1
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0
+              -m 512M
+              -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code"
+              -drive "if=pflash,format=raw,file=$vars_file"
+              -cdrom build/shinu-gpt-test.iso
+              -boot order=d
+              -serial "file:$log_file"
+              -monitor none
+              -display none
+              -no-reboot
+              -no-shutdown
+            )
+
+            set +e
+            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
+            qemu_status=$?
+            set -e
+
+            if [ "$qemu_status" -ne 124 ]; then
+              cat "$log_file"
+              echo "GPT QEMU test exited unexpectedly (status: $qemu_status)." >&2
+              exit 1
+            fi
+
+            grep -Fq "SHINU_VFS_FAT32_READY" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_READ_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_WRITE_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_DIRS_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_LS_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_APPEND_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_LFN_OK" "$log_file"
+            grep -Fq "SHINU_VFS_OPEN_FILES_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_RENAME_OK" "$log_file"
+            grep -Fq "SHINU_VFS_FAT32_COPY_OK" "$log_file"
+          done
 
       - name: Upload bootable normal ISO
         uses: actions/upload-artifact@v4

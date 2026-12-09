@@ -221,6 +221,9 @@ fn handle_irq(vector: u64) {
         vector if vector == IRQ_BASE + 1 => {
             keyboard::handle_interrupt();
         }
+        vector if vector == u64::from(interrupts::VIRTIO_BLOCK_VECTOR) => {
+            crate::virtio_blk::handle_completion_interrupt();
+        }
         _ => {}
     }
 

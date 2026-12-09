@@ -33,6 +33,7 @@ mod cpu;
 mod gdt;
 mod fpu;
 mod fat32;
+mod fat32_lfn;
 mod heap;
 mod keyboard;
 mod interrupts;
@@ -648,7 +649,7 @@ pub extern "C" fn _start() -> ! {
 
     let paging_summary = match paging::initialize_and_test() {
         Ok(summary) => summary,
-        Err(_) => fail(b"virtual memory mapping self-test failed"),
+        Err(error) => fail(paging::error_message(error)),
     };
 
     serial_write(b"Virtual page mapping: 0x");
@@ -656,6 +657,18 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" -> physical 0x");
     serial_write_hex(paging_summary.physical_address);
     serial_write(b" (map/read/write/unmap verified)\r\n");
+    serial_write(b"User page mapping: 0x");
+    serial_write_hex(paging_summary.user_virtual_address);
+    serial_write(b"; supervisor mapping: 0x");
+    serial_write_hex(paging_summary.supervisor_virtual_address);
+    serial_write(b" (U/S hierarchy and supervisor-leaf protection verified)\r\n");
+    serial_write(b"SHINU_PAGING_USER_READY\r\n");
+    serial_write(b"Independent address-space root: 0x");
+    serial_write_hex(paging_summary.address_space_root);
+    serial_write(b"; isolated user VA: 0x");
+    serial_write_hex(paging_summary.isolated_user_address);
+    serial_write(b" (kernel-half shared, user-half isolated, CR3 unchanged)\r\n");
+    serial_write(b"SHINU_ADDRESS_SPACE_READY\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
     if !pci::extended_capability_decode_self_test() {
@@ -675,6 +688,12 @@ pub extern "C" fn _start() -> ! {
     }
     serial_write(b"PCI BAR register decoding: verified\r\n");
     serial_write(b"SHINU_PCI_BAR_DECODE_READY\r\n");
+
+    if !virtio_blk::capability_decode_self_test() {
+        fail(b"VirtIO modern PCI capability decoder self-test failed");
+    }
+    serial_write(b"VirtIO modern PCI capability decoding: verified\r\n");
+    serial_write(b"SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY\r\n");
 
     let pci_summary = match acpi_info.as_ref() {
         Some(info) => match pci::initialize(info) {
@@ -890,6 +909,13 @@ pub extern "C" fn _start() -> ! {
         }
         serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
+    }
+
+    if apic_ready && virtio_blk::enable_msix_interrupts() {
+        serial_write(b"VirtIO block MSI-X completion interrupts enabled\r\n");
+        serial_write(b"SHINU_VIRTIO_MSIX_READY\r\n");
+    } else {
+        serial_write(b"VirtIO block completion uses polling fallback\r\n");
     }
 
     run_keyboard_self_test(keyboard_ready);

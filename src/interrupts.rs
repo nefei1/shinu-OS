@@ -369,6 +369,13 @@ shinu_irq_15:
     pushq $47
     jmp shinu_irq_common
 
+.global shinu_irq_virtio
+.type shinu_irq_virtio, @function
+shinu_irq_virtio:
+    pushq $0
+    pushq $48
+    jmp shinu_irq_common
+
 
 .global shinu_irq_spurious
 .type shinu_irq_spurious, @function
@@ -429,6 +436,9 @@ shinu_irq_common:
     options(att_syntax)
 );
 
+/// Dedicated APIC vector used by the VirtIO block queue MSI-X entry.
+pub const VIRTIO_BLOCK_VECTOR: u8 = 48;
+
 type Handler = unsafe extern "C" fn();
 
 unsafe extern "C" {
@@ -480,10 +490,11 @@ unsafe extern "C" {
     fn shinu_irq_13();
     fn shinu_irq_14();
     fn shinu_irq_15();
+    fn shinu_irq_virtio();
     fn shinu_irq_spurious();
 }
 
-const HANDLERS: [Handler; 48] = [
+const HANDLERS: [Handler; 49] = [
     shinu_isr_0,
     shinu_isr_1,
     shinu_isr_2,
@@ -532,6 +543,7 @@ const HANDLERS: [Handler; 48] = [
     shinu_irq_13,
     shinu_irq_14,
     shinu_irq_15,
+    shinu_irq_virtio,
 ];
 
 #[repr(C, packed)]
@@ -611,7 +623,7 @@ pub fn initialize() -> bool {
     }
 
     let spurious_gate = IdtEntry::interrupt_gate(
-        shinu_irq_spurious as usize as u64,
+        shinu_irq_spurious as *const () as usize as u64,
         code_segment,
         0,
     );
