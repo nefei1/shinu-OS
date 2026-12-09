@@ -1145,7 +1145,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     let mut user_pages = core::array::from_fn(|_| None);
     user_pages[0] = Some(code_page);
     user_pages[1] = Some(stack_page);
-    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP)
+    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None)
         .map(|(task_id, _)| task_id)
 }
 
