@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{interrupts, paging, process, scheduler, serial_write, tty};
+use crate::{interrupts, paging, process, scheduler, serial_write, tty, vfs::VfsError};
+use scheduler::SchedulerError;
 
 const SYSCALL_EXIT: u64 = 0;
 const SYSCALL_WRITE: u64 = 1;
@@ -205,8 +206,11 @@ fn spawn_user_process(
     let Ok(argc) = usize::try_from(raw_argc) else {
         return ERROR_INVALID_ARGUMENT;
     };
-    if argc == 0 || argc > scheduler::MAX_PROCESS_ARGUMENTS {
+    if argc == 0 {
         return ERROR_INVALID_ARGUMENT;
+    }
+    if argc > scheduler::MAX_PROCESS_ARGUMENTS {
+        return ERROR_TOO_MANY_ARGUMENTS;
     }
     let Ok(path_length) = usize::try_from(raw_path_length) else {
         return ERROR_INVALID_ARGUMENT;
@@ -260,7 +264,7 @@ fn spawn_user_process(
             return ERROR_INVALID_ARGUMENT;
         };
         if new_total > scheduler::MAX_PROCESS_ARGUMENT_BYTES {
-            return ERROR_INVALID_ARGUMENT;
+            return ERROR_TOO_MANY_ARGUMENTS;
         }
         total_bytes = new_total;
         argument_lengths[index] = length;
