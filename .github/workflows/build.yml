@@ -776,6 +776,98 @@ jobs:
               elf_entry_offset = alias_short_offset + 32
               root[elf_entry_offset:elf_entry_offset + 32] = elf_entry
 
+              # Worst-case sparse ELF: 16 two-page PT_LOAD segments, each crossing
+              # a distinct 512 GiB PML4 boundary. The stack occupies another PML4 slot.
+              sparse_message = b"SHINU_SPARSE_ELF_OK\n"
+              sparse_code = bytearray()
+              sparse_failure_branches = []
+
+              # Prove that the separately mapped user stack is writable.
+              sparse_code += b"\xC6\x44\x24\xFF\x5A"                  # movb $0x5A, -1(%rsp)
+              sparse_code += b"\x80\x7C\x24\xFF\x5A"                  # cmpb $0x5A, -1(%rsp)
+              sparse_failure_branches.append(len(sparse_code))
+              sparse_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              sparse_boundary_indices = [1 + index * 3 for index in range(16)]
+              sparse_entry_point = (sparse_boundary_indices[0] << 39) - 0x1000
+
+              for index, pml4_index in enumerate(sparse_boundary_indices):
+                  boundary = pml4_index << 39
+                  segment_start = boundary - 0x1000
+
+                  if index == 0:
+                      # The second page of the RX segment is zero-filled BSS.
+                      sparse_code += b"\x48\xBB" + struct.pack("<Q", boundary)
+                      sparse_code += b"\x80\x3B\x00"                 # cmpb $0, (%rbx)
+                      sparse_failure_branches.append(len(sparse_code))
+                      sparse_code += b"\x0F\x85\x00\x00\x00\x00"
+                  else:
+                      # Touch both pages on both sides of every remaining boundary.
+                      for page_address in (segment_start, boundary):
+                          sparse_code += b"\x48\xBB" + struct.pack("<Q", page_address)
+                          sparse_code += b"\xC6\x03\x5A"              # movb $0x5A, (%rbx)
+                          sparse_code += b"\x80\x3B\x5A"              # cmpb $0x5A, (%rbx)
+                          sparse_failure_branches.append(len(sparse_code))
+                          sparse_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Report success only after every distant mapping and the stack worked.
+              sparse_code += bytes.fromhex("48 C7 C0 01 00 00 00")    # write(message)
+              sparse_message_immediate = len(sparse_code) + 2
+              sparse_code += b"\x48\xBF" + bytes(8)
+              sparse_code += b"\x48\xC7\xC6" + struct.pack("<I", len(sparse_message))
+              sparse_code += b"\xCD\x80"
+              sparse_code += bytes.fromhex("48 83 F8") + bytes((len(sparse_message),))
+              sparse_failure_branches.append(len(sparse_code))
+              sparse_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              sparse_code += bytes.fromhex("48 C7 C0 00 00 00 00")  # exit(0)
+              sparse_code += bytes.fromhex("48 31 FF CD 80")
+              sparse_code += b"\x0F\x0B"
+              sparse_failure_offset = len(sparse_code)
+              for branch_offset in sparse_failure_branches:
+                  struct.pack_into(
+                      "<i", sparse_code, branch_offset + 2,
+                      sparse_failure_offset - (branch_offset + 6)
+                  )
+              sparse_code += bytes.fromhex("48 C7 C7 2A 00 00 00")  # exit(42) on failure
+              sparse_code += bytes.fromhex("48 C7 C0 00 00 00 00")
+              sparse_code += b"\xCD\x80\x0F\x0B"
+              struct.pack_into(
+                  "<Q", sparse_code, sparse_message_immediate,
+                  sparse_entry_point + len(sparse_code)
+              )
+
+              sparse_text_size = len(sparse_code) + len(sparse_message)
+              sparse_image = bytearray(0x1000)
+              sparse_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
+              struct.pack_into(
+                  "<HHIQQQIHHHHHH", sparse_image, 16,
+                  2, 62, 1, sparse_entry_point, 64, 0, 0, 64, 56, 16, 64, 0, 0
+              )
+              for index, pml4_index in enumerate(sparse_boundary_indices):
+                  segment_start = (pml4_index << 39) - 0x1000
+                  struct.pack_into(
+                      "<IIQQQQQQ", sparse_image, 64 + index * 56,
+                      1, 5 if index == 0 else 6,
+                      0x1000 if index == 0 else 0,
+                      segment_start, 0,
+                      sparse_text_size if index == 0 else 0,
+                      0x2000, 0x1000
+                  )
+              sparse_image.extend(sparse_code)
+              sparse_image.extend(sparse_message)
+
+              sparse_first_cluster = elf_first_cluster + elf_cluster_count
+              sparse_cluster_count = (len(sparse_image) + sector_size - 1) // sector_size
+              sparse_entry = bytearray(32)
+              sparse_entry[:11] = b"SPARSE  ELF"
+              sparse_entry[11] = 0x20
+              struct.pack_into("<H", sparse_entry, 20, sparse_first_cluster >> 16)
+              struct.pack_into("<H", sparse_entry, 26, sparse_first_cluster & 0xFFFF)
+              struct.pack_into("<I", sparse_entry, 28, len(sparse_image))
+              sparse_entry_offset = elf_entry_offset + 32
+              root[sparse_entry_offset:sparse_entry_offset + 32] = sparse_entry
+
               write_sector(partition_start + data_start, root)
 
               file_sector = bytearray(sector_size)
@@ -799,6 +891,17 @@ jobs:
                   elf_sector = bytearray(sector_size)
                   elf_sector[:len(chunk)] = chunk
                   write_sector(partition_start + data_start + cluster - 2, elf_sector)
+
+              for index in range(sparse_cluster_count):
+                  cluster = sparse_first_cluster + index
+                  next_cluster = (
+                      cluster + 1 if index + 1 < sparse_cluster_count else 0x0FFFFFFF
+                  )
+                  struct.pack_into("<I", fat, cluster * 4, next_cluster)
+                  chunk = sparse_image[index * sector_size:(index + 1) * sector_size]
+                  sparse_sector = bytearray(sector_size)
+                  sparse_sector[:len(chunk)] = chunk
+                  write_sector(partition_start + data_start + cluster - 2, sparse_sector)
               write_sector(first_fat_lba, fat)
               write_sector(second_fat_lba, fat)
 
@@ -1380,6 +1483,34 @@ jobs:
                       raise SystemExit("The shell could not run INIT.ELF from FAT32.")
                   time.sleep(0.05)
 
+              sparse_marker_count = log_count(b"SHINU_SPARSE_ELF_OK")
+              sparse_exec_count = log_count(b"SHINU_SHELL_EXEC_OK")
+              for index, key in enumerate(["e", "x", "e", "c", "spc", "s", "p", "a", "r", "s", "e", "dot", "e", "l", "f"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"sparse-exec-key-{index}"
+                  }, f"sparse-exec-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "sparse-exec-enter"
+              }, "sparse-exec-enter")
+
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_SPARSE_ELF_OK") <= sparse_marker_count
+                  or log_count(b"SHINU_SHELL_EXEC_OK") <= sparse_exec_count
+              ):
+                  if time.monotonic() > deadline:
+                      print("The sparse 16-segment ELF did not complete; serial output follows:")
+                      with open(log_path, "rb") as stream:
+                          print(stream.read().decode(errors="replace"))
+                      raise SystemExit("The loader could not map 96 segment tables plus the user stack.")
+                  time.sleep(0.05)
+
               # Read back the file created by the ring-3 process through the shell.
               cat_marker_count = log_count(b"SHINU_SHELL_CAT_OK")
               for index, key in enumerate(["c", "a", "t", "spc", "u", "s", "e", "r", "o", "u", "t", "p", "u", "t", "dot", "t", "x", "t"]):
@@ -1464,6 +1595,8 @@ jobs:
           grep -Fq "SHINU_SHELL_COMMAND=exec init.elf" build/qemu-shell.log
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SPARSE_ELF_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=exec sparse.elf" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_EXEC_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cat useroutput.txt" build/qemu-shell.log
           grep -Fq "USERMODE_FILE_WRITE_OK" build/qemu-shell.log

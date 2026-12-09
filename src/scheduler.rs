@@ -939,6 +939,8 @@ pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
     let stack_physical = stack_page
         .physical_address()
         .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+    // AddressSpace reserves an independent three-table path for this stack,
+    // even when the ELF segments occupy the maximum number of PML4 regions.
     address_space
         .map_user_page(USER_STACK_BASE, stack_physical)
         .map_err(SchedulerError::Paging)?;
