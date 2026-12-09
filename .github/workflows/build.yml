@@ -593,7 +593,11 @@ jobs:
               elf_stdout_message = b"SHINU_STDOUT_OK\n"
               elf_stderr_message = b"SHINU_STDERR_OK\n"
               elf_tty_wait_message = b"SHINU_TTY_WAITING\n"
+              elf_tty_edit_ok_message = b"SHINU_TTY_EDIT_OK\n"
               elf_tty_empty_wait_message = b"SHINU_TTY_EMPTY_WAITING\n"
+              elf_tty_empty_ok_message = b"SHINU_TTY_EMPTY_OK\n"
+              elf_tty_max_wait_message = b"SHINU_TTY_MAX_WAITING\n"
+              elf_tty_max_ok_message = b"SHINU_TTY_MAX_OK\n"
               elf_code = bytearray()
               failure_branches = []
 
@@ -713,6 +717,11 @@ jobs:
               elf_code += bytes.fromhex("81 3B 6C 6C 6F 0A") # cmp dword [rbx], "llo\\n"
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_edit_ok_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_edit_ok_message))
+              elf_code += b"\xCD\x80"
 
               # A separate empty line is still one byte containing newline.
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
@@ -732,6 +741,38 @@ jobs:
               elf_code += bytes.fromhex("80 3B 0A")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_empty_ok_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_empty_ok_message))
+              elf_code += b"\xCD\x80"
+
+              # The maximum canonical line is 255 printable bytes plus newline.
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_max_wait_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_max_wait_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(0, buffer, 256)
+              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410040)
+              elf_code += bytes.fromhex("48 C7 C2 00 01 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 3D 00 01 00 00") # exactly 256 bytes
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410040)
+              elf_code += bytes.fromhex("80 3B 61") # first byte is 'a'
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("80 BB FF 00 00 00 0A") # byte 255 is newline
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_max_ok_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_max_ok_message))
+              elf_code += b"\xCD\x80"
 
               # Read to an RX page must fail before the VFS sees the request.
               elf_code += bytes.fromhex("48 C7 C0 03 00 00 00")       # read(fd, buffer, length)
@@ -859,7 +900,11 @@ jobs:
               stdout_message_virtual_address = created_message_virtual_address + len(elf_created_message)
               stderr_message_virtual_address = stdout_message_virtual_address + len(elf_stdout_message)
               tty_wait_message_virtual_address = stderr_message_virtual_address + len(elf_stderr_message)
-              tty_empty_wait_message_virtual_address = tty_wait_message_virtual_address + len(elf_tty_wait_message)
+              tty_edit_ok_message_virtual_address = tty_wait_message_virtual_address + len(elf_tty_wait_message)
+              tty_empty_wait_message_virtual_address = tty_edit_ok_message_virtual_address + len(elf_tty_edit_ok_message)
+              tty_empty_ok_message_virtual_address = tty_empty_wait_message_virtual_address + len(elf_tty_empty_wait_message)
+              tty_max_wait_message_virtual_address = tty_empty_ok_message_virtual_address + len(elf_tty_empty_ok_message)
+              tty_max_ok_message_virtual_address = tty_max_wait_message_virtual_address + len(elf_tty_max_wait_message)
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
               struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
@@ -867,7 +912,11 @@ jobs:
               struct.pack_into("<Q", elf_code, stdout_message_immediate, stdout_message_virtual_address)
               struct.pack_into("<Q", elf_code, stderr_message_immediate, stderr_message_virtual_address)
               struct.pack_into("<Q", elf_code, tty_wait_message_immediate, tty_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_edit_ok_message_immediate, tty_edit_ok_message_virtual_address)
               struct.pack_into("<Q", elf_code, tty_empty_wait_message_immediate, tty_empty_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_empty_ok_message_immediate, tty_empty_ok_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_max_wait_message_immediate, tty_max_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_max_ok_message_immediate, tty_max_ok_message_virtual_address)
               for immediate in extra_path_immediates:
                   struct.pack_into("<Q", elf_code, immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, fifth_path_immediate, path_virtual_address)
@@ -877,7 +926,9 @@ jobs:
                   + len(elf_file_message) + len(elf_created_path) + 1
                   + len(elf_created_message) + len(elf_stdout_message)
                   + len(elf_stderr_message) + len(elf_tty_wait_message)
-                  + len(elf_tty_empty_wait_message)
+                  + len(elf_tty_edit_ok_message) + len(elf_tty_empty_wait_message)
+                  + len(elf_tty_empty_ok_message) + len(elf_tty_max_wait_message)
+                  + len(elf_tty_max_ok_message)
               )
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
@@ -903,7 +954,11 @@ jobs:
               elf_image.extend(elf_stdout_message)
               elf_image.extend(elf_stderr_message)
               elf_image.extend(elf_tty_wait_message)
+              elf_image.extend(elf_tty_edit_ok_message)
               elf_image.extend(elf_tty_empty_wait_message)
+              elf_image.extend(elf_tty_empty_ok_message)
+              elf_image.extend(elf_tty_max_wait_message)
+              elf_image.extend(elf_tty_max_ok_message)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
@@ -1648,6 +1703,36 @@ jobs:
                   "id": "tty-empty-enter"
               }, "tty-empty-enter")
 
+              max_wait_marker_count = log_count(b"SHINU_TTY_MAX_WAITING")
+              deadline = time.monotonic() + 5
+              while log_count(b"SHINU_TTY_MAX_WAITING") <= max_wait_marker_count:
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The ring-3 process did not reach the maximum-length stdin read.")
+                  time.sleep(0.05)
+
+              for index in range(255):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": "sendkey a 20"},
+                      "id": f"tty-max-key-{index}"
+                  }, f"tty-max-key-{index}")
+                  time.sleep(0.04)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "tty-max-enter"
+              }, "tty-max-enter")
+
+              deadline = time.monotonic() + 10
+              while not log_contains(b"SHINU_TTY_MAX_OK"):
+                  if time.monotonic() > deadline:
+                      print("Maximum-length canonical input did not pass; serial output follows:")
+                      with open(log_path, "rb") as stream:
+                          print(stream.read().decode(errors="replace"))
+                      raise SystemExit("The TTY did not return 255 characters plus newline.")
+                  time.sleep(0.05)
+
               deadline = time.monotonic() + 5
               while not log_contains(b"SHINU_SHELL_EXEC_OK"):
                   if time.monotonic() > deadline:
@@ -1771,7 +1856,11 @@ jobs:
           grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
           grep -Fq "SHINU_STDERR_OK" build/qemu-shell.log
           grep -Fq "SHINU_TTY_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_EDIT_OK" build/qemu-shell.log
           grep -Fq "SHINU_TTY_EMPTY_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_EMPTY_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_MAX_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_MAX_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_SPARSE_ELF_OK" build/qemu-shell.log
