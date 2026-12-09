@@ -1185,23 +1185,101 @@ fn run_vfs_self_test() {
     };
     drop(renamed_child);
     const RENAME_OTHER_PARENT: &[u8] = b"/Rename other parent";
+    const MOVED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder";
+    const MOVED_CHILD_PATH: &[u8] = b"/Rename other parent/Renamed folder/Inside file.txt";
+    const NESTED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder/Nested";
     if vfs::create_directory(RENAME_OTHER_PARENT).is_err() {
-        fail_storage_self_test(b"could not create the second parent for a cross-directory rename test");
+        fail_storage_self_test(b"could not create the second parent for a cross-directory move test");
+    }
+
+    // Existing child handles point into the moved directory's unchanged data
+    // clusters and must remain usable after the parent directory is moved.
+    let mut open_before_move = match vfs::open(RENAME_CHILD_DESTINATION) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not reopen a child before moving its directory"),
+    };
+    if vfs::rename(RENAME_DIRECTORY_DESTINATION, MOVED_DIRECTORY_PATH).is_err()
+        || vfs::open(RENAME_DIRECTORY_DESTINATION).is_ok()
+    {
+        fail_storage_self_test(b"could not move a directory between parent directories");
+    }
+    let mut moved_child_contents = [0u8; 64];
+    let moved_child_length = match vfs::read(&mut open_before_move, &mut moved_child_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"an open child handle stopped working after a directory move"),
+    };
+    if moved_child_length != RENAME_CHILD_CONTENT.len()
+        || &moved_child_contents[..moved_child_length] != RENAME_CHILD_CONTENT
+    {
+        fail_storage_self_test(b"moving a directory changed data accessed through an open child handle");
+    }
+    drop(open_before_move);
+    let moved_child = match vfs::open(MOVED_CHILD_PATH) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a child through the moved directory path"),
+    };
+    drop(moved_child);
+
+    // Creating a nested directory and trying to move its ancestor into it
+    // proves that ".." was updated and that ancestry checks prevent cycles.
+    if vfs::create_directory(NESTED_DIRECTORY_PATH).is_err() {
+        fail_storage_self_test(b"could not create the nested directory for the move-cycle test");
     }
     if !matches!(
         vfs::rename(
-            RENAME_DIRECTORY_DESTINATION,
-            b"/Rename other parent/Renamed folder"
+            RENAME_OTHER_PARENT,
+            b"/Rename other parent/Renamed folder/Nested/Parent"
         ),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::UnsupportedOperation))
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath))
     ) {
-        fail_storage_self_test(b"VFS accepted a cross-directory rename that is not implemented");
+        fail_storage_self_test(b"directory move did not reject a destination inside its own subtree");
     }
-    if vfs::remove_file(RENAME_CHILD_DESTINATION).is_err()
-        || vfs::remove_directory(RENAME_DIRECTORY_DESTINATION).is_err()
+    if vfs::open(MOVED_CHILD_PATH).is_err() {
+        fail_storage_self_test(b"cycle rejection changed the existing moved directory");
+    }
+
+    // Move a populated file to a different directory and verify both its new
+    // long name and contents without copying the underlying cluster chain.
+    const MOVE_FILE_SOURCE: &[u8] = b"/Rename other parent/Move source.txt";
+    const MOVE_FILE_DESTINATION: &[u8] =
+        b"/Rename other parent/Renamed folder/Moved file with long name.txt";
+    const MOVE_FILE_CONTENT: &[u8] = b"Cross-directory FAT32 file move preserves the cluster chain.";
+    let mut move_file = match vfs::create(MOVE_FILE_SOURCE) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not create the cross-directory file-move source"),
+    };
+    if vfs::write(&mut move_file, MOVE_FILE_CONTENT).ok() != Some(MOVE_FILE_CONTENT.len()) {
+        fail_storage_self_test(b"could not write the cross-directory file-move source");
+    }
+    drop(move_file);
+    if vfs::rename(MOVE_FILE_SOURCE, MOVE_FILE_DESTINATION).is_err()
+        || vfs::open(MOVE_FILE_SOURCE).is_ok()
+    {
+        fail_storage_self_test(b"could not move a file between parent directories");
+    }
+    let mut moved_file = match vfs::open(MOVE_FILE_DESTINATION) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"could not open a file by its moved VFAT long name"),
+    };
+    let mut moved_file_contents = [0u8; 96];
+    let moved_file_length = match vfs::read(&mut moved_file, &mut moved_file_contents) {
+        Ok(length) => length,
+        Err(_) => fail_storage_self_test(b"could not read the moved cross-directory file"),
+    };
+    if moved_file_length != MOVE_FILE_CONTENT.len()
+        || &moved_file_contents[..moved_file_length] != MOVE_FILE_CONTENT
+    {
+        fail_storage_self_test(b"cross-directory file move changed file contents");
+    }
+    drop(moved_file);
+
+    if vfs::remove_file(MOVE_FILE_DESTINATION).is_err()
+        || vfs::remove_file(MOVED_CHILD_PATH).is_err()
+        || vfs::remove_directory(NESTED_DIRECTORY_PATH).is_err()
+        || vfs::remove_directory(MOVED_DIRECTORY_PATH).is_err()
         || vfs::remove_directory(RENAME_OTHER_PARENT).is_err()
     {
-        fail_storage_self_test(b"could not remove the directory-rename test entries");
+        fail_storage_self_test(b"could not remove the cross-directory move test entries");
     }
 
 
