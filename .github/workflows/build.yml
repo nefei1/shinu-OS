@@ -588,6 +588,8 @@ jobs:
               elf_message = b"SHINU_ELF_EXEC_OK\n"
               elf_path = b"/Existing long filename.txt"
               elf_file_message = b"SHINU_ELF_FILE_READ_OK\n"
+              elf_created_path = b"/useroutput.txt"
+              elf_created_message = b"USERMODE_FILE_WRITE_OK\n"
               elf_code = bytearray()
               failure_branches = []
 
@@ -648,6 +650,7 @@ jobs:
               path_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")       # OPEN_READ
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 00")                # expect descriptor 0
               failure_branches.append(len(elf_code))
@@ -684,6 +687,34 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
+              # Create a new FAT32 file with WRITE | CREATE and write user data.
+              elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")       # open(path, length, flags)
+              created_path_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_created_path))
+              elf_code += bytes.fromhex("48 C7 C2 06 00 00 00")      # WRITE | CREATE
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 00")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              elf_code += bytes.fromhex("48 C7 C0 05 00 00 00")       # write(fd, buffer, length)
+              elf_code += bytes.fromhex("48 31 FF")                   # fd 0
+              created_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBE" + bytes(8)
+              elf_code += b"\x48\xC7\xC2" + struct.pack("<I", len(elf_created_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_created_message),))
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")       # close(fd)
+              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 00")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # exit(0)
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
@@ -700,9 +731,18 @@ jobs:
               struct.pack_into("<Q", elf_code, message_immediate, 0x00400000 + len(elf_code))
               path_virtual_address = 0x00400000 + len(elf_code) + len(elf_message)
               file_message_virtual_address = path_virtual_address + len(elf_path) + 1
+              created_path_virtual_address = file_message_virtual_address + len(elf_file_message)
+              created_message_virtual_address = created_path_virtual_address + len(elf_created_path) + 1
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
+              struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
+              struct.pack_into("<Q", elf_code, created_message_immediate, created_message_virtual_address)
 
+              elf_text_size = (
+                  len(elf_code) + len(elf_message) + len(elf_path) + 1
+                  + len(elf_file_message) + len(elf_created_path) + 1
+                  + len(elf_created_message)
+              )
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
               struct.pack_into(
@@ -712,8 +752,7 @@ jobs:
               struct.pack_into(
                   "<IIQQQQQQ", elf_image, 64,
                   1, 5, 0x1000, 0x00400000, 0,
-                  len(elf_code) + len(elf_message),
-                  len(elf_code) + len(elf_message), 0x1000
+                  elf_text_size, elf_text_size, 0x1000
               )
               struct.pack_into(
                   "<IIQQQQQQ", elf_image, 120,
@@ -723,6 +762,8 @@ jobs:
               elf_image.extend(elf_message)
               elf_image.extend(elf_path + b"\x00")
               elf_image.extend(elf_file_message)
+              elf_image.extend(elf_created_path + b"\x00")
+              elf_image.extend(elf_created_message)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
@@ -1338,6 +1379,35 @@ jobs:
                           print(stream.read().decode(errors="replace"))
                       raise SystemExit("The shell could not run INIT.ELF from FAT32.")
                   time.sleep(0.05)
+
+              # Read back the file created by the ring-3 process through the shell.
+              cat_marker_count = log_count(b"SHINU_SHELL_CAT_OK")
+              for index, key in enumerate(["c", "a", "t", "spc", "u", "s", "e", "r", "o", "u", "t", "p", "u", "t", "dot", "t", "x", "t"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"user-file-cat-key-{index}"
+                  }, f"user-file-cat-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "user-file-cat-enter"
+              }, "user-file-cat-enter")
+
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_SHELL_CAT_OK") <= cat_marker_count
+                  or not log_contains(b"USERMODE_FILE_WRITE_OK")
+                  or not log_contains(b"SHINU_SHELL_COMMAND=cat useroutput.txt")
+              ):
+                  if time.monotonic() > deadline:
+                      print("User-mode FAT32 file write was not visible to the shell:")
+                      with open(log_path, "rb") as stream:
+                          print(stream.read().decode(errors="replace"))
+                      raise SystemExit("The shell could not read the file created by a user process.")
+                  time.sleep(0.05)
           PY
 
           cat build/qemu-shell.log
@@ -1395,6 +1465,8 @@ jobs:
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_EXEC_OK" build/qemu-shell.log
+          grep -Fq "SHINU_SHELL_COMMAND=cat useroutput.txt" build/qemu-shell.log
+          grep -Fq "USERMODE_FILE_WRITE_OK" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-shell.log

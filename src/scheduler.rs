@@ -21,6 +21,11 @@ const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
 const MAX_USER_FILES: usize = 4;
+const USER_FILE_READ: u64 = 1 << 0;
+const USER_FILE_WRITE: u64 = 1 << 1;
+const USER_FILE_CREATE: u64 = 1 << 2;
+const USER_FILE_APPEND: u64 = 1 << 3;
+const USER_FILE_OPEN_FLAGS: u64 = USER_FILE_READ | USER_FILE_WRITE | USER_FILE_CREATE | USER_FILE_APPEND;
 
 pub type ThreadEntry = extern "C" fn(usize);
 
@@ -56,6 +61,13 @@ impl TaskId {
 
 struct UserPage(NonNull<u8>);
 
+struct UserFile {
+    file: vfs::File,
+    readable: bool,
+    writable: bool,
+    append: bool,
+}
+
 impl UserPage {
     fn allocate() -> Option<Self> {
         memory::allocate_zeroed_page().map(Self)
@@ -83,7 +95,7 @@ struct Task {
     waiting_for: Option<TaskId>,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
-    user_files: [Option<vfs::File>; MAX_USER_FILES],
+    user_files: [Option<UserFile>; MAX_USER_FILES],
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -219,6 +231,8 @@ pub enum UserFileError {
     NotUserTask,
     InvalidDescriptor,
     DescriptorTableFull,
+    InvalidFlags,
+    PermissionDenied,
     Vfs(vfs::VfsError),
 }
 
@@ -933,8 +947,19 @@ pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
     enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer)
 }
 
-/// Opens a file read-only in the current user process and returns a small descriptor.
-pub fn open_user_file(path: &[u8]) -> Result<u64, UserFileError> {
+/// Opens a file in the current user process and returns a process-local descriptor.
+///
+/// Flags: READ, WRITE, CREATE, and APPEND. Creation requires WRITE; APPEND
+/// also requires WRITE and uses the VFS's atomic append operation.
+pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
+    if flags & !USER_FILE_OPEN_FLAGS != 0
+        || flags & (USER_FILE_READ | USER_FILE_WRITE) == 0
+        || (flags & USER_FILE_CREATE != 0 && flags & USER_FILE_WRITE == 0)
+        || (flags & USER_FILE_APPEND != 0 && flags & USER_FILE_WRITE == 0)
+    {
+        return Err(UserFileError::InvalidFlags);
+    }
+
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
     let current = state.current_task;
@@ -947,12 +972,23 @@ pub fn open_user_file(path: &[u8]) -> Result<u64, UserFileError> {
         .iter()
         .position(Option::is_none)
         .ok_or(UserFileError::DescriptorTableFull)?;
-    let file = vfs::open(path).map_err(UserFileError::Vfs)?;
-    state.tasks[current].user_files[descriptor] = Some(file);
+    let file = if flags & USER_FILE_CREATE != 0 {
+        vfs::create(path)
+    } else {
+        vfs::open(path)
+    }
+    .map_err(UserFileError::Vfs)?;
+
+    state.tasks[current].user_files[descriptor] = Some(UserFile {
+        file,
+        readable: flags & USER_FILE_READ != 0,
+        writable: flags & USER_FILE_WRITE != 0,
+        append: flags & USER_FILE_APPEND != 0,
+    });
     Ok(descriptor as u64)
 }
 
-/// Reads from a descriptor owned by the current user process.
+/// Reads from a readable descriptor owned by the current user process.
 pub fn read_user_file(
     descriptor: u64,
     output: &mut [u8],
@@ -972,7 +1008,40 @@ pub fn read_user_file(
     let file = state.tasks[current].user_files[descriptor]
         .as_mut()
         .ok_or(UserFileError::InvalidDescriptor)?;
-    vfs::read(file, output).map_err(UserFileError::Vfs)
+    if !file.readable {
+        return Err(UserFileError::PermissionDenied);
+    }
+    vfs::read(&mut file.file, output).map_err(UserFileError::Vfs)
+}
+
+/// Writes to a writable descriptor owned by the current user process.
+pub fn write_user_file(
+    descriptor: u64,
+    input: &[u8],
+) -> Result<usize, UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .map_err(|_| UserFileError::InvalidDescriptor)?;
+    if descriptor >= MAX_USER_FILES {
+        return Err(UserFileError::InvalidDescriptor);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let file = state.tasks[current].user_files[descriptor]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    if !file.writable {
+        return Err(UserFileError::PermissionDenied);
+    }
+    if file.append {
+        vfs::append(&mut file.file, input).map_err(UserFileError::Vfs)
+    } else {
+        vfs::write(&mut file.file, input).map_err(UserFileError::Vfs)
+    }
 }
 
 /// Closes a descriptor owned by the current user process.

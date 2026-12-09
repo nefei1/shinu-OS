@@ -7,13 +7,18 @@ const SYSCALL_WRITE: u64 = 1;
 const SYSCALL_OPEN: u64 = 2;
 const SYSCALL_READ: u64 = 3;
 const SYSCALL_CLOSE: u64 = 4;
+const SYSCALL_FILE_WRITE: u64 = 5;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
+const MAX_FILE_WRITE_LENGTH: u64 = 256;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
 const ERROR_BAD_FILE_DESCRIPTOR: u64 = (-9i64) as u64;
 const ERROR_TOO_MANY_FILES: u64 = (-24i64) as u64;
+const ERROR_PERMISSION_DENIED: u64 = (-13i64) as u64;
+const ERROR_FILE_EXISTS: u64 = (-17i64) as u64;
+const ERROR_NO_SPACE: u64 = (-28i64) as u64;
 const ERROR_IO: u64 = (-5i64) as u64;
 const ERROR_NOT_PERMITTED: u64 = (-1i64) as u64;
 const ERROR_NOT_IMPLEMENTED: u64 = (-38i64) as u64;
@@ -55,7 +60,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_OPEN => {
-            let result = open_user_file(first_argument, second_argument);
+            let result = open_user_file(first_argument, second_argument, third_argument);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -72,6 +77,12 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 frame.add(14).write_volatile(result);
             }
         }
+        SYSCALL_FILE_WRITE => {
+            let result = write_user_file(first_argument, second_argument, third_argument);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
@@ -83,14 +94,22 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::UserFileError::InvalidDescriptor => ERROR_BAD_FILE_DESCRIPTOR,
         scheduler::UserFileError::DescriptorTableFull => ERROR_TOO_MANY_FILES,
+        scheduler::UserFileError::InvalidFlags => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::PermissionDenied => ERROR_PERMISSION_DENIED,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotFound)) => {
             (-2i64) as u64
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) => {
+            ERROR_FILE_EXISTS
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NoSpace)) => {
+            ERROR_NO_SPACE
         }
         scheduler::UserFileError::Vfs(_) => ERROR_IO,
     }
 }
 
-fn open_user_file(address: u64, raw_length: u64) -> u64 {
+fn open_user_file(address: u64, raw_length: u64, flags: u64) -> u64 {
     if raw_length == 0 || raw_length > MAX_PATH_LENGTH {
         return ERROR_INVALID_ARGUMENT;
     }
@@ -103,7 +122,7 @@ fn open_user_file(address: u64, raw_length: u64) -> u64 {
     if path.contains(&0) {
         return ERROR_INVALID_ARGUMENT;
     }
-    scheduler::open_user_file(path).unwrap_or_else(map_user_file_error)
+    scheduler::open_user_file(path, flags).unwrap_or_else(map_user_file_error)
 }
 
 fn read_user_file(descriptor: u64, address: u64, raw_length: u64) -> u64 {
@@ -121,6 +140,25 @@ fn read_user_file(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
     match scheduler::read_user_file(descriptor, output) {
         Ok(read) => read as u64,
+        Err(error) => map_user_file_error(error),
+    }
+}
+
+fn write_user_file(descriptor: u64, address: u64, raw_length: u64) -> u64 {
+    if raw_length > MAX_FILE_WRITE_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let length = raw_length as usize;
+    if length == 0 {
+        return 0;
+    }
+    if !paging::current_user_range_accessible(address, length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    let input = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+    match scheduler::write_user_file(descriptor, input) {
+        Ok(written) => written as u64,
         Err(error) => map_user_file_error(error),
     }
 }
