@@ -1862,6 +1862,8 @@ jobs:
           grep -Fq "SHINU_TTY_EMPTY_OK" build/qemu-shell.log
           grep -Fq "SHINU_TTY_MAX_WAITING" build/qemu-shell.log
           grep -Fq "SHINU_TTY_MAX_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_SCHEDULER_WAIT_OK" build/qemu-shell.log
+          ! grep -Fq "SHINU_TTY_SCHEDULER_WAIT_FAILED" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_SPARSE_ELF_OK" build/qemu-shell.log

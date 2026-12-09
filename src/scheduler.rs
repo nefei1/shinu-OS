@@ -165,6 +165,9 @@ static WORKER_PROGRESS: [AtomicU64; WORKER_TASKS] =
     [const { AtomicU64::new(0) }; WORKER_TASKS];
 static WORKER_SLEEP_ELAPSED: AtomicU64 = AtomicU64::new(0);
 static WORKER_FX_FAILURES: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_TIMER_RESUMES: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Prevents the single-CPU scheduler from switching tasks while a short,
@@ -654,6 +657,47 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     }
 }
 
+fn worker_progress_snapshot() -> u64 {
+    WORKER_PROGRESS[0]
+        .load(Ordering::Acquire)
+        .saturating_add(WORKER_PROGRESS[1].load(Ordering::Acquire))
+}
+
+/// Resets the single-CPU TTY wait self-test counters before launching its fixture.
+pub fn reset_input_wait_verification() {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    INPUT_WAIT_CALLS.store(0, Ordering::Release);
+    INPUT_WAIT_TIMER_RESUMES.store(0, Ordering::Release);
+    INPUT_WAIT_PROGRESS_FAILURES.store(0, Ordering::Release);
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+}
+
+/// Returns whether every observed input wait avoided timer-only resumption and
+/// at least one background worker made progress while the reader was parked.
+pub fn input_wait_verification() -> Option<bool> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    let calls = INPUT_WAIT_CALLS.load(Ordering::Acquire);
+    let passed = INPUT_WAIT_TIMER_RESUMES.load(Ordering::Acquire) == 0
+        && INPUT_WAIT_PROGRESS_FAILURES.load(Ordering::Acquire) == 0;
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    (calls != 0).then_some(passed)
+}
+
 /// Parks the current task until the caller's input predicate becomes true.
 ///
 /// The predicate is checked with local maskable interrupts disabled before
@@ -703,9 +747,13 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         Ok(Some(current)) => current,
     };
 
+    let worker_progress_before = worker_progress_snapshot();
+    INPUT_WAIT_CALLS.fetch_add(1, Ordering::AcqRel);
+
     loop {
         // If an IRQ arrives after STI but before HLT, the CPU services it and
         // does not sleep. Otherwise HLT is released by a later interrupt.
+        let tick_before_halt = clock::ticks();
         unsafe {
             asm!("sti", "hlt", options(nostack));
             asm!("cli", options(nostack));
@@ -731,10 +779,19 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         };
 
         if input_ready {
+            if worker_progress_snapshot() == worker_progress_before {
+                INPUT_WAIT_PROGRESS_FAILURES.fetch_add(1, Ordering::AcqRel);
+            }
             if restore_interrupts {
                 unsafe { asm!("sti", options(nostack)); }
             }
             return Ok(());
+        }
+
+        // If the task was resumed while the queue was still empty after a
+        // timer tick, it was incorrectly made runnable by the timer path.
+        if clock::ticks() > tick_before_halt {
+            INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
         }
     }
 }

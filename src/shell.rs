@@ -1571,6 +1571,7 @@ fn execute_exec(argument: &[u8]) {
     }
     drop(file);
 
+    scheduler::reset_input_wait_verification();
     let task = match scheduler::spawn_elf(&image, path) {
         Ok(task) => task,
         Err(scheduler::SchedulerError::Elf(_)) => {
@@ -1585,7 +1586,8 @@ fn execute_exec(argument: &[u8]) {
     };
 
     serial_write(b"ELF64 process started.\r\n");
-    match scheduler::wait_for(task) {
+    let wait_result = scheduler::wait_for(task);
+    match wait_result {
         Ok(0) => {
             serial_write(b"ELF64 process exited successfully.\r\n");
             serial_write(b"SHINU_SHELL_EXEC_OK\r\n");
@@ -1601,6 +1603,12 @@ fn execute_exec(argument: &[u8]) {
             serial_write(b".\r\nSHINU_SHELL_EXEC_NONZERO\r\n");
         }
         Err(_) => serial_write(b"Unable to wait for the ELF64 process to exit.\r\n"),
+    }
+
+    match scheduler::input_wait_verification() {
+        Some(true) => serial_write(b"SHINU_TTY_SCHEDULER_WAIT_OK\r\n"),
+        Some(false) => serial_write(b"SHINU_TTY_SCHEDULER_WAIT_FAILED\r\n"),
+        None => {}
     }
 }
 
