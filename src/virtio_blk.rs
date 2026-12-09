@@ -88,6 +88,7 @@ const REQUEST_TYPE_FLUSH: u32 = 4;
 
 const DESC_NEXT: u16 = 1;
 const DESC_DEVICE_WRITE: u16 = 2;
+const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
 
 const QUEUE_ALIGNMENT: usize = 4096;
 const MIN_QUEUE_SIZE: u16 = 4;
@@ -681,6 +682,21 @@ impl VirtioBlock {
 
     fn request_dma(&self) -> &DmaRegion {
         self.request.as_ref().expect("active VirtIO request DMA region")
+    }
+
+    fn enable_queue_interrupts(&self) {
+        let available_ring = unsafe {
+            self.queue_dma()
+                .pointer
+                .as_ptr()
+                .add(self.descriptor_bytes)
+                .cast::<u16>()
+        };
+        let flags = u16::from_le(unsafe { available_ring.read_volatile() });
+        unsafe {
+            available_ring.write_volatile((flags & !VIRTQ_AVAIL_F_NO_INTERRUPT).to_le());
+        }
+        fence(Ordering::Release);
     }
 
     fn ensure_operational(&mut self) -> Result<(), BlockError> {
@@ -1551,7 +1567,8 @@ impl VirtioBlock {
                 .cast::<u16>()
         };
         unsafe {
-            available_ring.write_volatile(1u16); // Suppress device interrupts; requests are polled.
+            // Start in polling mode; MSI-X is configured after APIC routing is ready.
+            available_ring.write_volatile(VIRTQ_AVAIL_F_NO_INTERRUPT.to_le());
             available_ring.add(1).write_volatile(0);
         }
 
@@ -2044,6 +2061,8 @@ pub fn enable_msix_interrupts() -> bool {
         return false;
     }
 
+    // The device may now notify the configured MSI-X vector when used buffers arrive.
+    device.enable_queue_interrupts();
     COMPLETION_PENDING.store(false, Ordering::Release);
     true
 }
