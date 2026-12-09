@@ -604,6 +604,7 @@ jobs:
               elf_child_argv0 = b"child.elf\x00"
               elf_child_argv1 = b"hello world\x00"
               elf_child_argv2 = b"second\x00"
+              elf_child_argv2_orphan = b"orphan\x00"
               elf_child_path = b"init.elf"
               elf_missing_path = b"no-such.elf"
               elf_code = bytearray()
@@ -690,12 +691,14 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x84\x00\x00\x00\x00"
 
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")         # write(child marker)
-              child_message_immediate = len(elf_code) + 2
-              elf_code += b"\x48\xBF" + bytes(8)
-              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_message))
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_child_message),))
+              # Two waitable children read the canonical TTY; the orphan uses
+              # argv[2]="orphan" and skips stdin so the returned kernel shell
+              # cannot race it for the single-reader console.
+              elf_code += bytes.fromhex("48 8B 44 24 18")              # argv[2]
+              elf_code += bytes.fromhex("80 38 73")                    # 's' => waitable child
+              child_orphan_branch = len(elf_code)
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("80 78 05 64")                 # "second"[5] == 'd'
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
@@ -711,7 +714,7 @@ jobs:
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
               elf_code += bytes.fromhex("48 C7 C0 03 00 00 00")        # read(stdin, buffer, 6)
-              elf_code += bytes.fromhex("48 31 FF")                     # fd 0
+              elf_code += bytes.fromhex("48 31 FF")                    # fd 0
               elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410200)
               elf_code += bytes.fromhex("48 C7 C2 06 00 00 00")        # "child\n"
               elf_code += b"\xCD\x80"
@@ -724,9 +727,30 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
+              child_success_entry = len(elf_code)
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write(child marker)
+              child_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_child_message),))
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")        # exit(23)
               elf_code += bytes.fromhex("48 C7 C7 17 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
+              child_orphan_entry = len(elf_code)
+              elf_code += bytes.fromhex("48 8B 44 24 18")              # argv[2]
+              elf_code += bytes.fromhex("80 38 6F")                    # 'o' => orphan
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              child_orphan_jump = len(elf_code)
+              elf_code += b"\xE9\x00\x00\x00\x00"                    # share success/exit path
+              struct.pack_into("<i", elf_code, child_orphan_branch + 2,
+                               child_orphan_entry - (child_orphan_branch + 6))
+              struct.pack_into("<i", elf_code, child_orphan_jump + 1,
+                               child_success_entry - (child_orphan_jump + 5))
               child_parent_entry = len(elf_code)
               struct.pack_into("<i", elf_code, child_parent_branch + 2,
                                child_parent_entry - (child_parent_branch + 6))
@@ -1246,6 +1270,12 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
+              # Change argv[2] so the orphan skips stdin and can be reaped
+              # without competing with the kernel shell's next console read.
+              elf_code += bytes.fromhex("48 B8") + bytes(8)
+              orphan_argv2_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410110)
+
               # Leave one final child running while the parent exits. This
               # exercises orphan detachment and automatic resource reclamation.
               elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")        # spawn orphan child
@@ -1293,7 +1323,8 @@ jobs:
               child_argv1_virtual_address = child_argv0_virtual_address + len(elf_child_argv0)
               child_argv2_virtual_address = child_argv1_virtual_address + len(elf_child_argv1)
               child_path_virtual_address = child_argv2_virtual_address + len(elf_child_argv2)
-              missing_path_virtual_address = child_path_virtual_address + len(elf_child_path)
+              child_argv2_orphan_virtual_address = child_path_virtual_address + len(elf_child_path)
+              missing_path_virtual_address = child_argv2_orphan_virtual_address + len(elf_child_argv2_orphan)
               parent_message_virtual_address = missing_path_virtual_address + len(elf_missing_path)
               child_wait_message_virtual_address = parent_message_virtual_address + len(elf_process_parent_message)
               struct.pack_into("<Q", elf_code, child_message_immediate, child_message_virtual_address)
@@ -1314,6 +1345,7 @@ jobs:
               struct.pack_into("<Q", elf_code, parent_open_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, parent_message_immediate, parent_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_child_path_immediate, child_path_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_argv2_immediate, child_argv2_orphan_virtual_address)
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
               struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
@@ -1339,7 +1371,7 @@ jobs:
                   + len(elf_tty_empty_ok_message) + len(elf_tty_max_wait_message)
                   + len(elf_tty_max_ok_message) + len(elf_process_child_message)
                   + len(elf_child_argv0) + len(elf_child_argv1) + len(elf_child_argv2)
-                  + len(elf_child_path) + len(elf_missing_path)
+                  + len(elf_child_path) + len(elf_child_argv2_orphan) + len(elf_missing_path)
                   + len(elf_process_parent_message) + len(elf_process_child_wait_message)
               )
               elf_image = bytearray(0x1000)
@@ -1376,6 +1408,7 @@ jobs:
               elf_image.extend(elf_child_argv1)
               elf_image.extend(elf_child_argv2)
               elf_image.extend(elf_child_path)
+              elf_image.extend(elf_child_argv2_orphan)
               elf_image.extend(elf_missing_path)
               elf_image.extend(elf_process_parent_message)
               elf_image.extend(elf_process_child_wait_message)
@@ -2165,7 +2198,7 @@ jobs:
               # The process fixture launches two waitable children and one orphan.
               # Each child must read its own canonical line while the parent waits.
               child_success_count = log_count(b"SHINU_PROCESS_CHILD_OK")
-              for child_index in range(3):
+              for child_index in range(2):
                   deadline = time.monotonic() + 5
                   while log_count(b"SHINU_PROCESS_CHILD_WAITING") <= process_wait_marker_count:
                       if time.monotonic() > deadline:
@@ -2199,6 +2232,20 @@ jobs:
                           raise SystemExit("The child process did not consume its canonical TTY line.")
                       time.sleep(0.05)
                   child_success_count = log_count(b"SHINU_PROCESS_CHILD_OK")
+
+              # The detached orphan does not acquire stdin. It must still run
+              # to completion after the parent and kernel shell have resumed.
+              deadline = time.monotonic() + 5
+              while (
+                  log_count(b"SHINU_PROCESS_CHILD_OK") < 3
+                  or not log_contains(b"SHINU_SHELL_EXEC_OK")
+              ):
+                  if time.monotonic() > deadline:
+                      print("The orphaned child did not finish after parent exit; serial output follows:")
+                      with open(log_path, "rb") as stream:
+                          print(stream.read().decode(errors="replace"))
+                      raise SystemExit("The orphaned user process was not reaped.")
+                  time.sleep(0.05)
 
               deadline = time.monotonic() + 5
               while not log_contains(b"SHINU_SHELL_EXEC_OK"):
