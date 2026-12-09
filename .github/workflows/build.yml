@@ -1362,6 +1362,16 @@ jobs:
               orphan_argv2_immediate = len(elf_code) - 8
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410110)
 
+              # Verify the parent sees the updated argv[2] before spawn.
+              elf_code += b"\x48\xA1" + struct.pack("<Q", 0x00410110)
+              elf_code += bytes.fromhex("48 89 C7")                    # rdi = argv[2]
+              elf_code += bytes.fromhex("48 C7 C6 06 00 00 00")        # rsi = 6
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 06")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               # Leave one final child running while the parent exits. This
               # exercises orphan detachment and automatic resource reclamation.
               elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")        # spawn orphan child
