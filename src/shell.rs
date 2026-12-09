@@ -1914,8 +1914,9 @@ fn execute_command(command: &[u8]) {
     }
 }
 
-/// Starts the early interactive shell. Input is received through the PS/2
-/// IRQ1 driver; output is mirrored to the framebuffer and COM1 serial console.
+/// Starts the early interactive shell. Input is read through the shared
+/// canonical TTY backed by PS/2 IRQ1; output is mirrored to the framebuffer
+/// and COM1 serial console.
 pub fn run(block_test: bool, vfs_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];

@@ -28,7 +28,7 @@ const ERROR_BUSY: u64 = (-16i64) as u64;
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
 
-/// Handles the initial Shinu syscall ABI: write(buffer, length) and exit(status).
+/// Dispatches the stable user syscall ABI for exit, console I/O, and VFS files.
 ///
 /// Register ABI: RAX = syscall number, RDI = first argument, RSI = second
 /// argument. RAX receives the return value. The interrupt frame is placed on
