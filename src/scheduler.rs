@@ -216,6 +216,7 @@ pub enum WaitError {
     InvalidCurrentTask,
     InvalidTaskId,
     SelfWait,
+    MissingExitCode,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -720,9 +721,9 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 
 /// Blocks the current thread until the exact task generation has terminated.
 ///
-/// Multiple threads may wait for one task. Its slot cannot be reused until every
-/// waiter has resumed and cleared its wait reference.
-pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
+/// Returns the exit code captured while the target slot is still protected from
+/// reuse. Multiple waiters independently receive the same completion status.
+pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }
@@ -749,29 +750,33 @@ pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
         } else if task_id.slot == current {
             Err(WaitError::SelfWait)
         } else if state.tasks[task_id.slot].state == TaskState::Terminated {
-            Ok(None)
+            state.tasks[task_id.slot]
+                .exit_code
+                .map(|exit_code| (current, Some(exit_code)))
+                .ok_or(WaitError::MissingExitCode)
         } else {
             state.tasks[current].waiting_for = Some(task_id);
             state.tasks[current].state = TaskState::Waiting;
-            Ok(Some(current))
+            Ok((current, None))
         }
     };
 
-    let current = match setup {
+    let (current, completed_code) = match setup {
         Err(error) => {
             unsafe {
                 asm!("sti", options(nostack));
             }
             return Err(error);
         }
-        Ok(None) => {
-            unsafe {
-                asm!("sti", options(nostack));
-            }
-            return Ok(());
-        }
-        Ok(Some(current)) => current,
+        Ok(setup) => setup,
     };
+
+    if let Some(exit_code) = completed_code {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+        return Ok(exit_code);
+    }
 
     loop {
         unsafe {
@@ -796,11 +801,14 @@ pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
         let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated;
 
         if current_is_running && target_has_terminated {
+            // Copy the result before dropping the wait reference. Slot reuse is
+            // allowed immediately after this reference is cleared.
+            let exit_code = state.tasks[task_id.slot].exit_code;
             state.tasks[current].waiting_for = None;
             unsafe {
                 asm!("sti", options(nostack));
             }
-            return Ok(());
+            return exit_code.ok_or(WaitError::MissingExitCode);
         }
 
         if current_is_running {
@@ -813,33 +821,6 @@ pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
             asm!("sti", "hlt", options(nostack));
         }
     }
-}
-
-/// Returns true only while this exact task generation is terminated.
-/// A stale ID becomes false if its slot has since been reused.
-pub fn task_exit_code(task_id: TaskId) -> Option<i64> {
-    let restore_interrupts = !interrupts_are_disabled();
-    unsafe {
-        asm!("cli", options(nostack));
-    }
-
-    let state = unsafe { &*SCHEDULER.0.get() };
-    let result = if task_id.slot < state.task_count
-        && state.tasks[task_id.slot].generation == task_id.generation
-        && state.tasks[task_id.slot].state == TaskState::Terminated
-    {
-        state.tasks[task_id.slot].exit_code
-    } else {
-        None
-    };
-
-    if restore_interrupts {
-        unsafe {
-            asm!("sti", options(nostack));
-        }
-    }
-
-    result
 }
 
 pub fn is_terminated(task_id: TaskId) -> bool {

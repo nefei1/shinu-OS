@@ -956,7 +956,7 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    if scheduler::wait_for(first_task).is_err() {
+    if scheduler::wait_for(first_task) != Ok(0) {
         fail(b"waiting for runtime kernel task failed");
     }
 
@@ -979,7 +979,7 @@ pub extern "C" fn _start() -> ! {
     if scheduler::is_terminated(first_task) {
         fail(b"stale kernel task ID still matched a reused task slot");
     }
-    if scheduler::wait_for(second_task).is_err() {
+    if scheduler::wait_for(second_task) != Ok(0) {
         fail(b"waiting for reused kernel task failed");
     }
     if !scheduler::is_terminated(second_task)
@@ -1034,10 +1034,11 @@ pub extern "C" fn _start() -> ! {
         Err(_) => fail(b"could not create the isolated ring-3 test process"),
     };
     interrupts::enable();
-    if scheduler::wait_for(user_task).is_err() {
+    let user_exit_code = scheduler::wait_for(user_task);
+    if user_exit_code != Ok(0) {
         fail(b"waiting for the ring-3 test process failed");
     }
-    if scheduler::task_exit_code(user_task) != Some(0) {
+    if user_exit_code != Ok(0) {
         fail(b"ring-3 process did not exit successfully through the syscall ABI");
     }
     if syscall::user_write_calls() != 1 || syscall::user_write_bytes() == 0 {
@@ -1052,10 +1053,11 @@ pub extern "C" fn _start() -> ! {
         Ok(task_id) => task_id,
         Err(_) => fail(b"could not create the ring-3 exception-isolation process"),
     };
-    if scheduler::wait_for(fault_task).is_err() {
+    let fault_exit_code = scheduler::wait_for(fault_task);
+    if fault_exit_code != Ok(-7) {
         fail(b"waiting for the ring-3 fault-isolation process failed");
     }
-    if scheduler::task_exit_code(fault_task) != Some(-7) {
+    if fault_exit_code != Ok(-7) {
         fail(b"user-mode exception was not isolated to its own process");
     }
     serial_write(b"Ring-3 invalid-opcode exception terminated only its process: verified\r\n");
@@ -1065,10 +1067,11 @@ pub extern "C" fn _start() -> ! {
         Ok(task_id) => task_id,
         Err(_) => fail(b"could not create the user-mode NX self-test process"),
     };
-    if scheduler::wait_for(nx_task).is_err() {
+    let nx_exit_code = scheduler::wait_for(nx_task);
+    if nx_exit_code != Ok(-15) {
         fail(b"waiting for the user-mode NX self-test process failed");
     }
-    if scheduler::task_exit_code(nx_task) != Some(-15) {
+    if nx_exit_code != Ok(-15) {
         fail(b"user stack was executable or its NX protection could not be verified");
     }
     serial_write(b"User stack writes succeeded and instruction fetch was blocked: verified\r\n");
