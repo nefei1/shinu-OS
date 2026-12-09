@@ -1035,7 +1035,7 @@ pub extern "C" fn _start() -> ! {
     };
     interrupts::enable();
     let user_exit_code = scheduler::wait_for(user_task);
-    if user_exit_code != Ok(0) {
+    if user_exit_code.is_err() {
         fail(b"waiting for the ring-3 test process failed");
     }
     if user_exit_code != Ok(0) {
@@ -1054,7 +1054,7 @@ pub extern "C" fn _start() -> ! {
         Err(_) => fail(b"could not create the ring-3 exception-isolation process"),
     };
     let fault_exit_code = scheduler::wait_for(fault_task);
-    if fault_exit_code != Ok(-7) {
+    if fault_exit_code.is_err() {
         fail(b"waiting for the ring-3 fault-isolation process failed");
     }
     if fault_exit_code != Ok(-7) {
@@ -1068,7 +1068,7 @@ pub extern "C" fn _start() -> ! {
         Err(_) => fail(b"could not create the user-mode NX self-test process"),
     };
     let nx_exit_code = scheduler::wait_for(nx_task);
-    if nx_exit_code != Ok(-15) {
+    if nx_exit_code.is_err() {
         fail(b"waiting for the user-mode NX self-test process failed");
     }
     if nx_exit_code != Ok(-15) {
