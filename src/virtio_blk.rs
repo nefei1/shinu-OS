@@ -34,6 +34,7 @@ const PCI_VENDOR_CAP_MIN_LENGTH: u8 = 16;
 const PCI_NOTIFY_CAP_MIN_LENGTH: u8 = 20;
 const VIRTIO_COMMON_CFG_MIN_LENGTH: u32 = 56;
 const VIRTIO_DEVICE_CFG_MIN_LENGTH: u32 = 8;
+const VIRTIO_NOTIFY_CFG_MIN_LENGTH: u32 = 2;
 const DMA_ADDRESS_LIMIT: u64 = 1u64 << 32;
 
 const REG_HOST_FEATURES: u16 = 0x00;
@@ -218,8 +219,13 @@ where
                         common = Some(region);
                     }
                     VIRTIO_PCI_CAP_NOTIFY_CFG => {
-                        if notify.is_some() || capability_length < PCI_NOTIFY_CAP_MIN_LENGTH {
+                        if notify.is_some() {
                             return Err(VirtioPciCapabilityError::DuplicateCapability);
+                        }
+                        if capability_length < PCI_NOTIFY_CAP_MIN_LENGTH
+                            || region_length < VIRTIO_NOTIFY_CFG_MIN_LENGTH
+                        {
+                            return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
                         let multiplier = read_u32_from_config(&mut read, pointer + 16)
                             .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
@@ -690,14 +696,21 @@ impl MmioRegion {
         size: usize,
         alignment: usize,
     ) -> Option<*mut u8> {
-        if alignment == 0 || offset & (alignment - 1) != 0 {
+        if alignment == 0
+            || !alignment.is_power_of_two()
+            || offset & (alignment - 1) != 0
+        {
             return None;
         }
         let end = offset.checked_add(size)?;
         if end > self.length {
             return None;
         }
-        Some(unsafe { self.mapping.as_ptr().add(offset) as *mut u8 })
+        let pointer = unsafe { self.mapping.as_ptr().add(offset) as *mut u8 };
+        if pointer as usize & (alignment - 1) != 0 {
+            return None;
+        }
+        Some(pointer)
     }
 
     fn read_u8(&self, offset: usize) -> Option<u8> {
@@ -713,6 +726,11 @@ impl MmioRegion {
     fn read_u32(&self, offset: usize) -> Option<u32> {
         let pointer = self.register_pointer(offset, size_of::<u32>(), 4)?;
         Some(u32::from_le(unsafe { pointer.cast::<u32>().read_volatile() }))
+    }
+
+    fn read_u64(&self, offset: usize) -> Option<u64> {
+        let pointer = self.register_pointer(offset, size_of::<u64>(), 8)?;
+        Some(u64::from_le(unsafe { pointer.cast::<u64>().read_volatile() }))
     }
 
     fn write_u8(&self, offset: usize, value: u8) -> bool {
@@ -800,12 +818,24 @@ impl ModernVirtioPci {
         driver_address: u64,
         device_address: u64,
     ) -> bool {
-        self.common.write_u16(COMMON_QUEUE_SIZE, queue_size)
-            && self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX)
-            && self.common.write_u64(COMMON_QUEUE_DESC, descriptor_address)
-            && self.common.write_u64(COMMON_QUEUE_DRIVER, driver_address)
-            && self.common.write_u64(COMMON_QUEUE_DEVICE, device_address)
-            && self.common.write_u16(COMMON_QUEUE_ENABLE, 1)
+        if !self.common.write_u16(COMMON_QUEUE_SIZE, queue_size)
+            || !self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX)
+            || !self.common.write_u64(COMMON_QUEUE_DESC, descriptor_address)
+            || !self.common.write_u64(COMMON_QUEUE_DRIVER, driver_address)
+            || !self.common.write_u64(COMMON_QUEUE_DEVICE, device_address)
+        {
+            return false;
+        }
+
+        if self.common.read_u16(COMMON_QUEUE_SIZE) != Some(queue_size)
+            || self.common.read_u64(COMMON_QUEUE_DESC) != Some(descriptor_address)
+            || self.common.read_u64(COMMON_QUEUE_DRIVER) != Some(driver_address)
+            || self.common.read_u64(COMMON_QUEUE_DEVICE) != Some(device_address)
+        {
+            return false;
+        }
+
+        self.common.write_u16(COMMON_QUEUE_ENABLE, 1)
             && self.common.read_u16(COMMON_QUEUE_ENABLE) == Some(1)
     }
 }
