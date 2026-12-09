@@ -1095,7 +1095,11 @@ fn enqueue_user_task(
                                     task.generation = generation;
                                     task.parent = parent;
                                     task.process_id = raw_process_id;
-                                    task.completion_consumed = parent.is_none();
+                                    // Even a kernel-launched top-level process may
+                                    // terminate before its TaskId waiter is registered.
+                                    // Preserve every completion until wait consumes it
+                                    // or a user parent explicitly detaches the child.
+                                    task.completion_consumed = false;
                                     let task_id = TaskId { slot, generation };
                                     Ok((task_id, ProcessId(raw_process_id)))
                                 } else {
