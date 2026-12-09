@@ -131,8 +131,24 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
     }
 }
 
+fn reader_gate_self_test() -> bool {
+    let Ok(first) = ReaderGuard::acquire() else {
+        return false;
+    };
+    let second = ReaderGuard::acquire();
+    let busy = matches!(second, Err(TtyError::ReaderBusy));
+    drop(second);
+    drop(first);
+
+    busy && ReaderGuard::acquire().is_ok()
+}
+
 /// Pure boundary checks for the fixed-size canonical line representation.
 pub fn self_test_passed() -> bool {
+    if !reader_gate_self_test() {
+        return false;
+    }
+
     let mut state = TtyState::new();
     for _ in 0..LINE_CAPACITY - 1 {
         if state.line_length >= LINE_CAPACITY - 1 {

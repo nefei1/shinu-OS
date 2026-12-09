@@ -131,6 +131,10 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     if raw_length > MAX_READ_LENGTH {
         return ERROR_INVALID_ARGUMENT;
     }
+    // Standard output and error are never readable, including zero-byte reads.
+    if descriptor == 1 || descriptor == 2 {
+        return ERROR_BAD_FILE_DESCRIPTOR;
+    }
     let length = raw_length as usize;
     if length == 0 {
         return 0;
@@ -163,6 +167,10 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
     if raw_length > MAX_FILE_WRITE_LENGTH {
         return ERROR_INVALID_ARGUMENT;
     }
+    // stdin is read-only even when the requested write length is zero.
+    if descriptor == 0 {
+        return ERROR_BAD_FILE_DESCRIPTOR;
+    }
     let length = raw_length as usize;
     if length == 0 {
         return 0;
@@ -173,7 +181,6 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
 
     let input = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
     match descriptor {
-        0 => ERROR_BAD_FILE_DESCRIPTOR,
         1 | 2 => {
             serial_write(input);
             length as u64
