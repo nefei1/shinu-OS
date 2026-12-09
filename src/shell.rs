@@ -6,7 +6,6 @@ use crate::{
     cpu,
     interrupts,
     clock,
-    keyboard,
     memory,
     scheduler,
     pci,
@@ -14,11 +13,12 @@ use crate::{
     serial_write_hex,
     serial_write_u64,
     terminal,
+    tty,
     vfs,
     virtio_blk,
 };
 
-const INPUT_CAPACITY: usize = 80;
+const INPUT_CAPACITY: usize = tty::LINE_CAPACITY;
 const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 
 fn print_prompt() {
@@ -1571,6 +1571,7 @@ fn execute_exec(argument: &[u8]) {
     }
     drop(file);
 
+    scheduler::reset_input_wait_verification();
     let task = match scheduler::spawn_elf(&image, path) {
         Ok(task) => task,
         Err(scheduler::SchedulerError::Elf(_)) => {
@@ -1585,7 +1586,8 @@ fn execute_exec(argument: &[u8]) {
     };
 
     serial_write(b"ELF64 process started.\r\n");
-    match scheduler::wait_for(task) {
+    let wait_result = scheduler::wait_for(task);
+    match wait_result {
         Ok(0) => {
             serial_write(b"ELF64 process exited successfully.\r\n");
             serial_write(b"SHINU_SHELL_EXEC_OK\r\n");
@@ -1601,6 +1603,12 @@ fn execute_exec(argument: &[u8]) {
             serial_write(b".\r\nSHINU_SHELL_EXEC_NONZERO\r\n");
         }
         Err(_) => serial_write(b"Unable to wait for the ELF64 process to exit.\r\n"),
+    }
+
+    match scheduler::input_wait_verification() {
+        Some(true) => serial_write(b"SHINU_TTY_SCHEDULER_WAIT_OK\r\n"),
+        Some(false) => serial_write(b"SHINU_TTY_SCHEDULER_WAIT_FAILED\r\n"),
+        None => {}
     }
 }
 
@@ -1914,12 +1922,12 @@ fn execute_command(command: &[u8]) {
     }
 }
 
-/// Starts the early interactive shell. Input is received through the PS/2
-/// IRQ1 driver; output is mirrored to the framebuffer and COM1 serial console.
+/// Starts the early interactive shell. Input is read through the shared
+/// canonical TTY backed by PS/2 IRQ1; output is mirrored to the framebuffer
+/// and COM1 serial console.
 pub fn run(block_test: bool, vfs_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];
-    let mut length = 0usize;
 
     interrupts::enable();
 
@@ -1936,32 +1944,27 @@ pub fn run(block_test: bool, vfs_test: bool) -> ! {
     print_prompt();
 
     loop {
-        if let Some(character) = keyboard::pop_char() {
-            match character {
-                b'\n' => {
-                    serial_write(b"\r\n");
-                    execute_command(&input[..length]);
-                    length = 0;
-                    print_prompt();
+        match tty::read(&mut input) {
+            Ok(0) => {}
+            Ok(length) => {
+                let command_length = length.saturating_sub(1);
+                for character in &mut input[..command_length] {
+                    *character = character.to_ascii_lowercase();
                 }
-                0x08 => {
-                    if length > 0 {
-                        length -= 1;
-                        serial_write(b"\x08 \x08");
-                    }
-                }
-                0x20..=0x7E => {
-                    if length < INPUT_CAPACITY {
-                        input[length] = character.to_ascii_lowercase();
-                        length += 1;
-                        serial_write(&[character]);
-                    }
-                }
-                _ => {}
+                execute_command(&input[..command_length]);
+                print_prompt();
             }
-        } else {
-            unsafe {
-                asm!("hlt", options(nomem, nostack));
+            Err(tty::TtyError::DeviceUnavailable) => {
+                serial_write(b"ERROR: keyboard input is unavailable; shell halted.\r\n");
+                loop {
+                    unsafe {
+                        core::arch::asm!("hlt", options(nomem, nostack));
+                    }
+                }
+            }
+            Err(tty::TtyError::ReaderBusy | tty::TtyError::SchedulerUnavailable) => {
+                serial_write(b"ERROR: console input is temporarily unavailable.\r\n");
+                print_prompt();
             }
         }
     }

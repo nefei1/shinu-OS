@@ -21,6 +21,7 @@ const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
 const MAX_USER_FILES: usize = 4;
+const USER_FILE_DESCRIPTOR_BASE: usize = 3;
 const USER_FILE_READ: u64 = 1 << 0;
 const USER_FILE_WRITE: u64 = 1 << 1;
 const USER_FILE_CREATE: u64 = 1 << 2;
@@ -39,6 +40,7 @@ enum TaskState {
     Running,
     Sleeping,
     Waiting,
+    WaitingInput,
     Terminated,
 }
 
@@ -163,6 +165,9 @@ static WORKER_PROGRESS: [AtomicU64; WORKER_TASKS] =
     [const { AtomicU64::new(0) }; WORKER_TASKS];
 static WORKER_SLEEP_ELAPSED: AtomicU64 = AtomicU64::new(0);
 static WORKER_FX_FAILURES: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_TIMER_RESUMES: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Prevents the single-CPU scheduler from switching tasks while a short,
@@ -249,6 +254,12 @@ pub enum WaitError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SleepError {
     InterruptsDisabled,
+    SchedulerInactive,
+    InvalidCurrentTask,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputWaitError {
     SchedulerInactive,
     InvalidCurrentTask,
 }
@@ -646,6 +657,171 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     }
 }
 
+fn worker_progress_snapshot() -> u64 {
+    WORKER_PROGRESS[0]
+        .load(Ordering::Acquire)
+        .saturating_add(WORKER_PROGRESS[1].load(Ordering::Acquire))
+}
+
+/// Resets the single-CPU TTY wait self-test counters before launching its fixture.
+pub fn reset_input_wait_verification() {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    INPUT_WAIT_CALLS.store(0, Ordering::Release);
+    INPUT_WAIT_TIMER_RESUMES.store(0, Ordering::Release);
+    INPUT_WAIT_PROGRESS_FAILURES.store(0, Ordering::Release);
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+}
+
+/// Returns whether every observed input wait avoided timer-only resumption and
+/// at least one background worker made progress while the reader was parked.
+pub fn input_wait_verification() -> Option<bool> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    let calls = INPUT_WAIT_CALLS.load(Ordering::Acquire);
+    let passed = INPUT_WAIT_TIMER_RESUMES.load(Ordering::Acquire) == 0
+        && INPUT_WAIT_PROGRESS_FAILURES.load(Ordering::Acquire) == 0;
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    (calls != 0).then_some(passed)
+}
+
+/// Parks the current task until the caller's input predicate becomes true.
+///
+/// The predicate is checked with local maskable interrupts disabled before
+/// publishing WaitingInput. The keyboard IRQ publishes its byte before calling
+/// notify_input_ready(), so STI;HLT cannot lose an input event at the
+/// empty-check/park boundary. The predicate must be bounded and IRQ-independent.
+///
+/// System calls enter through an interrupt gate with IF already clear. This
+/// routine temporarily enables interrupts while parked, then restores the
+/// caller's original IF state before returning to the syscall dispatcher.
+pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let setup = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.active {
+            Err(InputWaitError::SchedulerInactive)
+        } else {
+            let current = state.current_task;
+            if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+                Err(InputWaitError::InvalidCurrentTask)
+            } else if input_available() {
+                Ok(None)
+            } else {
+                state.tasks[current].state = TaskState::WaitingInput;
+                Ok(Some(current))
+            }
+        }
+    };
+
+    let current = match setup {
+        Err(error) => {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Err(error);
+        }
+        Ok(None) => {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Ok(());
+        }
+        Ok(Some(current)) => current,
+    };
+
+    let worker_progress_before = worker_progress_snapshot();
+    let tick_at_wait_start = clock::ticks();
+    INPUT_WAIT_CALLS.fetch_add(1, Ordering::AcqRel);
+
+    loop {
+        // If an IRQ arrives after STI but before HLT, the CPU services it and
+        // does not sleep. Otherwise HLT is released by a later interrupt.
+        let tick_before_halt = clock::ticks();
+        unsafe {
+            asm!("sti", "hlt", options(nostack));
+            asm!("cli", options(nostack));
+        }
+
+        let input_ready = {
+            let state = unsafe { &mut *SCHEDULER.0.get() };
+            if state.current_task == current && input_available() {
+                // The IRQ may have marked this task Ready before the timer
+                // switched away from it. It is still the executing context.
+                state.tasks[current].state = TaskState::Running;
+                true
+            } else {
+                // A timer can return to this context when no other task is
+                // runnable. Keep it parked rather than making it runnable.
+                if state.current_task == current
+                    && state.tasks[current].state == TaskState::Running
+                {
+                    state.tasks[current].state = TaskState::WaitingInput;
+                }
+                false
+            }
+        };
+
+        if input_ready {
+            // A character may arrive before the first timer tick. Only require
+            // worker progress when the task was parked across at least one
+            // scheduler quantum.
+            if clock::ticks() > tick_at_wait_start
+                && worker_progress_snapshot() == worker_progress_before
+            {
+                INPUT_WAIT_PROGRESS_FAILURES.fetch_add(1, Ordering::AcqRel);
+            }
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Ok(());
+        }
+
+        // If the task was resumed while the queue was still empty after a
+        // timer tick, it was incorrectly made runnable by the timer path.
+        if clock::ticks() > tick_before_halt {
+            INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Wakes the single task waiting for canonical keyboard input, if any.
+///
+/// The input producer must publish the character before calling this method.
+/// This function is intended for the IRQ path and performs no allocation.
+pub fn notify_input_ready() {
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if !state.active {
+        return;
+    }
+
+    if let Some(waiter) = state
+        .tasks
+        .iter_mut()
+        .take(state.task_count)
+        .find(|task| task.state == TaskState::WaitingInput)
+    {
+        waiter.state = TaskState::Ready;
+    }
+}
+
 /// Sleeps for at least the requested number of milliseconds.
 ///
 /// Durations are rounded up to the scheduler's 100 Hz tick interval.
@@ -987,7 +1163,7 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         writable: flags & USER_FILE_WRITE != 0,
         append: flags & USER_FILE_APPEND != 0,
     });
-    Ok(descriptor as u64)
+    Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
 
 /// Reads from a readable descriptor owned by the current user process.
@@ -996,10 +1172,11 @@ pub fn read_user_file(
     output: &mut [u8],
 ) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
-        .map_err(|_| UserFileError::InvalidDescriptor)?;
-    if descriptor >= MAX_USER_FILES {
-        return Err(UserFileError::InvalidDescriptor);
-    }
+        .ok()
+        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1022,10 +1199,11 @@ pub fn write_user_file(
     input: &[u8],
 ) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
-        .map_err(|_| UserFileError::InvalidDescriptor)?;
-    if descriptor >= MAX_USER_FILES {
-        return Err(UserFileError::InvalidDescriptor);
-    }
+        .ok()
+        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1049,10 +1227,11 @@ pub fn write_user_file(
 /// Closes a descriptor owned by the current user process.
 pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     let descriptor = usize::try_from(descriptor)
-        .map_err(|_| UserFileError::InvalidDescriptor)?;
-    if descriptor >= MAX_USER_FILES {
-        return Err(UserFileError::InvalidDescriptor);
-    }
+        .ok()
+        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1205,7 +1384,11 @@ pub fn task_counts() -> (usize, usize, usize) {
         match task.state {
             TaskState::Empty => {}
             TaskState::Terminated => terminated += 1,
-            TaskState::Ready | TaskState::Running | TaskState::Sleeping | TaskState::Waiting => {
+            TaskState::Ready
+            | TaskState::Running
+            | TaskState::Sleeping
+            | TaskState::Waiting
+            | TaskState::WaitingInput => {
                 active += 1;
             }
         }

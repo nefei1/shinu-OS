@@ -590,6 +590,14 @@ jobs:
               elf_file_message = b"SHINU_ELF_FILE_READ_OK\n"
               elf_created_path = b"/useroutput.txt"
               elf_created_message = b"USERMODE_FILE_WRITE_OK\n"
+              elf_stdout_message = b"SHINU_STDOUT_OK\n"
+              elf_stderr_message = b"SHINU_STDERR_OK\n"
+              elf_tty_wait_message = b"SHINU_TTY_WAITING\n"
+              elf_tty_edit_ok_message = b"SHINU_TTY_EDIT_OK\n"
+              elf_tty_empty_wait_message = b"SHINU_TTY_EMPTY_WAITING\n"
+              elf_tty_empty_ok_message = b"SHINU_TTY_EMPTY_OK\n"
+              elf_tty_max_wait_message = b"SHINU_TTY_MAX_WAITING\n"
+              elf_tty_max_ok_message = b"SHINU_TTY_MAX_OK\n"
               elf_code = bytearray()
               failure_branches = []
 
@@ -620,19 +628,151 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401000) # movabs $BSS, %rbx
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410000) # movabs $BSS, %rbx
               elf_code += b"\x80\x3B\x00"                            # cmpb $0, (%rbx)
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += b"\xC6\x03\x42"                             # movb $'B', (%rbx)
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write(message)
-              message_immediate = len(elf_code) + 2
+              elf_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)                      # movabs $message, %rdi
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_message))
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
               elf_code += bytes.fromhex("48 89 DF")                   # mov %rbx, %rdi
               elf_code += bytes.fromhex("48 C7 C6 01 00 00 00")       # write one BSS byte
+              elf_code += b"\xCD\x80"
+
+              # Standard output and error share the kernel's serialized console path.
+              for descriptor, message in ((1, elf_stdout_message), (2, elf_stderr_message)):
+                  elf_code += bytes.fromhex("48 C7 C0 05 00 00 00") # write(fd, buffer, length)
+                  elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
+                  message_immediate = len(elf_code) + 2
+                  elf_code += b"\x48\xBE" + bytes(8)
+                  elf_code += b"\x48\xC7\xC2" + struct.pack("<I", len(message))
+                  elf_code += b"\xCD\x80"
+                  elf_code += bytes.fromhex("48 83 F8") + bytes((len(message),))
+                  failure_branches.append(len(elf_code))
+                  elf_code += b"\x0F\x85\x00\x00\x00\x00"
+                  if descriptor == 1:
+                      stdout_message_immediate = message_immediate
+                  else:
+                      stderr_message_immediate = message_immediate
+
+              # Standard descriptors reject operations that do not match their role.
+              for descriptor in (1, 2):
+                  elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(fd, buffer, 1)
+                  elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
+                  elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410030)
+                  elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
+                  elf_code += b"\xCD\x80"
+                  elf_code += bytes.fromhex("48 83 F8 F7") # -EBADF
+                  failure_branches.append(len(elf_code))
+                  elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              elf_code += bytes.fromhex("48 C7 C0 05 00 00 00") # write(0, ...)
+              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410030)
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F7") # -EBADF
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              for descriptor in (0, 1, 2):
+                  elf_code += bytes.fromhex("48 C7 C0 04 00 00 00") # close(standard fd)
+                  elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
+                  elf_code += b"\xCD\x80"
+                  elf_code += bytes.fromhex("48 83 F8 F7") # -EBADF
+                  failure_branches.append(len(elf_code))
+                  elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Signal QMP that ring 3 is about to block on canonical stdin.
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_wait_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_wait_message))
+              elf_code += b"\xCD\x80"
+
+              # Read a short prefix, then the remaining bytes including newline.
+              for buffer_address, length, expected in (
+                  (0x00410020, 2, 2),
+                  (0x00410022, 8, 4),
+              ):
+                  elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(0, buffer, length)
+                  elf_code += bytes.fromhex("48 31 FF")
+                  elf_code += b"\x48\xBE" + struct.pack("<Q", buffer_address)
+                  elf_code += b"\x48\xC7\xC2" + struct.pack("<I", length)
+                  elf_code += b"\xCD\x80"
+                  elf_code += bytes.fromhex("48 83 F8") + bytes((expected,))
+                  failure_branches.append(len(elf_code))
+                  elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # "helx", Backspace, "lo", Enter must be delivered as "he" + "llo\\n".
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410020)
+              elf_code += bytes.fromhex("66 81 3B 68 65") # cmp word [rbx], "he"
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410022)
+              elf_code += bytes.fromhex("81 3B 6C 6C 6F 0A") # cmp dword [rbx], "llo\\n"
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_edit_ok_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_edit_ok_message))
+              elf_code += b"\xCD\x80"
+
+              # A separate empty line is still one byte containing newline.
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_empty_wait_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_empty_wait_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(0, buffer, 1)
+              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410030)
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 01")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410030)
+              elf_code += bytes.fromhex("80 3B 0A")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_empty_ok_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_empty_ok_message))
+              elf_code += b"\xCD\x80"
+
+              # The maximum canonical line is 255 printable bytes plus newline;
+              # the 256th printable character must be discarded.
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_max_wait_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_max_wait_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(0, buffer, 256)
+              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410040)
+              elf_code += bytes.fromhex("48 C7 C2 00 01 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 3D 00 01 00 00") # exactly 256 bytes
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410040)
+              elf_code += bytes.fromhex("80 3B 61") # first byte is 'a'
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("80 BB FF 00 00 00 0A") # byte 255 is newline
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              tty_max_ok_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_max_ok_message))
               elf_code += b"\xCD\x80"
 
               # Read to an RX page must fail before the VFS sees the request.
@@ -652,32 +792,57 @@ jobs:
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
               elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")       # OPEN_READ
               elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 00")                # expect descriptor 0
+              elf_code += bytes.fromhex("48 83 F8 03")                # expect descriptor 3
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Read the first eight bytes into the writable BSS page.
+              # The four process-owned slots are exposed as descriptors 3..6.
+              extra_path_immediates = []
+              for expected_descriptor in (4, 5, 6):
+                  elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
+                  extra_path_immediates.append(len(elf_code) + 2)
+                  elf_code += b"\x48\xBF" + bytes(8)
+                  elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
+                  elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
+                  elf_code += b"\xCD\x80"
+                  elf_code += bytes.fromhex("48 83 F8") + bytes((expected_descriptor,))
+                  failure_branches.append(len(elf_code))
+                  elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # A fifth open is rejected without evicting an existing descriptor.
+              elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
+              fifth_path_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 E8") # -EMFILE
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Read the first eight bytes from descriptor 3 into writable BSS.
               elf_code += bytes.fromhex("48 C7 C0 03 00 00 00")
-              elf_code += bytes.fromhex("48 31 FF")                   # fd 0
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00401010)
+              elf_code += bytes.fromhex("48 C7 C7 03 00 00 00") # fd 3
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410010)
               elf_code += bytes.fromhex("48 C7 C2 08 00 00 00")
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 08")                # expect 8 bytes
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401010)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410010)
               elf_code += b"\x48\xB8" + struct.pack("<Q", 0x736978652D657250)
               elf_code += bytes.fromhex("48 3B 03")                   # cmp [rbx], rax ("Pre-exis")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Close the descriptor and report success to the QEMU serial test.
-              elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")
-              elf_code += bytes.fromhex("48 31 FF")
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 00")
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              # Close all four descriptors and keep ownership local to the task.
+              for descriptor in (3, 4, 5, 6):
+                  elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")
+                  elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
+                  elf_code += b"\xCD\x80"
+                  elf_code += bytes.fromhex("48 83 F8 00")
+                  failure_branches.append(len(elf_code))
+                  elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
               file_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
@@ -694,12 +859,12 @@ jobs:
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_created_path))
               elf_code += bytes.fromhex("48 C7 C2 06 00 00 00")      # WRITE | CREATE
               elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 00")
+              elf_code += bytes.fromhex("48 83 F8 03") # expect descriptor 3
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
               elf_code += bytes.fromhex("48 C7 C0 05 00 00 00")       # write(fd, buffer, length)
-              elf_code += bytes.fromhex("48 31 FF")                   # fd 0
+              elf_code += bytes.fromhex("48 C7 C7 03 00 00 00")       # fd 3
               created_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBE" + bytes(8)
               elf_code += b"\x48\xC7\xC2" + struct.pack("<I", len(elf_created_message))
@@ -709,7 +874,7 @@ jobs:
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
               elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")       # close(fd)
-              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += bytes.fromhex("48 C7 C7 03 00 00 00")       # fd 3
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 00")
               failure_branches.append(len(elf_code))
@@ -728,20 +893,43 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
               # The PT_LOAD maps file offset 0x1000 at virtual address 0x00400000.
-              struct.pack_into("<Q", elf_code, message_immediate, 0x00400000 + len(elf_code))
+              struct.pack_into("<Q", elf_code, elf_message_immediate, 0x00400000 + len(elf_code))
               path_virtual_address = 0x00400000 + len(elf_code) + len(elf_message)
               file_message_virtual_address = path_virtual_address + len(elf_path) + 1
               created_path_virtual_address = file_message_virtual_address + len(elf_file_message)
               created_message_virtual_address = created_path_virtual_address + len(elf_created_path) + 1
+              stdout_message_virtual_address = created_message_virtual_address + len(elf_created_message)
+              stderr_message_virtual_address = stdout_message_virtual_address + len(elf_stdout_message)
+              tty_wait_message_virtual_address = stderr_message_virtual_address + len(elf_stderr_message)
+              tty_edit_ok_message_virtual_address = tty_wait_message_virtual_address + len(elf_tty_wait_message)
+              tty_empty_wait_message_virtual_address = tty_edit_ok_message_virtual_address + len(elf_tty_edit_ok_message)
+              tty_empty_ok_message_virtual_address = tty_empty_wait_message_virtual_address + len(elf_tty_empty_wait_message)
+              tty_max_wait_message_virtual_address = tty_empty_ok_message_virtual_address + len(elf_tty_empty_ok_message)
+              tty_max_ok_message_virtual_address = tty_max_wait_message_virtual_address + len(elf_tty_max_wait_message)
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
               struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
               struct.pack_into("<Q", elf_code, created_message_immediate, created_message_virtual_address)
+              struct.pack_into("<Q", elf_code, stdout_message_immediate, stdout_message_virtual_address)
+              struct.pack_into("<Q", elf_code, stderr_message_immediate, stderr_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_wait_message_immediate, tty_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_edit_ok_message_immediate, tty_edit_ok_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_empty_wait_message_immediate, tty_empty_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_empty_ok_message_immediate, tty_empty_ok_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_max_wait_message_immediate, tty_max_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, tty_max_ok_message_immediate, tty_max_ok_message_virtual_address)
+              for immediate in extra_path_immediates:
+                  struct.pack_into("<Q", elf_code, immediate, path_virtual_address)
+              struct.pack_into("<Q", elf_code, fifth_path_immediate, path_virtual_address)
 
               elf_text_size = (
                   len(elf_code) + len(elf_message) + len(elf_path) + 1
                   + len(elf_file_message) + len(elf_created_path) + 1
-                  + len(elf_created_message)
+                  + len(elf_created_message) + len(elf_stdout_message)
+                  + len(elf_stderr_message) + len(elf_tty_wait_message)
+                  + len(elf_tty_edit_ok_message) + len(elf_tty_empty_wait_message)
+                  + len(elf_tty_empty_ok_message) + len(elf_tty_max_wait_message)
+                  + len(elf_tty_max_ok_message)
               )
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
@@ -756,7 +944,7 @@ jobs:
               )
               struct.pack_into(
                   "<IIQQQQQQ", elf_image, 120,
-                  1, 6, 0x1000, 0x00401000, 0, 0, 0x1000, 0x1000
+                  1, 6, 0x1000, 0x00410000, 0, 0, 0x1000, 0x1000
               )
               elf_image.extend(elf_code)
               elf_image.extend(elf_message)
@@ -764,6 +952,14 @@ jobs:
               elf_image.extend(elf_file_message)
               elf_image.extend(elf_created_path + b"\x00")
               elf_image.extend(elf_created_message)
+              elf_image.extend(elf_stdout_message)
+              elf_image.extend(elf_stderr_message)
+              elf_image.extend(elf_tty_wait_message)
+              elf_image.extend(elf_tty_edit_ok_message)
+              elf_image.extend(elf_tty_empty_wait_message)
+              elf_image.extend(elf_tty_empty_ok_message)
+              elf_image.extend(elf_tty_max_wait_message)
+              elf_image.extend(elf_tty_max_ok_message)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
@@ -1468,11 +1664,75 @@ jobs:
                   }, f"exec-key-{index}")
                   time.sleep(0.12)
 
+              tty_wait_marker_count = log_count(b"SHINU_TTY_WAITING")
+              tty_empty_marker_count = log_count(b"SHINU_TTY_EMPTY_WAITING")
               command({
                   "execute": "human-monitor-command",
                   "arguments": {"command-line": "sendkey ret 60"},
                   "id": "exec-enter"
               }, "exec-enter")
+
+              deadline = time.monotonic() + 5
+              while log_count(b"SHINU_TTY_WAITING") <= tty_wait_marker_count:
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The ring-3 process did not reach its blocking stdin read.")
+                  time.sleep(0.05)
+
+              for index, key in enumerate(["h", "e", "l", "x", "backspace", "l", "o"]):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": f"sendkey {key} 60"},
+                      "id": f"tty-edit-key-{index}"
+                  }, f"tty-edit-key-{index}")
+                  time.sleep(0.12)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "tty-line-enter"
+              }, "tty-line-enter")
+
+              deadline = time.monotonic() + 5
+              while log_count(b"SHINU_TTY_EMPTY_WAITING") <= tty_empty_marker_count:
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The ring-3 process did not consume the first canonical line.")
+                  time.sleep(0.05)
+
+              max_wait_marker_count = log_count(b"SHINU_TTY_MAX_WAITING")
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "tty-empty-enter"
+              }, "tty-empty-enter")
+
+              deadline = time.monotonic() + 5
+              while log_count(b"SHINU_TTY_MAX_WAITING") <= max_wait_marker_count:
+                  if time.monotonic() > deadline:
+                      raise SystemExit("The ring-3 process did not reach the maximum-length stdin read.")
+                  time.sleep(0.05)
+
+              for index in range(256):
+                  command({
+                      "execute": "human-monitor-command",
+                      "arguments": {"command-line": "sendkey a 20"},
+                      "id": f"tty-max-key-{index}"
+                  }, f"tty-max-key-{index}")
+                  time.sleep(0.04)
+
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey ret 60"},
+                  "id": "tty-max-enter"
+              }, "tty-max-enter")
+
+              deadline = time.monotonic() + 10
+              while not log_contains(b"SHINU_TTY_MAX_OK"):
+                  if time.monotonic() > deadline:
+                      print("Maximum-length canonical input did not pass; serial output follows:")
+                      with open(log_path, "rb") as stream:
+                          print(stream.read().decode(errors="replace"))
+                      raise SystemExit("The TTY did not return 255 characters plus newline.")
+                  time.sleep(0.05)
 
               deadline = time.monotonic() + 5
               while not log_contains(b"SHINU_SHELL_EXEC_OK"):
@@ -1594,6 +1854,17 @@ jobs:
           grep -Fq "SHINU_SHELL_SLEEP_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=exec init.elf" build/qemu-shell.log
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
+          grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
+          grep -Fq "SHINU_STDERR_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_EDIT_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_EMPTY_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_EMPTY_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_MAX_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_MAX_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_SCHEDULER_WAIT_OK" build/qemu-shell.log
+          ! grep -Fq "SHINU_TTY_SCHEDULER_WAIT_FAILED" build/qemu-shell.log
+          grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_SPARSE_ELF_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=exec sparse.elf" build/qemu-shell.log

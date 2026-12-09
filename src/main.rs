@@ -48,6 +48,7 @@ mod shell;
 mod syscall;
 mod user;
 mod terminal;
+mod tty;
 mod vfs;
 mod virtio_blk;
 
@@ -157,6 +158,7 @@ fn serial_write_byte(byte: u8) {
 }
 
 pub(crate) fn serial_write(message: &[u8]) {
+    let _preemption = scheduler::PreemptionGuard::new();
     for &byte in message {
         serial_write_byte(byte);
     }
@@ -590,7 +592,11 @@ pub extern "C" fn _start() -> ! {
     if !elf::self_test() {
         fail(b"ELF64 parser self-test failed");
     }
+    if !tty::self_test_passed() {
+        fail(b"TTY canonical line buffer self-test failed");
+    }
     serial_write(b"Static ELF64 parser validation: verified\r\n");
+    serial_write(b"TTY canonical line buffer bounds: verified\r\nSHINU_TTY_BUFFER_READY\r\n");
     serial_write(b"SHINU_ELF_PARSER_READY\r\n");
 
     let rsdp_physical = RSDP

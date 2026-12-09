@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{paging, scheduler, serial_write};
+use crate::{paging, scheduler, serial_write, tty};
 
 const SYSCALL_EXIT: u64 = 0;
 const SYSCALL_WRITE: u64 = 1;
@@ -22,11 +22,13 @@ const ERROR_NO_SPACE: u64 = (-28i64) as u64;
 const ERROR_IO: u64 = (-5i64) as u64;
 const ERROR_NOT_PERMITTED: u64 = (-1i64) as u64;
 const ERROR_NOT_IMPLEMENTED: u64 = (-38i64) as u64;
+const ERROR_NO_DEVICE: u64 = (-19i64) as u64;
+const ERROR_BUSY: u64 = (-16i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
 
-/// Handles the initial Shinu syscall ABI: write(buffer, length) and exit(status).
+/// Dispatches the stable user syscall ABI for exit, console I/O, and VFS files.
 ///
 /// Register ABI: RAX = syscall number, RDI = first argument, RSI = second
 /// argument. RAX receives the return value. The interrupt frame is placed on
@@ -66,7 +68,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_READ => {
-            let result = read_user_file(first_argument, second_argument, third_argument);
+            let result = read_user_descriptor(first_argument, second_argument, third_argument);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -78,7 +80,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_FILE_WRITE => {
-            let result = write_user_file(first_argument, second_argument, third_argument);
+            let result = write_user_descriptor(first_argument, second_argument, third_argument);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -125,28 +127,49 @@ fn open_user_file(address: u64, raw_length: u64, flags: u64) -> u64 {
     scheduler::open_user_file(path, flags).unwrap_or_else(map_user_file_error)
 }
 
-fn read_user_file(descriptor: u64, address: u64, raw_length: u64) -> u64 {
+fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     if raw_length > MAX_READ_LENGTH {
         return ERROR_INVALID_ARGUMENT;
+    }
+    // Standard output and error are never readable, including zero-byte reads.
+    if descriptor == 1 || descriptor == 2 {
+        return ERROR_BAD_FILE_DESCRIPTOR;
     }
     let length = raw_length as usize;
     if length == 0 {
         return 0;
     }
+    // Validate the complete destination before either TTY blocking or VFS I/O.
     if !paging::current_user_range_writable(address, length) {
         return ERROR_BAD_ADDRESS;
     }
 
     let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
-    match scheduler::read_user_file(descriptor, output) {
-        Ok(read) => read as u64,
-        Err(error) => map_user_file_error(error),
+    match descriptor {
+        0 => tty::read(output).map_or_else(map_tty_error, |read| read as u64),
+        1 | 2 => ERROR_BAD_FILE_DESCRIPTOR,
+        _ => match scheduler::read_user_file(descriptor, output) {
+            Ok(read) => read as u64,
+            Err(error) => map_user_file_error(error),
+        },
     }
 }
 
-fn write_user_file(descriptor: u64, address: u64, raw_length: u64) -> u64 {
+fn map_tty_error(error: tty::TtyError) -> u64 {
+    match error {
+        tty::TtyError::DeviceUnavailable => ERROR_NO_DEVICE,
+        tty::TtyError::ReaderBusy => ERROR_BUSY,
+        tty::TtyError::SchedulerUnavailable => ERROR_IO,
+    }
+}
+
+fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     if raw_length > MAX_FILE_WRITE_LENGTH {
         return ERROR_INVALID_ARGUMENT;
+    }
+    // stdin is read-only even when the requested write length is zero.
+    if descriptor == 0 {
+        return ERROR_BAD_FILE_DESCRIPTOR;
     }
     let length = raw_length as usize;
     if length == 0 {
@@ -157,13 +180,22 @@ fn write_user_file(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     }
 
     let input = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
-    match scheduler::write_user_file(descriptor, input) {
-        Ok(written) => written as u64,
-        Err(error) => map_user_file_error(error),
+    match descriptor {
+        1 | 2 => {
+            serial_write(input);
+            length as u64
+        }
+        _ => match scheduler::write_user_file(descriptor, input) {
+            Ok(written) => written as u64,
+            Err(error) => map_user_file_error(error),
+        },
     }
 }
 
 fn close_user_file(descriptor: u64) -> u64 {
+    if descriptor < 3 {
+        return ERROR_BAD_FILE_DESCRIPTOR;
+    }
     scheduler::close_user_file(descriptor)
         .map_or_else(map_user_file_error, |_| 0)
 }
