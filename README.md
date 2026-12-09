@@ -72,10 +72,6 @@ make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-except
 
 That image intentionally executes `ud2` after installing the IDT. It is intended for QEMU testing only, not for normal use.
 
-## Architecture direction
-
-See [the architecture overview](docs/architecture/overview.md) and the [user-space terminal I/O brief](docs/architecture/user-console.md).
-
 The intended language split is:
 
 - **Rust** for kernel logic and memory-sensitive subsystems.
