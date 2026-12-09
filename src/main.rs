@@ -41,6 +41,7 @@ mod interrupts;
 mod memory;
 mod paging;
 mod pic;
+mod process;
 mod pci;
 mod partition;
 mod scheduler;

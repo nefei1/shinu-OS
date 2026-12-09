@@ -1572,7 +1572,8 @@ fn execute_exec(argument: &[u8]) {
     drop(file);
 
     scheduler::reset_input_wait_verification();
-    let task = match scheduler::spawn_elf(&image, path) {
+    let arguments = [path];
+    let task = match scheduler::spawn_elf(&image, &arguments) {
         Ok(task) => task,
         Err(scheduler::SchedulerError::Elf(_)) => {
             serial_write(b"File is not a supported static ELF64 executable.\r\n");

@@ -27,6 +27,11 @@ const USER_FILE_WRITE: u64 = 1 << 1;
 const USER_FILE_CREATE: u64 = 1 << 2;
 const USER_FILE_APPEND: u64 = 1 << 3;
 const USER_FILE_OPEN_FLAGS: u64 = USER_FILE_READ | USER_FILE_WRITE | USER_FILE_CREATE | USER_FILE_APPEND;
+pub const MAX_PROCESS_ARGUMENTS: usize = 16;
+pub const MAX_PROCESS_ARGUMENT_LENGTH: usize = 255;
+pub const MAX_PROCESS_ARGUMENT_BYTES: usize = 1024;
+
+static NEXT_PROCESS_ID: AtomicU64 = AtomicU64::new(1);
 
 pub type ThreadEntry = extern "C" fn(usize);
 
@@ -57,6 +62,22 @@ impl TaskId {
 
     pub const fn generation(self) -> u64 {
         self.generation
+    }
+}
+
+/// Opaque, monotonically allocated identity for one user-process lifetime.
+/// The token is never derived from a task-table slot and is never reused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessId(u64);
+
+impl ProcessId {
+    /// Converts the syscall representation into an opaque token. Zero is reserved.
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        if raw == 0 { None } else { Some(Self(raw)) }
+    }
+
+    pub const fn as_raw(self) -> u64 {
+        self.0
     }
 }
 
@@ -95,6 +116,9 @@ struct Task {
     wake_at_tick: u64,
     generation: u64,
     waiting_for: Option<TaskId>,
+    parent: Option<TaskId>,
+    process_id: u64,
+    completion_consumed: bool,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
     user_files: [Option<UserFile>; MAX_USER_FILES],
@@ -112,6 +136,9 @@ impl Task {
             wake_at_tick: 0,
             generation: 0,
             waiting_for: None,
+            parent: None,
+            process_id: 0,
+            completion_consumed: true,
             address_space: None,
             user_pages: [const { None }; MAX_USER_PAGES],
             user_files: [const { None }; MAX_USER_FILES],
@@ -220,6 +247,8 @@ pub enum SchedulerError {
     InvalidTaskStack,
     TaskCapacityReached,
     TaskGenerationExhausted,
+    ProcessIdExhausted,
+    NotUserTask,
     SchedulerInactive,
     InvalidUserProgram,
     UserProgramTooLarge,
@@ -248,6 +277,8 @@ pub enum WaitError {
     InvalidCurrentTask,
     InvalidTaskId,
     SelfWait,
+    NotUserTask,
+    NotChild,
     MissingExitCode,
 }
 
@@ -326,6 +357,9 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.saved_stack_pointer = frame_address;
     task.wake_at_tick = 0;
     task.waiting_for = None;
+    task.parent = None;
+    task.process_id = 0;
+    task.completion_consumed = true;
     task.user_mode = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
@@ -338,62 +372,72 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
 /// vector entries for AT_PAGESZ, AT_ENTRY, and AT_NULL.
 fn build_initial_user_stack(
     stack_page: &UserPage,
-    argv0: &[u8],
+    argv: &[&[u8]],
     entry_point: u64,
 ) -> Result<u64, SchedulerError> {
-    const MAX_ARGUMENT_LENGTH: usize = 255;
     const AT_PAGESZ: u64 = 6;
     const AT_ENTRY: u64 = 9;
     const AT_NULL: u64 = 0;
 
-    if argv0.is_empty() || argv0.len() > MAX_ARGUMENT_LENGTH || argv0.contains(&0) {
+    if argv.is_empty() || argv.len() > MAX_PROCESS_ARGUMENTS || argv[0].is_empty() {
         return Err(SchedulerError::InvalidUserProgram);
     }
 
-    let page_size = memory::PAGE_SIZE as usize;
-    let string_size = argv0
-        .len()
-        .checked_add(1)
-        .ok_or(SchedulerError::InvalidUserProgram)?;
-    let string_offset = page_size
-        .checked_sub(string_size)
-        .ok_or(SchedulerError::InvalidUserProgram)?;
-
-    let argv0_address = USER_STACK_BASE
-        .checked_add(string_offset as u64)
-        .ok_or(SchedulerError::InvalidUserProgram)?;
-
-    // The page was freshly zeroed, but write the NUL terminator explicitly.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            argv0.as_ptr(),
-            stack_page.0.as_ptr().add(string_offset),
-            argv0.len(),
-        );
-        stack_page
-            .0
-            .as_ptr()
-            .add(string_offset + argv0.len())
-            .write(0);
+    let mut total_argument_bytes = 0usize;
+    for argument in argv {
+        if argument.len() > MAX_PROCESS_ARGUMENT_LENGTH || argument.contains(&0) {
+            return Err(SchedulerError::InvalidUserProgram);
+        }
+        total_argument_bytes = total_argument_bytes
+            .checked_add(argument.len())
+            .and_then(|size| size.checked_add(1))
+            .ok_or(SchedulerError::InvalidUserProgram)?;
+        if total_argument_bytes > MAX_PROCESS_ARGUMENT_BYTES {
+            return Err(SchedulerError::InvalidUserProgram);
+        }
     }
 
-    let initial_words = [
-        1u64,                 // argc
-        argv0_address,       // argv[0]
-        0,                   // argv[1] terminator
-        0,                   // envp[0] terminator
-        AT_PAGESZ,
-        memory::PAGE_SIZE,
-        AT_ENTRY,
-        entry_point,
-        AT_NULL,
-        0,
-    ];
-    let table_size = initial_words
+    let page_size = memory::PAGE_SIZE as usize;
+    let mut string_cursor = page_size;
+    let mut argument_addresses = [0u64; MAX_PROCESS_ARGUMENTS];
+
+    // Copy strings from the top of the child's private stack page downwards.
+    for index in (0..argv.len()).rev() {
+        let argument = argv[index];
+        let string_size = argument
+            .len()
+            .checked_add(1)
+            .ok_or(SchedulerError::InvalidUserProgram)?;
+        string_cursor = string_cursor
+            .checked_sub(string_size)
+            .ok_or(SchedulerError::InvalidUserProgram)?;
+        argument_addresses[index] = USER_STACK_BASE
+            .checked_add(string_cursor as u64)
+            .ok_or(SchedulerError::InvalidUserProgram)?;
+
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                argument.as_ptr(),
+                stack_page.0.as_ptr().add(string_cursor),
+                argument.len(),
+            );
+            stack_page
+                .0
+                .as_ptr()
+                .add(string_cursor + argument.len())
+                .write(0);
+        }
+    }
+
+    // argc, argv pointers + NULL, empty envp + NULL, and three auxv pairs.
+    let word_count = argv
         .len()
+        .checked_add(9)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let table_size = word_count
         .checked_mul(size_of::<u64>())
         .ok_or(SchedulerError::InvalidUserProgram)?;
-    let unaligned_offset = string_offset
+    let unaligned_offset = string_cursor
         .checked_sub(table_size)
         .ok_or(SchedulerError::InvalidUserProgram)?;
     let table_offset = unaligned_offset & !0xF;
@@ -401,18 +445,39 @@ fn build_initial_user_stack(
         .checked_add(table_offset as u64)
         .ok_or(SchedulerError::InvalidUserProgram)?;
 
-    if stack_pointer < USER_STACK_BASE
+    if table_offset
+        .checked_add(table_size)
+        .is_none_or(|table_end| table_end > string_cursor)
+        || stack_pointer < USER_STACK_BASE
         || stack_pointer >= USER_STACK_TOP
         || stack_pointer & 0xF != 0
     {
         return Err(SchedulerError::InvalidUserProgram);
     }
 
+    let mut initial_words = [0u64; MAX_PROCESS_ARGUMENTS + 9];
+    initial_words[0] = argv.len() as u64;
+    for (index, address) in argument_addresses.iter().take(argv.len()).enumerate() {
+        initial_words[index + 1] = *address;
+    }
+
+    let argv_null_index = 1 + argv.len();
+    let envp_null_index = argv_null_index + 1;
+    let auxv_index = envp_null_index + 1;
+    initial_words[argv_null_index] = 0;
+    initial_words[envp_null_index] = 0;
+    initial_words[auxv_index] = AT_PAGESZ;
+    initial_words[auxv_index + 1] = memory::PAGE_SIZE;
+    initial_words[auxv_index + 2] = AT_ENTRY;
+    initial_words[auxv_index + 3] = entry_point;
+    initial_words[auxv_index + 4] = AT_NULL;
+    initial_words[auxv_index + 5] = 0;
+
     unsafe {
         core::ptr::copy_nonoverlapping(
             initial_words.as_ptr(),
             stack_page.0.as_ptr().add(table_offset).cast::<u64>(),
-            initial_words.len(),
+            word_count,
         );
     }
 
@@ -462,6 +527,9 @@ fn prepare_user_task(
     task.saved_stack_pointer = frame_address;
     task.wake_at_tick = 0;
     task.waiting_for = None;
+    task.parent = None;
+    task.process_id = 0;
+    task.completion_consumed = true;
     task.user_mode = true;
     task.exit_code = None;
     task.state = TaskState::Ready;
@@ -482,6 +550,9 @@ fn release_user_resources(task: &mut Task) {
         drop(page.take());
     }
     task.user_mode = false;
+    task.process_id = 0;
+    task.parent = None;
+    task.completion_consumed = true;
     task.exit_code = None;
 }
 
@@ -499,11 +570,12 @@ fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
                     slot,
                     generation: task.generation,
                 };
-                !state
-                    .tasks
-                    .iter()
-                    .take(state.task_count)
-                    .any(|waiter| waiter.waiting_for == Some(task_id))
+                task.completion_consumed
+                    && !state
+                        .tasks
+                        .iter()
+                        .take(state.task_count)
+                        .any(|waiter| waiter.waiting_for == Some(task_id))
             }
             _ => false,
         }
@@ -535,6 +607,21 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_task;
         if state.initialized && current < state.task_count {
+            let exiting_id = TaskId {
+                slot: current,
+                generation: state.tasks[current].generation,
+            };
+
+            // The first lifecycle iteration detaches children rather than
+            // introducing a dedicated init/reaper process. Detached children
+            // continue running and their eventual completion is auto-reaped.
+            for child_slot in 0..state.task_count {
+                if child_slot != current && state.tasks[child_slot].parent == Some(exiting_id) {
+                    state.tasks[child_slot].parent = None;
+                    state.tasks[child_slot].completion_consumed = true;
+                }
+            }
+
             close_user_files(&mut state.tasks[current]);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
@@ -947,7 +1034,8 @@ fn enqueue_user_task(
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
     entry_point: u64,
     user_stack_pointer: u64,
-) -> Result<TaskId, SchedulerError> {
+    parent: Option<TaskId>,
+) -> Result<(TaskId, ProcessId), SchedulerError> {
     let mut address_space = Some(address_space);
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
@@ -960,28 +1048,49 @@ fn enqueue_user_task(
             Err(SchedulerError::NotInitialized)
         } else if !state.active {
             Err(SchedulerError::SchedulerInactive)
+        } else if parent.is_some_and(|parent_id| {
+            parent_id.slot >= state.task_count
+                || state.current_task != parent_id.slot
+                || state.tasks[parent_id.slot].generation != parent_id.generation
+                || !state.tasks[parent_id.slot].user_mode
+                || state.tasks[parent_id.slot].state != TaskState::Running
+        }) {
+            Err(SchedulerError::NotUserTask)
         } else {
             match find_available_task_slot(state) {
                 None => Err(SchedulerError::TaskCapacityReached),
-                Some(slot) => {
-                    let task = &mut state.tasks[slot];
-                    match task.generation.checked_add(1) {
-                        None => Err(SchedulerError::TaskGenerationExhausted),
-                        Some(generation) => {
-                            release_user_resources(task);
-                            if prepare_user_task(task, entry_point, user_stack_pointer) {
-                                task.address_space = address_space.take();
-                                task.user_pages = user_pages;
-                                task.user_mode = true;
-                                task.exit_code = None;
-                                task.generation = generation;
-                                Ok(TaskId { slot, generation })
-                            } else {
-                                Err(SchedulerError::InvalidTaskStack)
+                Some(slot) => match state.tasks[slot].generation.checked_add(1) {
+                    None => Err(SchedulerError::TaskGenerationExhausted),
+                    Some(generation) => {
+                        let process_id = NEXT_PROCESS_ID
+                            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                                current.checked_add(1)
+                            })
+                            .map_err(|_| SchedulerError::ProcessIdExhausted);
+
+                        match process_id {
+                            Err(error) => Err(error),
+                            Ok(raw_process_id) => {
+                                let task = &mut state.tasks[slot];
+                                release_user_resources(task);
+                                if prepare_user_task(task, entry_point, user_stack_pointer) {
+                                    task.address_space = address_space.take();
+                                    task.user_pages = user_pages;
+                                    task.user_mode = true;
+                                    task.exit_code = None;
+                                    task.generation = generation;
+                                    task.parent = parent;
+                                    task.process_id = raw_process_id;
+                                    task.completion_consumed = parent.is_none();
+                                    let task_id = TaskId { slot, generation };
+                                    Ok((task_id, ProcessId(raw_process_id)))
+                                } else {
+                                    Err(SchedulerError::InvalidTaskStack)
+                                }
                             }
                         }
                     }
-                }
+                },
             }
         }
     };
@@ -1037,6 +1146,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     user_pages[0] = Some(code_page);
     user_pages[1] = Some(stack_page);
     enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP)
+        .map(|(task_id, _)| task_id)
 }
 
 /// Loads a validated static ELF64 executable into an isolated address space.
@@ -1045,7 +1155,21 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// frames are zero-filled first, which supplies the required zero-filled
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
-pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
+pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
+    spawn_elf_with_parent(bytes, argv, None).map(|(task_id, _)| task_id)
+}
+
+/// Starts a child for the currently running user process and returns its opaque PID.
+pub fn spawn_child_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<ProcessId, SchedulerError> {
+    let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
+    spawn_elf_with_parent(bytes, argv, Some(parent)).map(|(_, process_id)| process_id)
+}
+
+fn spawn_elf_with_parent(
+    bytes: &[u8],
+    argv: &[&[u8]],
+    parent: Option<TaskId>,
+) -> Result<(TaskId, ProcessId), SchedulerError> {
     let image = elf::parse(bytes).map_err(SchedulerError::Elf)?;
     let mut address_space =
         paging::AddressSpace::new().map_err(SchedulerError::Paging)?;
@@ -1111,7 +1235,7 @@ pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
     }
 
     let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
-    let user_stack_pointer = build_initial_user_stack(&stack_page, argv0, image.entry_point)?;
+    let user_stack_pointer = build_initial_user_stack(&stack_page, argv, image.entry_point)?;
     let stack_physical = stack_page
         .physical_address()
         .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
@@ -1122,7 +1246,7 @@ pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
         .map_err(SchedulerError::Paging)?;
     user_pages[page_index] = Some(stack_page);
 
-    enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer)
+    enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer, parent)
 }
 
 /// Opens a file in the current user process and returns a process-local descriptor.
@@ -1244,6 +1368,196 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
         .ok_or(UserFileError::InvalidDescriptor)?;
     drop(file);
     Ok(())
+}
+
+/// Returns the current user task's generation-safe internal identity.
+pub fn current_user_task_id() -> Option<TaskId> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    let result = (current < state.task_count
+        && state.tasks[current].user_mode
+        && state.tasks[current].state == TaskState::Running)
+        .then_some(TaskId {
+            slot: current,
+            generation: state.tasks[current].generation,
+        });
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    result
+}
+
+/// Returns the opaque PID of the currently running user process.
+pub fn current_process_id() -> Option<ProcessId> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    let result = if current < state.task_count
+        && state.tasks[current].user_mode
+        && state.tasks[current].state == TaskState::Running
+        && state.tasks[current].process_id != 0
+    {
+        Some(ProcessId(state.tasks[current].process_id))
+    } else {
+        None
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    result
+}
+
+/// Blocks until the caller's direct child exits, then consumes its completion once.
+pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
+    if interrupts_are_disabled() {
+        return Err(WaitError::InterruptsDisabled);
+    }
+
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let setup = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+
+        if !state.active {
+            Err(WaitError::SchedulerInactive)
+        } else if current >= state.task_count
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(WaitError::InvalidCurrentTask)
+        } else if !state.tasks[current].user_mode {
+            Err(WaitError::NotUserTask)
+        } else {
+            let parent_id = TaskId {
+                slot: current,
+                generation: state.tasks[current].generation,
+            };
+            let child_slot = state
+                .tasks
+                .iter()
+                .take(state.task_count)
+                .position(|task| {
+                    task.process_id == process_id.0
+                        && task.process_id != 0
+                        && task.user_mode
+                        && task.state != TaskState::Empty
+                });
+
+            match child_slot {
+                None => Err(WaitError::InvalidTaskId),
+                Some(slot) if slot == current => Err(WaitError::SelfWait),
+                Some(slot) => {
+                    let child = &state.tasks[slot];
+                    let child_id = TaskId {
+                        slot,
+                        generation: child.generation,
+                    };
+                    if child.parent != Some(parent_id) || child.completion_consumed {
+                        Err(WaitError::NotChild)
+                    } else if child.state == TaskState::Terminated {
+                        child
+                            .exit_code
+                            .map(|exit_code| {
+                                state.tasks[slot].parent = None;
+                                state.tasks[slot].completion_consumed = true;
+                                (current, child_id, Some(exit_code))
+                            })
+                            .ok_or(WaitError::MissingExitCode)
+                    } else {
+                        state.tasks[current].waiting_for = Some(child_id);
+                        state.tasks[current].state = TaskState::Waiting;
+                        Ok((current, child_id, None))
+                    }
+                }
+            }
+        }
+    };
+
+    let (current, child_id, completed_code) = match setup {
+        Err(error) => {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(error);
+        }
+        Ok(setup) => setup,
+    };
+
+    if let Some(exit_code) = completed_code {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+        return Ok(exit_code);
+    }
+
+    loop {
+        unsafe {
+            asm!("cli", options(nostack));
+        }
+
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let child_is_valid = child_id.slot < state.task_count
+            && state.tasks[child_id.slot].generation == child_id.generation
+            && state.tasks[child_id.slot].process_id == process_id.0
+            && state.tasks[child_id.slot].parent
+                == Some(TaskId {
+                    slot: current,
+                    generation: state.tasks[current].generation,
+                })
+            && !state.tasks[child_id.slot].completion_consumed
+            && state.tasks[child_id.slot].state != TaskState::Empty;
+
+        if !child_is_valid {
+            state.tasks[current].waiting_for = None;
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(WaitError::NotChild);
+        }
+
+        let current_is_running = state.current_task == current
+            && state.tasks[current].state == TaskState::Running;
+        let child_has_terminated = state.tasks[child_id.slot].state == TaskState::Terminated;
+
+        if current_is_running && child_has_terminated {
+            let exit_code = state.tasks[child_id.slot].exit_code;
+            state.tasks[current].waiting_for = None;
+            state.tasks[child_id.slot].parent = None;
+            state.tasks[child_id.slot].completion_consumed = true;
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return exit_code.ok_or(WaitError::MissingExitCode);
+        }
+
+        if current_is_running {
+            state.tasks[current].state = TaskState::Waiting;
+        }
+
+        // The timer wakes this parent only after its exact child generation exits.
+        unsafe {
+            asm!("sti", "hlt", options(nostack));
+        }
+    }
 }
 
 /// Blocks the current thread until the exact task generation has terminated.
