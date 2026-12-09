@@ -1281,7 +1281,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not remove the cross-directory move test entries");
     }
-
+    serial_write(b"SHINU_VFS_FAT32_CROSS_DIRECTORY_MOVE_OK\r\n");
 
     const COPY_SOURCE_PATH: &[u8] = b"/Copy source long document.bin";
     const COPY_DESTINATION_PATH: &[u8] = b"/Copied long document.bin";
@@ -1653,7 +1653,7 @@ fn execute_mv(argument: &[u8]) {
             serial_write(b"Close all open handles before renaming a file.\r\n");
         }
         Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::UnsupportedOperation)) => {
-            serial_write(b"Rename is currently limited to the same parent directory.\r\n");
+            serial_write(b"This filesystem operation is not supported.\r\n");
         }
         Err(_) => serial_write(b"Unable to rename the entry. Check the source and destination.\r\n"),
     }

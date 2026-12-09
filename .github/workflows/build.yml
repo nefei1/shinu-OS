@@ -1172,6 +1172,7 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_TRUNCATE_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TRUNCATE_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_RENAME_OK" build/qemu-shell.log
+          grep -Fq "SHINU_VFS_FAT32_CROSS_DIRECTORY_MOVE_OK" build/qemu-shell.log
           grep -Fq "SHINU_VFS_FAT32_COPY_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_CP_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=cp renamed.txt copied.txt" build/qemu-shell.log
