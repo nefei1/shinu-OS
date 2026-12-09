@@ -899,6 +899,13 @@ pub extern "C" fn _start() -> ! {
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
     }
 
+    if apic_ready && virtio_blk::enable_msix_interrupts() {
+        serial_write(b"VirtIO block MSI-X completion interrupts enabled\r\n");
+        serial_write(b"SHINU_VIRTIO_MSIX_READY\r\n");
+    } else {
+        serial_write(b"VirtIO block completion uses polling fallback\r\n");
+    }
+
     run_keyboard_self_test(keyboard_ready);
 
     if scheduler::initialize().is_err() {

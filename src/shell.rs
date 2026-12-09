@@ -385,6 +385,14 @@ fn run_block_self_test() {
     serial_write(b" sectors\r\n");
     serial_write(b"SHINU_VIRTIO_BLK_BATCH_OK\r\n");
 
+    if virtio_blk::msix_enabled() {
+        if virtio_blk::completion_interrupt_count() == 0 {
+            fail_storage_self_test(b"VirtIO MSI-X queue completion interrupt was not observed");
+        }
+        serial_write(b"VirtIO MSI-X completion: verified\r\n");
+        serial_write(b"SHINU_VIRTIO_MSIX_COMPLETION_OK\r\n");
+    }
+
     serial_write(b"VirtIO block read/write bounds and batched round-trip verified\r\n");
     serial_write(b"SHINU_VIRTIO_BLK_READ_OK\r\n");
     serial_write(b"SHINU_VIRTIO_BLK_WRITE_OK\r\n");

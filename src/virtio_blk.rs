@@ -1322,6 +1322,20 @@ impl VirtioTransport {
         }
     }
 
+    fn enable_msix(&mut self, local_apic_id: u8) -> bool {
+        match self {
+            Self::LegacyIo { .. } => false,
+            Self::ModernPci(modern) => modern.enable_msix(local_apic_id),
+        }
+    }
+
+    const fn msix_enabled(&self) -> bool {
+        match self {
+            Self::LegacyIo { .. } => false,
+            Self::ModernPci(modern) => modern.msix_enabled(),
+        }
+    }
+
     const fn is_modern(&self) -> bool {
         matches!(self, Self::ModernPci(_))
     }
@@ -1573,6 +1587,70 @@ impl VirtioBlock {
 
         Ok(device)
     }
+    fn wait_for_request_completion(&mut self, start_tick: u64) -> Result<(), BlockError> {
+        if self.transport.msix_enabled() {
+            loop {
+                // Pair the completion check with STI;HLT so an MSI-X arriving
+                // immediately after the check cannot be lost before the CPU sleeps.
+                unsafe {
+                    asm!("cli", options(nomem, nostack));
+                }
+
+                let status = self.transport.read_status();
+                if !device_status_is_operational(status) {
+                    self.failed = true;
+                    unsafe {
+                        asm!("sti", options(nomem, nostack));
+                    }
+                    return Err(BlockError::DeviceError);
+                }
+
+                fence(Ordering::Acquire);
+                if self.read_used_index() != self.used_index {
+                    unsafe {
+                        asm!("sti", options(nomem, nostack));
+                    }
+                    return Ok(());
+                }
+
+                // Consume any earlier notification while interrupts are disabled.
+                // The used ring is authoritative; a pending vector without a new
+                // used entry is treated as a spurious wake and does not complete I/O.
+                let _ = COMPLETION_PENDING.swap(false, Ordering::Acquire);
+
+                if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
+                    self.failed = true;
+                    unsafe {
+                        asm!("sti", options(nomem, nostack));
+                    }
+                    return Err(BlockError::Timeout);
+                }
+
+                // Timer interrupts remain enabled and keep the I/O deadline
+                // moving. The dedicated MSI-X handler wakes this wait directly.
+                unsafe {
+                    asm!("sti", "hlt", options(nomem, nostack));
+                }
+            }
+        }
+
+        loop {
+            let status = self.transport.read_status();
+            if !device_status_is_operational(status) {
+                self.failed = true;
+                return Err(BlockError::DeviceError);
+            }
+            if self.read_used_index() != self.used_index {
+                return Ok(());
+            }
+            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
+                self.failed = true;
+                return Err(BlockError::Timeout);
+            }
+            spin_loop();
+        }
+    }
+
     fn read_used_index(&self) -> u16 {
         let pointer = unsafe {
             self.queue_dma()
@@ -1608,24 +1686,11 @@ impl VirtioBlock {
             return Err(BlockError::DeviceError);
         }
 
-        let start_tick = clock::ticks();
-        loop {
-            let status = self.transport.read_status();
-            if !device_status_is_operational(status) {
-                self.failed = true;
-                return Err(BlockError::DeviceError);
-            }
-            if self.read_used_index() != self.used_index {
-                break;
-            }
-            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                // A late completion may still DMA into the request page. Do
-                // not permit this queue or its buffers to be used again.
-                self.failed = true;
-                return Err(BlockError::Timeout);
-            }
-            spin_loop();
+        if self.transport.msix_enabled() {
+            COMPLETION_PENDING.store(false, Ordering::Release);
         }
+        let start_tick = clock::ticks();
+        self.wait_for_request_completion(start_tick)?;
 
         fence(Ordering::Acquire);
         let used_elements = unsafe {
@@ -1960,6 +2025,36 @@ pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
     }
 
     Ok(Some(info))
+}
+
+/// Enables the modern VirtIO queue MSI-X entry once the Local APIC is ready.
+/// Devices without MSI-X support retain the bounded polling fallback.
+pub fn enable_msix_interrupts() -> bool {
+    let Some(local_apic_id) = crate::apic::local_apic_id() else {
+        return false;
+    };
+
+    let _guard = DeviceLockGuard::acquire();
+    let Some(device) = (unsafe { (*DEVICE.0.get()).as_mut() }) else {
+        return false;
+    };
+
+    if device.ensure_operational().is_err() || !device.transport.enable_msix(local_apic_id) {
+        return false;
+    }
+
+    COMPLETION_PENDING.store(false, Ordering::Release);
+    true
+}
+
+/// Returns whether the active block device uses MSI-X queue completions.
+pub fn msix_enabled() -> bool {
+    let _guard = DeviceLockGuard::acquire();
+    unsafe {
+        (*DEVICE.0.get())
+            .as_ref()
+            .is_some_and(|device| device.transport.msix_enabled())
+    }
 }
 
 pub fn info() -> Option<BlockDeviceInfo> {
