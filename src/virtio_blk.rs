@@ -139,8 +139,9 @@ fn find_pci_msix_capability(
         let next = config.read_u8(pointer + 1)?;
 
         if id == PCI_CAPABILITY_MSIX {
-            let length = config.read_u8(pointer + 2)?;
-            if length < 12 || pointer.checked_add(u16::from(length))? > 0x100 {
+            // PCI MSI-X is a fixed 12-byte standard capability. Bytes +2..+3
+            // are Message Control (including Table Size), not a cap_len field.
+            if pointer.checked_add(12)? > 0x100 {
                 return None;
             }
 
