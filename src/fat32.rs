@@ -29,7 +29,6 @@ pub enum Fat32Error {
     DirectoryNotEmpty,
     IsDirectory,
     NotDirectory,
-    UnsupportedOperation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
