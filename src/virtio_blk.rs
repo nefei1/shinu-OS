@@ -20,6 +20,11 @@ const VIRTIO_BLK_LEGACY_DEVICE_ID: u16 = 0x1001;
 const VIRTIO_BLK_MODERN_DEVICE_ID: u16 = 0x1042;
 
 const PCI_STATUS_CAPABILITIES_LIST: u16 = 1 << 4;
+const PCI_CAPABILITY_MSIX: u8 = 0x11;
+const PCI_MSIX_CONTROL_ENABLE: u16 = 1 << 15;
+const PCI_MSIX_CONTROL_FUNCTION_MASK: u16 = 1 << 14;
+const PCI_MSIX_TABLE_ENTRY_SIZE: u32 = 16;
+const PCI_MSIX_TABLE_VECTOR_MASK: u32 = 1;
 const PCI_CAPABILITY_POINTER: u16 = 0x34;
 const PCI_VENDOR_SPECIFIC_CAPABILITY: u8 = 0x09;
 const PCI_CAPABILITY_MIN_OFFSET: u8 = 0x40;
@@ -94,6 +99,107 @@ const DEVICE_RESET_POLL_LIMIT: usize = 100_000;
 pub const MAX_TRANSFER_SECTORS: usize =
     (memory::PAGE_SIZE as usize - REQUEST_DATA_OFFSET) / SECTOR_SIZE;
 const MAX_TRANSFER_BYTES: usize = MAX_TRANSFER_SECTORS * SECTOR_SIZE;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PciMsixCapability {
+    offset: u16,
+    control: u16,
+    table_bar: u8,
+    table_offset: u32,
+    table_entries: u16,
+    pba_bar: u8,
+    pba_offset: u32,
+}
+
+fn find_pci_msix_capability(
+    config: &PciConfigAccess,
+) -> Option<PciMsixCapability> {
+    let status = config.read_u16(0x06)?;
+    if status & PCI_STATUS_CAPABILITIES_LIST == 0 {
+        return None;
+    }
+
+    let mut offset = config.read_u8(PCI_CAPABILITY_POINTER)?;
+    let mut visited = [false; PCI_CAPABILITY_SLOTS];
+
+    while offset != 0 {
+        if !(PCI_CAPABILITY_MIN_OFFSET..=PCI_CAPABILITY_MAX_OFFSET).contains(&offset)
+            || offset & 0x03 != 0
+        {
+            return None;
+        }
+        let slot = usize::from((offset - PCI_CAPABILITY_MIN_OFFSET) / 4);
+        if visited[slot] {
+            return None;
+        }
+        visited[slot] = true;
+
+        let pointer = u16::from(offset);
+        let id = config.read_u8(pointer)?;
+        let next = config.read_u8(pointer + 1)?;
+
+        if id == PCI_CAPABILITY_MSIX {
+            let length = config.read_u8(pointer + 2)?;
+            if length < 12 || pointer.checked_add(u16::from(length))? > 0x100 {
+                return None;
+            }
+
+            let control = config.read_u16(pointer + 2)?;
+            let table = config.read_u32(pointer + 4)?;
+            let pba = config.read_u32(pointer + 8)?;
+            let table_bar = (table & 0x7) as u8;
+            let pba_bar = (pba & 0x7) as u8;
+            let table_offset = table & !0x7;
+            let pba_offset = pba & !0x7;
+            let table_entries = (control & 0x07FF) + 1;
+
+            if table_bar >= 6 || pba_bar >= 6
+                || table_offset.checked_add(PCI_MSIX_TABLE_ENTRY_SIZE).is_none()
+            {
+                return None;
+            }
+
+            let pba_bytes = u32::from(table_entries).div_ceil(64).checked_mul(8)?;
+            pba_offset.checked_add(pba_bytes)?;
+
+            return Some(PciMsixCapability {
+                offset: pointer,
+                control,
+                table_bar,
+                table_offset,
+                table_entries,
+                pba_bar,
+                pba_offset,
+            });
+        }
+
+        if next != 0
+            && (!(PCI_CAPABILITY_MIN_OFFSET..=PCI_CAPABILITY_MAX_OFFSET).contains(&next)
+                || next & 0x03 != 0)
+        {
+            return None;
+        }
+        offset = next;
+    }
+
+    None
+}
+
+struct MsixState {
+    config: PciConfigAccess,
+    table: MmioRegion,
+    control_offset: u16,
+}
+
+impl Drop for MsixState {
+    fn drop(&mut self) {
+        if let Some(control) = self.config.read_u16(self.control_offset) {
+            let disabled_and_masked =
+                (control | PCI_MSIX_CONTROL_FUNCTION_MASK) & !PCI_MSIX_CONTROL_ENABLE;
+            let _ = self.config.write_u16(self.control_offset, disabled_and_masked);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct VirtioPciRegionCapability {
@@ -871,10 +977,12 @@ impl MmioRegion {
 }
 
 struct ModernVirtioPci {
+    pci_device: PciDevice,
     common: MmioRegion,
     notify: MmioRegion,
     device: MmioRegion,
     notify_multiplier: u32,
+    msix: Option<MsixState>,
 }
 
 impl ModernVirtioPci {
@@ -883,11 +991,131 @@ impl ModernVirtioPci {
         capabilities: VirtioPciCapabilities,
     ) -> Result<Self, VirtioBlockError> {
         Ok(Self {
+            pci_device: *device,
             common: MmioRegion::map(device, capabilities.common)?,
             notify: MmioRegion::map(device, capabilities.notify)?,
             device: MmioRegion::map(device, capabilities.device)?,
             notify_multiplier: capabilities.notify_multiplier,
+            msix: None,
         })
+    }
+
+    fn enable_msix(&mut self, local_apic_id: u8) -> bool {
+        if self.msix.is_some() {
+            return true;
+        }
+
+        let Ok(window) = MappingWindow::new() else {
+            return false;
+        };
+        let Ok(config) = pci::open_config(&self.pci_device, &window) else {
+            return false;
+        };
+        let Some(capability) = find_pci_msix_capability(&config) else {
+            return false;
+        };
+        if capability.table_entries == 0 {
+            return false;
+        }
+
+        let Some(table_bar) = self.pci_device.bars.iter().flatten()
+            .find(|bar| bar.index == capability.table_bar)
+        else {
+            return false;
+        };
+        let Some(pba_bar) = self.pci_device.bars.iter().flatten()
+            .find(|bar| bar.index == capability.pba_bar)
+        else {
+            return false;
+        };
+        if !matches!(table_bar.kind, PciBarKind::Memory32 | PciBarKind::Memory64)
+            || !matches!(pba_bar.kind, PciBarKind::Memory32 | PciBarKind::Memory64)
+            || table_bar.base_address == 0
+            || pba_bar.base_address == 0
+        {
+            return false;
+        }
+
+        let pba_bytes = u32::from(capability.table_entries).div_ceil(64) * 8;
+        if pba_bar.base_address
+            .checked_add(u64::from(capability.pba_offset))
+            .and_then(|base| base.checked_add(u64::from(pba_bytes)))
+            .is_none()
+        {
+            return false;
+        }
+
+        let table_capability = VirtioPciRegionCapability {
+            bar: capability.table_bar,
+            offset: capability.table_offset,
+            length: PCI_MSIX_TABLE_ENTRY_SIZE,
+        };
+        let Ok(table) = MmioRegion::map(&self.pci_device, table_capability) else {
+            return false;
+        };
+
+        let control_offset = capability.offset + 2;
+        let masked_control =
+            capability.control | PCI_MSIX_CONTROL_ENABLE | PCI_MSIX_CONTROL_FUNCTION_MASK;
+        if !config.write_u16(control_offset, masked_control)
+            || config.read_u16(control_offset).is_none_or(|value| {
+                value & (PCI_MSIX_CONTROL_ENABLE | PCI_MSIX_CONTROL_FUNCTION_MASK)
+                    != (PCI_MSIX_CONTROL_ENABLE | PCI_MSIX_CONTROL_FUNCTION_MASK)
+            })
+        {
+            return false;
+        }
+
+        let message_address = 0xFEE0_0000u64 | (u64::from(local_apic_id) << 12);
+        let vector = u32::from(crate::interrupts::VIRTIO_BLOCK_VECTOR);
+        if !table.write_u32(12, PCI_MSIX_TABLE_VECTOR_MASK)
+            || !table.write_u32(0, message_address as u32)
+            || !table.write_u32(4, (message_address >> 32) as u32)
+            || !table.write_u32(8, vector)
+            || table.read_u32(0) != Some(message_address as u32)
+            || table.read_u32(4) != Some((message_address >> 32) as u32)
+            || table.read_u32(8) != Some(vector)
+            || !self.common.write_u16(COMMON_QUEUE_SELECT, 0)
+            || !self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, 0)
+            || self.common.read_u16(COMMON_QUEUE_MSIX_VECTOR) != Some(0)
+            || !table.write_u32(12, 0)
+            || table.read_u32(12) != Some(0)
+        {
+            let _ = config.write_u16(
+                control_offset,
+                masked_control & !PCI_MSIX_CONTROL_ENABLE,
+            );
+            let _ = self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX);
+            return false;
+        }
+
+        let enabled_control = masked_control & !PCI_MSIX_CONTROL_FUNCTION_MASK;
+        if !config.write_u16(control_offset, enabled_control)
+            || config.read_u16(control_offset).is_none_or(|value| {
+                value & (PCI_MSIX_CONTROL_ENABLE | PCI_MSIX_CONTROL_FUNCTION_MASK)
+                    != PCI_MSIX_CONTROL_ENABLE
+            })
+        {
+            let _ = table.write_u32(12, PCI_MSIX_TABLE_VECTOR_MASK);
+            let _ = config.write_u16(
+                control_offset,
+                enabled_control & !PCI_MSIX_CONTROL_ENABLE
+                    | PCI_MSIX_CONTROL_FUNCTION_MASK,
+            );
+            let _ = self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX);
+            return false;
+        }
+
+        self.msix = Some(MsixState {
+            config,
+            table,
+            control_offset,
+        });
+        true
+    }
+
+    const fn msix_enabled(&self) -> bool {
+        self.msix.is_some()
     }
 
     fn read_capacity(&self) -> Option<u64> {
