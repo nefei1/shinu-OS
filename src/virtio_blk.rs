@@ -1033,6 +1033,27 @@ fn enable_pci_io_and_bus_master(
     Ok(())
 }
 
+fn enable_pci_memory_and_bus_master(
+    config: &PciConfigAccess,
+) -> Result<(), VirtioBlockError> {
+    let command = config
+        .read_u16(PCI_COMMAND)
+        .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
+    let required = PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER;
+    if !config.write_u16(PCI_COMMAND, command | required) {
+        return Err(VirtioBlockError::PciConfigurationUnavailable);
+    }
+
+    let readback = config
+        .read_u16(PCI_COMMAND)
+        .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
+    if readback & required != required {
+        return Err(VirtioBlockError::DeviceRejected);
+    }
+
+    Ok(())
+}
+
 impl VirtioBlock {
     fn initialize(transport: VirtioTransport) -> Result<Self, VirtioBlockError> {
         if !transport.reset() {
@@ -1520,34 +1541,60 @@ pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
     }
 
     let device_count = pci::summary().device_count;
-    let mut candidate = None;
+    let mut modern_candidate = None;
+    let mut legacy_candidate = None;
     for index in 0..device_count {
         let Some(device) = pci::device(index) else {
             continue;
         };
-        if device.vendor_id == VIRTIO_VENDOR_ID
-            && device.device_id == VIRTIO_BLK_LEGACY_DEVICE_ID
-        {
-            candidate = Some(device);
-            break;
+        if device.vendor_id != VIRTIO_VENDOR_ID {
+            continue;
+        }
+        match device.device_id {
+            VIRTIO_BLK_MODERN_DEVICE_ID if modern_candidate.is_none() => {
+                modern_candidate = Some(device);
+            }
+            VIRTIO_BLK_LEGACY_DEVICE_ID if legacy_candidate.is_none() => {
+                legacy_candidate = Some(device);
+            }
+            _ => {}
         }
     }
 
-    let Some(device) = candidate else {
+    let Some(device) = modern_candidate.or(legacy_candidate) else {
         return Ok(None);
     };
 
-    let io_base = find_io_base(&device)?;
     let window = MappingWindow::new()
         .map_err(|_| VirtioBlockError::PciMappingUnavailable)?;
     let config = pci::open_config(&device, &window)
         .map_err(|_| VirtioBlockError::PciConfigurationUnavailable)?;
-    enable_pci_io_and_bus_master(&config)?;
 
-    let driver = VirtioBlock::initialize(io_base)?;
+    let transport = if device.device_id == VIRTIO_BLK_MODERN_DEVICE_ID {
+        enable_pci_memory_and_bus_master(&config)?;
+        let capabilities = find_virtio_pci_capabilities(&config)
+            .map_err(|_| VirtioBlockError::InvalidModernCapability)?;
+        VirtioTransport::ModernPci(ModernVirtioPci::map(&device, capabilities)?)
+    } else {
+        enable_pci_io_and_bus_master(&config)?;
+        VirtioTransport::LegacyIo {
+            io_base: find_io_base(&device)?,
+        }
+    };
+
+    let driver = VirtioBlock::initialize(transport)?;
     let info = driver.info;
+    let modern = driver.transport.is_modern();
     unsafe {
         *DEVICE.0.get() = Some(driver);
+    }
+
+    if modern {
+        crate::serial_write(b"VirtIO PCI transport: modern\n");
+        crate::serial_write(b"SHINU_VIRTIO_PCI_MODERN_READY\n");
+    } else {
+        crate::serial_write(b"VirtIO PCI transport: legacy\n");
+        crate::serial_write(b"SHINU_VIRTIO_PCI_LEGACY_READY\n");
     }
 
     Ok(Some(info))
