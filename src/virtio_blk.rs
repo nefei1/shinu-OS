@@ -157,6 +157,14 @@ fn device_status_is_operational(status: u8) -> bool {
     status & STATUS_DRIVER_OK != 0 && status & STATUS_ERROR_MASK == 0
 }
 
+/// Verifies the driver accepts only a ready device and rejects reset/error states.
+pub fn status_contract_self_test() -> bool {
+    device_status_is_operational(STATUS_DRIVER_OK)
+        && !device_status_is_operational(0)
+        && !device_status_is_operational(STATUS_DRIVER_OK | STATUS_DEVICE_NEEDS_RESET)
+        && !device_status_is_operational(STATUS_DRIVER_OK | STATUS_FAILED)
+}
+
 struct DeviceResetGuard {
     io_base: u16,
     armed: bool,

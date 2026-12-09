@@ -243,6 +243,10 @@ fn fail_storage_self_test(message: &[u8]) -> ! {
 }
 
 fn run_block_self_test() {
+    if !virtio_blk::status_contract_self_test() {
+        fail_storage_self_test(b"VirtIO device-status safety self-test failed");
+    }
+
     let Some(info) = virtio_blk::info() else {
         fail_storage_self_test(b"no initialized block device");
     };
