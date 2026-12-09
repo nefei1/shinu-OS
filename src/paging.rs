@@ -532,6 +532,34 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         return Err(PagingError::VerificationFailed);
     }
 
+    // A user mapping must not promote a pre-existing supervisor-only branch.
+    let protected_region = mapper.find_unused_user_address()?;
+    let protected_supervisor = protected_region
+        .checked_add(PAGE_SIZE)
+        .ok_or(PagingError::AddressOverflow)?;
+    let rejected_user = protected_region
+        .checked_add(PAGE_SIZE * 2)
+        .ok_or(PagingError::AddressOverflow)?;
+    mapper.map_page(
+        protected_supervisor,
+        physical_address,
+        PAGE_WRITABLE | PAGE_NO_EXECUTE,
+    )?;
+    if !matches!(
+        mapper.map_page(
+            rejected_user,
+            physical_address,
+            PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE,
+        ),
+        Err(PagingError::UserAccessConflict)
+    ) || mapper.is_user_accessible(protected_supervisor)?
+        || mapper.is_user_accessible(rejected_user)?
+        || mapper.translate(rejected_user)?.is_some()
+    {
+        return Err(PagingError::VerificationFailed);
+    }
+    mapper.unmap_page(protected_supervisor)?;
+
     Ok(PagingSummary {
         virtual_address: test_virtual,
         physical_address,
