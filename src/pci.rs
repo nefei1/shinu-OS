@@ -204,6 +204,11 @@ impl PciConfigAccess {
         Some(unsafe { self.mapping.as_ptr().add(offset) as *mut u8 })
     }
 
+    pub fn read_u8(&self, offset: u16) -> Option<u8> {
+        let pointer = self.register_pointer(offset, size_of::<u8>())?;
+        Some(unsafe { pointer.read_volatile() })
+    }
+
     pub fn read_u16(&self, offset: u16) -> Option<u16> {
         if offset & 1 != 0 {
             return None;
@@ -211,6 +216,15 @@ impl PciConfigAccess {
 
         let pointer = self.register_pointer(offset, size_of::<u16>())?;
         Some(unsafe { pointer.cast::<u16>().read_volatile() }.to_le())
+    }
+
+    pub fn read_u32(&self, offset: u16) -> Option<u32> {
+        if offset & 3 != 0 {
+            return None;
+        }
+
+        let pointer = self.register_pointer(offset, size_of::<u32>())?;
+        Some(unsafe { pointer.cast::<u32>().read_volatile() }.to_le())
     }
 
     pub fn write_u16(&self, offset: u16, value: u16) -> bool {

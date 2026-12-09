@@ -677,6 +677,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"PCI BAR register decoding: verified\r\n");
     serial_write(b"SHINU_PCI_BAR_DECODE_READY\r\n");
 
+    if !virtio_blk::capability_decode_self_test() {
+        fail(b"VirtIO modern PCI capability decoder self-test failed");
+    }
+    serial_write(b"VirtIO modern PCI capability decoding: verified\r\n");
+    serial_write(b"SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY\r\n");
+
     let pci_summary = match acpi_info.as_ref() {
         Some(info) => match pci::initialize(info) {
             Ok(summary) => summary,

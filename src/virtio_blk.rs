@@ -17,6 +17,22 @@ use crate::{
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_BLK_LEGACY_DEVICE_ID: u16 = 0x1001;
+
+const PCI_STATUS_CAPABILITIES_LIST: u16 = 1 << 4;
+const PCI_CAPABILITY_POINTER: u16 = 0x34;
+const PCI_VENDOR_SPECIFIC_CAPABILITY: u8 = 0x09;
+const PCI_CAPABILITY_MIN_OFFSET: u8 = 0x40;
+const PCI_CAPABILITY_MAX_OFFSET: u8 = 0xFC;
+const PCI_CAPABILITY_SLOTS: usize =
+    ((PCI_CAPABILITY_MAX_OFFSET - PCI_CAPABILITY_MIN_OFFSET) / 4 + 1) as usize;
+
+const VIRTIO_PCI_CAP_COMMON_CFG: u8 = 1;
+const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
+const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
+const PCI_VENDOR_CAP_MIN_LENGTH: u8 = 16;
+const PCI_NOTIFY_CAP_MIN_LENGTH: u8 = 20;
+const VIRTIO_COMMON_CFG_MIN_LENGTH: u32 = 56;
+const VIRTIO_DEVICE_CFG_MIN_LENGTH: u32 = 8;
 const DMA_ADDRESS_LIMIT: u64 = 1u64 << 32;
 
 const REG_HOST_FEATURES: u16 = 0x00;
@@ -53,6 +69,260 @@ const DEVICE_RESET_POLL_LIMIT: usize = 100_000;
 pub const MAX_TRANSFER_SECTORS: usize =
     (memory::PAGE_SIZE as usize - REQUEST_DATA_OFFSET) / SECTOR_SIZE;
 const MAX_TRANSFER_BYTES: usize = MAX_TRANSFER_SECTORS * SECTOR_SIZE;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VirtioPciRegionCapability {
+    bar: u8,
+    offset: u32,
+    length: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VirtioPciCapabilities {
+    common: VirtioPciRegionCapability,
+    notify: VirtioPciRegionCapability,
+    device: VirtioPciRegionCapability,
+    notify_multiplier: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VirtioPciCapabilityError {
+    MissingCapabilityList,
+    InvalidCapabilityPointer,
+    InvalidCapabilityChain,
+    InvalidVendorCapability,
+    DuplicateCapability,
+    MissingRequiredCapability,
+}
+
+fn read_u32_from_config<F>(read: &mut F, offset: u16) -> Option<u32>
+where
+    F: FnMut(u16) -> Option<u8>,
+{
+    let bytes = [
+        read(offset)?,
+        read(offset.checked_add(1)?)?,
+        read(offset.checked_add(2)?)?,
+        read(offset.checked_add(3)?)?,
+    ];
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn decode_virtio_pci_capabilities<F>(
+    status: u16,
+    first_capability: u8,
+    mut read: F,
+) -> Result<VirtioPciCapabilities, VirtioPciCapabilityError>
+where
+    F: FnMut(u16) -> Option<u8>,
+{
+    if status & PCI_STATUS_CAPABILITIES_LIST == 0 {
+        return Err(VirtioPciCapabilityError::MissingCapabilityList);
+    }
+
+    let mut offset = first_capability & !0x03;
+    let mut visited = [false; PCI_CAPABILITY_SLOTS];
+    let mut common = None;
+    let mut notify = None;
+    let mut device = None;
+    let mut notify_multiplier = None;
+
+    while offset != 0 {
+        if !(PCI_CAPABILITY_MIN_OFFSET..=PCI_CAPABILITY_MAX_OFFSET).contains(&offset)
+            || offset & 0x03 != 0
+        {
+            return Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+        }
+
+        let slot = usize::from((offset - PCI_CAPABILITY_MIN_OFFSET) / 4);
+        if visited[slot] {
+            return Err(VirtioPciCapabilityError::InvalidCapabilityChain);
+        }
+        visited[slot] = true;
+
+        let pointer = u16::from(offset);
+        let id = read(pointer).ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
+        let next = read(pointer + 1)
+            .ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
+
+        if id == PCI_VENDOR_SPECIFIC_CAPABILITY {
+            let capability_length = read(pointer + 2)
+                .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+            let capability_type = read(pointer + 3)
+                .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+
+            let capability_end = pointer
+                .checked_add(u16::from(capability_length))
+                .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+            if capability_length < PCI_VENDOR_CAP_MIN_LENGTH || capability_end > 0x100 {
+                return Err(VirtioPciCapabilityError::InvalidVendorCapability);
+            }
+
+            if matches!(
+                capability_type,
+                VIRTIO_PCI_CAP_COMMON_CFG
+                    | VIRTIO_PCI_CAP_NOTIFY_CFG
+                    | VIRTIO_PCI_CAP_DEVICE_CFG
+            ) {
+                let bar = read(pointer + 4)
+                    .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+                let region_offset = read_u32_from_config(&mut read, pointer + 8)
+                    .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+                let region_length = read_u32_from_config(&mut read, pointer + 12)
+                    .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+                if bar >= 6
+                    || region_length == 0
+                    || region_offset.checked_add(region_length).is_none()
+                {
+                    return Err(VirtioPciCapabilityError::InvalidVendorCapability);
+                }
+
+                let region = VirtioPciRegionCapability {
+                    bar,
+                    offset: region_offset,
+                    length: region_length,
+                };
+
+                match capability_type {
+                    VIRTIO_PCI_CAP_COMMON_CFG => {
+                        if common.is_some() {
+                            return Err(VirtioPciCapabilityError::DuplicateCapability);
+                        }
+                        if region_length < VIRTIO_COMMON_CFG_MIN_LENGTH {
+                            return Err(VirtioPciCapabilityError::InvalidVendorCapability);
+                        }
+                        common = Some(region);
+                    }
+                    VIRTIO_PCI_CAP_NOTIFY_CFG => {
+                        if notify.is_some() || capability_length < PCI_NOTIFY_CAP_MIN_LENGTH {
+                            return Err(VirtioPciCapabilityError::DuplicateCapability);
+                        }
+                        let multiplier = read_u32_from_config(&mut read, pointer + 16)
+                            .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+                        if multiplier == 0 {
+                            return Err(VirtioPciCapabilityError::InvalidVendorCapability);
+                        }
+                        notify = Some(region);
+                        notify_multiplier = Some(multiplier);
+                    }
+                    VIRTIO_PCI_CAP_DEVICE_CFG => {
+                        if device.is_some() {
+                            return Err(VirtioPciCapabilityError::DuplicateCapability);
+                        }
+                        if region_length < VIRTIO_DEVICE_CFG_MIN_LENGTH {
+                            return Err(VirtioPciCapabilityError::InvalidVendorCapability);
+                        }
+                        device = Some(region);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if next != 0
+            && (!(PCI_CAPABILITY_MIN_OFFSET..=PCI_CAPABILITY_MAX_OFFSET).contains(&next)
+                || next & 0x03 != 0)
+        {
+            return Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+        }
+        offset = next;
+    }
+
+    Ok(VirtioPciCapabilities {
+        common: common.ok_or(VirtioPciCapabilityError::MissingRequiredCapability)?,
+        notify: notify.ok_or(VirtioPciCapabilityError::MissingRequiredCapability)?,
+        device: device.ok_or(VirtioPciCapabilityError::MissingRequiredCapability)?,
+        notify_multiplier: notify_multiplier
+            .ok_or(VirtioPciCapabilityError::MissingRequiredCapability)?,
+    })
+}
+
+fn find_virtio_pci_capabilities(
+    config: &PciConfigAccess,
+) -> Result<VirtioPciCapabilities, VirtioPciCapabilityError> {
+    let status = config
+        .read_u16(0x06)
+        .ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
+    let first = config
+        .read_u8(PCI_CAPABILITY_POINTER)
+        .ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
+
+    decode_virtio_pci_capabilities(status, first, |offset| config.read_u8(offset))
+}
+
+/// Validates the PCI vendor-capability chain and required modern VirtIO regions.
+pub fn capability_decode_self_test() -> bool {
+    let mut config = [0u8; 256];
+    config[0x06..0x08].copy_from_slice(&PCI_STATUS_CAPABILITIES_LIST.to_le_bytes());
+    config[usize::from(PCI_CAPABILITY_POINTER)] = 0x40;
+
+    fn add_cap(
+        config: &mut [u8; 256],
+        offset: usize,
+        next: u8,
+        capability_type: u8,
+        bar: u8,
+        region_offset: u32,
+        region_length: u32,
+    ) {
+        config[offset] = PCI_VENDOR_SPECIFIC_CAPABILITY;
+        config[offset + 1] = next;
+        config[offset + 2] = if capability_type == VIRTIO_PCI_CAP_NOTIFY_CFG {
+            PCI_NOTIFY_CAP_MIN_LENGTH
+        } else {
+            PCI_VENDOR_CAP_MIN_LENGTH
+        };
+        config[offset + 3] = capability_type;
+        config[offset + 4] = bar;
+        config[offset + 8..offset + 12].copy_from_slice(&region_offset.to_le_bytes());
+        config[offset + 12..offset + 16].copy_from_slice(&region_length.to_le_bytes());
+        if capability_type == VIRTIO_PCI_CAP_NOTIFY_CFG {
+            config[offset + 16..offset + 20].copy_from_slice(&4u32.to_le_bytes());
+        }
+    }
+
+    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
+    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
+    let valid = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    );
+    let valid_chain = valid.is_ok_and(|caps| {
+        caps.common.bar == 0
+            && caps.common.offset == 0x100
+            && caps.notify.bar == 2
+            && caps.notify.length == 4096
+            && caps.device.bar == 4
+            && caps.notify_multiplier == 4
+    });
+
+    config[0x55] = 0x40;
+    let cycle_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidCapabilityChain);
+
+    config[0x55] = 0x68;
+    config[0x69] = 0xA1;
+    let invalid_pointer_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+
+    config[0x69] = 0;
+    config[0x42] = 15;
+    let short_capability_detected = decode_virtio_pci_capabilities(
+        PCI_STATUS_CAPABILITIES_LIST,
+        0x40,
+        |offset| config.get(usize::from(offset)).copied(),
+    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+
+    valid_chain && cycle_detected && invalid_pointer_detected && short_capability_detected
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VirtioBlockError {
