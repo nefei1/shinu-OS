@@ -152,7 +152,7 @@ User software enters the initial system-call ABI through interrupt vector 0x80, 
 - syscall 0: exit(status), with status in RDI;
 - syscall 1: write(buffer, length), with a maximum length of 256 bytes; RAX returns the written byte count or a negative error.
 
-The kernel validates every page touched by a write buffer against the active address space before reading it. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The initial test image is a position-independent built-in program, not yet an ELF loader. Process arguments, shared memory, a filesystem-backed executable format, full syscall services, and privilege-aware device drivers remain future work.
+The kernel validates every page touched by a write buffer against the active address space before reading it; the QEMU user-mode test also verifies that an unmapped pointer is rejected with a bad-address error. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The initial test image is a position-independent built-in program, not yet an ELF loader. Process arguments, shared memory, a filesystem-backed executable format, full syscall services, and privilege-aware device drivers remain future work.
 
 ## Planned subsystem order
 

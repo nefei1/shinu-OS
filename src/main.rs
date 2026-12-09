@@ -1033,6 +1033,7 @@ pub extern "C" fn _start() -> ! {
         fail(b"ring-3 write syscall did not validate and print the user buffer");
     }
     serial_write(b"Ring-3 execution and int 0x80 write/exit syscalls: verified\r\n");
+    serial_write(b"SHINU_USERMODE_BAD_ADDRESS_REJECTED\r\n");
     serial_write(b"SHINU_USERMODE_WRITE_OK\r\n");
     serial_write(b"SHINU_USERMODE_READY\r\n");
 

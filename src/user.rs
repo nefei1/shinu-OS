@@ -8,6 +8,14 @@ global_asm!(
 .global shinu_user_program_end
 .type shinu_user_program_start, @function
 shinu_user_program_start:
+    // The syscall must reject an unmapped user pointer without dereferencing it.
+    movq $1, %rax
+    movq $0x1000, %rdi
+    movq $1, %rsi
+    int $0x80
+    cmpq $-14, %rax
+    jne shinu_user_program_write_failed
+
     movq $1, %rax
     leaq shinu_user_message(%rip), %rdi
     movq $(shinu_user_message_end - shinu_user_message), %rsi
