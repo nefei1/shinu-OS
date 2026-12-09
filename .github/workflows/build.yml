@@ -624,7 +624,7 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401000) # movabs $BSS, %rbx
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410000) # movabs $BSS, %rbx
               elf_code += b"\x80\x3B\x00"                            # cmpb $0, (%rbx)
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
@@ -659,7 +659,7 @@ jobs:
               for descriptor in (1, 2):
                   elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(fd, buffer, 1)
                   elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
-                  elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00401030)
+                  elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410030)
                   elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
                   elf_code += b"\xCD\x80"
                   elf_code += bytes.fromhex("48 83 F8 F7") # -EBADF
@@ -668,7 +668,7 @@ jobs:
 
               elf_code += bytes.fromhex("48 C7 C0 05 00 00 00") # write(0, ...)
               elf_code += bytes.fromhex("48 31 FF")
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00401030)
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410030)
               elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 F7") # -EBADF
@@ -692,8 +692,8 @@ jobs:
 
               # Read a short prefix, then the remaining bytes including newline.
               for buffer_address, length, expected in (
-                  (0x00401020, 2, 2),
-                  (0x00401022, 8, 4),
+                  (0x00410020, 2, 2),
+                  (0x00410022, 8, 4),
               ):
                   elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(0, buffer, length)
                   elf_code += bytes.fromhex("48 31 FF")
@@ -705,11 +705,11 @@ jobs:
                   elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
               # "helx", Backspace, "lo", Enter must be delivered as "he" + "llo\\n".
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401020)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410020)
               elf_code += bytes.fromhex("66 81 3B 68 65") # cmp word [rbx], "he"
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401022)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410022)
               elf_code += bytes.fromhex("81 3B 6C 6C 6F 0A") # cmp dword [rbx], "llo\\n"
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
@@ -722,13 +722,13 @@ jobs:
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 C7 C0 03 00 00 00") # read(0, buffer, 1)
               elf_code += bytes.fromhex("48 31 FF")
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00401030)
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410030)
               elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 01")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401030)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410030)
               elf_code += bytes.fromhex("80 3B 0A")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
@@ -781,13 +781,13 @@ jobs:
               # Read the first eight bytes from descriptor 3 into writable BSS.
               elf_code += bytes.fromhex("48 C7 C0 03 00 00 00")
               elf_code += bytes.fromhex("48 C7 C7 03 00 00 00") # fd 3
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00401010)
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410010)
               elf_code += bytes.fromhex("48 C7 C2 08 00 00 00")
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 08")                # expect 8 bytes
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401010)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410010)
               elf_code += b"\x48\xB8" + struct.pack("<Q", 0x736978652D657250)
               elf_code += bytes.fromhex("48 3B 03")                   # cmp [rbx], rax ("Pre-exis")
               failure_branches.append(len(elf_code))
@@ -892,7 +892,7 @@ jobs:
               )
               struct.pack_into(
                   "<IIQQQQQQ", elf_image, 120,
-                  1, 6, 0x1000, 0x00401000, 0, 0, 0x1000, 0x1000
+                  1, 6, 0x1000, 0x00410000, 0, 0, 0x1000, 0x1000
               )
               elf_image.extend(elf_code)
               elf_image.extend(elf_message)
@@ -1768,6 +1768,11 @@ jobs:
           grep -Fq "SHINU_SHELL_SLEEP_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=exec init.elf" build/qemu-shell.log
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
+          grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
+          grep -Fq "SHINU_STDERR_OK" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_TTY_EMPTY_WAITING" build/qemu-shell.log
+          grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_SPARSE_ELF_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=exec sparse.elf" build/qemu-shell.log
