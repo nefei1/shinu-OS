@@ -285,3 +285,78 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, ElfError> {
         value[4], value[5], value[6], value[7],
     ]))
 }
+
+
+/// Exercises the static ELF64 parser with a minimal executable and malformed variants.
+pub fn self_test() -> bool {
+    let mut valid = alloc::vec![0u8; 0x1001];
+    valid[0..4].copy_from_slice(b"\x7FELF");
+    valid[4] = 2;
+    valid[5] = 1;
+    valid[6] = 1;
+    valid[7] = 0;
+    valid[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
+    valid[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
+    valid[20..24].copy_from_slice(&1u32.to_le_bytes());
+    valid[24..32].copy_from_slice(&0x0040_0000u64.to_le_bytes());
+    valid[32..40].copy_from_slice(&(ELF_HEADER_SIZE as u64).to_le_bytes());
+    valid[52..54].copy_from_slice(&(ELF_HEADER_SIZE as u16).to_le_bytes());
+    valid[54..56].copy_from_slice(&(ELF64_PROGRAM_HEADER_SIZE as u16).to_le_bytes());
+    valid[56..58].copy_from_slice(&1u16.to_le_bytes());
+
+    let header = ELF_HEADER_SIZE;
+    valid[header..header + 4].copy_from_slice(&PT_LOAD.to_le_bytes());
+    valid[header + 4..header + 8].copy_from_slice(&(PF_R | PF_X).to_le_bytes());
+    valid[header + 8..header + 16].copy_from_slice(&0x1000u64.to_le_bytes());
+    valid[header + 16..header + 24].copy_from_slice(&0x0040_0000u64.to_le_bytes());
+    valid[header + 32..header + 40].copy_from_slice(&1u64.to_le_bytes());
+    valid[header + 40..header + 48].copy_from_slice(&1u64.to_le_bytes());
+    valid[header + 48..header + 56].copy_from_slice(&PAGE_SIZE.to_le_bytes());
+    valid[0x1000] = 0xC3;
+
+    let image = match parse(&valid) {
+        Ok(image) => image,
+        Err(_) => return false,
+    };
+    let Some(segment) = image.segments.first() else {
+        return false;
+    };
+    if image.entry_point != 0x0040_0000
+        || image.page_count != 1
+        || image.segments.len() != 1
+        || segment.file_offset != 0x1000
+        || segment.virtual_address != 0x0040_0000
+        || segment.file_size != 1
+        || segment.memory_size != 1
+        || segment.page_start != 0x0040_0000
+        || segment.page_end != 0x0040_1000
+        || segment.writable
+        || !segment.executable
+        || MAX_LOAD_PAGES < image.page_count
+    {
+        return false;
+    }
+
+    let mut invalid_magic = valid.clone();
+    invalid_magic[0] = 0;
+    if !matches!(parse(&invalid_magic), Err(ElfError::InvalidMagic)) {
+        return false;
+    }
+
+    let mut writable_executable = valid.clone();
+    writable_executable[header + 4..header + 8]
+        .copy_from_slice(&(PF_R | PF_W | PF_X).to_le_bytes());
+    if !matches!(
+        parse(&writable_executable),
+        Err(ElfError::WritableExecutableSegment)
+    ) {
+        return false;
+    }
+
+    let mut interpreter = valid;
+    interpreter[header..header + 4].copy_from_slice(&PT_INTERP.to_le_bytes());
+    matches!(
+        parse(&interpreter),
+        Err(ElfError::UnsupportedDynamicLinking)
+    )
+}
