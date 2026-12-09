@@ -657,6 +657,12 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" -> physical 0x");
     serial_write_hex(paging_summary.physical_address);
     serial_write(b" (map/read/write/unmap verified)\r\n");
+    serial_write(b"User page mapping: 0x");
+    serial_write_hex(paging_summary.user_virtual_address);
+    serial_write(b"; supervisor mapping: 0x");
+    serial_write_hex(paging_summary.supervisor_virtual_address);
+    serial_write(b" (U/S hierarchy and supervisor-leaf protection verified)\r\n");
+    serial_write(b"SHINU_PAGING_USER_READY\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
     if !pci::extended_capability_decode_self_test() {
