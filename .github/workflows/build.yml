@@ -1128,7 +1128,23 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # exit(0)
+              # Leave one final child running while the parent exits. This
+              # exercises orphan detachment and automatic resource reclamation.
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")        # spawn orphan child
+              elf_code += b"\x48\xBF" + bytes(8)
+              orphan_child_path_immediate = len(elf_code) - 8
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410100)
+              elf_code += bytes.fromhex("48 C7 C1 03 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 85 C0")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x8E\x00\x00\x00\x00"
+
+              elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # exit(0) without wait
+              elf_code += bytes.fromhex("48 31 FF CD 80")
+              elf_code += b"\x0F\x0B"
+              elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # fallback exit(0)
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
               failure_offset = len(elf_code)
@@ -1171,6 +1187,7 @@ jobs:
               struct.pack_into("<Q", elf_code, bad_argv_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, parent_open_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, parent_message_immediate, parent_message_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_child_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
               struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
@@ -2138,7 +2155,7 @@ jobs:
           grep -Fq "SHINU_SHELL_COMMAND=exec init.elf" build/qemu-shell.log
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_PARENT_OK" build/qemu-shell.log
-          test "$(grep -o "SHINU_PROCESS_CHILD_OK" build/qemu-shell.log | wc -l)" -eq 2
+          test "$(grep -o "SHINU_PROCESS_CHILD_OK" build/qemu-shell.log | wc -l)" -eq 3
           grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
           grep -Fq "SHINU_STDERR_OK" build/qemu-shell.log
           grep -Fq "SHINU_TTY_WAITING" build/qemu-shell.log
