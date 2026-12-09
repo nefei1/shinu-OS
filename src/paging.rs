@@ -35,6 +35,7 @@ pub enum PagingError {
     NotMapped,
     HugePageConflict,
     ReadOnlyIntermediate,
+    UserAccessConflict,
     NoVirtualRegion,
     VerificationFailed,
 }
@@ -160,10 +161,10 @@ impl PageMapper {
             return Err(PagingError::ReadOnlyIntermediate);
         }
 
-        // U/S permissions are ANDed across all paging levels. Widening this
-        // parent is safe: supervisor-only leaf entries still have U/S = 0.
+        // Never widen an existing supervisor-only branch: it may contain
+        // dormant user leaves that must remain inaccessible from ring 3.
         if user_accessible && entry & PAGE_USER == 0 {
-            Self::write_entry(parent, index, entry | PAGE_USER);
+            return Err(PagingError::UserAccessConflict);
         }
 
         self.table_pointer(entry & PHYSICAL_ADDRESS_MASK)
@@ -490,14 +491,14 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
     // supervisor leaf must remain inaccessible from CPL 3 because its own U/S
     // bit is clear, even though its parent entries are user-accessible.
     mapper.map_page(
-        supervisor_virtual,
-        physical_address,
-        PAGE_WRITABLE | PAGE_NO_EXECUTE,
-    )?;
-    mapper.map_page(
         user_virtual,
         physical_address,
         PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE,
+    )?;
+    mapper.map_page(
+        supervisor_virtual,
+        physical_address,
+        PAGE_WRITABLE | PAGE_NO_EXECUTE,
     )?;
 
     let user_translation = mapper
@@ -521,6 +522,13 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         || mapper.is_user_accessible(user_virtual)?
         || mapper.is_user_accessible(supervisor_virtual)?
     {
+        return Err(PagingError::VerificationFailed);
+    }
+
+    if !matches!(
+        mapper.map_page(test_virtual, physical_address, PAGE_USER | PAGE_WRITABLE),
+        Err(PagingError::InvalidAddress)
+    ) {
         return Err(PagingError::VerificationFailed);
     }
 
