@@ -1061,12 +1061,12 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")      # wait(child, &status)
               elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410120)
               elf_code += bytes.fromhex("48 8B 3F")
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410130)
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410131)
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 00")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410130)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410131)
               elf_code += bytes.fromhex("48 83 3B 17")                # status == 23
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
@@ -1101,12 +1101,12 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")
               elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410128)
               elf_code += bytes.fromhex("48 8B 3F")
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410130)
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410131)
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 83 F8 00")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410130)
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410131)
               elf_code += bytes.fromhex("48 83 3B 17")
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
@@ -1624,7 +1624,9 @@ jobs:
               except FileNotFoundError:
                   return 0
 
-          deadline = time.monotonic() + 20
+          # The kernel now exercises a longer scheduler and FAT32 boot path.
+          # Keep this startup gate separate from the shorter interactive checks below.
+          deadline = time.monotonic() + 60
           while not os.path.exists(qmp_path) or not log_contains(b"SHINU_SHELL_READY"):
               if time.monotonic() > deadline:
                   print("Shinu did not reach the interactive shell; serial output follows:")
