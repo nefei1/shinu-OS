@@ -21,6 +21,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
     if frame.is_null() {
         return;
     }
+    let frame = frame as *mut u64;
 
     // r15..rax, vector, error, RIP, CS, RFLAGS, RSP, SS.
     let code_segment = unsafe { frame.add(18).read_volatile() };
