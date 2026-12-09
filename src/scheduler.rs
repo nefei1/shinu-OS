@@ -257,7 +257,6 @@ pub enum SleepError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputWaitError {
-    InterruptsDisabled,
     SchedulerInactive,
     InvalidCurrentTask,
 }
@@ -661,11 +660,12 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
 /// publishing WaitingInput. The keyboard IRQ publishes its byte before calling
 /// notify_input_ready(), so STI;HLT cannot lose an input event at the
 /// empty-check/park boundary. The predicate must be bounded and IRQ-independent.
+///
+/// System calls enter through an interrupt gate with IF already clear. This
+/// routine temporarily enables interrupts while parked, then restores the
+/// caller's original IF state before returning to the syscall dispatcher.
 pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitError> {
-    if interrupts_are_disabled() {
-        return Err(InputWaitError::InterruptsDisabled);
-    }
-
+    let restore_interrupts = !interrupts_are_disabled();
     unsafe {
         asm!("cli", options(nostack));
     }
@@ -673,18 +673,24 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
     let current = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if !state.active {
-            unsafe { asm!("sti", options(nostack)); }
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
             return Err(InputWaitError::SchedulerInactive);
         }
 
         let current = state.current_task;
         if current >= state.task_count || state.tasks[current].state != TaskState::Running {
-            unsafe { asm!("sti", options(nostack)); }
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
             return Err(InputWaitError::InvalidCurrentTask);
         }
 
         if input_available() {
-            unsafe { asm!("sti", options(nostack)); }
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
             return Ok(());
         }
 
@@ -720,7 +726,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         };
 
         if input_ready {
-            unsafe { asm!("sti", options(nostack)); }
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
             return Ok(());
         }
     }
