@@ -583,6 +583,12 @@ pub extern "C" fn _start() -> ! {
     serial_write_u64(heap_summary.pages_reclaimed as u64);
     serial_write(b" pages reclaimed, ");
     serial_write_u64(heap_summary.free_bytes as u64);
+    if !elf::self_test() {
+        fail(b"ELF64 parser self-test failed");
+    }
+    serial_write(b"Static ELF64 parser validation: verified\\r\\n");
+    serial_write(b"SHINU_ELF_PARSER_READY\\r\\n");
+
     serial_write(b" free bytes; Vec capacity ");
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
