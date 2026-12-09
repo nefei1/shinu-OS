@@ -748,6 +748,7 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
     };
 
     let worker_progress_before = worker_progress_snapshot();
+    let tick_at_wait_start = clock::ticks();
     INPUT_WAIT_CALLS.fetch_add(1, Ordering::AcqRel);
 
     loop {
@@ -779,7 +780,12 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         };
 
         if input_ready {
-            if worker_progress_snapshot() == worker_progress_before {
+            // A character may arrive before the first timer tick. Only require
+            // worker progress when the task was parked across at least one
+            // scheduler quantum.
+            if clock::ticks() > tick_at_wait_start
+                && worker_progress_snapshot() == worker_progress_before
+            {
                 INPUT_WAIT_PROGRESS_FAILURES.fetch_add(1, Ordering::AcqRel);
             }
             if restore_interrupts {
