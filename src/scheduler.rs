@@ -1,9 +1,10 @@
-use crate::{clock, fpu::FxState};
+use crate::{clock, fpu::FxState, gdt, memory, paging};
 
 use core::{
     arch::asm,
     cell::UnsafeCell,
     mem::size_of,
+    ptr::NonNull,
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
@@ -15,6 +16,9 @@ const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
 const INITIAL_RFLAGS: u64 = (1 << 9) | (1 << 1);
 const WORKER_SLEEP_TEST_TICKS: u64 = 3;
+const USER_CODE_BASE: u64 = 0x0040_0000;
+const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
+const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 
 pub type ThreadEntry = extern "C" fn(usize);
 
@@ -48,6 +52,26 @@ impl TaskId {
 }
 
 
+struct UserPage(NonNull<u8>);
+
+impl UserPage {
+    fn allocate() -> Option<Self> {
+        memory::allocate_zeroed_page().map(Self)
+    }
+
+    fn physical_address(&self) -> Option<u64> {
+        (self.0.as_ptr() as u64).checked_sub(memory::hhdm_offset())
+    }
+}
+
+impl Drop for UserPage {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = memory::free_page(self.0);
+        }
+    }
+}
+
 struct Task {
     stack: ThreadStack,
     fx_state: FxState,
@@ -55,6 +79,10 @@ struct Task {
     wake_at_tick: u64,
     generation: u64,
     waiting_for: Option<TaskId>,
+    address_space: Option<paging::AddressSpace>,
+    user_pages: [Option<UserPage>; 2],
+    user_mode: bool,
+    exit_code: Option<i64>,
     state: TaskState,
 }
 
@@ -67,6 +95,10 @@ impl Task {
             wake_at_tick: 0,
             generation: 0,
             waiting_for: None,
+            address_space: None,
+            user_pages: [None, None],
+            user_mode: false,
+            exit_code: None,
             state: TaskState::Empty,
         }
     }
@@ -77,6 +109,7 @@ struct SchedulerState {
     active: bool,
     current_task: usize,
     task_count: usize,
+    kernel_root_physical: u64,
     tasks: [Task; MAX_TASKS],
 }
 
@@ -87,6 +120,7 @@ impl SchedulerState {
             active: false,
             current_task: 0,
             task_count: 0,
+            kernel_root_physical: 0,
             tasks: [
                 Task::new(),
                 Task::new(),
@@ -165,6 +199,12 @@ pub enum SchedulerError {
     InvalidTaskStack,
     TaskCapacityReached,
     TaskGenerationExhausted,
+    SchedulerInactive,
+    InvalidUserProgram,
+    UserProgramTooLarge,
+    OutOfMemory,
+    AddressSpaceCreationFailed,
+    Paging(paging::PagingError),
 }
 
 
@@ -176,6 +216,7 @@ pub enum WaitError {
     InvalidCurrentTask,
     InvalidTaskId,
     SelfWait,
+    MissingExitCode,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,8 +288,84 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.saved_stack_pointer = frame_address;
     task.wake_at_tick = 0;
     task.waiting_for = None;
+    task.user_mode = false;
+    task.exit_code = None;
     task.state = TaskState::Ready;
     true
+}
+
+/// Builds an interrupt frame that returns directly to a ring-3 entry point.
+fn prepare_user_task(task: &mut Task) -> bool {
+    let stack_start = task.stack.0.as_mut_ptr() as usize;
+    let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
+        return false;
+    };
+    let aligned_end = stack_end & !0xF;
+    let Some(frame_address) =
+        aligned_end.checked_sub(SAVED_FRAME_WORDS * size_of::<u64>())
+    else {
+        return false;
+    };
+    if frame_address < stack_start || frame_address & 0xF != 0 {
+        return false;
+    }
+
+    // This is the same normalized frame consumed by shinu_irq_common:
+    // r15..rax, vector, error code, RIP, CS, RFLAGS, user RSP, user SS.
+    unsafe {
+        let frame = frame_address as *mut u64;
+        for index in 0..SAVED_FRAME_WORDS {
+            frame.add(index).write(0);
+        }
+        frame.add(17).write(USER_CODE_BASE);
+        frame.add(18).write(gdt::USER_CODE_SELECTOR);
+        frame.add(19).write(INITIAL_RFLAGS);
+        frame.add(20).write(USER_STACK_TOP);
+        frame.add(21).write(gdt::USER_DATA_SELECTOR);
+    }
+
+    task.fx_state = FxState::initial();
+    task.saved_stack_pointer = frame_address;
+    task.wake_at_tick = 0;
+    task.waiting_for = None;
+    task.user_mode = true;
+    task.exit_code = None;
+    task.state = TaskState::Ready;
+    true
+}
+
+fn release_user_resources(task: &mut Task) {
+    // Drop page tables before returning the user frames to the physical allocator.
+    drop(task.address_space.take());
+    drop(task.user_pages[0].take());
+    drop(task.user_pages[1].take());
+    task.user_mode = false;
+    task.exit_code = None;
+}
+
+fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
+    (1..state.task_count).find(|&slot| {
+        if slot == state.current_task {
+            return false;
+        }
+
+        let task = &state.tasks[slot];
+        match task.state {
+            TaskState::Empty => true,
+            TaskState::Terminated => {
+                let task_id = TaskId {
+                    slot,
+                    generation: task.generation,
+                };
+                !state
+                    .tasks
+                    .iter()
+                    .take(state.task_count)
+                    .any(|waiter| waiter.waiting_for == Some(task_id))
+            }
+            _ => false,
+        }
+    })
 }
 
 extern "C" fn thread_trampoline(entry: ThreadEntry, argument: usize) -> ! {
@@ -263,6 +380,11 @@ extern "C" fn thread_returned() -> ! {
 /// Terminates the current kernel thread. Its slot can be reused only after
 /// the scheduler has switched execution to a different stack.
 pub fn exit_current() -> ! {
+    exit_current_with_code(0)
+}
+
+/// Terminates the current task and records the status for a waiter.
+pub fn exit_current_with_code(exit_code: i64) -> ! {
     unsafe {
         asm!("cli", options(nostack));
     }
@@ -272,6 +394,7 @@ pub fn exit_current() -> ! {
         let current = state.current_task;
         if state.initialized && current < state.task_count {
             state.tasks[current].waiting_for = None;
+            state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
         }
     }
@@ -418,6 +541,8 @@ pub fn initialize() -> Result<(), SchedulerError> {
         return Err(SchedulerError::InterruptsEnabled);
     }
 
+    let kernel_root_physical =
+        paging::current_root_physical().map_err(SchedulerError::Paging)?;
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if state.initialized {
         return Err(SchedulerError::AlreadyInitialized);
@@ -433,6 +558,7 @@ pub fn initialize() -> Result<(), SchedulerError> {
     state.tasks[0].state = TaskState::Running;
     state.current_task = 0;
     state.task_count = MAX_TASKS;
+    state.kernel_root_physical = kernel_root_physical;
     state.active = false;
     state.initialized = true;
 
@@ -473,36 +599,14 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
         if !state.initialized {
             Err(SchedulerError::NotInitialized)
         } else {
-            let available_slot = (1..state.task_count).find(|&slot| {
-                if slot == state.current_task {
-                    return false;
-                }
-
-                let task = &state.tasks[slot];
-                match task.state {
-                    TaskState::Empty => true,
-                    TaskState::Terminated => {
-                        let task_id = TaskId {
-                            slot,
-                            generation: task.generation,
-                        };
-                        !state
-                            .tasks
-                            .iter()
-                            .take(state.task_count)
-                            .any(|waiter| waiter.waiting_for == Some(task_id))
-                    }
-                    _ => false,
-                }
-            });
-
-            match available_slot {
+            match find_available_task_slot(state) {
                 None => Err(SchedulerError::TaskCapacityReached),
                 Some(slot) => {
                     let task = &mut state.tasks[slot];
                     match task.generation.checked_add(1) {
                         None => Err(SchedulerError::TaskGenerationExhausted),
                         Some(generation) => {
+                            release_user_resources(task);
                             if prepare_task(task, entry, argument) {
                                 task.generation = generation;
                                 Ok(TaskId { slot, generation })
@@ -525,11 +629,101 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
     result
 }
 
+/// Creates an isolated single-page user program with a private writable stack.
+///
+/// The code page is user-readable/executable and read-only; the stack page is
+/// user-readable/writable and NX. Both frames are reclaimed when the terminated
+/// task slot is safely reused.
+pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
+    if program.is_empty() {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+    if program.len() > memory::PAGE_SIZE as usize {
+        return Err(SchedulerError::UserProgramTooLarge);
+    }
+
+    let mut address_space =
+        paging::AddressSpace::new().map_err(SchedulerError::Paging)?;
+    let code_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+    let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            program.as_ptr(),
+            code_page.0.as_ptr(),
+            program.len(),
+        );
+    }
+
+    let code_physical = code_page
+        .physical_address()
+        .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+    let stack_physical = stack_page
+        .physical_address()
+        .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+    address_space
+        .map_user_code_page(USER_CODE_BASE, code_physical)
+        .map_err(SchedulerError::Paging)?;
+    address_space
+        .map_user_page(USER_STACK_BASE, stack_physical)
+        .map_err(SchedulerError::Paging)?;
+
+    let mut address_space = Some(address_space);
+    let mut code_page = Some(code_page);
+    let mut stack_page = Some(stack_page);
+
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.initialized {
+            Err(SchedulerError::NotInitialized)
+        } else if !state.active {
+            Err(SchedulerError::SchedulerInactive)
+        } else {
+            match find_available_task_slot(state) {
+                None => Err(SchedulerError::TaskCapacityReached),
+                Some(slot) => {
+                    let task = &mut state.tasks[slot];
+                    match task.generation.checked_add(1) {
+                        None => Err(SchedulerError::TaskGenerationExhausted),
+                        Some(generation) => {
+                            release_user_resources(task);
+                            if prepare_user_task(task) {
+                                task.address_space = address_space.take();
+                                task.user_pages = [code_page.take(), stack_page.take()];
+                                task.user_mode = true;
+                                task.exit_code = None;
+                                task.generation = generation;
+                                Ok(TaskId { slot, generation })
+                            } else {
+                                Err(SchedulerError::InvalidTaskStack)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    // Unused local resources are automatically dropped on every error path.
+    result
+}
+
 /// Blocks the current thread until the exact task generation has terminated.
 ///
-/// Multiple threads may wait for one task. Its slot cannot be reused until every
-/// waiter has resumed and cleared its wait reference.
-pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
+/// Returns the exit code captured while the target slot is still protected from
+/// reuse. Multiple waiters independently receive the same completion status.
+pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }
@@ -556,29 +750,33 @@ pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
         } else if task_id.slot == current {
             Err(WaitError::SelfWait)
         } else if state.tasks[task_id.slot].state == TaskState::Terminated {
-            Ok(None)
+            state.tasks[task_id.slot]
+                .exit_code
+                .map(|exit_code| (current, Some(exit_code)))
+                .ok_or(WaitError::MissingExitCode)
         } else {
             state.tasks[current].waiting_for = Some(task_id);
             state.tasks[current].state = TaskState::Waiting;
-            Ok(Some(current))
+            Ok((current, None))
         }
     };
 
-    let current = match setup {
+    let (current, completed_code) = match setup {
         Err(error) => {
             unsafe {
                 asm!("sti", options(nostack));
             }
             return Err(error);
         }
-        Ok(None) => {
-            unsafe {
-                asm!("sti", options(nostack));
-            }
-            return Ok(());
-        }
-        Ok(Some(current)) => current,
+        Ok(setup) => setup,
     };
+
+    if let Some(exit_code) = completed_code {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+        return Ok(exit_code);
+    }
 
     loop {
         unsafe {
@@ -603,11 +801,14 @@ pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
         let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated;
 
         if current_is_running && target_has_terminated {
+            // Copy the result before dropping the wait reference. Slot reuse is
+            // allowed immediately after this reference is cleared.
+            let exit_code = state.tasks[task_id.slot].exit_code;
             state.tasks[current].waiting_for = None;
             unsafe {
                 asm!("sti", options(nostack));
             }
-            return Ok(());
+            return exit_code.ok_or(WaitError::MissingExitCode);
         }
 
         if current_is_running {
@@ -622,8 +823,6 @@ pub fn wait_for(task_id: TaskId) -> Result<(), WaitError> {
     }
 }
 
-/// Returns true only while this exact task generation is terminated.
-/// A stale ID becomes false if its slot has since been reused.
 pub fn is_terminated(task_id: TaskId) -> bool {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
@@ -751,6 +950,32 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             fx_state: core::ptr::addr_of!(state.tasks[current].fx_state),
         };
     };
+
+    if state.tasks[next].user_mode {
+        if state.tasks[next].address_space.is_none() {
+            if state.tasks[current].state == TaskState::Ready {
+                state.tasks[current].state = TaskState::Running;
+            }
+            return unchanged();
+        }
+
+        let kernel_stack_top =
+            state.tasks[next].stack.0.as_mut_ptr() as u64 + TASK_STACK_SIZE as u64;
+        if !gdt::set_ring0_stack(kernel_stack_top) {
+            if state.tasks[current].state == TaskState::Ready {
+                state.tasks[current].state = TaskState::Running;
+            }
+            return unchanged();
+        }
+        if let Some(address_space) = state.tasks[next].address_space.as_ref() {
+            address_space.activate();
+        }
+    } else if paging::activate_root_physical(state.kernel_root_physical).is_err() {
+        if state.tasks[current].state == TaskState::Ready {
+            state.tasks[current].state = TaskState::Running;
+        }
+        return unchanged();
+    }
 
     state.tasks[next].state = TaskState::Running;
     state.current_task = next;

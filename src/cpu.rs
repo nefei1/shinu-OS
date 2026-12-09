@@ -253,3 +253,46 @@ pub fn identify() -> CpuInfo {
         features,
     }
 }
+
+
+const IA32_EFER_MSR: u32 = 0xC000_0080;
+const EFER_NXE: u64 = 1 << 11;
+
+/// Enables the architectural Execute Disable page-table bit when the CPU
+/// advertises NX support, then verifies that EFER.NXE is active.
+pub fn enable_nx(features: CpuFeatures) -> bool {
+    if !features.nx || !features.msr {
+        return false;
+    }
+
+    let read_efer = || {
+        let low: u32;
+        let high: u32;
+        unsafe {
+            core::arch::asm!(
+                "rdmsr",
+                in("ecx") IA32_EFER_MSR,
+                out("eax") low,
+                out("edx") high,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        (u64::from(high) << 32) | u64::from(low)
+    };
+
+    let current = read_efer();
+    if current & EFER_NXE == 0 {
+        let enabled = current | EFER_NXE;
+        unsafe {
+            core::arch::asm!(
+                "wrmsr",
+                in("ecx") IA32_EFER_MSR,
+                in("eax") enabled as u32,
+                in("edx") (enabled >> 32) as u32,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+
+    read_efer() & EFER_NXE != 0
+}

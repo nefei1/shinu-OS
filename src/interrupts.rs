@@ -384,6 +384,13 @@ shinu_irq_spurious:
     pushq $255
     jmp shinu_irq_common
 
+.global shinu_irq_syscall
+.type shinu_irq_syscall, @function
+shinu_irq_syscall:
+    pushq $0
+    pushq $128
+    jmp shinu_irq_common
+
 .global shinu_irq_common
 .type shinu_irq_common, @function
 shinu_irq_common:
@@ -438,6 +445,7 @@ shinu_irq_common:
 
 /// Dedicated APIC vector used by the VirtIO block queue MSI-X entry.
 pub const VIRTIO_BLOCK_VECTOR: u8 = 48;
+pub const SYSCALL_VECTOR: u8 = 0x80;
 
 type Handler = unsafe extern "C" fn();
 
@@ -492,6 +500,7 @@ unsafe extern "C" {
     fn shinu_irq_15();
     fn shinu_irq_virtio();
     fn shinu_irq_spurious();
+    fn shinu_irq_syscall();
 }
 
 const HANDLERS: [Handler; 49] = [
@@ -580,6 +589,18 @@ impl IdtEntry {
             reserved: 0,
         }
     }
+
+    const fn user_interrupt_gate(handler: u64, selector: u16) -> Self {
+        Self {
+            offset_low: handler as u16,
+            selector,
+            ist: 0,
+            attributes: 0xEE,
+            offset_middle: (handler >> 16) as u16,
+            offset_high: (handler >> 32) as u32,
+            reserved: 0,
+        }
+    }
 }
 
 #[repr(C, align(16))]
@@ -629,6 +650,16 @@ pub fn initialize() -> bool {
     );
     unsafe {
         gates.add(255).write_volatile(spurious_gate);
+    }
+
+    let syscall_gate = IdtEntry::user_interrupt_gate(
+        shinu_irq_syscall as *const () as usize as u64,
+        code_segment,
+    );
+    unsafe {
+        gates
+            .add(SYSCALL_VECTOR as usize)
+            .write_volatile(syscall_gate);
     }
 
     let expected_base = ptr::addr_of!(IDT) as u64;
@@ -686,6 +717,16 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     let vector = unsafe { frame.add(15).read_volatile() };
     let error_code = unsafe { frame.add(16).read_volatile() };
     let instruction_pointer = unsafe { frame.add(17).read_volatile() };
+    let code_segment = unsafe { frame.add(18).read_volatile() };
+
+    if code_segment & 0x3 == 0x3 {
+        serial_write(b"SHINU_USER_EXCEPTION_VECTOR=");
+        serial_write_u64(vector);
+        serial_write(b"\r\nSHINU_USER_EXCEPTION_RIP=0x");
+        serial_write_hex(instruction_pointer);
+        serial_write(b"\r\n");
+        crate::scheduler::exit_current_with_code(-((vector + 1) as i64));
+    }
 
     serial_write(b"SHINU_EXCEPTION_VECTOR=");
     serial_write_u64(vector);

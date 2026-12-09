@@ -30,6 +30,7 @@ mod apic;
 mod block;
 mod clock;
 mod cpu;
+mod elf;
 mod gdt;
 mod fpu;
 mod fat32;
@@ -44,6 +45,8 @@ mod pci;
 mod partition;
 mod scheduler;
 mod shell;
+mod syscall;
+mod user;
 mod terminal;
 mod vfs;
 mod virtio_blk;
@@ -458,6 +461,10 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"Architecture: x86_64\r\n");
 
     let cpu_info = cpu::identify();
+    if !cpu::enable_nx(cpu_info.features) {
+        fail(b"CPU does not support or could not enable NX page protections");
+    }
+    serial_write(b"Execute Disable (NX): enabled and verified\r\nSHINU_NX_READY\r\n");
     if !cpu::tsc_frequency_math_self_test()
         || !clock::arithmetic_self_test()
         || !pic::clock_calibration_math_self_test()
@@ -576,9 +583,15 @@ pub extern "C" fn _start() -> ! {
     serial_write_u64(heap_summary.pages_reclaimed as u64);
     serial_write(b" pages reclaimed, ");
     serial_write_u64(heap_summary.free_bytes as u64);
+
     serial_write(b" free bytes; Vec capacity ");
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
+    if !elf::self_test() {
+        fail(b"ELF64 parser self-test failed");
+    }
+    serial_write(b"Static ELF64 parser validation: verified\r\n");
+    serial_write(b"SHINU_ELF_PARSER_READY\r\n");
 
     let rsdp_physical = RSDP
         .response()
@@ -943,7 +956,7 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    if scheduler::wait_for(first_task).is_err() {
+    if scheduler::wait_for(first_task) != Ok(0) {
         fail(b"waiting for runtime kernel task failed");
     }
 
@@ -966,7 +979,7 @@ pub extern "C" fn _start() -> ! {
     if scheduler::is_terminated(first_task) {
         fail(b"stale kernel task ID still matched a reused task slot");
     }
-    if scheduler::wait_for(second_task).is_err() {
+    if scheduler::wait_for(second_task) != Ok(0) {
         fail(b"waiting for reused kernel task failed");
     }
     if !scheduler::is_terminated(second_task)
@@ -1015,6 +1028,55 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_READY\r\n");
+
+    let user_task = match scheduler::spawn_user(user::program()) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"could not create the isolated ring-3 test process"),
+    };
+    interrupts::enable();
+    let user_exit_code = scheduler::wait_for(user_task);
+    if user_exit_code.is_err() {
+        fail(b"waiting for the ring-3 test process failed");
+    }
+    if user_exit_code != Ok(0) {
+        fail(b"ring-3 process did not exit successfully through the syscall ABI");
+    }
+    if syscall::user_write_calls() != 1 || syscall::user_write_bytes() == 0 {
+        fail(b"ring-3 write syscall did not validate and print the user buffer");
+    }
+    serial_write(b"Ring-3 execution and int 0x80 write/exit syscalls: verified\r\n");
+    serial_write(b"SHINU_USERMODE_BAD_ADDRESS_REJECTED\r\n");
+    serial_write(b"SHINU_USERMODE_WRITE_OK\r\n");
+    serial_write(b"SHINU_USERMODE_READY\r\n");
+
+    let fault_task = match scheduler::spawn_user(user::fault_program()) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"could not create the ring-3 exception-isolation process"),
+    };
+    let fault_exit_code = scheduler::wait_for(fault_task);
+    if fault_exit_code.is_err() {
+        fail(b"waiting for the ring-3 fault-isolation process failed");
+    }
+    if fault_exit_code != Ok(-7) {
+        fail(b"user-mode exception was not isolated to its own process");
+    }
+    serial_write(b"Ring-3 invalid-opcode exception terminated only its process: verified\r\n");
+    serial_write(b"SHINU_USERMODE_FAULT_ISOLATED\r\n");
+
+    let nx_task = match scheduler::spawn_user(user::nx_fault_program()) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"could not create the user-mode NX self-test process"),
+    };
+    let nx_exit_code = scheduler::wait_for(nx_task);
+    if nx_exit_code.is_err() {
+        fail(b"waiting for the user-mode NX self-test process failed");
+    }
+    if nx_exit_code != Ok(-15) {
+        fail(b"user stack was executable or its NX protection could not be verified");
+    }
+    serial_write(b"User stack writes succeeded and instruction fetch was blocked: verified\r\n");
+    serial_write(b"SHINU_USERMODE_NX_ENFORCED\r\n");
+    interrupts::disable();
 
     let observed_ticks = clock::ticks();
     if observed_ticks < target_ticks {

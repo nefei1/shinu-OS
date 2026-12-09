@@ -572,13 +572,31 @@ impl AddressSpace {
     }
 
     /// Maps one user-readable, user-writable, non-executable 4 KiB page.
-    ///
-    /// The physical frame remains owned by the caller. The address-space owns
-    /// only the page-table frames allocated to describe the mapping.
+    /// The physical frame remains owned by the caller.
     pub fn map_user_page(
         &mut self,
         virtual_address: u64,
         physical_address: u64,
+    ) -> Result<(), PagingError> {
+        self.map_user_page_with_permissions(virtual_address, physical_address, true, false)
+    }
+
+    /// Maps one user-readable, read-only, executable 4 KiB page.
+    /// The physical frame remains owned by the caller.
+    pub fn map_user_code_page(
+        &mut self,
+        virtual_address: u64,
+        physical_address: u64,
+    ) -> Result<(), PagingError> {
+        self.map_user_page_with_permissions(virtual_address, physical_address, false, true)
+    }
+
+    pub fn map_user_page_with_permissions(
+        &mut self,
+        virtual_address: u64,
+        physical_address: u64,
+        writable: bool,
+        executable: bool,
     ) -> Result<(), PagingError> {
         if !is_canonical(virtual_address)
             || virtual_address & (1 << 47) != 0
@@ -609,11 +627,14 @@ impl AddressSpace {
             return Err(PagingError::AlreadyMapped);
         }
 
-        PageMapper::write_entry(
-            pt,
-            pt_index,
-            physical_address | PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE,
-        );
+        let mut flags = PAGE_PRESENT | PAGE_USER;
+        if writable {
+            flags |= PAGE_WRITABLE;
+        }
+        if !executable {
+            flags |= PAGE_NO_EXECUTE;
+        }
+        PageMapper::write_entry(pt, pt_index, physical_address | flags);
         Ok(())
     }
 
@@ -692,6 +713,73 @@ impl AddressSpace {
 
     fn root_physical(&self) -> u64 {
         self.root_physical
+    }
+
+    /// Activates this address space by loading its validated physical PML4 into CR3.
+    pub fn activate(&self) {
+        let _ = activate_root_physical(self.root_physical);
+    }
+}
+
+/// Returns the physical PML4 currently loaded in CR3.
+pub fn current_root_physical() -> Result<u64, PagingError> {
+    Ok(PageMapper::current()?.root_physical)
+}
+
+/// Switches to a page-table root previously allocated by the physical allocator.
+pub fn activate_root_physical(root_physical: u64) -> Result<(), PagingError> {
+    if root_physical == 0 || root_physical & (PAGE_SIZE - 1) != 0 {
+        return Err(PagingError::UnalignedAddress);
+    }
+    if root_physical & !PHYSICAL_ADDRESS_MASK != 0 {
+        return Err(PagingError::PhysicalAddressOutOfRange);
+    }
+
+    unsafe {
+        asm!(
+            "mov cr3, {}",
+            in(reg) root_physical,
+            options(nostack, preserves_flags),
+        );
+    }
+    Ok(())
+}
+
+/// Checks that every page touched by a bounded user buffer has U/S permissions
+/// in the currently active address space.
+pub fn current_user_range_accessible(start: u64, length: usize) -> bool {
+    if length == 0 {
+        return true;
+    }
+    if start == 0 || start & (1 << 47) != 0 {
+        return false;
+    }
+
+    let Some(end) = start.checked_add(length as u64) else {
+        return false;
+    };
+    if end <= start || end > (1u64 << 47) {
+        return false;
+    }
+
+    let mapper = match PageMapper::current() {
+        Ok(mapper) => mapper,
+        Err(_) => return false,
+    };
+    let mut page = start & !(PAGE_SIZE - 1);
+    let last_page = (end - 1) & !(PAGE_SIZE - 1);
+
+    loop {
+        if !matches!(mapper.is_user_accessible(page), Ok(true)) {
+            return false;
+        }
+        if page == last_page {
+            return true;
+        }
+        let Some(next_page) = page.checked_add(PAGE_SIZE) else {
+            return false;
+        };
+        page = next_page;
     }
 }
 
