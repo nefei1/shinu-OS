@@ -670,32 +670,37 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         asm!("cli", options(nostack));
     }
 
-    let current = {
+    let setup = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if !state.active {
+            Err(InputWaitError::SchedulerInactive)
+        } else {
+            let current = state.current_task;
+            if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+                Err(InputWaitError::InvalidCurrentTask)
+            } else if input_available() {
+                Ok(None)
+            } else {
+                state.tasks[current].state = TaskState::WaitingInput;
+                Ok(Some(current))
+            }
+        }
+    };
+
+    let current = match setup {
+        Err(error) => {
             if restore_interrupts {
                 unsafe { asm!("sti", options(nostack)); }
             }
-            return Err(InputWaitError::SchedulerInactive);
+            return Err(error);
         }
-
-        let current = state.current_task;
-        if current >= state.task_count || state.tasks[current].state != TaskState::Running {
-            if restore_interrupts {
-                unsafe { asm!("sti", options(nostack)); }
-            }
-            return Err(InputWaitError::InvalidCurrentTask);
-        }
-
-        if input_available() {
+        Ok(None) => {
             if restore_interrupts {
                 unsafe { asm!("sti", options(nostack)); }
             }
             return Ok(());
         }
-
-        state.tasks[current].state = TaskState::WaitingInput;
-        current
+        Ok(Some(current)) => current,
     };
 
     loop {
