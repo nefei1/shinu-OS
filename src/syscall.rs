@@ -303,7 +303,7 @@ fn wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
         Ok(exit_code) => {
             if status_address != 0 {
                 unsafe {
-                    (status_address as *mut i64).write_volatile(exit_code);
+                    core::ptr::write_unaligned(status_address as *mut i64, exit_code);
                 }
             }
             0
