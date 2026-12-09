@@ -264,12 +264,6 @@ fn run_block_self_test() {
             serial_write(b"\r\n");
             fail_storage_self_test(b"invalid completion descriptor ID");
         }
-        Err(BlockError::InvalidCompletionLength(length)) => {
-            serial_write(b"Unexpected virtqueue completion length: ");
-            serial_write_u64(u64::from(length));
-            serial_write(b"\r\n");
-            fail_storage_self_test(b"invalid completion length");
-        }
         Err(BlockError::DeviceStatus(status)) => {
             serial_write(b"VirtIO block request status: ");
             serial_write_u64(u64::from(status));

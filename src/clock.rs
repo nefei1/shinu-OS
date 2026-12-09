@@ -133,12 +133,6 @@ pub fn arithmetic_self_test() -> bool {
         && ticks_to_nanos(u64::MAX) == u64::MAX
 }
 
-/// Returns monotonic uptime in microseconds.
-#[inline]
-pub fn uptime_micros() -> u64 {
-    now_nanos() / 1_000
-}
-
 /// Returns monotonic uptime in milliseconds.
 #[inline]
 pub fn uptime_millis() -> u64 {

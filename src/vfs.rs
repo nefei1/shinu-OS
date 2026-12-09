@@ -376,8 +376,6 @@ pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError
     })();
 
     if result.is_err() {
-        drop(destination);
-        drop(source);
         let _ = volume.remove_file(&mut device, destination_path);
     }
 

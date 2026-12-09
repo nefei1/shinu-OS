@@ -27,7 +27,6 @@ pub enum AcpiError {
     InvalidRsdpLength,
     RsdpChecksumFailed,
     InvalidRootTable,
-    InvalidRootChecksum,
     InvalidRootEntrySize,
     InvalidSdtRange,
     InvalidSdtLength,

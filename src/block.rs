@@ -20,7 +20,6 @@ pub enum BlockError {
     Timeout,
     DeviceError,
     InvalidCompletionId(u32),
-    InvalidCompletionLength(u32),
     DeviceStatus(u8),
     NotReady,
 }

@@ -623,7 +623,7 @@ pub fn initialize() -> bool {
     }
 
     let spurious_gate = IdtEntry::interrupt_gate(
-        shinu_irq_spurious as usize as u64,
+        shinu_irq_spurious as *const () as usize as u64,
         code_segment,
         0,
     );

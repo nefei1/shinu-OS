@@ -908,7 +908,7 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
     let backing_physical = backing_virtual
         .checked_sub(mapper.hhdm_offset)
         .ok_or(PagingError::AddressOverflow)?;
-    let kernel_text_virtual = initialize_and_test as usize as u64;
+    let kernel_text_virtual = initialize_and_test as *const () as usize as u64;
     let kernel_text_physical = mapper
         .translate(kernel_text_virtual)?
         .ok_or(PagingError::VerificationFailed)?;

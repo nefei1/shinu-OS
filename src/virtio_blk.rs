@@ -189,7 +189,7 @@ fn find_pci_msix_capability(
 
 struct MsixState {
     config: PciConfigAccess,
-    table: MmioRegion,
+    _table: MmioRegion,
     control_offset: u16,
 }
 
@@ -1125,7 +1125,7 @@ impl ModernVirtioPci {
 
         self.msix = Some(MsixState {
             config,
-            table,
+            _table: table,
             control_offset,
         });
         true
@@ -1401,10 +1401,6 @@ fn find_io_base(device: &PciDevice) -> Result<u16, VirtioBlockError> {
 fn enable_pci_io_and_bus_master(
     config: &PciConfigAccess,
 ) -> Result<(), VirtioBlockError> {
-    const PCI_COMMAND: u16 = 0x04;
-    const PCI_COMMAND_IO_SPACE: u16 = 1 << 0;
-    const PCI_COMMAND_BUS_MASTER: u16 = 1 << 2;
-
     let command = config
         .read_u16(PCI_COMMAND)
         .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
