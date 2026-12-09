@@ -44,6 +44,7 @@ mod pci;
 mod partition;
 mod scheduler;
 mod shell;
+mod syscall;
 mod terminal;
 mod vfs;
 mod virtio_blk;

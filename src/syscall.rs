@@ -1,0 +1,79 @@
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::{paging, scheduler, serial_write};
+
+const SYSCALL_EXIT: u64 = 0;
+const SYSCALL_WRITE: u64 = 1;
+const MAX_WRITE_LENGTH: u64 = 256;
+const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
+const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
+const ERROR_NOT_IMPLEMENTED: u64 = (-38i64) as u64;
+
+static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
+static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Handles the initial Shinu syscall ABI: write(buffer, length) and exit(status).
+///
+/// Register ABI: RAX = syscall number, RDI = first argument, RSI = second
+/// argument. RAX receives the return value. The interrupt frame is placed on
+/// the current task's kernel stack through TSS.RSP0 during a CPL3 transition.
+pub extern "C" fn dispatch(frame: *const u64) {
+    if frame.is_null() {
+        return;
+    }
+
+    // r15..rax, vector, error, RIP, CS, RFLAGS, RSP, SS.
+    let code_segment = unsafe { frame.add(18).read_volatile() };
+    if code_segment & 0x3 != 0x3 {
+        unsafe {
+            frame.add(14).write_volatile(ERROR_INVALID_ARGUMENT);
+        }
+        return;
+    }
+
+    let number = unsafe { frame.add(14).read_volatile() };
+    let first_argument = unsafe { frame.add(9).read_volatile() };
+    let second_argument = unsafe { frame.add(10).read_volatile() };
+
+    match number {
+        SYSCALL_EXIT => scheduler::exit_current_with_code(first_argument as i64),
+        SYSCALL_WRITE => {
+            let result = write_user_buffer(first_argument, second_argument);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        _ => unsafe {
+            frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
+        },
+    }
+}
+
+fn write_user_buffer(address: u64, raw_length: u64) -> u64 {
+    if raw_length > MAX_WRITE_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let length = raw_length as usize;
+    if length == 0 {
+        return 0;
+    }
+    if !paging::current_user_range_accessible(address, length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    // The bounded page-table check proves the complete buffer is user-mapped.
+    // Supervisor reads are permitted for U/S user pages in the active address space.
+    let bytes = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+    serial_write(bytes);
+    USER_WRITE_BYTES.fetch_add(length as u64, Ordering::Relaxed);
+    USER_WRITE_CALLS.fetch_add(1, Ordering::Release);
+    length as u64
+}
+
+pub fn user_write_bytes() -> u64 {
+    USER_WRITE_BYTES.load(Ordering::Acquire)
+}
+
+pub fn user_write_calls() -> u64 {
+    USER_WRITE_CALLS.load(Ordering::Acquire)
+}

@@ -263,6 +263,11 @@ extern "C" fn thread_returned() -> ! {
 /// Terminates the current kernel thread. Its slot can be reused only after
 /// the scheduler has switched execution to a different stack.
 pub fn exit_current() -> ! {
+    exit_current_with_code(0)
+}
+
+/// Terminates the current task and records the status for a waiter.
+pub fn exit_current_with_code(exit_code: i64) -> ! {
     unsafe {
         asm!("cli", options(nostack));
     }
@@ -272,6 +277,7 @@ pub fn exit_current() -> ! {
         let current = state.current_task;
         if state.initialized && current < state.task_count {
             state.tasks[current].waiting_for = None;
+            state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
         }
     }

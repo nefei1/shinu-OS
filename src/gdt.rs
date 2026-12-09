@@ -7,6 +7,8 @@ use core::{
 const CODE_SELECTOR: u16 = 0x08;
 const DATA_SELECTOR: u16 = 0x10;
 const TSS_SELECTOR: u16 = 0x18;
+pub const USER_DATA_SELECTOR: u64 = 0x2B;
+pub const USER_CODE_SELECTOR: u64 = 0x33;
 const STACK_SIZE: usize = 16 * 1024;
 
 /// Long-mode TSS layout defined by the x86-64 architecture.
@@ -59,7 +61,7 @@ struct TssStorage(TaskStateSegment);
 struct Stack([u8; STACK_SIZE]);
 
 #[repr(C, align(16))]
-struct Gdt([u64; 5]);
+struct Gdt([u64; 7]);
 
 #[repr(C, packed)]
 struct Gdtr {
@@ -73,6 +75,8 @@ static mut GDT: Gdt = Gdt([
     0x00CF_9200_0000_FFFF, // Ring-0 data segment.
     0,
     0,
+    0x00CF_F200_0000_FFFF, // Ring-3 writable data segment.
+    0x00AF_FA00_0000_FFFF, // Ring-3, 64-bit code segment.
 ]);
 
 static mut TSS: TssStorage = TssStorage(TaskStateSegment::zeroed());
@@ -143,6 +147,18 @@ fn make_tss_descriptor(base: u64, limit: u64) -> (u64, u64) {
 
     let high = (base >> 32) & 0xFFFF_FFFF;
     (low, high)
+}
+
+/// Updates the privilege-transition stack used when an interrupt enters ring 0
+/// from ring 3. The stack must be a non-zero, 16-byte-aligned kernel address.
+pub fn set_ring0_stack(stack_top: u64) -> bool {
+    if stack_top == 0 || stack_top & 0xF != 0 {
+        return false;
+    }
+
+    let tss_base = unsafe { ptr::addr_of_mut!(TSS.0).cast::<u8>() };
+    write_tss_u64(tss_base, 0x04, stack_top);
+    true
 }
 
 pub fn initialize() -> bool {
