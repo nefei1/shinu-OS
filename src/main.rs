@@ -663,6 +663,12 @@ pub extern "C" fn _start() -> ! {
     serial_write_hex(paging_summary.supervisor_virtual_address);
     serial_write(b" (U/S hierarchy and supervisor-leaf protection verified)\r\n");
     serial_write(b"SHINU_PAGING_USER_READY\r\n");
+    serial_write(b"Independent address-space root: 0x");
+    serial_write_hex(paging_summary.address_space_root);
+    serial_write(b"; isolated user VA: 0x");
+    serial_write_hex(paging_summary.isolated_user_address);
+    serial_write(b" (kernel-half shared, user-half isolated, CR3 unchanged)\r\n");
+    serial_write(b"SHINU_ADDRESS_SPACE_READY\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
 
     if !pci::extended_capability_decode_self_test() {
