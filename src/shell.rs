@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::arch::asm;
 
 use crate::{
     block::{BlockError, SECTOR_SIZE},
