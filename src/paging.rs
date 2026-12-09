@@ -39,6 +39,11 @@ pub enum PagingError {
     UserAccessConflict,
     NoVirtualRegion,
     VerificationFailed,
+    AddressSpaceCreationFailed,
+    AddressSpaceKernelMappingFailed,
+    AddressSpaceUserMappingFailed,
+    AddressSpaceUnmapFailed,
+    AddressSpaceCleanupFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -698,6 +703,29 @@ impl AddressSpace {
     }
 }
 
+pub fn error_message(error: PagingError) -> &'static [u8] {
+    match error {
+        PagingError::UnsupportedFiveLevelPaging => b"five-level paging is unsupported",
+        PagingError::InvalidAddress => b"invalid paging address",
+        PagingError::UnalignedAddress => b"unaligned paging address",
+        PagingError::PhysicalAddressOutOfRange => b"paging physical address out of range",
+        PagingError::AddressOverflow => b"paging address overflow",
+        PagingError::OutOfMemory => b"paging allocator exhausted",
+        PagingError::AlreadyMapped => b"page already mapped",
+        PagingError::NotMapped => b"page is not mapped",
+        PagingError::HugePageConflict => b"page-table huge-page conflict",
+        PagingError::ReadOnlyIntermediate => b"page-table intermediate is read-only",
+        PagingError::UserAccessConflict => b"user mapping conflicts with supervisor table",
+        PagingError::NoVirtualRegion => b"no virtual address region available",
+        PagingError::VerificationFailed => b"paging verification failed",
+        PagingError::AddressSpaceCreationFailed => b"independent address-space creation failed",
+        PagingError::AddressSpaceKernelMappingFailed => b"independent address-space kernel mapping check failed",
+        PagingError::AddressSpaceUserMappingFailed => b"independent address-space user mapping check failed",
+        PagingError::AddressSpaceUnmapFailed => b"independent address-space unmap check failed",
+        PagingError::AddressSpaceCleanupFailed => b"independent address-space cleanup check failed",
+    }
+}
+
 impl Drop for AddressSpace {
     fn drop(&mut self) {
         // Be defensive if CR3 switching is added later: leaking an active root is
@@ -897,7 +925,8 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         .checked_add(PAGE_SIZE)
         .ok_or(PagingError::AddressOverflow)?;
 
-    let mut address_space = AddressSpace::new()?;
+    let mut address_space = AddressSpace::new()
+        .map_err(|_| PagingError::AddressSpaceCreationFailed)?;
     if address_space.root_physical() == mapper.root_physical
         || address_space.translate(kernel_text_virtual)? != Some(kernel_text_physical)
         || address_space.translate(backing_virtual)? != Some(backing_physical)
@@ -905,23 +934,27 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         || address_space.is_user_accessible(backing_virtual)?
         || address_space.translate(isolated_user_virtual)?.is_some()
     {
-        return Err(PagingError::VerificationFailed);
+        return Err(PagingError::AddressSpaceKernelMappingFailed);
     }
 
-    address_space.map_user_page(isolated_user_virtual, backing_physical)?;
+    address_space
+        .map_user_page(isolated_user_virtual, backing_physical)
+        .map_err(|_| PagingError::AddressSpaceUserMappingFailed)?;
     if address_space.translate(isolated_user_virtual)? != Some(backing_physical)
         || !address_space.is_user_accessible(isolated_user_virtual)?
         || mapper.translate(isolated_user_virtual)?.is_some()
         || address_space.owned_table_count() != 3
     {
-        return Err(PagingError::VerificationFailed);
+        return Err(PagingError::AddressSpaceUserMappingFailed);
     }
 
-    address_space.unmap_user_page(isolated_user_virtual)?;
+    address_space
+        .unmap_user_page(isolated_user_virtual)
+        .map_err(|_| PagingError::AddressSpaceUnmapFailed)?;
     if address_space.translate(isolated_user_virtual)?.is_some()
         || address_space.is_user_accessible(isolated_user_virtual)?
     {
-        return Err(PagingError::VerificationFailed);
+        return Err(PagingError::AddressSpaceUnmapFailed);
     }
     let address_space_root = address_space.root_physical();
     drop(address_space);
@@ -933,7 +966,7 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
         || active_after_test.translate(isolated_user_virtual)?.is_some()
         || memory::reclaimed_page_count() < reclaimed_before
     {
-        return Err(PagingError::VerificationFailed);
+        return Err(PagingError::AddressSpaceCleanupFailed);
     }
 
     Ok(PagingSummary {

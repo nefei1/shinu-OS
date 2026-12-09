@@ -649,7 +649,7 @@ pub extern "C" fn _start() -> ! {
 
     let paging_summary = match paging::initialize_and_test() {
         Ok(summary) => summary,
-        Err(_) => fail(b"virtual memory mapping self-test failed"),
+        Err(error) => fail(paging::error_message(error)),
     };
 
     serial_write(b"Virtual page mapping: 0x");
