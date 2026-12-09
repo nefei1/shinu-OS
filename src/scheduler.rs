@@ -21,6 +21,7 @@ const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
 const MAX_USER_FILES: usize = 4;
+const USER_FILE_DESCRIPTOR_BASE: usize = 3;
 const USER_FILE_READ: u64 = 1 << 0;
 const USER_FILE_WRITE: u64 = 1 << 1;
 const USER_FILE_CREATE: u64 = 1 << 2;
@@ -39,6 +40,7 @@ enum TaskState {
     Running,
     Sleeping,
     Waiting,
+    WaitingInput,
     Terminated,
 }
 
@@ -248,6 +250,13 @@ pub enum WaitError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SleepError {
+    InterruptsDisabled,
+    SchedulerInactive,
+    InvalidCurrentTask,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputWaitError {
     InterruptsDisabled,
     SchedulerInactive,
     InvalidCurrentTask,
@@ -646,6 +655,97 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     }
 }
 
+/// Parks the current task until the caller's input predicate becomes true.
+///
+/// The predicate is checked with local maskable interrupts disabled before
+/// publishing WaitingInput. The keyboard IRQ publishes its byte before calling
+/// notify_input_ready(), so STI;HLT cannot lose an input event at the
+/// empty-check/park boundary. The predicate must be bounded and IRQ-independent.
+pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitError> {
+    if interrupts_are_disabled() {
+        return Err(InputWaitError::InterruptsDisabled);
+    }
+
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let current = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.active {
+            unsafe { asm!("sti", options(nostack)); }
+            return Err(InputWaitError::SchedulerInactive);
+        }
+
+        let current = state.current_task;
+        if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+            unsafe { asm!("sti", options(nostack)); }
+            return Err(InputWaitError::InvalidCurrentTask);
+        }
+
+        if input_available() {
+            unsafe { asm!("sti", options(nostack)); }
+            return Ok(());
+        }
+
+        state.tasks[current].state = TaskState::WaitingInput;
+        current
+    };
+
+    loop {
+        // If an IRQ arrives after STI but before HLT, the CPU services it and
+        // does not sleep. Otherwise HLT is released by a later interrupt.
+        unsafe {
+            asm!("sti", "hlt", options(nostack));
+            asm!("cli", options(nostack));
+        }
+
+        let input_ready = {
+            let state = unsafe { &mut *SCHEDULER.0.get() };
+            if state.current_task == current && input_available() {
+                // The IRQ may have marked this task Ready before the timer
+                // switched away from it. It is still the executing context.
+                state.tasks[current].state = TaskState::Running;
+                true
+            } else {
+                // A timer can return to this context when no other task is
+                // runnable. Keep it parked rather than making it runnable.
+                if state.current_task == current
+                    && state.tasks[current].state == TaskState::Running
+                {
+                    state.tasks[current].state = TaskState::WaitingInput;
+                }
+                false
+            }
+        };
+
+        if input_ready {
+            unsafe { asm!("sti", options(nostack)); }
+            return Ok(());
+        }
+    }
+}
+
+/// Wakes the single task waiting for canonical keyboard input, if any.
+///
+/// The input producer must publish the character before calling this method.
+/// This function is intended for the IRQ path and performs no allocation.
+pub fn notify_input_ready() {
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if !state.active {
+        return;
+    }
+
+    if let Some(waiter) = state
+        .tasks
+        .iter_mut()
+        .take(state.task_count)
+        .find(|task| task.state == TaskState::WaitingInput)
+    {
+        waiter.state = TaskState::Ready;
+    }
+}
+
 /// Sleeps for at least the requested number of milliseconds.
 ///
 /// Durations are rounded up to the scheduler's 100 Hz tick interval.
@@ -987,7 +1087,7 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         writable: flags & USER_FILE_WRITE != 0,
         append: flags & USER_FILE_APPEND != 0,
     });
-    Ok(descriptor as u64)
+    Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
 
 /// Reads from a readable descriptor owned by the current user process.
@@ -996,10 +1096,11 @@ pub fn read_user_file(
     output: &mut [u8],
 ) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
-        .map_err(|_| UserFileError::InvalidDescriptor)?;
-    if descriptor >= MAX_USER_FILES {
-        return Err(UserFileError::InvalidDescriptor);
-    }
+        .ok()
+        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1022,10 +1123,11 @@ pub fn write_user_file(
     input: &[u8],
 ) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
-        .map_err(|_| UserFileError::InvalidDescriptor)?;
-    if descriptor >= MAX_USER_FILES {
-        return Err(UserFileError::InvalidDescriptor);
-    }
+        .ok()
+        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1049,10 +1151,11 @@ pub fn write_user_file(
 /// Closes a descriptor owned by the current user process.
 pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     let descriptor = usize::try_from(descriptor)
-        .map_err(|_| UserFileError::InvalidDescriptor)?;
-    if descriptor >= MAX_USER_FILES {
-        return Err(UserFileError::InvalidDescriptor);
-    }
+        .ok()
+        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1205,7 +1308,11 @@ pub fn task_counts() -> (usize, usize, usize) {
         match task.state {
             TaskState::Empty => {}
             TaskState::Terminated => terminated += 1,
-            TaskState::Ready | TaskState::Running | TaskState::Sleeping | TaskState::Waiting => {
+            TaskState::Ready
+            | TaskState::Running
+            | TaskState::Sleeping
+            | TaskState::Waiting
+            | TaskState::WaitingInput => {
                 active += 1;
             }
         }

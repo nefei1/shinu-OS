@@ -1,0 +1,167 @@
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use crate::{keyboard, scheduler, serial_write};
+
+pub const LINE_CAPACITY: usize = 256;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TtyError {
+    DeviceUnavailable,
+    ReaderBusy,
+    SchedulerUnavailable,
+}
+
+struct TtyState {
+    line: [u8; LINE_CAPACITY],
+    line_length: usize,
+    committed_length: usize,
+    read_offset: usize,
+}
+
+impl TtyState {
+    const fn new() -> Self {
+        Self {
+            line: [0; LINE_CAPACITY],
+            line_length: 0,
+            committed_length: 0,
+            read_offset: 0,
+        }
+    }
+
+    fn clear_committed_line(&mut self) {
+        self.line_length = 0;
+        self.committed_length = 0;
+        self.read_offset = 0;
+    }
+}
+
+struct TtyCell(UnsafeCell<TtyState>);
+
+// SAFETY: The reader gate serializes all TtyState access. The IRQ producer
+// touches only the keyboard queue and scheduler state, never this cell.
+unsafe impl Sync for TtyCell {}
+
+static STATE: TtyCell = TtyCell(UnsafeCell::new(TtyState::new()));
+static READER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct ReaderGuard;
+
+impl ReaderGuard {
+    fn acquire() -> Result<Self, TtyError> {
+        READER_ACTIVE
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self)
+            .map_err(|_| TtyError::ReaderBusy)
+    }
+}
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        READER_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+/// Reads bytes from the shared canonical console.
+///
+/// Input is echoed while it is edited. A completed line, including its newline,
+/// remains buffered across short reads. The one-reader gate remains held while
+/// waiting, so another process cannot consume characters from the active read.
+pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
+    if output.is_empty() {
+        return Ok(0);
+    }
+    if !keyboard::is_initialized() {
+        return Err(TtyError::DeviceUnavailable);
+    }
+
+    let _reader = ReaderGuard::acquire()?;
+    // SAFETY: READER_ACTIVE guarantees that this is the only reader and the
+    // IRQ handler never accesses the TTY state.
+    let state = unsafe { &mut *STATE.0.get() };
+
+    loop {
+        if state.read_offset < state.committed_length {
+            let available = state.committed_length - state.read_offset;
+            let count = available.min(output.len());
+            output[..count].copy_from_slice(
+                &state.line[state.read_offset..state.read_offset + count],
+            );
+            state.read_offset += count;
+
+            if state.read_offset == state.committed_length {
+                state.clear_committed_line();
+            }
+            return Ok(count);
+        }
+
+        let Some(character) = keyboard::pop_char() else {
+            scheduler::wait_for_input(keyboard::has_pending_char)
+                .map_err(|_| TtyError::SchedulerUnavailable)?;
+            continue;
+        };
+
+        match character {
+            b'\n' => {
+                // The input buffer reserves its final byte for the newline.
+                state.line[state.line_length] = b'\n';
+                state.committed_length = state.line_length + 1;
+                state.read_offset = 0;
+                serial_write(b"\r\n");
+            }
+            0x08 => {
+                if state.line_length > 0 {
+                    state.line_length -= 1;
+                    serial_write(b"\x08 \x08");
+                }
+            }
+            b' '..=b'~' => {
+                // Keep one byte available for Enter; excess printable input is
+                // discarded until this line is committed.
+                if state.line_length < LINE_CAPACITY - 1 {
+                    state.line[state.line_length] = character;
+                    state.line_length += 1;
+                    serial_write(&[character]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Pure boundary checks for the fixed-size canonical line representation.
+pub fn self_test_passed() -> bool {
+    let mut state = TtyState::new();
+    for _ in 0..LINE_CAPACITY - 1 {
+        if state.line_length >= LINE_CAPACITY - 1 {
+            return false;
+        }
+        state.line[state.line_length] = b'a';
+        state.line_length += 1;
+    }
+
+    // The final slot remains available for the line terminator even when the
+    // maximum number of printable bytes has been accepted.
+    state.line[state.line_length] = b'\n';
+    state.committed_length = state.line_length + 1;
+    if state.committed_length != LINE_CAPACITY || state.line[LINE_CAPACITY - 1] != b'\n' {
+        return false;
+    }
+
+    let mut prefix = [0; 3];
+    let count = (state.committed_length - state.read_offset).min(prefix.len());
+    prefix.copy_from_slice(&state.line[..count]);
+    state.read_offset += count;
+    if count != 3 || prefix != [b'a'; 3] {
+        return false;
+    }
+
+    let remaining = state.committed_length - state.read_offset;
+    if remaining != LINE_CAPACITY - 3 {
+        return false;
+    }
+    state.clear_committed_line();
+    state.line_length == 0 && state.committed_length == 0 && state.read_offset == 0
+}

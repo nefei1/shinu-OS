@@ -150,18 +150,32 @@ pub fn initialize() -> Result<(), InitError> {
     Ok(())
 }
 
-fn push_character(character: u8) {
+fn push_character(character: u8) -> bool {
     let head = HEAD.load(Ordering::Relaxed);
     let next = head.wrapping_add(1) & QUEUE_MASK;
     let tail = TAIL.load(Ordering::Acquire);
 
     // Keep one slot empty to distinguish full from empty.
     if next == tail {
-        return;
+        return false;
     }
 
     QUEUE[head].store(character, Ordering::Relaxed);
     HEAD.store(next, Ordering::Release);
+    true
+}
+
+/// Returns whether a translated character is waiting in the SPSC queue.
+///
+/// Callers that use this to prepare a scheduler wait must keep local
+/// interrupts disabled until the wait state has been published.
+pub fn has_pending_char() -> bool {
+    TAIL.load(Ordering::Relaxed) != HEAD.load(Ordering::Acquire)
+}
+
+/// Returns whether the PS/2 keyboard was initialized successfully.
+pub fn is_initialized() -> bool {
+    INITIALIZED.load(Ordering::Acquire)
 }
 
 /// Returns the next translated ASCII character, if available.
@@ -252,23 +266,24 @@ fn translate_scancode(code: u8, shift: bool, caps: bool) -> Option<u8> {
     Some(character)
 }
 
-/// IRQ1 handler body. It reads one controller byte and appends translated
-/// printable input to the single-producer/single-consumer queue.
-pub fn handle_interrupt() {
+/// IRQ1 handler body. It reads one controller byte and publishes translated
+/// input to the single-producer/single-consumer queue. Returns true only when
+/// a character was successfully published.
+pub fn handle_interrupt() -> bool {
     if !INITIALIZED.load(Ordering::Acquire) {
         let _ = inb(DATA_PORT);
-        return;
+        return false;
     }
 
     let scancode = inb(DATA_PORT);
 
     if scancode == 0xE0 {
         EXTENDED_CODE.store(true, Ordering::Relaxed);
-        return;
+        return false;
     }
 
     if EXTENDED_CODE.swap(false, Ordering::Relaxed) {
-        return;
+        return false;
     }
 
     let released = scancode & 0x80 != 0;
@@ -277,24 +292,24 @@ pub fn handle_interrupt() {
     match code {
         0x2A => {
             LEFT_SHIFT.store(!released, Ordering::Relaxed);
-            return;
+            return false;
         }
         0x36 => {
             RIGHT_SHIFT.store(!released, Ordering::Relaxed);
-            return;
+            return false;
         }
         0x3A => {
             if !released {
                 let previous = CAPS_LOCK.load(Ordering::Relaxed);
                 CAPS_LOCK.store(!previous, Ordering::Relaxed);
             }
-            return;
+            return false;
         }
         _ => {}
     }
 
     if released {
-        return;
+        return false;
     }
 
     let shift = LEFT_SHIFT.load(Ordering::Relaxed)
@@ -302,6 +317,8 @@ pub fn handle_interrupt() {
     let caps = CAPS_LOCK.load(Ordering::Relaxed);
 
     if let Some(character) = translate_scancode(code, shift, caps) {
-        push_character(character);
+        return push_character(character);
     }
+
+    false
 }
