@@ -1601,7 +1601,12 @@ impl Volume {
         for slot in &slots[..slots.len() - 1] {
             let _ = self.mark_directory_entry_deleted(device, slot.sector_lba, slot.offset);
         }
-        self.flush_if_supported(device)
+        if let Err(error) = self.flush_if_supported(device) {
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     /// Marks a partially-created or newly-published directory entry sequence as deleted.

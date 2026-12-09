@@ -1200,6 +1200,7 @@ fn run_vfs_self_test() {
     };
     if vfs::rename(RENAME_DIRECTORY_DESTINATION, MOVED_DIRECTORY_PATH).is_err()
         || vfs::open(RENAME_DIRECTORY_DESTINATION).is_ok()
+        || vfs::open(MOVED_CHILD_PATH).is_err()
     {
         fail_storage_self_test(b"could not move a directory between parent directories");
     }
