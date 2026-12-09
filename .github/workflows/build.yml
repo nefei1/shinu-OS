@@ -1042,7 +1042,87 @@ jobs:
               elf_code += b"\x48\xBA" + struct.pack("<Q", 0x1000)
               elf_code += bytes.fromhex("48 C7 C1 01 00 00 00")
               elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 F2")
+              # Invalid path pointers and invalid argv string pointers must
+              # fail before any VFS operation or unchecked user-memory read.
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")
+              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x1000)
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410100)
+              elf_code += bytes.fromhex("48 C7 C1 03 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F2")                # -EFAULT
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Keep the argv table mapped but point argv[0] at an unmapped page.
+              elf_code += bytes.fromhex("48 B8") + struct.pack("<Q", 0x1000)
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410100)
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")
+              elf_code += b"\x48\xBF" + bytes(8)
+              bad_string_path_immediate = len(elf_code) - 8
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410100)
+              elf_code += bytes.fromhex("48 C7 C1 03 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F2")                # -EFAULT
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 B8") + bytes(8)
+              bad_string_restore_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410100)
+
+              # argc is rejected before the kernel reads the supplied argv table.
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")
+              elf_code += b"\x48\xBF" + bytes(8)
+              too_many_count_path_immediate = len(elf_code) - 8
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x1000)
+              elf_code += bytes.fromhex("48 C7 C1 11 00 00 00")      # argc = 17
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F9")                # -E2BIG
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # A 256-byte argument without a terminator is rejected at the
+              # configured bound; the scan must not continue into another page.
+              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410300)
+              elf_code += bytes.fromhex("48 C7 C1 00 01 00 00")      # 256 bytes
+              elf_code += bytes.fromhex("B0 41 F3 AA")                # AL='A'; REP STOSB
+              elf_code += bytes.fromhex("48 B8") + struct.pack("<Q", 0x00410300)
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410180)
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")
+              elf_code += b"\x48\xBF" + bytes(8)
+              long_argument_path_immediate = len(elf_code) - 8
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410180)
+              elf_code += bytes.fromhex("48 C7 C1 01 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F9")                # -E2BIG
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Four 255-byte strings plus an empty fifth argument total 1025
+              # bytes including terminators and must exceed MAX_PROCESS_ARGUMENT_BYTES.
+              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410400)
+              elf_code += bytes.fromhex("48 C7 C1 01 04 00 00")      # 1025 bytes
+              elf_code += bytes.fromhex("B0 41 F3 AA")                # fill with 'A'
+              elf_code += bytes.fromhex("48 B8") + struct.pack("<Q", 0x00410400)
+              for displacement in (255, 511, 767, 1023, 1024):
+                  elf_code += b"\xC6\x80" + struct.pack("<I", displacement) + b"\x00"
+              for pointer_slot, argument_address in zip(
+                  (0x00410180, 0x00410188, 0x00410190, 0x00410198, 0x004101A0),
+                  (0x00410400, 0x00410500, 0x00410600, 0x00410700, 0x00410800),
+              ):
+                  elf_code += bytes.fromhex("48 B8") + struct.pack("<Q", argument_address)
+                  elf_code += b"\x48\xA3" + struct.pack("<Q", pointer_slot)
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")
+              elf_code += b"\x48\xBF" + bytes(8)
+              aggregate_path_immediate = len(elf_code) - 8
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410180)
+              elf_code += bytes.fromhex("48 C7 C1 05 00 00 00")      # argc = 5
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F9")                # -E2BIG
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
@@ -1198,6 +1278,11 @@ jobs:
               struct.pack_into("<Q", elf_code, second_child_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, missing_path_immediate, missing_path_virtual_address)
               struct.pack_into("<Q", elf_code, bad_argv_path_immediate, child_path_virtual_address)
+              struct.pack_into("<Q", elf_code, bad_string_path_immediate, child_path_virtual_address)
+              struct.pack_into("<Q", elf_code, bad_string_restore_immediate, child_argv0_virtual_address)
+              struct.pack_into("<Q", elf_code, too_many_count_path_immediate, child_path_virtual_address)
+              struct.pack_into("<Q", elf_code, long_argument_path_immediate, child_path_virtual_address)
+              struct.pack_into("<Q", elf_code, aggregate_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, parent_open_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, parent_message_immediate, parent_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_child_path_immediate, child_path_virtual_address)
