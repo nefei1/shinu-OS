@@ -735,7 +735,16 @@ jobs:
               # Two waitable children read the canonical TTY; the orphan uses
               # argv[2]="orphan" and skips stdin so the returned kernel shell
               # cannot race it for the single-reader console.
+              # Print the exact copied argv[2] bytes before selecting the child path.
               elf_code += bytes.fromhex("48 8B 44 24 18")              # argv[2]
+              elf_code += bytes.fromhex("48 89 C7")                    # rdi = argv[2]
+              elf_code += bytes.fromhex("48 C7 C6 06 00 00 00")        # rsi = 6
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 06")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 8B 44 24 18")              # reload argv[2]
               elf_code += bytes.fromhex("80 38 73")                    # 's' => waitable child
               child_orphan_branch = len(elf_code)
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
