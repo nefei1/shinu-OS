@@ -31,6 +31,16 @@ impl TtyState {
         }
     }
 
+    fn append_printable(&mut self, character: u8) -> bool {
+        if self.line_length >= LINE_CAPACITY - 1 {
+            return false;
+        }
+
+        self.line[self.line_length] = character;
+        self.line_length += 1;
+        true
+    }
+
     fn clear_committed_line(&mut self) {
         self.line_length = 0;
         self.committed_length = 0;
@@ -120,9 +130,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
             b' '..=b'~' => {
                 // Keep one byte available for Enter; excess printable input is
                 // discarded until this line is committed.
-                if state.line_length < LINE_CAPACITY - 1 {
-                    state.line[state.line_length] = character;
-                    state.line_length += 1;
+                if state.append_printable(character) {
                     serial_write(&[character]);
                 }
             }
@@ -156,6 +164,12 @@ pub fn self_test_passed() -> bool {
         }
         state.line[state.line_length] = b'a';
         state.line_length += 1;
+    }
+
+    // A further printable character is rejected while the newline slot remains
+    // reserved at the end of the canonical line buffer.
+    if state.append_printable(b'b') || state.line_length != LINE_CAPACITY - 1 {
+        return false;
     }
 
     // The final slot remains available for the line terminator even when the

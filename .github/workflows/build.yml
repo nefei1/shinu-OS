@@ -747,7 +747,8 @@ jobs:
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_tty_empty_ok_message))
               elf_code += b"\xCD\x80"
 
-              # The maximum canonical line is 255 printable bytes plus newline.
+              # The maximum canonical line is 255 printable bytes plus newline;
+              # the 256th printable character must be discarded.
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
               tty_max_wait_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
@@ -1710,7 +1711,7 @@ jobs:
                       raise SystemExit("The ring-3 process did not reach the maximum-length stdin read.")
                   time.sleep(0.05)
 
-              for index in range(255):
+              for index in range(256):
                   command({
                       "execute": "human-monitor-command",
                       "arguments": {"command-line": "sendkey a 20"},
