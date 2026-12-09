@@ -179,6 +179,50 @@ impl PageMapper {
         self.table_pointer(entry & PHYSICAL_ADDRESS_MASK)
     }
 
+    fn is_user_writable(&self, virtual_address: u64) -> Result<bool, PagingError> {
+        if !is_canonical(virtual_address) {
+            return Err(PagingError::InvalidAddress);
+        }
+
+        let root = self.table_pointer(self.root_physical)?;
+        let pml4e = Self::read_entry(root, ((virtual_address >> 39) & 0x1FF) as usize);
+        if pml4e & (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+            != (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+        {
+            return Ok(false);
+        }
+        if pml4e & PAGE_LARGE != 0 {
+            return Err(PagingError::HugePageConflict);
+        }
+
+        let pdpt = self.table_pointer(pml4e & PHYSICAL_ADDRESS_MASK)?;
+        let pdpte = Self::read_entry(pdpt, ((virtual_address >> 30) & 0x1FF) as usize);
+        if pdpte & (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+            != (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+        {
+            return Ok(false);
+        }
+        if pdpte & PAGE_LARGE != 0 {
+            return Ok(true);
+        }
+
+        let pd = self.table_pointer(pdpte & PHYSICAL_ADDRESS_MASK)?;
+        let pde = Self::read_entry(pd, ((virtual_address >> 21) & 0x1FF) as usize);
+        if pde & (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+            != (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+        {
+            return Ok(false);
+        }
+        if pde & PAGE_LARGE != 0 {
+            return Ok(true);
+        }
+
+        let pt = self.table_pointer(pde & PHYSICAL_ADDRESS_MASK)?;
+        let pte = Self::read_entry(pt, ((virtual_address >> 12) & 0x1FF) as usize);
+        Ok(pte & (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
+            == (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE))
+    }
+
     fn is_user_accessible(&self, virtual_address: u64) -> Result<bool, PagingError> {
         if !is_canonical(virtual_address) {
             return Err(PagingError::InvalidAddress);
@@ -749,6 +793,15 @@ pub fn activate_root_physical(root_physical: u64) -> Result<(), PagingError> {
 /// Checks that every page touched by a bounded user buffer has U/S permissions
 /// in the currently active address space.
 pub fn current_user_range_accessible(start: u64, length: usize) -> bool {
+    current_user_range_has_permission(start, length, false)
+}
+
+/// Checks that every page touched by a bounded user output buffer is user-writable.
+pub fn current_user_range_writable(start: u64, length: usize) -> bool {
+    current_user_range_has_permission(start, length, true)
+}
+
+fn current_user_range_has_permission(start: u64, length: usize, writable: bool) -> bool {
     if length == 0 {
         return true;
     }
@@ -771,7 +824,12 @@ pub fn current_user_range_accessible(start: u64, length: usize) -> bool {
     let last_page = (end - 1) & !(PAGE_SIZE - 1);
 
     loop {
-        if !matches!(mapper.is_user_accessible(page), Ok(true)) {
+        let permitted = if writable {
+            matches!(mapper.is_user_writable(page), Ok(true))
+        } else {
+            matches!(mapper.is_user_accessible(page), Ok(true))
+        };
+        if !permitted {
             return false;
         }
         if page == last_page {

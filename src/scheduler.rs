@@ -1,4 +1,4 @@
-use crate::{clock, elf, fpu::FxState, gdt, memory, paging};
+use crate::{clock, elf, fpu::FxState, gdt, memory, paging, vfs};
 
 use core::{
     arch::asm,
@@ -20,6 +20,7 @@ const USER_CODE_BASE: u64 = 0x0040_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
+const MAX_USER_FILES: usize = 4;
 
 pub type ThreadEntry = extern "C" fn(usize);
 
@@ -82,6 +83,7 @@ struct Task {
     waiting_for: Option<TaskId>,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
+    user_files: [Option<vfs::File>; MAX_USER_FILES],
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -98,6 +100,7 @@ impl Task {
             waiting_for: None,
             address_space: None,
             user_pages: [const { None }; MAX_USER_PAGES],
+            user_files: [const { None }; MAX_USER_FILES],
             user_mode: false,
             exit_code: None,
             state: TaskState::Empty,
@@ -210,6 +213,14 @@ pub enum SchedulerError {
 }
 
 
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserFileError {
+    NotUserTask,
+    InvalidDescriptor,
+    DescriptorTableFull,
+    Vfs(vfs::VfsError),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WaitError {
@@ -432,7 +443,14 @@ fn prepare_user_task(
     true
 }
 
+fn close_user_files(task: &mut Task) {
+    for file in &mut task.user_files {
+        drop(file.take());
+    }
+}
+
 fn release_user_resources(task: &mut Task) {
+    close_user_files(task);
     // Drop page tables before returning the user frames to the physical allocator.
     drop(task.address_space.take());
     for page in &mut task.user_pages {
@@ -492,6 +510,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_task;
         if state.initialized && current < state.task_count {
+            close_user_files(&mut state.tasks[current]);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
@@ -912,6 +931,69 @@ pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
     user_pages[page_index] = Some(stack_page);
 
     enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer)
+}
+
+/// Opens a file read-only in the current user process and returns a small descriptor.
+pub fn open_user_file(path: &[u8]) -> Result<u64, UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+
+    let descriptor = state.tasks[current]
+        .user_files
+        .iter()
+        .position(Option::is_none)
+        .ok_or(UserFileError::DescriptorTableFull)?;
+    let file = vfs::open(path).map_err(UserFileError::Vfs)?;
+    state.tasks[current].user_files[descriptor] = Some(file);
+    Ok(descriptor as u64)
+}
+
+/// Reads from a descriptor owned by the current user process.
+pub fn read_user_file(
+    descriptor: u64,
+    output: &mut [u8],
+) -> Result<usize, UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .map_err(|_| UserFileError::InvalidDescriptor)?;
+    if descriptor >= MAX_USER_FILES {
+        return Err(UserFileError::InvalidDescriptor);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let file = state.tasks[current].user_files[descriptor]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    vfs::read(file, output).map_err(UserFileError::Vfs)
+}
+
+/// Closes a descriptor owned by the current user process.
+pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .map_err(|_| UserFileError::InvalidDescriptor)?;
+    if descriptor >= MAX_USER_FILES {
+        return Err(UserFileError::InvalidDescriptor);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let file = state.tasks[current].user_files[descriptor]
+        .take()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    drop(file);
+    Ok(())
 }
 
 /// Blocks the current thread until the exact task generation has terminated.

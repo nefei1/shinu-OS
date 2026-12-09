@@ -586,6 +586,8 @@ jobs:
 
               # A static ELF64 ET_EXEC fixture with separate RX text and RW BSS pages.
               elf_message = b"SHINU_ELF_EXEC_OK\n"
+              elf_path = b"/Existing long filename.txt"
+              elf_file_message = b"SHINU_ELF_FILE_READ_OK\n"
               elf_code = bytearray()
               failure_branches = []
 
@@ -630,17 +632,76 @@ jobs:
               elf_code += bytes.fromhex("48 89 DF")                   # mov %rbx, %rdi
               elf_code += bytes.fromhex("48 C7 C6 01 00 00 00")       # write one BSS byte
               elf_code += b"\xCD\x80"
+
+              # Read to an RX page must fail before the VFS sees the request.
+              elf_code += bytes.fromhex("48 C7 C0 03 00 00 00")       # read(fd, buffer, length)
+              elf_code += bytes.fromhex("48 31 FF")                   # fd 0
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00400000)
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F2")                # -EFAULT for RX output
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Open the pre-existing long-name file on FAT32.
+              elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")       # open(path, length)
+              path_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 00")                # expect descriptor 0
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Read the first eight bytes into the writable BSS page.
+              elf_code += bytes.fromhex("48 C7 C0 03 00 00 00")
+              elf_code += bytes.fromhex("48 31 FF")                   # fd 0
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00401010)
+              elf_code += bytes.fromhex("48 C7 C2 08 00 00 00")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 08")                # expect 8 bytes
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401010)
+              elf_code += b"\x48\xB8" + struct.pack("<Q", 0x736978652D657250)
+              elf_code += bytes.fromhex("48 3B 03")                   # cmp [rbx], rax ("Pre-exis")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Close the descriptor and report success to the QEMU serial test.
+              elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")
+              elf_code += bytes.fromhex("48 31 FF")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 00")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")
+              file_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_file_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_file_message),))
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")       # exit(0)
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
               failure_offset = len(elf_code)
               for branch_offset in failure_branches:
-                  elf_code[branch_offset + 1] = failure_offset - (branch_offset + 2)
+                  struct.pack_into(
+                      "<i", elf_code, branch_offset + 2,
+                      failure_offset - (branch_offset + 6)
+                  )
               elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")       # exit(42) if BSS is dirty
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
               # The PT_LOAD maps file offset 0x1000 at virtual address 0x00400000.
               struct.pack_into("<Q", elf_code, message_immediate, 0x00400000 + len(elf_code))
+              path_virtual_address = 0x00400000 + len(elf_code) + len(elf_message)
+              file_message_virtual_address = path_virtual_address + len(elf_path) + 1
+              struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
+              struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
 
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
@@ -660,6 +721,8 @@ jobs:
               )
               elf_image.extend(elf_code)
               elf_image.extend(elf_message)
+              elf_image.extend(elf_path + b"\x00")
+              elf_image.extend(elf_file_message)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
@@ -1330,6 +1393,7 @@ jobs:
           grep -Fq "SHINU_SHELL_SLEEP_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=exec init.elf" build/qemu-shell.log
           grep -Fq "SHINU_ELF_EXEC_OK" build/qemu-shell.log
+          grep -Fq "SHINU_ELF_FILE_READ_OK" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_EXEC_OK" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-shell.log
