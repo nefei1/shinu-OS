@@ -123,6 +123,7 @@ struct Task {
     parent: Option<TaskId>,
     process_id: u64,
     completion_consumed: bool,
+    auto_reap: bool,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
     user_files: [Option<UserFile>; MAX_USER_FILES],
@@ -143,6 +144,7 @@ impl Task {
             parent: None,
             process_id: 0,
             completion_consumed: true,
+            auto_reap: false,
             address_space: None,
             user_pages: [const { None }; MAX_USER_PAGES],
             user_files: [const { None }; MAX_USER_FILES],
@@ -364,6 +366,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.parent = None;
     task.process_id = 0;
     task.completion_consumed = true;
+    task.auto_reap = false;
     task.user_mode = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
@@ -534,6 +537,7 @@ fn prepare_user_task(
     task.parent = None;
     task.process_id = 0;
     task.completion_consumed = true;
+    task.auto_reap = false;
     task.user_mode = true;
     task.exit_code = None;
     task.state = TaskState::Ready;
@@ -557,6 +561,7 @@ fn release_user_resources(task: &mut Task) {
     task.process_id = 0;
     task.parent = None;
     task.completion_consumed = true;
+    task.auto_reap = false;
     task.exit_code = None;
 }
 
@@ -607,6 +612,9 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         asm!("cli", options(nostack));
     }
 
+    let mut reap_current_orphan = false;
+    let mut kernel_root_physical = 0;
+
     {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_task;
@@ -615,14 +623,22 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 slot: current,
                 generation: state.tasks[current].generation,
             };
+            kernel_root_physical = state.kernel_root_physical;
 
-            // The first lifecycle iteration detaches children rather than
-            // introducing a dedicated init/reaper process. Detached children
-            // continue running and their eventual completion is auto-reaped.
+            // Detach children without introducing a dedicated init/reaper process.
+            // A child that already exited can be reclaimed immediately; a running
+            // orphan marks itself for reclamation when it later exits.
             for child_slot in 0..state.task_count {
-                if child_slot != current && state.tasks[child_slot].parent == Some(exiting_id) {
-                    state.tasks[child_slot].parent = None;
-                    state.tasks[child_slot].completion_consumed = true;
+                if child_slot == current || state.tasks[child_slot].parent != Some(exiting_id) {
+                    continue;
+                }
+
+                state.tasks[child_slot].parent = None;
+                state.tasks[child_slot].completion_consumed = true;
+                if state.tasks[child_slot].state == TaskState::Terminated {
+                    release_user_resources(&mut state.tasks[child_slot]);
+                } else {
+                    state.tasks[child_slot].auto_reap = true;
                 }
             }
 
@@ -630,7 +646,19 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
+            reap_current_orphan = state.tasks[current].auto_reap;
         }
+    }
+
+    if reap_current_orphan
+        && paging::activate_root_physical(kernel_root_physical).is_ok()
+    {
+        // The exiting task is executing on its kernel stack. Switch to the
+        // scheduler's kernel page table before dropping its active user page
+        // tables and frames. Its static kernel stack is owned by the Task slot.
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        release_user_resources(&mut state.tasks[current]);
     }
 
     // The timer interrupt moves execution to another runnable thread. If none
