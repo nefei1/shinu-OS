@@ -634,7 +634,7 @@ jobs:
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += b"\xC6\x03\x42"                             # movb $'B', (%rbx)
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write(message)
-              message_immediate = len(elf_code) + 2
+              elf_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)                      # movabs $message, %rdi
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_message))
               elf_code += b"\xCD\x80"
@@ -892,7 +892,7 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
               # The PT_LOAD maps file offset 0x1000 at virtual address 0x00400000.
-              struct.pack_into("<Q", elf_code, message_immediate, 0x00400000 + len(elf_code))
+              struct.pack_into("<Q", elf_code, elf_message_immediate, 0x00400000 + len(elf_code))
               path_virtual_address = 0x00400000 + len(elf_code) + len(elf_message)
               file_message_virtual_address = path_virtual_address + len(elf_path) + 1
               created_path_virtual_address = file_message_virtual_address + len(elf_file_message)
