@@ -1101,6 +1101,7 @@ fn run_vfs_self_test() {
     }
 
 
+    serial_write(b"SHINU_VFS_ALIAS_STAGE_BEGIN\r\n");
     const ALIAS_LFN_PATH: &[u8] = b"/collis~1.txt";
     const ALIAS_RENAME_SOURCE: &[u8] = b"/Rename alias candidate source.txt";
     const ALIAS_RENAME_TARGET: &[u8] = b"/Collision second file.txt";
@@ -1141,6 +1142,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"could not remove the short-alias collision fixtures");
     }
 
+    serial_write(b"SHINU_VFS_DIRECTORY_STAGE_BEGIN\r\n");
     const RENAME_DIRECTORY_SOURCE: &[u8] = b"/Rename source folder";
     const RENAME_DIRECTORY_DESTINATION: &[u8] = b"/Renamed folder with long name";
     const RENAME_CHILD_SOURCE: &[u8] = b"/Rename source folder/Inside file.txt";
@@ -1187,6 +1189,7 @@ fn run_vfs_self_test() {
         Err(_) => fail_storage_self_test(b"could not open a child through the renamed directory path"),
     };
     drop(renamed_child);
+    serial_write(b"SHINU_VFS_CROSS_MOVE_STAGE_BEGIN\r\n");
     const RENAME_OTHER_PARENT: &[u8] = b"/Rename other parent";
     const MOVED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder";
     const MOVED_CHILD_PATH: &[u8] = b"/Rename other parent/Renamed folder/Inside file.txt";
@@ -1287,6 +1290,7 @@ fn run_vfs_self_test() {
     }
     serial_write(b"SHINU_VFS_FAT32_CROSS_DIRECTORY_MOVE_OK\r\n");
 
+    serial_write(b"SHINU_VFS_COPY_STAGE_BEGIN\r\n");
     const COPY_SOURCE_PATH: &[u8] = b"/Copy source long document.bin";
     const COPY_DESTINATION_PATH: &[u8] = b"/Copied long document.bin";
     const COPY_EXISTING_PATH: &[u8] = b"/Existing copy target.bin";
@@ -1294,13 +1298,17 @@ fn run_vfs_self_test() {
     const COPY_EMPTY_DESTINATION_PATH: &[u8] = b"/Empty copy destination.bin";
     const COPY_CONTENT: [u8; 1300] = [b'C'; 1300];
 
+    serial_write(b"SHINU_VFS_COPY_SOURCE_CREATE_BEGIN\\r\\n");
     let mut copy_source = match vfs::create(COPY_SOURCE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create the file-copy source"),
     };
+    serial_write(b"SHINU_VFS_COPY_SOURCE_CREATE_OK\\r\\n");
+    serial_write(b"SHINU_VFS_COPY_SOURCE_WRITE_BEGIN\\r\\n");
     if vfs::write(&mut copy_source, &COPY_CONTENT).ok() != Some(COPY_CONTENT.len()) {
         fail_storage_self_test(b"could not write the file-copy source");
     }
+    serial_write(b"SHINU_VFS_COPY_SOURCE_WRITE_OK\\r\\n");
     drop(copy_source);
 
     let mut existing_copy_target = match vfs::create(COPY_EXISTING_PATH) {
