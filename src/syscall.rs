@@ -223,8 +223,17 @@ fn spawn_user_process(
         return ERROR_BAD_ADDRESS;
     }
 
-    let path = unsafe { core::slice::from_raw_parts(path_address as *const u8, path_length) };
-    if path.contains(&0) {
+    // Capture the path into kernel-owned storage before any VFS operation.
+    // The parent cannot mutate or invalidate process metadata after validation.
+    let mut path_storage = [0u8; MAX_PROCESS_PATH_LENGTH];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            path_address as *const u8,
+            path_storage.as_mut_ptr(),
+            path_length,
+        );
+    }
+    if path_storage[..path_length].contains(&0) {
         return ERROR_INVALID_ARGUMENT;
     }
 
@@ -274,7 +283,8 @@ fn spawn_user_process(
     let argument_slices: [&[u8]; scheduler::MAX_PROCESS_ARGUMENTS] =
         core::array::from_fn(|index| &argument_storage[index][..argument_lengths[index]]);
 
-    process::spawn(path, &argument_slices[..argc]).map_or_else(map_process_error, |pid| pid.as_raw())
+    process::spawn(&path_storage[..path_length], &argument_slices[..argc])
+        .map_or_else(map_process_error, |pid| pid.as_raw())
 }
 
 fn map_wait_error(error: scheduler::WaitError) -> u64 {
