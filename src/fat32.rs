@@ -29,7 +29,6 @@ pub enum Fat32Error {
     DirectoryNotEmpty,
     IsDirectory,
     NotDirectory,
-    UnsupportedOperation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -584,8 +583,11 @@ impl Volume {
         short_name: &[u8; 11],
     ) -> Result<bool, Fat32Error> {
         let mut found = false;
+        let candidate_name = fat32_lfn::format_short_name(short_name, 0);
         self.visit_directory_entries(device, directory_cluster, |entry| {
-            if entry.short_name == *short_name {
+            if entry.short_name == *short_name
+                || entry.name.eq_ignore_ascii_case(&candidate_name)
+            {
                 found = true;
                 false
             } else {
@@ -1404,8 +1406,226 @@ impl Volume {
         self.flush_if_supported(device)
     }
 
-    /// Renames a file or directory within the same parent directory.
-    /// The new directory record is committed before the old LFN/SFN sequence is removed.
+
+    /// Reads and validates the FAT32 ".." entry of a non-root directory.
+    /// The on-disk value zero represents the root directory cluster.
+    fn directory_parent_cluster<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory_cluster: u32,
+    ) -> Result<u32, Fat32Error> {
+        if directory_cluster == self.root_cluster || !self.is_valid_cluster(directory_cluster) {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let first_sector = self.cluster_lba(directory_cluster)?;
+        let mut sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(first_sector, &mut sector)
+            .map_err(Fat32Error::Block)?;
+
+        let dot = &sector[..32];
+        let dotdot = &sector[32..64];
+        if dot[..11] != *b".          "
+            || dot[11] & DIRECTORY_ATTRIBUTE == 0
+            || dotdot[..11] != *b"..         "
+            || dotdot[11] & DIRECTORY_ATTRIBUTE == 0
+        {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let dot_cluster =
+            ((u32::from(read_u16(dot, 20)?) << 16) | u32::from(read_u16(dot, 26)?))
+                & 0x0FFF_FFFF;
+        if dot_cluster != directory_cluster {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let parent_cluster =
+            ((u32::from(read_u16(dotdot, 20)?) << 16) | u32::from(read_u16(dotdot, 26)?))
+                & 0x0FFF_FFFF;
+        if parent_cluster == 0 {
+            return Ok(self.root_cluster);
+        }
+        if !self.is_valid_cluster(parent_cluster) || parent_cluster == directory_cluster {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        Ok(parent_cluster)
+    }
+
+    /// Updates a directory's ".." entry after verifying its current parent.
+    fn update_directory_parent<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory_cluster: u32,
+        expected_parent: u32,
+        new_parent: u32,
+    ) -> Result<(), Fat32Error> {
+        if new_parent != self.root_cluster && !self.is_valid_cluster(new_parent) {
+            return Err(Fat32Error::CorruptVolume);
+        }
+        if self.directory_parent_cluster(device, directory_cluster)? != expected_parent {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let first_sector = self.cluster_lba(directory_cluster)?;
+        let mut sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(first_sector, &mut sector)
+            .map_err(Fat32Error::Block)?;
+
+        let stored_parent = if new_parent == self.root_cluster {
+            0
+        } else {
+            new_parent
+        };
+        sector[52..54].copy_from_slice(&((stored_parent >> 16) as u16).to_le_bytes());
+        sector[58..60].copy_from_slice(&(stored_parent as u16).to_le_bytes());
+        device
+            .write_sectors(first_sector, &sector)
+            .map_err(Fat32Error::Block)?;
+        self.flush_if_supported(device)
+    }
+
+    /// Rejects moving a directory into itself or any of its descendants.
+    fn ensure_directory_move_is_acyclic<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        moving_cluster: u32,
+        destination_parent: u32,
+    ) -> Result<(), Fat32Error> {
+        let mut current = destination_parent;
+        let mut traversed = 0u32;
+
+        loop {
+            if current == moving_cluster {
+                return Err(Fat32Error::InvalidPath);
+            }
+            if current == self.root_cluster {
+                return Ok(());
+            }
+
+            current = self.directory_parent_cluster(device, current)?;
+            traversed = traversed.saturating_add(1);
+            if traversed > self.cluster_count {
+                return Err(Fat32Error::CorruptVolume);
+            }
+        }
+    }
+
+    /// Checks whether the short-name slot is already marked deleted.
+    ///
+    /// This read-back resolves block devices that report a write error after
+    /// the sector has actually reached the device.
+    fn directory_slot_is_deleted<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        slot: DirectorySlot,
+    ) -> Result<bool, Fat32Error> {
+        if slot.offset.checked_add(32).is_none_or(|end| end > SECTOR_SIZE)
+            || slot.offset % 32 != 0
+        {
+            return Err(Fat32Error::CorruptVolume);
+        }
+
+        let mut sector = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(slot.sector_lba, &mut sector)
+            .map_err(Fat32Error::Block)?;
+        Ok(sector[slot.offset] == 0xE5)
+    }
+
+    /// Removes a moved entry from its old parent without exposing a duplicate.
+    ///
+    /// The SFN is the namespace commit point and is deleted before any LFN
+    /// records. Once the SFN is gone, leftover LFN records are unreachable
+    /// metadata, not a second directory entry. Cleanup of those records is
+    /// best-effort so a partial LFN cleanup cannot turn a completed move into
+    /// an apparent failure.
+    fn delete_moved_directory_entry<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        entry: &DirectoryEntry,
+    ) -> Result<(), Fat32Error> {
+        let short_slot = DirectorySlot {
+            sector_lba: entry.directory_sector,
+            offset: entry.directory_offset,
+        };
+
+        if let Err(error) = self.mark_directory_entry_deleted(
+            device,
+            short_slot.sector_lba,
+            short_slot.offset,
+        ) {
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+
+        if let Err(error) = self.flush_if_supported(device) {
+            // Do not roll the move back if the SFN is already gone: doing so
+            // could make the old parent visible again after the commit point.
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+
+        for slot in entry.lfn_slots.iter().take(entry.lfn_count as usize) {
+            let _ = self.mark_directory_entry_deleted(device, slot.sector_lba, slot.offset);
+        }
+        let _ = self.flush_if_supported(device);
+        Ok(())
+    }
+
+    /// Removes a newly-published entry during move rollback, SFN first.
+    ///
+    /// The caller restores the moved directory's ".." entry only after this
+    /// method confirms that the destination SFN is no longer visible.
+    fn delete_directory_slots_short_first<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        slots: &[DirectorySlot],
+    ) -> Result<(), Fat32Error> {
+        let short_slot = slots.last().copied().ok_or(Fat32Error::CorruptVolume)?;
+        if let Err(error) = self.mark_directory_entry_deleted(
+            device,
+            short_slot.sector_lba,
+            short_slot.offset,
+        ) {
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+
+        for slot in &slots[..slots.len() - 1] {
+            let _ = self.mark_directory_entry_deleted(device, slot.sector_lba, slot.offset);
+        }
+        if let Err(error) = self.flush_if_supported(device) {
+            if !self.directory_slot_is_deleted(device, short_slot)? {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks a partially-created or newly-published directory entry sequence as deleted.
+    fn delete_directory_slots<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        slots: &[DirectorySlot],
+    ) -> Result<(), Fat32Error> {
+        for slot in slots {
+            self.mark_directory_entry_deleted(device, slot.sector_lba, slot.offset)?;
+        }
+        self.flush_if_supported(device)
+    }
+
+    /// Renames or moves a file or directory without copying its cluster chain.
+    ///
+    /// The destination directory entry is made durable before the old entry is
+    /// removed. For directory moves, the child's ".." record is updated before
+    /// unlinking the old parent entry.
     pub fn rename<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -1415,14 +1635,11 @@ impl Volume {
         let (source_parent, source_name) = self.resolve_parent_and_name(device, source)?;
         let (destination_parent, destination_name) =
             self.resolve_parent_and_name(device, destination)?;
-        if source_parent != destination_parent {
-            return Err(Fat32Error::UnsupportedOperation);
-        }
 
         let source_entry = self
             .find_directory_entry(device, source_parent, &source_name)?
             .ok_or(Fat32Error::NotFound)?;
-        if source_entry.name == destination_name {
+        if source_parent == destination_parent && source_entry.name == destination_name {
             return Ok(());
         }
 
@@ -1436,13 +1653,37 @@ impl Volume {
             }
         }
 
-        let new_short_name = self.choose_short_name_except(
-            device,
-            source_parent,
-            &destination_name,
-            (source_entry.directory_sector, source_entry.directory_offset),
-            &source_entry.short_name,
-        )?;
+        let is_directory = source_entry.attributes & DIRECTORY_ATTRIBUTE != 0;
+        if is_directory {
+            if !self.is_valid_cluster(source_entry.first_cluster)
+                || source_entry.first_cluster == self.root_cluster
+            {
+                return Err(Fat32Error::CorruptVolume);
+            }
+            if source_parent != destination_parent
+                && self.directory_parent_cluster(device, source_entry.first_cluster)?
+                    != source_parent
+            {
+                return Err(Fat32Error::CorruptVolume);
+            }
+            self.ensure_directory_move_is_acyclic(
+                device,
+                source_entry.first_cluster,
+                destination_parent,
+            )?;
+        }
+
+        let new_short_name = if source_parent == destination_parent {
+            self.choose_short_name_except(
+                device,
+                destination_parent,
+                &destination_name,
+                (source_entry.directory_sector, source_entry.directory_offset),
+                &source_entry.short_name,
+            )?
+        } else {
+            self.choose_short_name(device, destination_parent, &destination_name)?
+        };
         let needs_long_name =
             fat32_lfn::format_short_name(&new_short_name, 0) != destination_name;
         let long_entries = if needs_long_name {
@@ -1477,13 +1718,18 @@ impl Volume {
 
         let slots = self.find_free_directory_slots(
             device,
-            source_parent,
+            destination_parent,
             long_entries.len() + 1,
         )?;
         for (entry, slot) in long_entries.iter().zip(slots.iter()) {
             let mut raw = [0u8; 32];
             raw.copy_from_slice(entry);
-            self.write_directory_entry(device, slot.sector_lba, slot.offset, &raw)?;
+            if let Err(error) =
+                self.write_directory_entry(device, slot.sector_lba, slot.offset, &raw)
+            {
+                let _ = self.delete_directory_slots(device, &slots);
+                return Err(error);
+            }
         }
 
         let new_short_slot = slots.last().copied().ok_or(Fat32Error::CorruptVolume)?;
@@ -1491,17 +1737,55 @@ impl Volume {
         new_short_entry.copy_from_slice(source_raw);
         new_short_entry[..11].copy_from_slice(&new_short_name);
         // NT case flags belong to the previous short name; LFN records carry
-        // the exact spelling of the renamed entry.
+        // the exact spelling of the moved or renamed entry.
         new_short_entry[12] = 0;
-        self.write_directory_entry(
+        if let Err(error) = self.write_directory_entry(
             device,
             new_short_slot.sector_lba,
             new_short_slot.offset,
             &new_short_entry,
-        )?;
-        self.flush_if_supported(device)?;
+        ) {
+            let _ = self.delete_directory_slots(device, &slots);
+            return Err(error);
+        }
+        if let Err(error) = self.flush_if_supported(device) {
+            let _ = self.delete_directory_slots(device, &slots);
+            return Err(error);
+        }
 
-        self.delete_directory_entry(device, &source_entry)
+        if is_directory && source_parent != destination_parent {
+            if let Err(error) = self.update_directory_parent(
+                device,
+                source_entry.first_cluster,
+                source_parent,
+                destination_parent,
+            ) {
+                let _ = self.delete_directory_slots(device, &slots);
+                return Err(error);
+            }
+        }
+
+        // The old SFN is removed first: that is the namespace commit point.
+        // If it cannot be removed, unpublish the destination before restoring
+        // ".." so the directory is never intentionally exposed in two parents.
+        if let Err(error) = self.delete_moved_directory_entry(device, &source_entry) {
+            if self.delete_directory_slots_short_first(device, &slots).is_ok() {
+                if is_directory && source_parent != destination_parent {
+                    let _ = self.update_directory_parent(
+                        device,
+                        source_entry.first_cluster,
+                        destination_parent,
+                        source_parent,
+                    );
+                }
+            }
+            return Err(error);
+        }
+
+        // Do not reclaim or copy the entry's cluster chain: the new SFN points
+        // to the same data. The old SFN is already gone; any LFN cleanup failure
+        // leaves only unreachable LFN records and does not undo the move.
+        Ok(())
     }
 
     /// Returns the on-disk identity of a regular file without opening it.
