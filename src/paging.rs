@@ -182,10 +182,6 @@ impl PageMapper {
         if !is_canonical(virtual_address) {
             return Err(PagingError::InvalidAddress);
         }
-        if virtual_address & (1 << 47) != 0 {
-            return Ok(false);
-        }
-
         let root = self.table_pointer(self.root_physical)?;
         let pml4e = Self::read_entry(root, ((virtual_address >> 39) & 0x1FF) as usize);
         if pml4e & PAGE_PRESENT == 0 || pml4e & PAGE_USER == 0 {
@@ -490,13 +486,9 @@ impl AddressSpace {
         // from the bootloader into an address space intended for ring 3.
         for index in 256..512 {
             let entry = PageMapper::read_entry(active_root, index);
-            if entry & PAGE_PRESENT != 0 && entry & PAGE_USER != 0 {
-                unsafe {
-                    let _ = memory::free_page(root_page);
-                }
-                return Err(PagingError::UserAccessConflict);
-            }
-            PageMapper::write_entry(new_root, index, entry);
+            // Enforce supervisor access at the highest level in the new root,
+            // even if the bootloader left U/S set on an intermediate entry.
+            PageMapper::write_entry(new_root, index, entry & !PAGE_USER);
         }
 
         Ok(Self {
