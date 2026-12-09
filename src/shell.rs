@@ -1298,17 +1298,17 @@ fn run_vfs_self_test() {
     const COPY_EMPTY_DESTINATION_PATH: &[u8] = b"/Empty copy destination.bin";
     const COPY_CONTENT: [u8; 1300] = [b'C'; 1300];
 
-    serial_write(b"SHINU_VFS_COPY_SOURCE_CREATE_BEGIN\\r\\n");
+    serial_write(b"SHINU_VFS_COPY_SOURCE_CREATE_BEGIN\r\n");
     let mut copy_source = match vfs::create(COPY_SOURCE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create the file-copy source"),
     };
-    serial_write(b"SHINU_VFS_COPY_SOURCE_CREATE_OK\\r\\n");
-    serial_write(b"SHINU_VFS_COPY_SOURCE_WRITE_BEGIN\\r\\n");
+    serial_write(b"SHINU_VFS_COPY_SOURCE_CREATE_OK\r\n");
+    serial_write(b"SHINU_VFS_COPY_SOURCE_WRITE_BEGIN\r\n");
     if vfs::write(&mut copy_source, &COPY_CONTENT).ok() != Some(COPY_CONTENT.len()) {
         fail_storage_self_test(b"could not write the file-copy source");
     }
-    serial_write(b"SHINU_VFS_COPY_SOURCE_WRITE_OK\\r\\n");
+    serial_write(b"SHINU_VFS_COPY_SOURCE_WRITE_OK\r\n");
     drop(copy_source);
 
     let mut existing_copy_target = match vfs::create(COPY_EXISTING_PATH) {
