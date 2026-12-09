@@ -609,7 +609,8 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")       # exit(42) if BSS is dirty
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
-              struct.pack_into("<Q", elf_code, message_immediate, 0x00400000 + 0x1000 + len(elf_code))
+              # The PT_LOAD maps file offset 0x1000 at virtual address 0x00400000.
+              struct.pack_into("<Q", elf_code, message_immediate, 0x00400000 + len(elf_code))
 
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
