@@ -137,6 +137,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
         process::ProcessError::InvalidPath | process::ProcessError::InvalidArguments => {
             ERROR_INVALID_ARGUMENT
         }
+        process::ProcessError::TooManyArguments => ERROR_TOO_MANY_ARGUMENTS,
         process::ProcessError::NotUserTask => ERROR_NOT_PERMITTED,
         process::ProcessError::NotFound => (-2i64) as u64,
         process::ProcessError::IsDirectory => ERROR_IS_DIRECTORY,
@@ -189,12 +190,12 @@ fn copy_user_string(address: u64, destination: &mut [u8; 256]) -> Result<usize, 
             return Ok(index);
         }
         if index == scheduler::MAX_PROCESS_ARGUMENT_LENGTH {
-            return Err(ERROR_INVALID_ARGUMENT);
+            return Err(ERROR_TOO_MANY_ARGUMENTS);
         }
         destination[index] = byte;
     }
 
-    Err(ERROR_INVALID_ARGUMENT)
+    Err(ERROR_TOO_MANY_ARGUMENTS)
 }
 
 fn spawn_user_process(
