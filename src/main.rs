@@ -45,6 +45,7 @@ mod partition;
 mod scheduler;
 mod shell;
 mod syscall;
+mod user;
 mod terminal;
 mod vfs;
 mod virtio_blk;
@@ -1016,6 +1017,38 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"SHINU_SCHEDULER_TASK_LIFECYCLE_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_SLEEP_READY\r\n");
     serial_write(b"SHINU_SCHEDULER_READY\r\n");
+
+    let user_task = match scheduler::spawn_user(user::program()) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"could not create the isolated ring-3 test process"),
+    };
+    interrupts::enable();
+    if scheduler::wait_for(user_task).is_err() {
+        fail(b"waiting for the ring-3 test process failed");
+    }
+    if scheduler::task_exit_code(user_task) != Some(0) {
+        fail(b"ring-3 process did not exit successfully through the syscall ABI");
+    }
+    if syscall::user_write_calls() != 1 || syscall::user_write_bytes() == 0 {
+        fail(b"ring-3 write syscall did not validate and print the user buffer");
+    }
+    serial_write(b"Ring-3 execution and int 0x80 write/exit syscalls: verified\r\n");
+    serial_write(b"SHINU_USERMODE_WRITE_OK\r\n");
+    serial_write(b"SHINU_USERMODE_READY\r\n");
+
+    let fault_task = match scheduler::spawn_user(user::fault_program()) {
+        Ok(task_id) => task_id,
+        Err(_) => fail(b"could not create the ring-3 exception-isolation process"),
+    };
+    if scheduler::wait_for(fault_task).is_err() {
+        fail(b"waiting for the ring-3 fault-isolation process failed");
+    }
+    if scheduler::task_exit_code(fault_task) != Some(-7) {
+        fail(b"user-mode exception was not isolated to its own process");
+    }
+    serial_write(b"Ring-3 invalid-opcode exception terminated only its process: verified\r\n");
+    serial_write(b"SHINU_USERMODE_FAULT_ISOLATED\r\n");
+    interrupts::disable();
 
     let observed_ticks = clock::ticks();
     if observed_ticks < target_ticks {

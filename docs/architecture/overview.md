@@ -124,7 +124,7 @@ The first PCI inventory uses the ACPI MCFG table to locate Enhanced Configuratio
 
 The kernel reads the active CR3 and modifies the bootloader-provided four-level page tables. It allocates missing page-table levels from the physical page allocator, creates supervisor and user-accessible 4 KiB mappings, translates addresses through 4 KiB/2 MiB/1 GiB entries, and removes 4 KiB mappings with a local TLB invalidation. User mappings are restricted to the lower canonical address half. Newly allocated intermediate entries receive the U/S bit along with user leaves; an existing supervisor-only branch is never widened, preventing previously dormant user leaves from becoming accessible. Each leaf PTE continues to determine whether an individual page is accessible from ring 3.
 
-The QEMU self-test maps a physical page at an unused kernel-half virtual address, verifies reads/writes and translation, unmaps it, and confirms that the HHDM alias remains valid. It then verifies user/supervisor leaf permissions, lower-half restrictions, and rejection of attempts to widen an existing supervisor-only branch. A separate `AddressSpace` owns a fresh PML4 root and its user page-table frames, copies the kernel-half entries while clearing U/S at the new PML4 level, and starts with an empty user half. QEMU verifies that kernel text and HHDM aliases remain mapped in the new root, a user page is visible only through that root, unmapping works, and dropping the inactive address space reclaims its privately owned page-table frames. This stage does not load CR3; context switching, process isolation, ring-3 execution, and user memory reclamation are not implemented yet. Five-level paging (LA57) is detected and rejected explicitly until a five-level walker is implemented.
+The QEMU self-test maps a physical page at an unused kernel-half virtual address, verifies reads/writes and translation, unmaps it, and confirms that the HHDM alias remains valid. It then verifies user/supervisor leaf permissions, lower-half restrictions, and rejection of attempts to widen an existing supervisor-only branch. A separate `AddressSpace` owns a fresh PML4 root and its user page-table frames, copies the kernel-half entries while clearing U/S at the new PML4 level, and starts with an empty user half. QEMU verifies that kernel text and HHDM aliases remain mapped in the new root, a user page is visible only through that root, unmapping works, and dropping the inactive address space reclaims its privately owned page-table frames. The scheduler loads each selected address-space root into CR3. User code pages are mapped read-only/executable and user stacks writable/NX; user page frames are reclaimed when a terminated task slot is safely reused. Five-level paging (LA57) is detected and rejected explicitly until a five-level walker is implemented.
 
 ## Block storage and initial driver model
 
@@ -144,6 +144,16 @@ The shell exposes `cat`, `ls`, `touch`, `write`, `append`, `truncate`, `mv` (sam
 
 CI creates test FAT32 disks in MBR and GPT form and verifies file operations in QEMU. The VFS tests cover existing and newly created long names, UTF-16/Unicode names, 8.3 alias collisions, LFN records spanning a directory-cluster boundary, deletion and rename of LFN sequences, same-parent file/directory rename, streaming multi-cluster and empty-file copy, existing-destination protection, open child handles across a directory rename, open-file rename rejection, short-alias versus LFN name collisions, the 255-code-unit name limit, file shrinking and extension, zero-filling of newly exposed ranges, zero-length files, cluster reclamation, and rejection of lengths beyond FAT32's size field. GPT images are tested with a valid primary table, backup-table recovery, and a non-FAT32 Basic Data partition preceding the FAT32 volume.
 
+## User mode and initial syscall ABI
+
+The first ring-3 execution path uses a private four-level address space per user task. Kernel-half mappings are shared as supervisor-only entries; the user half begins empty. A test process receives one read-only executable code page and one private writable, non-executable stack page. Timer-driven scheduling switches CR3 between the kernel root and the selected user root. The scheduler updates TSS.RSP0 to the selected user task's kernel stack before returning to CPL3, so subsequent interrupts and exceptions enter a task-owned kernel stack.
+
+User software enters the initial system-call ABI through interrupt vector 0x80, whose IDT gate is callable from CPL3. RAX selects the operation and RDI/RSI carry arguments:
+- syscall 0: exit(status), with status in RDI;
+- syscall 1: write(buffer, length), with a maximum length of 256 bytes; RAX returns the written byte count or a negative error.
+
+The kernel validates every page touched by a write buffer against the active address space before reading it. User CPU exceptions terminate only the faulting task and preserve the kernel; kernel exceptions remain fatal. The initial test image is a position-independent built-in program, not yet an ELF loader. Process arguments, shared memory, a filesystem-backed executable format, full syscall services, and privilege-aware device drivers remain future work.
+
 ## Planned subsystem order
 
 1. Reliable boot and serial diagnostics.
@@ -152,8 +162,8 @@ CI creates test FAT32 disks in MBR and GPT form and verifies file operations in 
 4. Virtual memory, page ownership/reclamation, and kernel heap allocation.
 5. Controller-independent clocksource/timekeeping, general interrupt-controller abstraction, high-resolution timers, and a fuller process/thread model built on the initial kernel-thread scheduler.
 6. Device-driver model and storage.
-7. Expand VFS and filesystem support; then introduce user mode, a system-call ABI, and the first user-space process.
-8. User-space shell, system services, and a graphical environment.
+7. Introduce user mode, isolated process address spaces, a system-call ABI, and the first user-space process.
+8. Expand VFS and filesystem support for user processes, then build a user-space shell, system services, and a graphical environment.
 9. Installer, updates, recovery, and supported hardware matrix.
 
 The order may change when a dependency or technical finding justifies it.
