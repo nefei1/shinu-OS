@@ -1,4 +1,4 @@
-use crate::{clock, fpu::FxState, gdt, memory, paging};
+use crate::{clock, elf, fpu::FxState, gdt, memory, paging, vfs};
 
 use core::{
     arch::asm,
@@ -19,6 +19,13 @@ const WORKER_SLEEP_TEST_TICKS: u64 = 3;
 const USER_CODE_BASE: u64 = 0x0040_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
+const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
+const MAX_USER_FILES: usize = 4;
+const USER_FILE_READ: u64 = 1 << 0;
+const USER_FILE_WRITE: u64 = 1 << 1;
+const USER_FILE_CREATE: u64 = 1 << 2;
+const USER_FILE_APPEND: u64 = 1 << 3;
+const USER_FILE_OPEN_FLAGS: u64 = USER_FILE_READ | USER_FILE_WRITE | USER_FILE_CREATE | USER_FILE_APPEND;
 
 pub type ThreadEntry = extern "C" fn(usize);
 
@@ -54,6 +61,13 @@ impl TaskId {
 
 struct UserPage(NonNull<u8>);
 
+struct UserFile {
+    file: vfs::File,
+    readable: bool,
+    writable: bool,
+    append: bool,
+}
+
 impl UserPage {
     fn allocate() -> Option<Self> {
         memory::allocate_zeroed_page().map(Self)
@@ -80,7 +94,8 @@ struct Task {
     generation: u64,
     waiting_for: Option<TaskId>,
     address_space: Option<paging::AddressSpace>,
-    user_pages: [Option<UserPage>; 2],
+    user_pages: [Option<UserPage>; MAX_USER_PAGES],
+    user_files: [Option<UserFile>; MAX_USER_FILES],
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -96,7 +111,8 @@ impl Task {
             generation: 0,
             waiting_for: None,
             address_space: None,
-            user_pages: [None, None],
+            user_pages: [const { None }; MAX_USER_PAGES],
+            user_files: [const { None }; MAX_USER_FILES],
             user_mode: false,
             exit_code: None,
             state: TaskState::Empty,
@@ -205,9 +221,20 @@ pub enum SchedulerError {
     OutOfMemory,
     AddressSpaceCreationFailed,
     Paging(paging::PagingError),
+    Elf(elf::ElfError),
 }
 
 
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserFileError {
+    NotUserTask,
+    InvalidDescriptor,
+    DescriptorTableFull,
+    InvalidFlags,
+    PermissionDenied,
+    Vfs(vfs::VfsError),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WaitError {
@@ -294,8 +321,99 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     true
 }
 
+/// Builds the minimal System V AMD64 process-entry stack inside the private user page.
+///
+/// Layout: argc, argv pointers and terminator, envp terminator, then auxiliary
+/// vector entries for AT_PAGESZ, AT_ENTRY, and AT_NULL.
+fn build_initial_user_stack(
+    stack_page: &UserPage,
+    argv0: &[u8],
+    entry_point: u64,
+) -> Result<u64, SchedulerError> {
+    const MAX_ARGUMENT_LENGTH: usize = 255;
+    const AT_PAGESZ: u64 = 6;
+    const AT_ENTRY: u64 = 9;
+    const AT_NULL: u64 = 0;
+
+    if argv0.is_empty() || argv0.len() > MAX_ARGUMENT_LENGTH || argv0.contains(&0) {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+
+    let page_size = memory::PAGE_SIZE as usize;
+    let string_size = argv0
+        .len()
+        .checked_add(1)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let string_offset = page_size
+        .checked_sub(string_size)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+
+    let argv0_address = USER_STACK_BASE
+        .checked_add(string_offset as u64)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+
+    // The page was freshly zeroed, but write the NUL terminator explicitly.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            argv0.as_ptr(),
+            stack_page.0.as_ptr().add(string_offset),
+            argv0.len(),
+        );
+        stack_page
+            .0
+            .as_ptr()
+            .add(string_offset + argv0.len())
+            .write(0);
+    }
+
+    let initial_words = [
+        1u64,                 // argc
+        argv0_address,       // argv[0]
+        0,                   // argv[1] terminator
+        0,                   // envp[0] terminator
+        AT_PAGESZ,
+        memory::PAGE_SIZE,
+        AT_ENTRY,
+        entry_point,
+        AT_NULL,
+        0,
+    ];
+    let table_size = initial_words
+        .len()
+        .checked_mul(size_of::<u64>())
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let unaligned_offset = string_offset
+        .checked_sub(table_size)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+    let table_offset = unaligned_offset & !0xF;
+    let stack_pointer = USER_STACK_BASE
+        .checked_add(table_offset as u64)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
+
+    if stack_pointer < USER_STACK_BASE
+        || stack_pointer >= USER_STACK_TOP
+        || stack_pointer & 0xF != 0
+    {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            initial_words.as_ptr(),
+            stack_page.0.as_ptr().add(table_offset).cast::<u64>(),
+            initial_words.len(),
+        );
+    }
+
+    Ok(stack_pointer)
+}
+
 /// Builds an interrupt frame that returns directly to a ring-3 entry point.
-fn prepare_user_task(task: &mut Task) -> bool {
+fn prepare_user_task(
+    task: &mut Task,
+    entry_point: u64,
+    user_stack_pointer: u64,
+) -> bool {
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -306,7 +424,12 @@ fn prepare_user_task(task: &mut Task) -> bool {
     else {
         return false;
     };
-    if frame_address < stack_start || frame_address & 0xF != 0 {
+    if frame_address < stack_start
+        || frame_address & 0xF != 0
+        || user_stack_pointer < USER_STACK_BASE
+        || user_stack_pointer > USER_STACK_TOP
+        || user_stack_pointer & 0xF != 0
+    {
         return false;
     }
 
@@ -317,10 +440,10 @@ fn prepare_user_task(task: &mut Task) -> bool {
         for index in 0..SAVED_FRAME_WORDS {
             frame.add(index).write(0);
         }
-        frame.add(17).write(USER_CODE_BASE);
+        frame.add(17).write(entry_point);
         frame.add(18).write(gdt::USER_CODE_SELECTOR);
         frame.add(19).write(INITIAL_RFLAGS);
-        frame.add(20).write(USER_STACK_TOP);
+        frame.add(20).write(user_stack_pointer);
         frame.add(21).write(gdt::USER_DATA_SELECTOR);
     }
 
@@ -334,11 +457,19 @@ fn prepare_user_task(task: &mut Task) -> bool {
     true
 }
 
+fn close_user_files(task: &mut Task) {
+    for file in &mut task.user_files {
+        drop(file.take());
+    }
+}
+
 fn release_user_resources(task: &mut Task) {
+    close_user_files(task);
     // Drop page tables before returning the user frames to the physical allocator.
     drop(task.address_space.take());
-    drop(task.user_pages[0].take());
-    drop(task.user_pages[1].take());
+    for page in &mut task.user_pages {
+        drop(page.take());
+    }
     task.user_mode = false;
     task.exit_code = None;
 }
@@ -393,6 +524,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_task;
         if state.initialized && current < state.task_count {
+            close_user_files(&mut state.tasks[current]);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
@@ -629,11 +761,68 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
     result
 }
 
+/// Publishes a fully prepared user address space as a schedulable task.
+///
+/// All page allocation and mapping is completed before the task becomes visible
+/// to the timer scheduler. On every error path the local address space and page
+/// owners are dropped without exposing a partially initialized process.
+fn enqueue_user_task(
+    address_space: paging::AddressSpace,
+    user_pages: [Option<UserPage>; MAX_USER_PAGES],
+    entry_point: u64,
+    user_stack_pointer: u64,
+) -> Result<TaskId, SchedulerError> {
+    let mut address_space = Some(address_space);
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.initialized {
+            Err(SchedulerError::NotInitialized)
+        } else if !state.active {
+            Err(SchedulerError::SchedulerInactive)
+        } else {
+            match find_available_task_slot(state) {
+                None => Err(SchedulerError::TaskCapacityReached),
+                Some(slot) => {
+                    let task = &mut state.tasks[slot];
+                    match task.generation.checked_add(1) {
+                        None => Err(SchedulerError::TaskGenerationExhausted),
+                        Some(generation) => {
+                            release_user_resources(task);
+                            if prepare_user_task(task, entry_point, user_stack_pointer) {
+                                task.address_space = address_space.take();
+                                task.user_pages = user_pages;
+                                task.user_mode = true;
+                                task.exit_code = None;
+                                task.generation = generation;
+                                Ok(TaskId { slot, generation })
+                            } else {
+                                Err(SchedulerError::InvalidTaskStack)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    result
+}
+
 /// Creates an isolated single-page user program with a private writable stack.
 ///
-/// The code page is user-readable/executable and read-only; the stack page is
-/// user-readable/writable and NX. Both frames are reclaimed when the terminated
-/// task slot is safely reused.
+/// This small built-in test path remains useful for validating privilege
+/// transitions independently of the filesystem-backed ELF loader.
 pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     if program.is_empty() {
         return Err(SchedulerError::InvalidUserProgram);
@@ -668,55 +857,214 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
         .map_user_page(USER_STACK_BASE, stack_physical)
         .map_err(SchedulerError::Paging)?;
 
-    let mut address_space = Some(address_space);
-    let mut code_page = Some(code_page);
-    let mut stack_page = Some(stack_page);
+    let mut user_pages = core::array::from_fn(|_| None);
+    user_pages[0] = Some(code_page);
+    user_pages[1] = Some(stack_page);
+    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP)
+}
 
-    let restore_interrupts = !interrupts_are_disabled();
-    unsafe {
-        asm!("cli", options(nostack));
-    }
+/// Loads a validated static ELF64 executable into an isolated address space.
+///
+/// PT_LOAD file bytes are copied to their virtual offsets. Newly allocated
+/// frames are zero-filled first, which supplies the required zero-filled
+/// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
+/// are applied independently; the parser rejects overlapping pages and W+X.
+pub fn spawn_elf(bytes: &[u8], argv0: &[u8]) -> Result<TaskId, SchedulerError> {
+    let image = elf::parse(bytes).map_err(SchedulerError::Elf)?;
+    let mut address_space =
+        paging::AddressSpace::new().map_err(SchedulerError::Paging)?;
+    let mut user_pages = core::array::from_fn(|_| None);
+    let mut page_index = 0usize;
 
-    let result = {
-        let state = unsafe { &mut *SCHEDULER.0.get() };
-        if !state.initialized {
-            Err(SchedulerError::NotInitialized)
-        } else if !state.active {
-            Err(SchedulerError::SchedulerInactive)
-        } else {
-            match find_available_task_slot(state) {
-                None => Err(SchedulerError::TaskCapacityReached),
-                Some(slot) => {
-                    let task = &mut state.tasks[slot];
-                    match task.generation.checked_add(1) {
-                        None => Err(SchedulerError::TaskGenerationExhausted),
-                        Some(generation) => {
-                            release_user_resources(task);
-                            if prepare_user_task(task) {
-                                task.address_space = address_space.take();
-                                task.user_pages = [code_page.take(), stack_page.take()];
-                                task.user_mode = true;
-                                task.exit_code = None;
-                                task.generation = generation;
-                                Ok(TaskId { slot, generation })
-                            } else {
-                                Err(SchedulerError::InvalidTaskStack)
-                            }
-                        }
-                    }
+    for segment in &image.segments {
+        let file_virtual_end = segment
+            .virtual_address
+            .checked_add(segment.file_size as u64)
+            .ok_or(SchedulerError::InvalidUserProgram)?;
+
+        for virtual_page in
+            (segment.page_start..segment.page_end).step_by(memory::PAGE_SIZE as usize)
+        {
+            if page_index >= elf::MAX_LOAD_PAGES {
+                return Err(SchedulerError::InvalidUserProgram);
+            }
+
+            let page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+            let page_virtual_end = virtual_page + memory::PAGE_SIZE;
+            let copy_start = segment.virtual_address.max(virtual_page);
+            let copy_end = file_virtual_end.min(page_virtual_end);
+
+            if copy_start < copy_end {
+                let source_offset = segment
+                    .file_offset
+                    .checked_add((copy_start - segment.virtual_address) as usize)
+                    .ok_or(SchedulerError::InvalidUserProgram)?;
+                let destination_offset = (copy_start - virtual_page) as usize;
+                let copy_length = (copy_end - copy_start) as usize;
+
+                // The ELF parser validated the complete file range and the
+                // segment/page intersection before any memory is accessed.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(source_offset),
+                        page.0.as_ptr().add(destination_offset),
+                        copy_length,
+                    );
                 }
             }
-        }
-    };
 
-    if restore_interrupts {
-        unsafe {
-            asm!("sti", options(nostack));
+            let physical = page
+                .physical_address()
+                .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+            address_space
+                .map_user_page_with_permissions(
+                    virtual_page,
+                    physical,
+                    segment.writable,
+                    segment.executable,
+                )
+                .map_err(SchedulerError::Paging)?;
+
+            user_pages[page_index] = Some(page);
+            page_index += 1;
         }
     }
 
-    // Unused local resources are automatically dropped on every error path.
-    result
+    if page_index != image.page_count {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+
+    let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+    let user_stack_pointer = build_initial_user_stack(&stack_page, argv0, image.entry_point)?;
+    let stack_physical = stack_page
+        .physical_address()
+        .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+    // AddressSpace reserves an independent three-table path for this stack,
+    // even when the ELF segments occupy the maximum number of PML4 regions.
+    address_space
+        .map_user_page(USER_STACK_BASE, stack_physical)
+        .map_err(SchedulerError::Paging)?;
+    user_pages[page_index] = Some(stack_page);
+
+    enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer)
+}
+
+/// Opens a file in the current user process and returns a process-local descriptor.
+///
+/// Flags: READ, WRITE, CREATE, and APPEND. Creation requires WRITE; APPEND
+/// also requires WRITE and uses the VFS's atomic append operation.
+pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
+    if flags & !USER_FILE_OPEN_FLAGS != 0
+        || flags & (USER_FILE_READ | USER_FILE_WRITE) == 0
+        || (flags & USER_FILE_CREATE != 0 && flags & USER_FILE_WRITE == 0)
+        || (flags & USER_FILE_APPEND != 0 && flags & USER_FILE_WRITE == 0)
+    {
+        return Err(UserFileError::InvalidFlags);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+
+    let descriptor = state.tasks[current]
+        .user_files
+        .iter()
+        .position(Option::is_none)
+        .ok_or(UserFileError::DescriptorTableFull)?;
+    let file = if flags & USER_FILE_CREATE != 0 {
+        vfs::create(path)
+    } else {
+        vfs::open(path)
+    }
+    .map_err(UserFileError::Vfs)?;
+
+    state.tasks[current].user_files[descriptor] = Some(UserFile {
+        file,
+        readable: flags & USER_FILE_READ != 0,
+        writable: flags & USER_FILE_WRITE != 0,
+        append: flags & USER_FILE_APPEND != 0,
+    });
+    Ok(descriptor as u64)
+}
+
+/// Reads from a readable descriptor owned by the current user process.
+pub fn read_user_file(
+    descriptor: u64,
+    output: &mut [u8],
+) -> Result<usize, UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .map_err(|_| UserFileError::InvalidDescriptor)?;
+    if descriptor >= MAX_USER_FILES {
+        return Err(UserFileError::InvalidDescriptor);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let file = state.tasks[current].user_files[descriptor]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    if !file.readable {
+        return Err(UserFileError::PermissionDenied);
+    }
+    vfs::read(&mut file.file, output).map_err(UserFileError::Vfs)
+}
+
+/// Writes to a writable descriptor owned by the current user process.
+pub fn write_user_file(
+    descriptor: u64,
+    input: &[u8],
+) -> Result<usize, UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .map_err(|_| UserFileError::InvalidDescriptor)?;
+    if descriptor >= MAX_USER_FILES {
+        return Err(UserFileError::InvalidDescriptor);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let file = state.tasks[current].user_files[descriptor]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    if !file.writable {
+        return Err(UserFileError::PermissionDenied);
+    }
+    if file.append {
+        vfs::append(&mut file.file, input).map_err(UserFileError::Vfs)
+    } else {
+        vfs::write(&mut file.file, input).map_err(UserFileError::Vfs)
+    }
+}
+
+/// Closes a descriptor owned by the current user process.
+pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .map_err(|_| UserFileError::InvalidDescriptor)?;
+    if descriptor >= MAX_USER_FILES {
+        return Err(UserFileError::InvalidDescriptor);
+    }
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let file = state.tasks[current].user_files[descriptor]
+        .take()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    drop(file);
+    Ok(())
 }
 
 /// Blocks the current thread until the exact task generation has terminated.

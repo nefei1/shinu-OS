@@ -2,7 +2,8 @@ use alloc::vec::Vec;
 
 const ELF_HEADER_SIZE: usize = 64;
 const ELF64_PROGRAM_HEADER_SIZE: usize = 56;
-const MAX_PROGRAM_HEADERS: usize = 16;
+pub const MAX_LOAD_SEGMENTS: usize = 16;
+const MAX_PROGRAM_HEADERS: usize = MAX_LOAD_SEGMENTS;
 pub const MAX_LOAD_PAGES: usize = 44;
 const PAGE_SIZE: u64 = 4096;
 const USER_ADDRESS_MIN: u64 = 0x1_0000;
