@@ -1697,13 +1697,13 @@ jobs:
                       raise SystemExit("The ring-3 process did not consume the first canonical line.")
                   time.sleep(0.05)
 
+              max_wait_marker_count = log_count(b"SHINU_TTY_MAX_WAITING")
               command({
                   "execute": "human-monitor-command",
                   "arguments": {"command-line": "sendkey ret 60"},
                   "id": "tty-empty-enter"
               }, "tty-empty-enter")
 
-              max_wait_marker_count = log_count(b"SHINU_TTY_MAX_WAITING")
               deadline = time.monotonic() + 5
               while log_count(b"SHINU_TTY_MAX_WAITING") <= max_wait_marker_count:
                   if time.monotonic() > deadline:
