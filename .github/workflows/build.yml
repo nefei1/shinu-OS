@@ -253,6 +253,14 @@ jobs:
               if time.monotonic() > deadline:
                   raise SystemExit("The timer did not preempt and schedule both kernel workers.")
               time.sleep(0.05)
+
+          # The boot sequence now verifies ring-3 syscalls and process-local exceptions
+          # after the scheduler marker, so keep QEMU alive through the full kernel self-test.
+          deadline = time.monotonic() + 10
+          while not log_contains(b"SHINU_KERNEL_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The kernel did not complete its user-mode self-tests.")
+              time.sleep(0.05)
           PY
 
           cat build/qemu-keyboard.log
@@ -279,6 +287,9 @@ jobs:
           grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-keyboard.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
 
 
       - name: Build PIC fallback keyboard self-test image
