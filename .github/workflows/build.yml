@@ -594,34 +594,34 @@ jobs:
               # Validate argc == 1 and argv[0] points to "init.elf".
               elf_code += bytes.fromhex("48 83 3C 24 01")               # cmpq $1, (%rsp)
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 8B 44 24 08")               # mov 8(%rsp), %rax
               elf_code += bytes.fromhex("80 38 69")                     # cmpb $'i', (%rax)
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 83 7C 24 10 00")            # argv[1] == NULL
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 83 7C 24 18 00")            # envp[0] == NULL
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 83 7C 24 20 06")            # auxv AT_PAGESZ
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 81 7C 24 28 00 10 00 00")  # auxv page size == 4096
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 83 7C 24 30 09")            # auxv AT_ENTRY
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 81 7C 24 38 00 00 40 00")  # auxv entry == 0x400000
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
               elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00401000) # movabs $BSS, %rbx
               elf_code += b"\x80\x3B\x00"                            # cmpb $0, (%rbx)
               failure_branches.append(len(elf_code))
-              elf_code += b"\x75\x00"
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += b"\xC6\x03\x42"                             # movb $'B', (%rbx)
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write(message)
               message_immediate = len(elf_code) + 2
