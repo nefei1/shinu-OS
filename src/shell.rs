@@ -1652,9 +1652,6 @@ fn execute_mv(argument: &[u8]) {
         Err(crate::vfs::VfsError::Busy) => {
             serial_write(b"Close all open handles before renaming a file.\r\n");
         }
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::UnsupportedOperation)) => {
-            serial_write(b"This filesystem operation is not supported.\r\n");
-        }
         Err(_) => serial_write(b"Unable to rename the entry. Check the source and destination.\r\n"),
     }
 }
