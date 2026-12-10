@@ -2552,13 +2552,19 @@ jobs:
             -monitor none \
             -display none \
             -no-reboot \
-            -no-shutdown
+            -no-shutdown \
+            -d int,cpu_reset,guest_errors \
+            -D build/qemu-modern-debug.log
           qemu_status=$?
           set -e
 
           if [ "$qemu_status" -ne 124 ]; then
             cat build/qemu-modern.log
             echo "Modern-only VirtIO QEMU test exited unexpectedly (status: $qemu_status)." >&2
+            if [ -f build/qemu-modern-debug.log ]; then
+              echo "QEMU interrupt/reset trace (last 120 lines):" >&2
+              tail -n 120 build/qemu-modern-debug.log >&2
+            fi
             exit 1
           fi
 
