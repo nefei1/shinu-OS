@@ -539,7 +539,6 @@ fn run_vfs_self_test() {
     }
     serial_write(b"SHINU_VFS_TEST_WRITE_OK\r\n");
     created.rewind();
-    serial_write(b"SHINU_VFS_TEST_READBACK_BEGIN\r\n");
     let mut written_contents = [0u8; 700];
     let written_length = match vfs::read(&mut created, &mut written_contents) {
         Ok(length) => length,
@@ -551,7 +550,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");
     }
-    serial_write(b"SHINU_VFS_TEST_READBACK_OK\r\n");
 
     if created.seek(10).is_err() || created.position() != 10 {
         fail_storage_self_test(b"FAT32 seek within an existing file failed");
@@ -589,7 +587,6 @@ fn run_vfs_self_test() {
     if appended_length != APPENDED.len() || &appended_contents[..appended_length] != APPENDED {
         fail_storage_self_test(b"FAT32 append read-back contents were incorrect");
     }
-    serial_write(b"SHINU_VFS_TEST_APPEND_OK\r\n");
 
     if !matches!(
         vfs::remove_file(b"/WRITE.TXT"),
@@ -617,7 +614,6 @@ fn run_vfs_self_test() {
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
         fail_storage_self_test(b"VFS retained a stale open-file registry entry after handle drop");
     }
-    serial_write(b"SHINU_VFS_TEST_OPEN_HANDLES_OK\r\n");
 
     const TRUNCATE_PATH: &[u8] = b"/TRUNCATE.TXT";
     let mut truncate_file = match vfs::create(TRUNCATE_PATH) {
@@ -729,7 +725,6 @@ fn run_vfs_self_test() {
     if vfs::remove_file(TRUNCATE_PATH).is_err() {
         fail_storage_self_test(b"could not remove the file-size test file");
     }
-    serial_write(b"SHINU_VFS_TEST_TRUNCATE_OK\r\n");
 
     const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
     let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
@@ -824,15 +819,10 @@ fn run_vfs_self_test() {
     if vfs::remove_file(SHARED_FILE_PATH).is_err() {
         fail_storage_self_test(b"VFS did not release the file after all handles were dropped");
     }
-    serial_write(b"SHINU_VFS_TEST_SHARED_HANDLES_OK\r\n");
 
-    serial_write(b"SHINU_VFS_DIR_CREATE_BEGIN\r\n");
-    let directory_create = vfs::create_directory(b"/TESTDIR");
-    serial_write(b"SHINU_VFS_DIR_CREATE_RETURNED\r\n");
-    if directory_create.is_err() {
+    if vfs::create_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not create a FAT32 subdirectory");
     }
-    serial_write(b"SHINU_VFS_DIR_ROOT_LIST_BEGIN\r\n");
     let mut saw_nested_directory = false;
     if vfs::list_directory(b"/", |entry| {
         if entry.name == "TESTDIR" && entry.is_directory() {
@@ -841,20 +831,14 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_nested_directory {
         fail_storage_self_test(b"FAT32 directory listing omitted a created directory");
     }
-    serial_write(b"SHINU_VFS_DIR_ROOT_LIST_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_CHILD_CREATE_BEGIN\r\n");
     let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file in a subdirectory"),
     };
     const NESTED_CONTENT: &[u8] = b"Nested FAT32 file.";
-    serial_write(b"SHINU_VFS_DIR_CHILD_CREATE_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_CHILD_WRITE_BEGIN\r\n");
     if vfs::write(&mut nested, NESTED_CONTENT).ok() != Some(NESTED_CONTENT.len()) {
         fail_storage_self_test(b"could not write a file in a subdirectory");
     }
-    serial_write(b"SHINU_VFS_DIR_CHILD_WRITE_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_CHILD_LIST_BEGIN\r\n");
     let mut saw_nested_file = false;
     if vfs::list_directory(b"/TESTDIR", |entry| {
         if entry.name == "CHILD.TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
@@ -863,46 +847,32 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_nested_file {
         fail_storage_self_test(b"FAT32 subdirectory listing omitted its file");
     }
-    serial_write(b"SHINU_VFS_DIR_CHILD_LIST_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_NONEMPTY_REMOVE_BEGIN\r\n");
     if vfs::remove_directory(b"/TESTDIR").is_ok() {
         fail_storage_self_test(b"FAT32 removed a non-empty directory");
     }
     drop(nested);
-    serial_write(b"SHINU_VFS_DIR_NONEMPTY_REMOVE_REJECTED_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_CHILD_REMOVE_BEGIN\r\n");
     if vfs::remove_file(b"/TESTDIR/CHILD.TXT").is_err() {
         fail_storage_self_test(b"could not remove a FAT32 file");
     }
-    serial_write(b"SHINU_VFS_DIR_CHILD_REMOVE_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_DELETED_LOOKUP_BEGIN\r\n");
     if vfs::open(b"/TESTDIR/CHILD.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 file lookup found a deleted file");
     }
-    serial_write(b"SHINU_VFS_DIR_DELETED_LOOKUP_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_REMOVE_BEGIN\r\n");
     if vfs::remove_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not remove an empty FAT32 directory");
     }
-    serial_write(b"SHINU_VFS_DIR_REMOVE_OK\r\n");
-    serial_write(b"SHINU_VFS_DIR_REMOVED_LOOKUP_BEGIN\r\n");
     if vfs::create(b"/TESTDIR/CHILD.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
     }
-    serial_write(b"SHINU_VFS_TEST_DIRECTORIES_OK\r\n");
 
-    serial_write(b"SHINU_VFS_LFN_FIRST_CREATE_BEGIN\r\n");
     const LONG_FILE_PATH: &[u8] = b"/Long file name with spaces.txt";
     const LONG_FILE_CONTENT: &[u8] = b"Created through VFAT long-name support.";
     let mut long_file = match vfs::create(LONG_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file with a long VFAT name"),
     };
-    serial_write(b"SHINU_VFS_LFN_FIRST_CREATE_OK\r\n");
     if vfs::write(&mut long_file, LONG_FILE_CONTENT).ok() != Some(LONG_FILE_CONTENT.len()) {
         fail_storage_self_test(b"could not write a file with a long VFAT name");
     }
-    serial_write(b"SHINU_VFS_LFN_FIRST_WRITE_OK\r\n");
 
     let mut reopened_long_file = match vfs::open(LONG_FILE_PATH) {
         Ok(file) => file,
@@ -916,7 +886,6 @@ fn run_vfs_self_test() {
     if long_length != LONG_FILE_CONTENT.len() || &long_contents[..long_length] != LONG_FILE_CONTENT {
         fail_storage_self_test(b"VFAT long-name file read-back did not match");
     }
-    serial_write(b"SHINU_VFS_LFN_FIRST_READ_OK\r\n");
 
     let mut saw_long_file = false;
     if vfs::list_directory(b"/", |entry| {
@@ -926,38 +895,21 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_long_file {
         fail_storage_self_test(b"directory listing did not expose a VFAT long filename");
     }
-    serial_write(b"SHINU_VFS_LFN_FIRST_LIST_OK\r\n");
     drop(long_file);
     drop(reopened_long_file);
 
-    serial_write(b"SHINU_VFS_LFN_SECOND_CREATE_BEGIN\r\n");
     const SECOND_LONG_FILE_PATH: &[u8] = b"/Long file name other.txt";
     let mut second_long_file = match vfs::create(SECOND_LONG_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a second colliding long-name alias"),
     };
-    serial_write(b"SHINU_VFS_LFN_SECOND_CREATE_OK\r\n");
     const SECOND_LONG_CONTENT: &[u8] = b"Alias collision test.";
     if vfs::write(&mut second_long_file, SECOND_LONG_CONTENT).ok() != Some(SECOND_LONG_CONTENT.len()) {
         fail_storage_self_test(b"could not write a second colliding long-name alias");
     }
-    serial_write(b"SHINU_VFS_LFN_SECOND_WRITE_OK\r\n");
-    serial_write(b"SHINU_VFS_LFN_ALIAS_FIRST_OPEN_BEGIN\r\n");
-    let first_alias = vfs::open(b"/LONGFI~1.TXT");
-    serial_write(b"SHINU_VFS_LFN_ALIAS_FIRST_OPEN_RETURNED\\r\\n");
-    if first_alias.is_err() {
-        fail_storage_self_test(b"VFAT first generated short-name alias could not be opened");
+    if vfs::open(b"/LONGFI~1.TXT").is_err() || vfs::open(b"/LONGFI~2.TXT").is_err() {
+        fail_storage_self_test(b"VFAT short-name alias collision handling failed");
     }
-
-    serial_write(b"SHINU_VFS_LFN_ALIAS_SECOND_OPEN_BEGIN\\r\\n");
-    let second_alias = vfs::open(b"/LONGFI~2.TXT");
-    serial_write(b"SHINU_VFS_LFN_ALIAS_SECOND_OPEN_RETURNED\\r\\n");
-    if second_alias.is_err() {
-        fail_storage_self_test(b"VFAT second generated short-name alias could not be opened");
-    }
-    drop(first_alias);
-    drop(second_alias);
-    serial_write(b"SHINU_VFS_LFN_ALIAS_OK\\r\\n");
 
     let mut saw_second_long_file = false;
     if vfs::list_directory(b"/", |entry| {
@@ -968,22 +920,18 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"directory listing lost the generated VFAT short-name alias");
     }
     drop(second_long_file);
-    serial_write(b"SHINU_VFS_LFN_ALIAS_OK\r\n");
 
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_CREATE_BEGIN\r\n");
     const CROSS_CLUSTER_FILE_PATH: &[u8] = b"/Cross boundary long filename fixture.txt";
     const CROSS_CLUSTER_CONTENT: &[u8] = b"LFN directory-cluster boundary read-back.";
     let mut cross_cluster_file = match vfs::create(CROSS_CLUSTER_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create an LFN sequence across directory clusters"),
     };
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_CREATE_OK\r\n");
     if vfs::write(&mut cross_cluster_file, CROSS_CLUSTER_CONTENT).ok()
         != Some(CROSS_CLUSTER_CONTENT.len())
     {
         fail_storage_self_test(b"could not write an LFN sequence across directory clusters");
     }
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_WRITE_OK\r\n");
     let mut reopened_cross_cluster_file = match vfs::open(CROSS_CLUSTER_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen an LFN sequence across directory clusters"),
@@ -1001,7 +949,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"LFN directory-cluster boundary read-back did not match");
     }
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_READ_OK\r\n");
     let mut saw_cross_cluster_file = false;
     if vfs::list_directory(b"/", |entry| {
         if entry.name == "Cross boundary long filename fixture.txt" {
@@ -1013,13 +960,11 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"directory listing lost an LFN sequence across directory clusters");
     }
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_LIST_OK\r\n");
     drop(cross_cluster_file);
     drop(reopened_cross_cluster_file);
 
     const RENAMED_CROSS_CLUSTER_PATH: &[u8] =
         b"/Renamed boundary fixture long filename.txt";
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_RENAME_BEGIN\r\n");
     if vfs::rename(CROSS_CLUSTER_FILE_PATH, RENAMED_CROSS_CLUSTER_PATH).is_err()
         || vfs::open(CROSS_CLUSTER_FILE_PATH).is_ok()
     {
@@ -1043,7 +988,6 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"renaming a cross-cluster LFN changed file contents");
     }
     drop(renamed_cross_file);
-    serial_write(b"SHINU_VFS_LFN_BOUNDARY_RENAME_OK\r\n");
 
     const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
     if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
@@ -1052,12 +996,10 @@ fn run_vfs_self_test() {
 
     const UNICODE_FILE_PATH: &[u8] = "/Long Directory Example/Пример документа.txt".as_bytes();
     const UNICODE_FILE_CONTENT: &[u8] = b"Unicode VFAT filename.";
-    serial_write(b"SHINU_VFS_LFN_UNICODE_CREATE_BEGIN\r\n");
     let mut unicode_file = match vfs::create(UNICODE_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a Unicode VFAT filename"),
     };
-    serial_write(b"SHINU_VFS_LFN_UNICODE_CREATE_OK\r\n");
     if vfs::write(&mut unicode_file, UNICODE_FILE_CONTENT).ok() != Some(UNICODE_FILE_CONTENT.len()) {
         fail_storage_self_test(b"could not write a Unicode VFAT filename");
     }
@@ -1088,7 +1030,6 @@ fn run_vfs_self_test() {
     drop(unicode_file);
     drop(reopened_unicode_file);
 
-    serial_write(b"SHINU_VFS_LFN_UNICODE_READ_OK\r\n");
     if vfs::remove_file(UNICODE_FILE_PATH).is_err()
         || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
         || vfs::remove_file(RENAMED_CROSS_CLUSTER_PATH).is_err()
@@ -1100,7 +1041,6 @@ fn run_vfs_self_test() {
     if vfs::open(LONG_FILE_PATH).is_ok() {
         fail_storage_self_test(b"VFAT long-name lookup found a deleted file");
     }
-    serial_write(b"SHINU_VFS_TEST_LONG_NAMES_OK\r\n");
 
 
     const RENAME_SOURCE_PATH: &[u8] = b"/Rename source name.txt";
@@ -1182,7 +1122,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not remove the file-rename test entries");
     }
-    serial_write(b"SHINU_VFS_TEST_RENAME_OK\r\n");
 
 
     serial_write(b"SHINU_VFS_ALIAS_STAGE_BEGIN\r\n");
@@ -1278,28 +1217,22 @@ fn run_vfs_self_test() {
     const MOVED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder";
     const MOVED_CHILD_PATH: &[u8] = b"/Rename other parent/Renamed folder/Inside file.txt";
     const NESTED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder/Nested";
-    serial_write(b"SHINU_VFS_CROSS_PARENT_CREATE_BEGIN\r\n");
     if vfs::create_directory(RENAME_OTHER_PARENT).is_err() {
         fail_storage_self_test(b"could not create the second parent for a cross-directory move test");
     }
-    serial_write(b"SHINU_VFS_CROSS_PARENT_CREATE_OK\r\n");
 
     // Existing child handles point into the moved directory's unchanged data
     // clusters and must remain usable after the parent directory is moved.
-    serial_write(b"SHINU_VFS_CROSS_CHILD_OPEN_BEGIN\r\n");
     let mut open_before_move = match vfs::open(RENAME_CHILD_DESTINATION) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen a child before moving its directory"),
     };
-    serial_write(b"SHINU_VFS_CROSS_CHILD_OPEN_OK\r\n");
-    serial_write(b"SHINU_VFS_CROSS_DIRECTORY_RENAME_BEGIN\r\n");
     if vfs::rename(RENAME_DIRECTORY_DESTINATION, MOVED_DIRECTORY_PATH).is_err()
         || vfs::open(RENAME_DIRECTORY_DESTINATION).is_ok()
         || vfs::open(MOVED_CHILD_PATH).is_err()
     {
         fail_storage_self_test(b"could not move a directory between parent directories");
     }
-    serial_write(b"SHINU_VFS_CROSS_DIRECTORY_RENAME_OK\r\n");
     let mut moved_child_contents = [0u8; 64];
     let moved_child_length = match vfs::read(&mut open_before_move, &mut moved_child_contents) {
         Ok(length) => length,
@@ -1311,22 +1244,17 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"moving a directory changed data accessed through an open child handle");
     }
     drop(open_before_move);
-    serial_write(b"SHINU_VFS_CROSS_OPEN_HANDLE_READ_OK\r\n");
     let moved_child = match vfs::open(MOVED_CHILD_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a child through the moved directory path"),
     };
     drop(moved_child);
-    serial_write(b"SHINU_VFS_CROSS_NEW_PATH_OPEN_OK\r\n");
 
     // Creating a nested directory and trying to move its ancestor into it
     // proves that ".." was updated and that ancestry checks prevent cycles.
-    serial_write(b"SHINU_VFS_CROSS_NESTED_CREATE_BEGIN\r\n");
     if vfs::create_directory(NESTED_DIRECTORY_PATH).is_err() {
         fail_storage_self_test(b"could not create the nested directory for the move-cycle test");
     }
-    serial_write(b"SHINU_VFS_CROSS_NESTED_CREATE_OK\r\n");
-    serial_write(b"SHINU_VFS_CROSS_CYCLE_RENAME_BEGIN\r\n");
     if !matches!(
         vfs::rename(
             RENAME_OTHER_PARENT,
@@ -1336,7 +1264,6 @@ fn run_vfs_self_test() {
     ) {
         fail_storage_self_test(b"directory move did not reject a destination inside its own subtree");
     }
-    serial_write(b"SHINU_VFS_CROSS_CYCLE_REJECTED_OK\r\n");
     if vfs::open(MOVED_CHILD_PATH).is_err() {
         fail_storage_self_test(b"cycle rejection changed the existing moved directory");
     }
@@ -1347,24 +1274,19 @@ fn run_vfs_self_test() {
     const MOVE_FILE_DESTINATION: &[u8] =
         b"/Rename other parent/Renamed folder/Moved file with long name.txt";
     const MOVE_FILE_CONTENT: &[u8] = b"Cross-directory FAT32 file move preserves the cluster chain.";
-    serial_write(b"SHINU_VFS_CROSS_FILE_CREATE_BEGIN\r\n");
     let mut move_file = match vfs::create(MOVE_FILE_SOURCE) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create the cross-directory file-move source"),
     };
-    serial_write(b"SHINU_VFS_CROSS_FILE_CREATE_OK\r\n");
     if vfs::write(&mut move_file, MOVE_FILE_CONTENT).ok() != Some(MOVE_FILE_CONTENT.len()) {
         fail_storage_self_test(b"could not write the cross-directory file-move source");
     }
     drop(move_file);
-    serial_write(b"SHINU_VFS_CROSS_FILE_WRITE_OK\r\n");
-    serial_write(b"SHINU_VFS_CROSS_FILE_RENAME_BEGIN\r\n");
     if vfs::rename(MOVE_FILE_SOURCE, MOVE_FILE_DESTINATION).is_err()
         || vfs::open(MOVE_FILE_SOURCE).is_ok()
     {
         fail_storage_self_test(b"could not move a file between parent directories");
     }
-    serial_write(b"SHINU_VFS_CROSS_FILE_RENAME_OK\r\n");
     let mut moved_file = match vfs::open(MOVE_FILE_DESTINATION) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a file by its moved VFAT long name"),
@@ -1374,7 +1296,6 @@ fn run_vfs_self_test() {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read the moved cross-directory file"),
     };
-    serial_write(b"SHINU_VFS_CROSS_FILE_READ_OK\r\n");
     if moved_file_length != MOVE_FILE_CONTENT.len()
         || &moved_file_contents[..moved_file_length] != MOVE_FILE_CONTENT
     {
@@ -1382,7 +1303,6 @@ fn run_vfs_self_test() {
     }
     drop(moved_file);
 
-    serial_write(b"SHINU_VFS_CROSS_CLEANUP_BEGIN\r\n");
     if vfs::remove_file(MOVE_FILE_DESTINATION).is_err()
         || vfs::remove_file(MOVED_CHILD_PATH).is_err()
         || vfs::remove_directory(NESTED_DIRECTORY_PATH).is_err()
@@ -1391,7 +1311,6 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not remove the cross-directory move test entries");
     }
-    serial_write(b"SHINU_VFS_CROSS_CLEANUP_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_CROSS_DIRECTORY_MOVE_OK\r\n");
 
     serial_write(b"SHINU_VFS_COPY_STAGE_BEGIN\r\n");
