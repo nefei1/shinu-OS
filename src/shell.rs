@@ -1245,22 +1245,28 @@ fn run_vfs_self_test() {
     const MOVED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder";
     const MOVED_CHILD_PATH: &[u8] = b"/Rename other parent/Renamed folder/Inside file.txt";
     const NESTED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder/Nested";
+    serial_write(b"SHINU_VFS_CROSS_PARENT_CREATE_BEGIN\r\n");
     if vfs::create_directory(RENAME_OTHER_PARENT).is_err() {
         fail_storage_self_test(b"could not create the second parent for a cross-directory move test");
     }
+    serial_write(b"SHINU_VFS_CROSS_PARENT_CREATE_OK\r\n");
 
     // Existing child handles point into the moved directory's unchanged data
     // clusters and must remain usable after the parent directory is moved.
+    serial_write(b"SHINU_VFS_CROSS_CHILD_OPEN_BEGIN\r\n");
     let mut open_before_move = match vfs::open(RENAME_CHILD_DESTINATION) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen a child before moving its directory"),
     };
+    serial_write(b"SHINU_VFS_CROSS_CHILD_OPEN_OK\r\n");
+    serial_write(b"SHINU_VFS_CROSS_DIRECTORY_RENAME_BEGIN\r\n");
     if vfs::rename(RENAME_DIRECTORY_DESTINATION, MOVED_DIRECTORY_PATH).is_err()
         || vfs::open(RENAME_DIRECTORY_DESTINATION).is_ok()
         || vfs::open(MOVED_CHILD_PATH).is_err()
     {
         fail_storage_self_test(b"could not move a directory between parent directories");
     }
+    serial_write(b"SHINU_VFS_CROSS_DIRECTORY_RENAME_OK\r\n");
     let mut moved_child_contents = [0u8; 64];
     let moved_child_length = match vfs::read(&mut open_before_move, &mut moved_child_contents) {
         Ok(length) => length,
@@ -1272,17 +1278,22 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"moving a directory changed data accessed through an open child handle");
     }
     drop(open_before_move);
+    serial_write(b"SHINU_VFS_CROSS_OPEN_HANDLE_READ_OK\r\n");
     let moved_child = match vfs::open(MOVED_CHILD_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a child through the moved directory path"),
     };
     drop(moved_child);
+    serial_write(b"SHINU_VFS_CROSS_NEW_PATH_OPEN_OK\r\n");
 
     // Creating a nested directory and trying to move its ancestor into it
     // proves that ".." was updated and that ancestry checks prevent cycles.
+    serial_write(b"SHINU_VFS_CROSS_NESTED_CREATE_BEGIN\r\n");
     if vfs::create_directory(NESTED_DIRECTORY_PATH).is_err() {
         fail_storage_self_test(b"could not create the nested directory for the move-cycle test");
     }
+    serial_write(b"SHINU_VFS_CROSS_NESTED_CREATE_OK\r\n");
+    serial_write(b"SHINU_VFS_CROSS_CYCLE_RENAME_BEGIN\r\n");
     if !matches!(
         vfs::rename(
             RENAME_OTHER_PARENT,
@@ -1292,6 +1303,7 @@ fn run_vfs_self_test() {
     ) {
         fail_storage_self_test(b"directory move did not reject a destination inside its own subtree");
     }
+    serial_write(b"SHINU_VFS_CROSS_CYCLE_REJECTED_OK\r\n");
     if vfs::open(MOVED_CHILD_PATH).is_err() {
         fail_storage_self_test(b"cycle rejection changed the existing moved directory");
     }
@@ -1302,19 +1314,24 @@ fn run_vfs_self_test() {
     const MOVE_FILE_DESTINATION: &[u8] =
         b"/Rename other parent/Renamed folder/Moved file with long name.txt";
     const MOVE_FILE_CONTENT: &[u8] = b"Cross-directory FAT32 file move preserves the cluster chain.";
+    serial_write(b"SHINU_VFS_CROSS_FILE_CREATE_BEGIN\r\n");
     let mut move_file = match vfs::create(MOVE_FILE_SOURCE) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create the cross-directory file-move source"),
     };
+    serial_write(b"SHINU_VFS_CROSS_FILE_CREATE_OK\r\n");
     if vfs::write(&mut move_file, MOVE_FILE_CONTENT).ok() != Some(MOVE_FILE_CONTENT.len()) {
         fail_storage_self_test(b"could not write the cross-directory file-move source");
     }
     drop(move_file);
+    serial_write(b"SHINU_VFS_CROSS_FILE_WRITE_OK\r\n");
+    serial_write(b"SHINU_VFS_CROSS_FILE_RENAME_BEGIN\r\n");
     if vfs::rename(MOVE_FILE_SOURCE, MOVE_FILE_DESTINATION).is_err()
         || vfs::open(MOVE_FILE_SOURCE).is_ok()
     {
         fail_storage_self_test(b"could not move a file between parent directories");
     }
+    serial_write(b"SHINU_VFS_CROSS_FILE_RENAME_OK\r\n");
     let mut moved_file = match vfs::open(MOVE_FILE_DESTINATION) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open a file by its moved VFAT long name"),
@@ -1324,6 +1341,7 @@ fn run_vfs_self_test() {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read the moved cross-directory file"),
     };
+    serial_write(b"SHINU_VFS_CROSS_FILE_READ_OK\r\n");
     if moved_file_length != MOVE_FILE_CONTENT.len()
         || &moved_file_contents[..moved_file_length] != MOVE_FILE_CONTENT
     {
@@ -1331,6 +1349,7 @@ fn run_vfs_self_test() {
     }
     drop(moved_file);
 
+    serial_write(b"SHINU_VFS_CROSS_CLEANUP_BEGIN\r\n");
     if vfs::remove_file(MOVE_FILE_DESTINATION).is_err()
         || vfs::remove_file(MOVED_CHILD_PATH).is_err()
         || vfs::remove_directory(NESTED_DIRECTORY_PATH).is_err()
@@ -1339,6 +1358,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not remove the cross-directory move test entries");
     }
+    serial_write(b"SHINU_VFS_CROSS_CLEANUP_OK\r\n");
     serial_write(b"SHINU_VFS_FAT32_CROSS_DIRECTORY_MOVE_OK\r\n");
 
     serial_write(b"SHINU_VFS_COPY_STAGE_BEGIN\r\n");
