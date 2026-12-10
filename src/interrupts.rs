@@ -707,6 +707,91 @@ pub fn disable() {
     }
 }
 
+// Minimal exception-path UART output. This path deliberately avoids string
+// literals and normal formatting helpers because a page fault can be caused by
+// an unmapped .rodata page, making those helpers fault recursively.
+fn exception_raw_byte(byte: u8) {
+    let mut remaining = 100_000u32;
+    while remaining != 0 {
+        let status: u8;
+        unsafe {
+            asm!(
+                "in al, dx",
+                in("dx") 0x3FDu16,
+                out("al") status,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        if status & 0x20 != 0 {
+            break;
+        }
+        remaining -= 1;
+        core::hint::spin_loop();
+    }
+    unsafe {
+        asm!(
+            "out dx, al",
+            in("dx") 0x3F8u16,
+            in("al") byte,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+fn exception_raw_hex(value: u64) {
+    for shift in (0..16).rev() {
+        let digit = ((value >> (shift * 4)) & 0x0F) as u8;
+        let ascii = if digit < 10 { b'0' + digit } else { b'a' + digit - 10 };
+        exception_raw_byte(ascii);
+    }
+}
+
+fn exception_raw_label(label: &[u8; 4], value: u64) {
+    for byte in label {
+        exception_raw_byte(*byte);
+    }
+    exception_raw_hex(value);
+    exception_raw_byte(b' ');
+}
+
+fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
+    let root_physical: u64;
+    unsafe {
+        asm!(
+            "mov {}, cr3",
+            out(reg) root_physical,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+
+    exception_raw_byte(b'P');
+    exception_raw_byte(b'F');
+    exception_raw_byte(b' ');
+    exception_raw_label(b'RIP=', unsafe { frame.add(17).read_volatile() });
+    exception_raw_label(b'CR2=', fault_address);
+    exception_raw_label(b'CR3=', root_physical);
+
+    let entries = crate::paging::inspect_current_mapping(fault_address);
+    exception_raw_label(b'P4E=', entries[0]);
+    exception_raw_label(b'P3E=', entries[1]);
+    exception_raw_label(b'P2E=', entries[2]);
+    exception_raw_label(b'P1E=', entries[3]);
+    exception_raw_label(b'RDI=', unsafe { frame.add(9).read_volatile() });
+    exception_raw_label(b'RSI=', unsafe { frame.add(10).read_volatile() });
+
+    let base_pointer = unsafe { frame.add(8).read_volatile() };
+    exception_raw_label(b'RBP=', base_pointer);
+    if base_pointer != 0 && crate::paging::current_kernel_address_accessible(base_pointer, 16) {
+        let previous = unsafe { (base_pointer as *const u64).read_volatile() };
+        let return_address = unsafe { (base_pointer as *const u64).add(1).read_volatile() };
+        exception_raw_label(b'PRB=', previous);
+        exception_raw_label(b'RET=', return_address);
+    }
+
+    exception_raw_byte(b'\r');
+    exception_raw_byte(b'\n');
+}
+
 /// Common fatal exception path.
 ///
 /// The assembly entry stubs push 15 general-purpose registers followed by the
@@ -752,22 +837,8 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
                 options(nomem, nostack, preserves_flags),
             );
         }
-
-        serial_write(b"\r\nCR2: 0x");
-        serial_write_hex(fault_address);
-        serial_write(b"\r\nCR3: 0x");
-        serial_write_hex(crate::paging::current_root_physical().unwrap_or(0));
-        let entries = crate::paging::inspect_current_mapping(fault_address);
-        for (level, entry) in ["PML4E=", "PDPTE=", "PDE=", "PTE="].iter().zip(entries) {
-            serial_write(b"\r\n");
-            serial_write(level.as_bytes());
-            serial_write_hex(entry);
-        }
-        let previous_page = crate::paging::inspect_current_mapping(
-            fault_address.saturating_sub(crate::memory::PAGE_SIZE),
-        );
-        serial_write(b"\r\nPREVIOUS-PAGE-PTE=");
-        serial_write_hex(previous_page[3]);
+        exception_raw_page_table_dump(frame, fault_address);
+        halt();
     }
 
     serial_write(b"\r\nSystem halted.\r\n");
