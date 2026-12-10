@@ -540,10 +540,12 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_TEST_WRITE_OK\r\n");
     created.rewind();
     let mut written_contents = [0u8; 700];
+    serial_write(b"SHINU_VFS_TEST_READBACK_BEGIN\r\n");
     let written_length = match vfs::read(&mut created, &mut written_contents) {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read back the FAT32 test file"),
     };
+    serial_write(b"SHINU_VFS_TEST_READBACK_OK\r\n");
     if written_length != WRITTEN.len()
         || written_contents != WRITTEN
         || created.size() != WRITTEN.len() as u64

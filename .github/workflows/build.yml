@@ -2578,6 +2578,11 @@ jobs:
             exit 1
           fi
 
+          if [ -f build/qemu-modern-debug.log ]; then
+            echo "Modern-only VirtIO interrupt/reset trace (last 200 lines):"
+            tail -n 200 build/qemu-modern-debug.log
+          fi
+
           echo "Modern-only VirtIO serial output:"
           cat build/qemu-modern.log
 
