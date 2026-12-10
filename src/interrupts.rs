@@ -781,12 +781,6 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
 
     let base_pointer = unsafe { frame.add(8).read_volatile() };
     exception_raw_label(b'RBP=', base_pointer);
-    if base_pointer != 0 && crate::paging::current_kernel_address_accessible(base_pointer, 16) {
-        let previous = unsafe { (base_pointer as *const u64).read_volatile() };
-        let return_address = unsafe { (base_pointer as *const u64).add(1).read_volatile() };
-        exception_raw_label(b'PRB=', previous);
-        exception_raw_label(b'RET=', return_address);
-    }
 
     exception_raw_byte(b'\r');
     exception_raw_byte(b'\n');
