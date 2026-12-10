@@ -470,19 +470,25 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 file cursor did not advance after reading");
     }
 
+    serial_write(b"SHINU_VFS_TEST_EOF_BEGIN\r\n");
     if vfs::read(&mut file, &mut contents).ok() != Some(0) {
         fail_storage_self_test(b"FAT32 end-of-file handling failed");
     }
+    serial_write(b"SHINU_VFS_TEST_EOF_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_REWIND_BEGIN\r\n");
     file.rewind();
     if file.position() != 0 {
         fail_storage_self_test(b"FAT32 rewind did not reset the file cursor");
     }
+    serial_write(b"SHINU_VFS_TEST_REWIND_OK\r\n");
     let mut prefix = [0u8; 6];
+    serial_write(b"SHINU_VFS_TEST_PREFIX_READ_BEGIN\r\n");
     let prefix_length = match vfs::read(&mut file, &mut prefix) {
         Ok(prefix_length) => prefix_length,
         Err(_) => fail_storage_self_test(b"FAT32 rewind/read failed"),
     };
+    serial_write(b"SHINU_VFS_TEST_PREFIX_READ_OK\r\n");
     if prefix_length != prefix.len() || &prefix != b"Shinu " {
         fail_storage_self_test(b"FAT32 rewind returned unexpected data");
     }
@@ -491,16 +497,20 @@ fn run_vfs_self_test() {
     }
 
 
+    serial_write(b"SHINU_VFS_TEST_LFN_OPEN_BEGIN\r\n");
     let mut existing_long_file = match vfs::open("Existing long filename.txt".as_bytes()) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not resolve a pre-existing VFAT long filename"),
     };
+    serial_write(b"SHINU_VFS_TEST_LFN_OPEN_OK\r\n");
     const EXISTING_LONG_CONTENT: &[u8] = b"Pre-existing VFAT long filename is readable.\n";
     let mut existing_long_contents = [0u8; 64];
+    serial_write(b"SHINU_VFS_TEST_LFN_READ_BEGIN\r\n");
     let existing_long_length = match vfs::read(&mut existing_long_file, &mut existing_long_contents) {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read a pre-existing VFAT long filename"),
     };
+    serial_write(b"SHINU_VFS_TEST_LFN_READ_OK\r\n");
     if existing_long_length != EXISTING_LONG_CONTENT.len()
         || &existing_long_contents[..existing_long_length] != EXISTING_LONG_CONTENT
     {
