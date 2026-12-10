@@ -2768,8 +2768,12 @@ jobs:
           kernel_path = "target/x86_64-unknown-none/release/shinu-kernel"
           with open("build/qemu-modern.log", "r", errors="replace") as stream:
               serial_output = stream.read()
-          with open("build/qemu-modern-debug.log", "r", errors="replace") as stream:
-              debug_output = stream.read()
+          try:
+              with open("build/qemu-modern-debug.log", "r", errors="replace") as stream:
+                  debug_output = stream.read()
+          except FileNotFoundError:
+              debug_output = ""
+              print("QEMU debug trace was not created; skipping fault symbolization.")
 
           anchor = re.search(r"SHINU_KERNEL_SYMBOL_ANCHOR=0x([0-9a-fA-F]+)", serial_output)
           if anchor and kernel_path:
@@ -2803,7 +2807,7 @@ jobs:
                               pass
 
                   cr2_addresses = []
-                  for value in re.findall(r"\\bCR2=([0-9a-fA-F]{16})\\b", debug_output):
+                  for value in re.findall(r"\bCR2=([0-9a-fA-F]{16})\b", debug_output):
                       if value not in cr2_addresses:
                           cr2_addresses.append(value)
                   for value in cr2_addresses[-8:]:
@@ -2830,7 +2834,7 @@ jobs:
                       print(dump.stdout or dump.stderr)
 
                   rip_addresses = []
-                  for value in re.findall(r"\\bRIP=([0-9a-fA-F]{16})\\b", debug_output):
+                  for value in re.findall(r"\bRIP=([0-9a-fA-F]{16})\b", debug_output):
                       if value not in rip_addresses:
                           rip_addresses.append(value)
                   for value in rip_addresses[-12:]:
