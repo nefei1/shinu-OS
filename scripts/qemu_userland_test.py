@@ -64,7 +64,7 @@ def press_key(stream, key: str) -> None:
 
 
 def type_text(stream, text: str) -> None:
-    mapping = {" ": "spc", "/": "slash", ".": "dot", "'": "apostrophe"}
+    mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     for character in text:
         key = mapping.get(character, character)
         press_key(stream, key)
@@ -143,9 +143,9 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("ls: unable to open directory (errno -2)",), args.timeout)
 
-        type_text(stream, "echo ls_recovery_ok")
+        type_text(stream, "echo lsrecoveryok")
         press_key(stream, "ret")
-        wait_for_occurrences(args.log, "ls_recovery_ok", 1, args.timeout)
+        wait_for_occurrences(args.log, "lsrecoveryok", 1, args.timeout)
 
         type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
