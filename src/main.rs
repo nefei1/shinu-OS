@@ -457,9 +457,54 @@ fn verify_page_allocator() {
     serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 
+const BOOTSTRAP_STACK_SIZE: usize = 128 * 1024;
+
+#[repr(C, align(4096))]
+struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
+
+#[used]
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+static mut BOOTSTRAP_STACK: BootstrapStack =
+    BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
+
+core::arch::global_asm!(
+    ".intel_syntax noprefix",
+    ".section .text.boot",
+    ".global _start",
+    ".type _start,@function",
+    "_start:",
+    "cli",
+    "lea rsp, [rip + {stack}]",
+    "add rsp, {stack_size}",
+    "and rsp, -16",
+    "xor rbp, rbp",
+    "call {kernel_main}",
+    "1:",
+    "hlt",
+    "jmp 1b",
+    stack = sym BOOTSTRAP_STACK,
+    stack_size = const BOOTSTRAP_STACK_SIZE,
+    kernel_main = sym kernel_main,
+);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_main() -> ! {
     serial_init();
+
+    let current_stack_pointer: u64;
+    unsafe {
+        asm!(
+            "mov {}, rsp",
+            out(reg) current_stack_pointer,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    let stack_start = core::ptr::addr_of!(BOOTSTRAP_STACK) as u64;
+    let stack_end = stack_start + BOOTSTRAP_STACK_SIZE as u64;
+    if current_stack_pointer < stack_start || current_stack_pointer > stack_end {
+        fail(b"kernel entry did not switch to the dedicated bootstrap stack");
+    }
+    serial_write(b"SHINU_BOOTSTRAP_STACK_READY\r\n");
     serial_write(b"\r\nShinu OS kernel\r\n");
     serial_write(b"Architecture: x86_64\r\n");
 
