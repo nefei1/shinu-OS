@@ -10,16 +10,70 @@ global_asm!(
     .type _start,@function
 _start:
     xor rbp, rbp
-    mov rdi, qword ptr [rsp]
-    lea rsi, [rsp + 8]
+    mov rdi, rsp
     and rsp, -16
-    call shinu_main
-    mov rdi, rax
-    xor rax, rax
-    int 0x80
+    call __shinu_start
     ud2
     "#
 );
+
+unsafe extern "C" {
+    fn shinu_main(argc: usize, argv: *const *const u8) -> i64;
+}
+
+/// Validates the kernel's initial argc/argv/envp/auxv stack before entering
+/// the application. The stack is kernel-built and lives in the process's
+/// private user address space.
+#[unsafe(no_mangle)]
+pub extern "C" fn __shinu_start(stack: *const u64) -> ! {
+    if stack.is_null() {
+        exit(127);
+    }
+
+    let argc = unsafe { stack.read() as usize };
+    if argc == 0 || argc > MAX_ARGUMENTS {
+        exit(127);
+    }
+
+    let argv = unsafe { stack.add(1) as *const *const u8 };
+    for index in 0..argc {
+        if unsafe { argv.add(index).read() }.is_null() {
+            exit(127);
+        }
+    }
+    if unsafe { argv.add(argc).read() } != core::ptr::null() {
+        exit(127);
+    }
+
+    let envp = unsafe { argv.add(argc + 1) };
+    if unsafe { envp.read() } != core::ptr::null() {
+        exit(127);
+    }
+
+    let auxv = unsafe { envp.add(1) as *const u64 };
+    let mut page_size = 0u64;
+    let mut entry_point = 0u64;
+    let mut terminated = false;
+    for index in 0..16usize {
+        let key = unsafe { auxv.add(index * 2).read() };
+        let value = unsafe { auxv.add(index * 2 + 1).read() };
+        if key == 0 {
+            terminated = true;
+            break;
+        }
+        match key {
+            6 => page_size = value,
+            9 => entry_point = value,
+            _ => {}
+        }
+    }
+    if !terminated || page_size != 4096 || entry_point == 0 {
+        exit(127);
+    }
+
+    let status = unsafe { shinu_main(argc, argv) };
+    exit(status);
+}
 
 pub const STDIN: u64 = 0;
 pub const STDOUT: u64 = 1;
