@@ -82,11 +82,11 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     // inside the user address range but intentionally has no user mapping.
     let unmapped_user_address = 0x0000_7FFF_FFFF_D000;
     if raw_syscall(10, unmapped_user_address, 1) != -14 {
-        let _ = write_all(STDERR, b"SHINU_CWD_CHDIR_BAD_ADDRESS_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_CWD_CHDIR_BAD_ADDRESS_FAILED\n");
         return 100;
     }
     if raw_syscall(11, unmapped_user_address, (expected_cwd_length + 1) as u64) != -14 {
-        let _ = write_all(STDERR, b"SHINU_CWD_GETCWD_BAD_ADDRESS_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_CWD_GETCWD_BAD_ADDRESS_FAILED\n");
         return 101;
     }
     let mut cwd_after_invalid_pointers = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
@@ -95,10 +95,10 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         || &cwd_after_invalid_pointers[..expected_cwd_length] != expected_cwd
         || cwd_after_invalid_pointers[expected_cwd_length] != 0
     {
-        let _ = write_all(STDERR, b"SHINU_CWD_INVALID_POINTER_CHANGED_STATE\\n");
+        let _ = write_all(STDERR, b"SHINU_CWD_INVALID_POINTER_CHANGED_STATE\n");
         return 102;
     }
-    let _ = write_all(STDOUT, b"SHINU_CWD_INVALID_USER_POINTERS_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_CWD_INVALID_USER_POINTERS_OK\n");
 
     let relative_executable = if expected_cwd_length == 1 {
         b"bin/test.elf" as &[u8]
