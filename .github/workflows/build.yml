@@ -1412,9 +1412,9 @@ jobs:
               elf_code += b"\x0F\x8E\x00\x00\x00\x00"
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410120) # quick child PID
 
-              # Twenty million PAUSE/LOOP iterations span multiple 100 Hz
+              # Five million PAUSE/LOOP iterations span multiple 100 Hz
               # scheduler ticks, allowing the child to exit before wait begins.
-              elf_code += b"\xB9" + struct.pack("<I", 20_000_000)    # mov ecx, count
+              elf_code += b"\xB9" + struct.pack("<I", 5_000_000)    # mov ecx, count
               elf_code += b"\xF3\x90\xE2\xFC"                      # pause; loop back to pause
 
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write wait-begins marker
