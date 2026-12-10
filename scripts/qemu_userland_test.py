@@ -114,7 +114,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "hello world", 2, args.timeout)
 
-        type_text(stream, "cat /README.TXT")
+        type_text(stream, "cat /readme.txt")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Shinu OS FAT32 VFS is online.",), args.timeout)
 
