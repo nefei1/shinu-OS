@@ -516,20 +516,28 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"pre-existing VFAT long filename contents were incorrect");
     }
+    serial_write(b"SHINU_VFS_TEST_LFN_DROP_BEGIN\r\n");
     drop(existing_long_file);
+    serial_write(b"SHINU_VFS_TEST_LFN_DROP_OK\r\n");
 
+    serial_write(b"SHINU_VFS_TEST_MISSING_OPEN_BEGIN\r\n");
     if vfs::open(b"/MISSING.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a missing file");
     }
+    serial_write(b"SHINU_VFS_TEST_MISSING_OPEN_OK\r\n");
 
     const WRITTEN: [u8; 700] = [b'W'; 700];
+    serial_write(b"SHINU_VFS_TEST_CREATE_BEGIN\r\n");
     let mut created = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a FAT32 test file"),
     };
+    serial_write(b"SHINU_VFS_TEST_CREATE_OK\r\n");
+    serial_write(b"SHINU_VFS_TEST_WRITE_BEGIN\r\n");
     if vfs::write(&mut created, &WRITTEN).ok() != Some(WRITTEN.len()) {
         fail_storage_self_test(b"FAT32 file write failed");
     }
+    serial_write(b"SHINU_VFS_TEST_WRITE_OK\r\n");
     created.rewind();
     let mut written_contents = [0u8; 700];
     let written_length = match vfs::read(&mut created, &mut written_contents) {
