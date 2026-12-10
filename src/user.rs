@@ -36,7 +36,15 @@ shinu_user_program_start:
     cmpq $-1, %rax
     jne shinu_user_program_write_failed
 
-    // The valid spawn request must be rejected before the VFS lookup.
+    // Kernel-owned ring-3 tasks cannot wait for user-process children.
+    movq $7, %rax
+    movq $1, %rdi
+    xorq %rsi, %rsi
+    int $0x80
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
+    // The valid spawn request must be rejected before argument capture or VFS lookup.
     subq $16, %rsp
     leaq shinu_user_probe_argument(%rip), %rbx
     movq %rbx, (%rsp)

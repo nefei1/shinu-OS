@@ -204,6 +204,12 @@ fn spawn_user_process(
     argv_address: u64,
     raw_argc: u64,
 ) -> u64 {
+    // Reject kernel-owned ring-3 workers before allocating the large bounded
+    // argument-capture buffers or touching any user-supplied pointer.
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+
     let Ok(argc) = usize::try_from(raw_argc) else {
         return ERROR_INVALID_ARGUMENT;
     };
@@ -301,6 +307,10 @@ fn map_wait_error(error: scheduler::WaitError) -> u64 {
 }
 
 fn wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+
     let Some(process_id) = scheduler::ProcessId::from_raw(raw_process_id) else {
         return ERROR_NO_CHILD;
     };
