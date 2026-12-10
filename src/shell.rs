@@ -1988,6 +1988,83 @@ fn execute_command(command: &[u8]) {
     }
 }
 
+fn serial_write_i64(value: i64) {
+    if value < 0 {
+        serial_write(b"-");
+        serial_write_u64(value.unsigned_abs());
+    } else {
+        serial_write_u64(value as u64);
+    }
+}
+
+/// Attempts to run the installed ring-3 shell. Every failure returns to the
+/// privileged kernel shell; no user executable is a boot requirement.
+fn run_user_shell_if_available() {
+    let mut file = match vfs::open(b"/BIN/SH.ELF") {
+        Ok(file) => file,
+        Err(_) => {
+            serial_write(b"User shell /BIN/SH.ELF is unavailable; using kernel shell.\r\n");
+            return;
+        }
+    };
+
+    let file_size = match usize::try_from(file.size()) {
+        Ok(size) if (64..=1024 * 1024).contains(&size) => size,
+        _ => {
+            serial_write(b"User shell has an unsupported executable size; using kernel shell.\r\n");
+            return;
+        }
+    };
+
+    let mut image = Vec::new();
+    if image.try_reserve_exact(file_size).is_err() {
+        serial_write(b"Not enough memory to load user shell; using kernel shell.\r\n");
+        return;
+    }
+    image.resize(file_size, 0);
+
+    let mut offset = 0usize;
+    while offset < image.len() {
+        let remaining = &mut image[offset..];
+        match vfs::read(&mut file, remaining) {
+            Ok(0) | Err(_) => {
+                serial_write(b"Unable to read user shell; using kernel shell.\r\n");
+                return;
+            }
+            Ok(count) if count <= remaining.len() => offset += count,
+            Ok(_) => {
+                serial_write(b"Invalid user shell read result; using kernel shell.\r\n");
+                return;
+            }
+        }
+    }
+    drop(file);
+
+    let arguments: [&[u8]; 1] = [b"/BIN/SH.ELF"];
+    let task = match scheduler::spawn_elf(&image, &arguments) {
+        Ok(task) => task,
+        Err(_) => {
+            serial_write(b"User shell ELF validation or startup failed; using kernel shell.\r\n");
+            return;
+        }
+    };
+
+    serial_write(b"SHINU_USER_SHELL_STARTED\r\n");
+    match scheduler::wait_for(task) {
+        Ok(status) => {
+            serial_write(b"User shell exited with status ");
+            serial_write_i64(status);
+            serial_write(b".\r\n");
+            serial_write(b"SHINU_USER_SHELL_EXIT_STATUS=");
+            serial_write_i64(status);
+            serial_write(b"\r\n");
+        }
+        Err(_) => {
+            serial_write(b"User shell wait failed; using kernel shell.\r\n");
+        }
+    }
+}
+
 /// Starts the early interactive shell. Input is read through the shared
 /// canonical TTY backed by PS/2 IRQ1; output is mirrored to the framebuffer
 /// and COM1 serial console.
@@ -2005,6 +2082,8 @@ pub fn run(block_test: bool, vfs_test: bool) -> ! {
     if vfs_test {
         run_vfs_self_test();
     }
+
+    run_user_shell_if_available();
 
     serial_write(b"SHINU_SHELL_READY\r\n");
     print_prompt();
