@@ -541,6 +541,9 @@ pub extern "C" fn _start() -> ! {
 
     serial_write(b"CPU exception IDT and IRQ vectors: 49 gates installed, including APIC spurious vector; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
+    serial_write(b"SHINU_KERNEL_SYMBOL_ANCHOR=0x");
+    serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
+    serial_write(b"\r\n");
 
     run_exception_self_test_if_requested();
 
