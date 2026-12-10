@@ -1881,6 +1881,15 @@ impl Volume {
     }
 
     /// Returns the on-disk identity of a regular file without opening it.
+    /// Resolves a directory path to its stable first-cluster identity.
+    pub fn directory_identity<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        path: &[u8],
+    ) -> Result<u32, Fat32Error> {
+        self.resolve_directory_cluster(device, path)
+    }
+
     pub fn file_identity<B: BlockDevice>(
         &self,
         device: &mut B,
