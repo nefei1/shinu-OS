@@ -116,11 +116,11 @@ def main() -> int:
         wait_for_occurrences(args.log, "hello world", 2, args.timeout)
         wait_for_log(args.log, ("SHINU_DIRECTORY_SYSCALL_SELFTEST_OK",), args.timeout)
 
-        type_text(stream, "cd /BIN")
+        type_text(stream, "cd /bin")
         press_key(stream, "ret")
         type_text(stream, "pwd")
         press_key(stream, "ret")
-        wait_for_occurrences(args.log, "\n/BIN\n", 1, args.timeout)
+        wait_for_occurrences(args.log, "\n/bin\n", 1, args.timeout)
 
         type_text(stream, "ls")
         press_key(stream, "ret")
@@ -147,7 +147,7 @@ def main() -> int:
         wait_for_log(args.log, ("cd: unable to change directory (errno -2)",), args.timeout)
         type_text(stream, "pwd")
         press_key(stream, "ret")
-        wait_for_occurrences(args.log, "\n/BIN\n", 2, args.timeout)
+        wait_for_occurrences(args.log, "\n/bin\n", 2, args.timeout)
 
         type_text(stream, "cd ..")
         press_key(stream, "ret")
@@ -161,9 +161,9 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "\n/\n", 2, args.timeout)
 
-        type_text(stream, "cd /BIN")
+        type_text(stream, "cd /bin")
         press_key(stream, "ret")
-        type_text(stream, "./TEST.ELF 'hello world' 42")
+        type_text(stream, "./test.elf 'hello world' 42")
         press_key(stream, "ret")
         wait_for_log(args.log, ("exit status: 23",), args.timeout)
 

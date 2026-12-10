@@ -391,12 +391,12 @@ fn execute_external(
 
 #[cfg(feature = "qemu-self-test")]
 fn run_qemu_self_test() {
-    if runtime::chdir(b"/BIN") != 0 {
+    if runtime::chdir(b"/bin") != 0 {
         write_error(b"SHINU_CWD_SELFTEST_FAILED chdir\n");
         return;
     }
     let mut cwd = [0u8; PATH_CAPACITY];
-    if runtime::getcwd(&mut cwd) != 4 || &cwd[..5] != b"/BIN\0" {
+    if runtime::getcwd(&mut cwd) != 4 || &cwd[..5] != b"/bin\0" {
         write_error(b"SHINU_CWD_SELFTEST_FAILED getcwd\n");
         return;
     }
@@ -404,7 +404,7 @@ fn run_qemu_self_test() {
     let second = b"hello world\0";
     let third = b"42\0";
     let argv = [first.as_ptr(), second.as_ptr(), third.as_ptr()];
-    let process_id = runtime::spawn(b"TEST.ELF", &argv);
+    let process_id = runtime::spawn(b"test.elf", &argv);
     if process_id <= 0 {
         write_error(b"SHINU_USERLAND_SELFTEST_FAILED spawn\n");
         return;

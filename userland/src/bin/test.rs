@@ -27,7 +27,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
     if !(argument_equals(arguments[0], b"test.elf")
         || argument_equals(arguments[0], b"test")
-        || argument_equals(arguments[0], b"./TEST.ELF")) {
+        || argument_equals(arguments[0], b"./test.elf")) {
         let _ = write_all(STDERR, b"SHINU_TEST_ARGV0_MISMATCH\n");
         return 91;
     }
@@ -48,7 +48,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let expected_cwd = if argument_equals(arguments[0], b"test") {
         b"/" as &[u8]
     } else {
-        b"/BIN"
+        b"/bin"
     };
     let expected_cwd_length = expected_cwd.len();
     let mut cwd = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
@@ -61,9 +61,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return 93;
     }
     let relative_executable = if expected_cwd_length == 1 {
-        b"BIN/TEST.ELF" as &[u8]
+        b"bin/test.elf" as &[u8]
     } else {
-        b"TEST.ELF"
+        b"test.elf"
     };
     let relative_file = shinu_userland::open(relative_executable, shinu_userland::OPEN_READ);
     if relative_file < 3 || shinu_userland::close(relative_file as u64) != 0 {
@@ -96,13 +96,13 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = write_all(STDERR, b"SHINU_CWD_FAILED_CHDIR_CHANGED_STATE\n");
         return 97;
     }
-    if shinu_userland::chdir(b"/BIN/NESTED") != 0 {
+    if shinu_userland::chdir(b"/bin/nested") != 0 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHILD_CHDIR_FAILED\n");
         return 98;
     }
     let mut child_directory = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
     if shinu_userland::getcwd(&mut child_directory) != 11
-        || &child_directory[..12] != b"/BIN/NESTED\0"
+        || &child_directory[..12] != b"/bin/nested\0"
     {
         let _ = write_all(STDERR, b"SHINU_CWD_CHILD_DIRECTORY_FAILED\n");
         return 99;
