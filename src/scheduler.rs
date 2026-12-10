@@ -970,6 +970,16 @@ pub fn initialize() -> Result<(), SchedulerError> {
     Ok(())
 }
 
+/// Returns the kernel page-table root captured before scheduler startup.
+pub fn kernel_root_physical() -> Option<u64> {
+    let state = unsafe { &*SCHEDULER.0.get() };
+    if state.initialized {
+        Some(state.kernel_root_physical)
+    } else {
+        None
+    }
+}
+
 /// Enables timer-driven preemption. The timer backend must already be active.
 pub fn start() -> Result<(), SchedulerError> {
     if !interrupts_are_disabled() {

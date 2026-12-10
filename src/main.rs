@@ -1112,6 +1112,22 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"SHINU_IRQ_READY\r\n");
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
+    let current_root = paging::current_root_physical().unwrap_or(0);
+    let kernel_root = scheduler::kernel_root_physical().unwrap_or(0);
+    serial_write(b"SHINU_KERNEL_ROOT=0x");
+    serial_write_hex(kernel_root);
+    serial_write(b"\r\nSHINU_CURRENT_ROOT=0x");
+    serial_write_hex(current_root);
+    let exception_address = interrupts::shinu_exception_dispatch as *const () as usize as u64;
+    let exception_mapping = paging::inspect_current_mapping(exception_address);
+    serial_write(b"\r\nSHINU_EXCEPTION_PML4E=0x");
+    serial_write_hex(exception_mapping[0]);
+    serial_write(b"\r\nSHINU_EXCEPTION_PTE=0x");
+    serial_write_hex(exception_mapping[3]);
+    let kernel_mapping = paging::inspect_kernel_mapping_from_root(kernel_root, exception_address);
+    serial_write(b"\r\nSHINU_KERNEL_EXCEPTION_PTE=0x");
+    serial_write_hex(kernel_mapping[3]);
+    serial_write(b"\r\n");
 
     if keyboard_ready {
         shell::run(block_test_requested(), vfs_test_requested());
