@@ -261,9 +261,10 @@ def main() -> int:
 
         type_text(stream, "truncate .shinu-shell/file.txt 5")
         press_key(stream, "ret")
+        before_truncated_cat = args.log.read_text(errors="replace").count("hello")
         type_text(stream, "cat .shinu-shell/file.txt")
         press_key(stream, "ret")
-        wait_for_occurrences(args.log, "hello", 2, args.timeout)
+        wait_for_occurrences(args.log, "hello", before_truncated_cat + 1, args.timeout)
 
         type_text(stream, "cp .shinu-shell/file.txt .shinu-shell/copy.txt")
         press_key(stream, "ret")
@@ -282,7 +283,7 @@ def main() -> int:
         press_key(stream, "ret")
         type_text(stream, "ls .shinu-shell")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("ls: unable to open directory (errno -2)",), args.timeout)
+        wait_for_occurrences(args.log, "ls: unable to open directory (errno -2)", 2, args.timeout)
         type_text(stream, "cd /")
         press_key(stream, "ret")
 
