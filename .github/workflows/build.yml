@@ -611,6 +611,9 @@ jobs:
               elf_process_child_argv1_ok_message = b"SHINU_PROCESS_CHILD_ARGV1_OK\n"
               elf_process_child_failure_message = b"SHINU_PROCESS_CHILD_FIXTURE_FAILED\n"
               elf_process_non_child_message = b"SHINU_PROCESS_NON_CHILD_REJECTED\n"
+              elf_process_early_exit_child_message = b"SHINU_PROCESS_EARLY_EXIT_CHILD_DONE\n"
+              elf_process_early_wait_message = b"SHINU_PROCESS_EARLY_WAIT_BEGIN\n"
+              elf_process_early_exit_message = b"SHINU_PROCESS_EARLY_EXIT_OK\n"
               elf_child_argv0 = b"child.elf\x00"
               elf_child_argv1 = b"hello world\x00"
               elf_orphan_argv0 = b"orphan\x00"
@@ -626,6 +629,26 @@ jobs:
               elf_code += bytes.fromhex("80 38 6F")                    # 'o' => orphan
               orphan_argv0_branch = len(elf_code)
               elf_code += b"\x0F\x84\x00\x00\x00\x00"                 # jump to detached child
+              fast_exit_count_check = len(elf_code)
+              elf_code += bytes.fromhex("48 83 3C 24 02")              # argc == 2?
+              fast_exit_skip = len(elf_code)
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"                 # otherwise check argc=3
+              elf_code += bytes.fromhex("48 8B 44 24 08")                # argv[0]
+              elf_code += bytes.fromhex("80 38 6F")                      # "orphan" selects quick exit
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")          # write child-completed marker
+              early_exit_child_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += bytes.fromhex("48 C7 C6") + struct.pack("<I", len(elf_process_early_exit_child_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_early_exit_child_message),))
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")          # exit(37)
+              elf_code += bytes.fromhex("48 C7 C7 25 00 00 00")
+              elf_code += b"\xCD\x80\x0F\x0B"
+
               child_count_check = len(elf_code)
               elf_code += bytes.fromhex("48 83 3C 24 03")              # argc == 3?
               child_parent_branch = len(elf_code)
@@ -827,7 +850,9 @@ jobs:
               child_orphan_jump = len(elf_code)
               elf_code += b"\xE9\x00\x00\x00\x00"                    # share success/exit path
               struct.pack_into("<i", elf_code, orphan_argc_branch + 2,
-                               child_count_check - (orphan_argc_branch + 6))
+                               fast_exit_count_check - (orphan_argc_branch + 6))
+              struct.pack_into("<i", elf_code, fast_exit_skip + 2,
+                               child_count_check - (fast_exit_skip + 6))
               struct.pack_into("<i", elf_code, orphan_argv0_branch + 2,
                                child_orphan_entry - (orphan_argv0_branch + 6))
               struct.pack_into("<i", elf_code, child_orphan_jump + 1,
@@ -1367,7 +1392,62 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Reuse the existing argv table and replace argv[0] with "orphan".
+              # Spawn a quick child, allow timer preemption to run it to exit,
+              # then call wait only after its completion should already be retained.
+              elf_code += bytes.fromhex("48 B8") + bytes(8)
+              early_exit_argv0_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410100)
+              elf_code += b"\x48\xB8" + bytes(8)
+              early_exit_argv1_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410108)
+              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")         # spawn quick child
+              elf_code += b"\x48\xBF" + bytes(8)
+              early_exit_path_immediate = len(elf_code) - 8
+              elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410100)
+              elf_code += bytes.fromhex("48 C7 C1 02 00 00 00")         # argc = 2
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 85 C0")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x8E\x00\x00\x00\x00"
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410120) # quick child PID
+
+              # One hundred million PAUSE/LOOP iterations span multiple 100 Hz
+              # scheduler ticks, allowing the child to exit before wait begins.
+              elf_code += b"\xB9" + struct.pack("<I", 100_000_000)    # mov ecx, count
+              elf_code += b"\xF3\x90\xE2\xFC"                      # pause; loop back to pause
+
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write wait-begins marker
+              early_wait_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += bytes.fromhex("48 C7 C6") + struct.pack("<I", len(elf_process_early_wait_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_early_wait_message),))
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")       # wait(quick child, &status)
+              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410120)
+              elf_code += bytes.fromhex("48 8B 3F")
+              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410131)
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 00")
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410131)
+              elf_code += bytes.fromhex("48 83 3B 25")              # exit status == 37
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write early-wait success marker
+              early_exit_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += bytes.fromhex("48 C7 C6") + struct.pack("<I", len(elf_process_early_exit_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_early_exit_message),))
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Reuse the argv table for the detached orphan child.
               elf_code += bytes.fromhex("48 B8") + bytes(8)
               orphan_argv0_immediate = len(elf_code) - 8
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410100)
@@ -1443,8 +1523,17 @@ jobs:
               child_argv1_ok_message_virtual_address = child_argv0_ok_message_virtual_address + len(elf_process_child_argv0_ok_message)
               child_failure_message_virtual_address = child_argv1_ok_message_virtual_address + len(elf_process_child_argv1_ok_message)
               non_child_message_virtual_address = child_failure_message_virtual_address + len(elf_process_child_failure_message)
+              early_exit_child_message_virtual_address = non_child_message_virtual_address + len(elf_process_non_child_message)
+              early_wait_message_virtual_address = early_exit_child_message_virtual_address + len(elf_process_early_exit_child_message)
+              early_exit_message_virtual_address = early_wait_message_virtual_address + len(elf_process_early_wait_message)
               struct.pack_into("<Q", elf_code, child_message_immediate, child_message_virtual_address)
               struct.pack_into("<Q", elf_code, non_child_message_immediate, non_child_message_virtual_address)
+              struct.pack_into("<Q", elf_code, early_exit_child_message_immediate, early_exit_child_message_virtual_address)
+              struct.pack_into("<Q", elf_code, early_wait_message_immediate, early_wait_message_virtual_address)
+              struct.pack_into("<Q", elf_code, early_exit_message_immediate, early_exit_message_virtual_address)
+              struct.pack_into("<Q", elf_code, early_exit_argv0_immediate, orphan_argv0_virtual_address)
+              struct.pack_into("<Q", elf_code, early_exit_argv1_immediate, child_argv1_virtual_address)
+              struct.pack_into("<Q", elf_code, early_exit_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, child_start_message_immediate, child_start_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_prefix_message_immediate, child_prefix_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv0_ok_message_immediate, child_argv0_ok_message_virtual_address)
@@ -1503,6 +1592,8 @@ jobs:
                   + len(elf_process_child_argv0_ok_message) + len(elf_process_child_argv1_ok_message)
                   + len(elf_process_child_failure_message)
                   + len(elf_process_non_child_message)
+                  + len(elf_process_early_exit_child_message) + len(elf_process_early_wait_message)
+                  + len(elf_process_early_exit_message)
               )
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
@@ -1549,6 +1640,9 @@ jobs:
               elf_image.extend(elf_process_child_argv1_ok_message)
               elf_image.extend(elf_process_child_failure_message)
               elf_image.extend(elf_process_non_child_message)
+              elf_image.extend(elf_process_early_exit_child_message)
+              elf_image.extend(elf_process_early_wait_message)
+              elf_image.extend(elf_process_early_exit_message)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
