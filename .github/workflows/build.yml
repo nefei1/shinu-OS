@@ -603,29 +603,33 @@ jobs:
               elf_process_parent_message = b"SHINU_PROCESS_PARENT_OK\n"
               elf_process_orphan_spawned_message = b"SHINU_PROCESS_ORPHAN_SPAWNED\n"
               elf_process_orphan_entry_message = b"SHINU_PROCESS_ORPHAN_ENTRY_OK\n"
-              elf_process_orphan_argument_bad_message = b"SHINU_PROCESS_ORPHAN_ARG_BAD\n"
               elf_process_child_start_message = b"SHINU_PROCESS_CHILD_START\n"
               elf_process_child_prefix_ok_message = b"SHINU_PROCESS_CHILD_PREFIX_OK\n"
               elf_process_child_argv0_ok_message = b"SHINU_PROCESS_CHILD_ARGV0_OK\n"
               elf_process_child_argv1_ok_message = b"SHINU_PROCESS_CHILD_ARGV1_OK\n"
-              elf_process_child_waitable_route_message = b"SHINU_PROCESS_CHILD_WAITABLE_ROUTE\n"
-              elf_process_child_orphan_route_message = b"SHINU_PROCESS_CHILD_ORPHAN_ROUTE\n"
               elf_process_child_failure_message = b"SHINU_PROCESS_CHILD_FIXTURE_FAILED\n"
               elf_child_argv0 = b"child.elf\x00"
               elf_child_argv1 = b"hello world\x00"
               elf_child_argv2 = b"second\x00"
-              elf_child_argv2_orphan = b"orphan\x00"
+              elf_orphan_argv0 = b"orphan\x00"
               elf_child_path = b"init.elf"
               elf_missing_path = b"no-such.elf"
               elf_code = bytearray()
               failure_branches = []
 
-              # The same ELF is also used as a child fixture. argc=3 selects
-              # this path; verify copied argv strings, null sentinels, auxv,
-              # and ABI stack alignment before exiting with status 23.
-              elf_code += bytes.fromhex("48 83 3C 24 03")                # argc == 3?
+              # argc=3 selects the waitable child. argc=1 with argv[0]="orphan"
+              # selects the detached child; "init.elf" remains the root fixture.
+              elf_code += bytes.fromhex("48 83 3C 24 01")                # argc == 1?
+              orphan_argc_branch = len(elf_code)
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"                 # otherwise check argc=3
+              elf_code += bytes.fromhex("48 8B 44 24 08")              # argv[0]
+              elf_code += bytes.fromhex("80 38 6F")                    # 'o' => orphan
+              orphan_argv0_branch = len(elf_code)
+              elf_code += b"\x0F\x84\x00\x00\x00\x00"                 # jump to detached child
+              child_count_check = len(elf_code)
+              elf_code += bytes.fromhex("48 83 3C 24 03")              # argc == 3?
               child_parent_branch = len(elf_code)
-              elf_code += b"\x0F\x85\x00\x00\x00\x00" # otherwise run parent
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"                 # otherwise run parent
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")          # write child-start marker
               child_start_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
@@ -733,35 +737,8 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x84\x00\x00\x00\x00"
 
-              # Two waitable children read the canonical TTY; the orphan uses
-              # argv[2]="orphan" and skips stdin so the returned kernel shell
-              # cannot race it for the single-reader console.
-              # Verify argv[2] by reading its contents below; its exact stack offset is not ABI-fixed.
-              # Print the exact copied argv[2] bytes before selecting the child path.
-              elf_code += bytes.fromhex("48 8B 44 24 18")              # argv[2]
-              elf_code += bytes.fromhex("48 89 C7")                    # rdi = argv[2]
-              elf_code += bytes.fromhex("48 C7 C6 06 00 00 00")        # rsi = 6
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 06")
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 8B 44 24 18")              # reload argv[2]
-              elf_code += bytes.fromhex("80 38 73")                    # 's' => waitable child
-              child_orphan_branch = len(elf_code)
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write waitable-route marker
-              child_waitable_route_immediate = len(elf_code) + 2
-              elf_code += b"\x48\xBF" + bytes(8)
-              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_waitable_route_message))
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_child_waitable_route_message),))
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 8B 44 24 18")              # reload argv[2]
-              elf_code += bytes.fromhex("80 78 05 64")                 # "second"[5] == 'd'
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              # argv[2] was validated above; argc=3 children all use the
+              # same foreground TTY and waitable-completion path.
 
               # Standard input is the shared canonical TTY. The parent is blocked
               # in wait here, so it must have released its own reader before spawn.
@@ -802,19 +779,22 @@ jobs:
               elf_code += bytes.fromhex("48 C7 C7 17 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
               child_orphan_entry = len(elf_code)
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write orphan-route marker
-              child_orphan_route_immediate = len(elf_code) + 2
-              elf_code += b"\x48\xBF" + bytes(8)
-              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_orphan_route_message))
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_child_orphan_route_message),))
+              # Validate argv[0], argv[1] == NULL, and empty envp.
+              elf_code += bytes.fromhex("48 8B 44 24 08")              # argv[0]
+              elf_code += bytes.fromhex("80 38 6F")                    # 'o'
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 8B 44 24 18")              # argv[2]
-              elf_code += bytes.fromhex("80 38 6F")                    # 'o' => orphan
-              orphan_argument_bad_branch = len(elf_code)
+              elf_code += bytes.fromhex("80 78 05 6E")                 # "orphan"[5] == 'n'
+              failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")         # write orphan-entry marker
+              elf_code += bytes.fromhex("48 83 7C 24 10 00")            # argv[1] == NULL
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              elf_code += bytes.fromhex("48 83 7C 24 18 00")            # envp[0] == NULL
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write orphan-entry marker
               orphan_entry_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_orphan_entry_message))
@@ -822,21 +802,24 @@ jobs:
               elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_orphan_entry_message),))
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
+              # Leave a process-owned descriptor open; exit must close it.
+              elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")       # open existing file
+              elf_code += b"\x48\xBF" + bytes(8)
+              orphan_file_path_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
+              elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")       # OPEN_READ
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 03")                # fd 3
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               child_orphan_jump = len(elf_code)
               elf_code += b"\xE9\x00\x00\x00\x00"                    # share success/exit path
-              orphan_argument_bad_entry = len(elf_code)
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")        # write invalid argv[2] marker
-              orphan_argument_bad_message_immediate = len(elf_code) + 2
-              elf_code += b"\x48\xBF" + bytes(8)
-              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_orphan_argument_bad_message))
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")        # exit(42)
-              elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")
-              elf_code += b"\xCD\x80\x0F\x0B"
-              struct.pack_into("<i", elf_code, orphan_argument_bad_branch + 2,
-                               orphan_argument_bad_entry - (orphan_argument_bad_branch + 6))
-              struct.pack_into("<i", elf_code, child_orphan_branch + 2,
-                               child_orphan_entry - (child_orphan_branch + 6))
+              struct.pack_into("<i", elf_code, orphan_argc_branch + 2,
+                               child_count_check - (orphan_argc_branch + 6))
+              struct.pack_into("<i", elf_code, orphan_argv0_branch + 2,
+                               child_orphan_entry - (orphan_argv0_branch + 6))
               struct.pack_into("<i", elf_code, child_orphan_jump + 1,
                                child_success_entry - (child_orphan_jump + 5))
               child_parent_entry = len(elf_code)
@@ -1358,17 +1341,10 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Build a separate argv table for the detached child. Keep the
-              # original parent's argv vector unchanged after the two waitable runs.
+              # Reuse the existing argv table and replace argv[0] with "orphan".
               elf_code += bytes.fromhex("48 B8") + bytes(8)
-              orphan_argv0_table_immediate = len(elf_code) - 8
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x004101B0)
-              elf_code += bytes.fromhex("48 B8") + bytes(8)
-              orphan_argv1_table_immediate = len(elf_code) - 8
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x004101B8)
-              elf_code += bytes.fromhex("48 B8") + bytes(8)
-              orphan_argv2_table_immediate = len(elf_code) - 8
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x004101C0)
+              orphan_argv0_immediate = len(elf_code) - 8
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410100)
 
               # Leave one final child running while the parent exits. This
               # exercises orphan detachment and automatic resource reclamation.
@@ -1376,8 +1352,8 @@ jobs:
               elf_code += b"\x48\xBF" + bytes(8)
               orphan_child_path_immediate = len(elf_code) - 8
               elf_code += bytes.fromhex("48 C7 C6 08 00 00 00")
-              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x004101B0)
-              elf_code += bytes.fromhex("48 C7 C1 03 00 00 00")
+              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410100)
+              elf_code += bytes.fromhex("48 C7 C1 01 00 00 00")
               elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 85 C0")
               failure_branches.append(len(elf_code))
@@ -1430,27 +1406,22 @@ jobs:
               child_argv1_virtual_address = child_argv0_virtual_address + len(elf_child_argv0)
               child_argv2_virtual_address = child_argv1_virtual_address + len(elf_child_argv1)
               child_path_virtual_address = child_argv2_virtual_address + len(elf_child_argv2)
-              child_argv2_orphan_virtual_address = child_path_virtual_address + len(elf_child_path)
-              missing_path_virtual_address = child_argv2_orphan_virtual_address + len(elf_child_argv2_orphan)
+              orphan_argv0_virtual_address = child_path_virtual_address + len(elf_child_path)
+              missing_path_virtual_address = orphan_argv0_virtual_address + len(elf_orphan_argv0)
               parent_message_virtual_address = missing_path_virtual_address + len(elf_missing_path)
               child_wait_message_virtual_address = parent_message_virtual_address + len(elf_process_parent_message)
               orphan_spawn_message_virtual_address = child_wait_message_virtual_address + len(elf_process_child_wait_message)
               orphan_entry_message_virtual_address = orphan_spawn_message_virtual_address + len(elf_process_orphan_spawned_message)
-              orphan_argument_bad_message_virtual_address = orphan_entry_message_virtual_address + len(elf_process_orphan_entry_message)
-              child_start_message_virtual_address = orphan_argument_bad_message_virtual_address + len(elf_process_orphan_argument_bad_message)
+              child_start_message_virtual_address = orphan_entry_message_virtual_address + len(elf_process_orphan_entry_message)
               child_prefix_message_virtual_address = child_start_message_virtual_address + len(elf_process_child_start_message)
               child_argv0_ok_message_virtual_address = child_prefix_message_virtual_address + len(elf_process_child_prefix_ok_message)
               child_argv1_ok_message_virtual_address = child_argv0_ok_message_virtual_address + len(elf_process_child_argv0_ok_message)
-              child_waitable_route_virtual_address = child_argv1_ok_message_virtual_address + len(elf_process_child_argv1_ok_message)
-              child_orphan_route_virtual_address = child_waitable_route_virtual_address + len(elf_process_child_waitable_route_message)
-              child_failure_message_virtual_address = child_orphan_route_virtual_address + len(elf_process_child_orphan_route_message)
+              child_failure_message_virtual_address = child_argv1_ok_message_virtual_address + len(elf_process_child_argv1_ok_message)
               struct.pack_into("<Q", elf_code, child_message_immediate, child_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_start_message_immediate, child_start_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_prefix_message_immediate, child_prefix_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv0_ok_message_immediate, child_argv0_ok_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv1_ok_message_immediate, child_argv1_ok_message_virtual_address)
-              struct.pack_into("<Q", elf_code, child_waitable_route_immediate, child_waitable_route_virtual_address)
-              struct.pack_into("<Q", elf_code, child_orphan_route_immediate, child_orphan_route_virtual_address)
               struct.pack_into("<Q", elf_code, child_failure_message_immediate, child_failure_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_wait_message_immediate, child_wait_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_file_path_immediate, path_virtual_address)
@@ -1470,11 +1441,9 @@ jobs:
               struct.pack_into("<Q", elf_code, parent_message_immediate, parent_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_entry_message_immediate, orphan_entry_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_spawn_message_immediate, orphan_spawn_message_virtual_address)
-              struct.pack_into("<Q", elf_code, orphan_argument_bad_message_immediate, orphan_argument_bad_message_virtual_address)
               struct.pack_into("<Q", elf_code, orphan_child_path_immediate, child_path_virtual_address)
-              struct.pack_into("<Q", elf_code, orphan_argv0_table_immediate, child_argv0_virtual_address)
-              struct.pack_into("<Q", elf_code, orphan_argv1_table_immediate, child_argv1_virtual_address)
-              struct.pack_into("<Q", elf_code, orphan_argv2_table_immediate, child_argv2_orphan_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_argv0_immediate, orphan_argv0_virtual_address)
+              struct.pack_into("<Q", elf_code, orphan_file_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, file_message_immediate, file_message_virtual_address)
               struct.pack_into("<Q", elf_code, created_path_immediate, created_path_virtual_address)
@@ -1500,13 +1469,11 @@ jobs:
                   + len(elf_tty_empty_ok_message) + len(elf_tty_max_wait_message)
                   + len(elf_tty_max_ok_message) + len(elf_process_child_message)
                   + len(elf_child_argv0) + len(elf_child_argv1) + len(elf_child_argv2)
-                  + len(elf_child_path) + len(elf_child_argv2_orphan) + len(elf_missing_path)
+                  + len(elf_child_path) + len(elf_orphan_argv0) + len(elf_missing_path)
                   + len(elf_process_parent_message) + len(elf_process_child_wait_message)
                   + len(elf_process_orphan_spawned_message) + len(elf_process_orphan_entry_message)
-                  + len(elf_process_orphan_argument_bad_message) + len(elf_process_child_start_message)
                   + len(elf_process_child_prefix_ok_message)
                   + len(elf_process_child_argv0_ok_message) + len(elf_process_child_argv1_ok_message)
-                  + len(elf_process_child_waitable_route_message) + len(elf_process_child_orphan_route_message)
                   + len(elf_process_child_failure_message)
               )
               elf_image = bytearray(0x1000)
@@ -1543,19 +1510,16 @@ jobs:
               elf_image.extend(elf_child_argv1)
               elf_image.extend(elf_child_argv2)
               elf_image.extend(elf_child_path)
-              elf_image.extend(elf_child_argv2_orphan)
+              elf_image.extend(elf_orphan_argv0)
               elf_image.extend(elf_missing_path)
               elf_image.extend(elf_process_parent_message)
               elf_image.extend(elf_process_child_wait_message)
               elf_image.extend(elf_process_orphan_spawned_message)
               elf_image.extend(elf_process_orphan_entry_message)
-              elf_image.extend(elf_process_orphan_argument_bad_message)
               elf_image.extend(elf_process_child_start_message)
               elf_image.extend(elf_process_child_prefix_ok_message)
               elf_image.extend(elf_process_child_argv0_ok_message)
               elf_image.extend(elf_process_child_argv1_ok_message)
-              elf_image.extend(elf_process_child_waitable_route_message)
-              elf_image.extend(elf_process_child_orphan_route_message)
               elf_image.extend(elf_process_child_failure_message)
 
               elf_first_cluster = 5
@@ -2515,7 +2479,7 @@ jobs:
           grep -Fq "SHINU_PROCESS_PARENT_OK" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_ORPHAN_SPAWNED" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_ORPHAN_ENTRY_OK" build/qemu-shell.log
-          ! grep -Fq "SHINU_PROCESS_ORPHAN_ARG_BAD" build/qemu-shell.log
+          ! grep -Fq "SHINU_PROCESS_CHILD_FIXTURE_FAILED" build/qemu-shell.log
           test "$(grep -o "SHINU_PROCESS_CHILD_OK" build/qemu-shell.log | wc -l)" -eq 3
           grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
           grep -Fq "SHINU_STDERR_OK" build/qemu-shell.log
