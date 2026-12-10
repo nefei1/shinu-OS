@@ -1311,6 +1311,16 @@ jobs:
               elf_code += b"\x0F\x84\x00\x00\x00\x00"
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410128)
 
+              # Reusing the completed child's slot must not make its old PID valid again.
+              elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")  # wait(stale child PID)
+              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410120)
+              elf_code += bytes.fromhex("48 8B 3F")
+              elf_code += bytes.fromhex("48 31 F6")                # status = NULL
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F6")              # -ECHILD
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x85\x00\x00\x00\x00"
+
               elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")
               elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410128)
               elf_code += bytes.fromhex("48 8B 3F")
