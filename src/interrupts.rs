@@ -755,6 +755,19 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
 
         serial_write(b"\r\nCR2: 0x");
         serial_write_hex(fault_address);
+        serial_write(b"\r\nCR3: 0x");
+        serial_write_hex(crate::paging::current_root_physical().unwrap_or(0));
+        let entries = crate::paging::inspect_current_mapping(fault_address);
+        for (level, entry) in ["PML4E=", "PDPTE=", "PDE=", "PTE="].iter().zip(entries) {
+            serial_write(b"\r\n");
+            serial_write(level.as_bytes());
+            serial_write_hex(entry);
+        }
+        let previous_page = crate::paging::inspect_current_mapping(
+            fault_address.saturating_sub(crate::memory::PAGE_SIZE),
+        );
+        serial_write(b"\r\nPREVIOUS-PAGE-PTE=");
+        serial_write_hex(previous_page[3]);
     }
 
     serial_write(b"\r\nSystem halted.\r\n");
