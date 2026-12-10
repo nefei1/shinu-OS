@@ -464,6 +464,82 @@ impl PageMapper {
 }
 
 
+
+/// Inspects a mapping using the current HHDM but a specified PML4 root.
+pub fn inspect_kernel_mapping_from_root(root_physical: u64, virtual_address: u64) -> [u64; 4] {
+    let Ok(mapper) = PageMapper::current() else {
+        return [0; 4];
+    };
+    if !is_canonical(virtual_address) || root_physical == 0 {
+        return [0; 4];
+    }
+    let Ok(root) = mapper.table_pointer(root_physical) else {
+        return [0; 4];
+    };
+    let indexes = [
+        ((virtual_address >> 39) & 0x1FF) as usize,
+        ((virtual_address >> 30) & 0x1FF) as usize,
+        ((virtual_address >> 21) & 0x1FF) as usize,
+        ((virtual_address >> 12) & 0x1FF) as usize,
+    ];
+    let mut entries = [0u64; 4];
+    let mut table = root;
+    for level in 0..4 {
+        let entry = PageMapper::read_entry(table, indexes[level]);
+        entries[level] = entry;
+        if entry & PAGE_PRESENT == 0 || (level < 3 && entry & PAGE_LARGE != 0) {
+            break;
+        }
+        if level < 3 {
+            let Ok(next_table) = mapper.table_pointer(entry & PHYSICAL_ADDRESS_MASK) else {
+                break;
+            };
+            table = next_table;
+        }
+    }
+    entries
+}
+
+/// Returns the current address-space entries for a virtual address, from PML4
+/// through PTE. Missing lower levels are reported as zero entries. This
+/// read-only diagnostic is used by the fatal page-fault path.
+pub fn inspect_current_mapping(virtual_address: u64) -> [u64; 4] {
+    let Ok(mapper) = PageMapper::current() else {
+        return [0; 4];
+    };
+    if !is_canonical(virtual_address) {
+        return [0; 4];
+    }
+    let Ok(root) = mapper.table_pointer(mapper.root_physical) else {
+        return [0; 4];
+    };
+
+    let indexes = [
+        ((virtual_address >> 39) & 0x1FF) as usize,
+        ((virtual_address >> 30) & 0x1FF) as usize,
+        ((virtual_address >> 21) & 0x1FF) as usize,
+        ((virtual_address >> 12) & 0x1FF) as usize,
+    ];
+    let mut entries = [0u64; 4];
+    let mut table = root;
+
+    for level in 0..4 {
+        let entry = PageMapper::read_entry(table, indexes[level]);
+        entries[level] = entry;
+        if entry & PAGE_PRESENT == 0 || (level < 3 && entry & PAGE_LARGE != 0) {
+            break;
+        }
+        if level < 3 {
+            let Ok(next_table) = mapper.table_pointer(entry & PHYSICAL_ADDRESS_MASK) else {
+                break;
+            };
+            table = next_table;
+        }
+    }
+
+    entries
+}
+
 struct TemporaryPage(NonNull<u8>);
 
 impl TemporaryPage {

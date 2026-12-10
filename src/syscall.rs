@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{paging, scheduler, serial_write, tty};
+use crate::{interrupts, paging, process, scheduler, serial_write, tty, vfs::VfsError};
+use scheduler::SchedulerError;
 
 const SYSCALL_EXIT: u64 = 0;
 const SYSCALL_WRITE: u64 = 1;
@@ -8,10 +9,14 @@ const SYSCALL_OPEN: u64 = 2;
 const SYSCALL_READ: u64 = 3;
 const SYSCALL_CLOSE: u64 = 4;
 const SYSCALL_FILE_WRITE: u64 = 5;
+const SYSCALL_SPAWN: u64 = 6;
+const SYSCALL_WAIT: u64 = 7;
+const SYSCALL_GETPID: u64 = 8;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
 const MAX_FILE_WRITE_LENGTH: u64 = 256;
+const MAX_PROCESS_PATH_LENGTH: usize = 255;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
 const ERROR_BAD_FILE_DESCRIPTOR: u64 = (-9i64) as u64;
@@ -24,6 +29,13 @@ const ERROR_NOT_PERMITTED: u64 = (-1i64) as u64;
 const ERROR_NOT_IMPLEMENTED: u64 = (-38i64) as u64;
 const ERROR_NO_DEVICE: u64 = (-19i64) as u64;
 const ERROR_BUSY: u64 = (-16i64) as u64;
+const ERROR_NO_CHILD: u64 = (-10i64) as u64;
+const ERROR_NO_MEMORY: u64 = (-12i64) as u64;
+const ERROR_NO_EXECUTABLE: u64 = (-8i64) as u64;
+const ERROR_TOO_MANY_ARGUMENTS: u64 = (-7i64) as u64;
+const ERROR_TOO_MANY_TRIES: u64 = (-11i64) as u64;
+const ERROR_IS_DIRECTORY: u64 = (-21i64) as u64;
+const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -52,6 +64,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
     let first_argument = unsafe { frame.add(9).read_volatile() };
     let second_argument = unsafe { frame.add(10).read_volatile() };
     let third_argument = unsafe { frame.add(11).read_volatile() };
+    let fourth_argument = unsafe { frame.add(12).read_volatile() };
 
     match number {
         SYSCALL_EXIT => scheduler::exit_current_with_code(first_argument as i64),
@@ -85,10 +98,250 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 frame.add(14).write_volatile(result);
             }
         }
+        SYSCALL_SPAWN => {
+            // int 0x80 is an interrupt gate. Allow scheduling and blocking VFS
+            // I/O while the kernel copies and loads the executable.
+            interrupts::enable();
+            let result = spawn_user_process(
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
+            );
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_WAIT => {
+            interrupts::enable();
+            let result = wait_for_user_child(first_argument, second_argument);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_GETPID => {
+            let result = scheduler::current_process_id()
+                .map_or(ERROR_NOT_PERMITTED, |process_id| process_id.as_raw());
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
     }
+}
+
+fn map_process_error(error: process::ProcessError) -> u64 {
+    match error {
+        process::ProcessError::InvalidPath | process::ProcessError::InvalidArguments => {
+            ERROR_INVALID_ARGUMENT
+        }
+        process::ProcessError::TooManyArguments => ERROR_TOO_MANY_ARGUMENTS,
+        process::ProcessError::NotUserTask => ERROR_NOT_PERMITTED,
+        process::ProcessError::PermissionDenied
+        | process::ProcessError::Vfs(VfsError::PermissionDenied) => ERROR_PERMISSION_DENIED,
+        process::ProcessError::NotFound => (-2i64) as u64,
+        process::ProcessError::IsDirectory => ERROR_IS_DIRECTORY,
+        process::ProcessError::ExecutableTooLarge => ERROR_FILE_TOO_LARGE,
+        process::ProcessError::InvalidExecutable => ERROR_NO_EXECUTABLE,
+        process::ProcessError::OutOfMemory => ERROR_NO_MEMORY,
+        process::ProcessError::Io => ERROR_IO,
+        process::ProcessError::Vfs(VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
+        process::ProcessError::Vfs(VfsError::Busy) => ERROR_BUSY,
+        process::ProcessError::Vfs(VfsError::NotMounted) => ERROR_NO_DEVICE,
+        process::ProcessError::Vfs(_) => ERROR_IO,
+        process::ProcessError::Scheduler(SchedulerError::TaskCapacityReached)
+        | process::ProcessError::Scheduler(SchedulerError::TaskGenerationExhausted)
+        | process::ProcessError::Scheduler(SchedulerError::ProcessIdExhausted) => {
+            ERROR_TOO_MANY_TRIES
+        }
+        process::ProcessError::Scheduler(SchedulerError::OutOfMemory)
+        | process::ProcessError::Scheduler(SchedulerError::AddressSpaceCreationFailed)
+        | process::ProcessError::Scheduler(SchedulerError::Paging(crate::paging::PagingError::OutOfMemory)) => {
+            ERROR_NO_MEMORY
+        }
+        process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
+        process::ProcessError::Scheduler(SchedulerError::Elf(_))
+        | process::ProcessError::Scheduler(SchedulerError::InvalidUserProgram)
+        | process::ProcessError::Scheduler(SchedulerError::UserProgramTooLarge) => {
+            ERROR_NO_EXECUTABLE
+        }
+        process::ProcessError::Scheduler(_) => ERROR_IO,
+    }
+}
+
+/// Copies a bounded NUL-terminated string while validating each user page
+/// before its first dereference. The returned bytes exclude the terminator.
+fn copy_user_string(address: u64, destination: &mut [u8; 256]) -> Result<usize, u64> {
+    let mut checked_page = u64::MAX;
+    for index in 0..destination.len() {
+        let current = address
+            .checked_add(index as u64)
+            .ok_or(ERROR_BAD_ADDRESS)?;
+        let page = current & !((crate::memory::PAGE_SIZE as u64) - 1);
+        if page != checked_page {
+            if !paging::current_user_range_accessible(current, 1) {
+                return Err(ERROR_BAD_ADDRESS);
+            }
+            checked_page = page;
+        }
+
+        let byte = unsafe { (current as *const u8).read_volatile() };
+        if byte == 0 {
+            return Ok(index);
+        }
+        if index == scheduler::MAX_PROCESS_ARGUMENT_LENGTH {
+            return Err(ERROR_TOO_MANY_ARGUMENTS);
+        }
+        destination[index] = byte;
+    }
+
+    Err(ERROR_TOO_MANY_ARGUMENTS)
+}
+
+fn spawn_user_process(
+    path_address: u64,
+    raw_path_length: u64,
+    argv_address: u64,
+    raw_argc: u64,
+) -> u64 {
+    // Reject kernel-owned ring-3 workers before allocating the large bounded
+    // argument-capture buffers or touching any user-supplied pointer.
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+
+    let Ok(argc) = usize::try_from(raw_argc) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if argc == 0 {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if argc > scheduler::MAX_PROCESS_ARGUMENTS {
+        return ERROR_TOO_MANY_ARGUMENTS;
+    }
+    let Ok(path_length) = usize::try_from(raw_path_length) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if path_length == 0 || path_length > MAX_PROCESS_PATH_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_accessible(path_address, path_length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    // Capture the path into kernel-owned storage before any VFS operation.
+    // The parent cannot mutate or invalidate process metadata after validation.
+    let mut path_storage = [0u8; MAX_PROCESS_PATH_LENGTH];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            path_address as *const u8,
+            path_storage.as_mut_ptr(),
+            path_length,
+        );
+    }
+    if path_storage[..path_length].contains(&0) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+
+    let Some(table_length) = argc.checked_mul(core::mem::size_of::<u64>()) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if !paging::current_user_range_accessible(argv_address, table_length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    // The maximum fixed capture is 16 * 256 bytes. No VFS or scheduler work
+    // begins until every argument has been copied into kernel-owned storage.
+    let mut argument_storage = [[0u8; 256]; scheduler::MAX_PROCESS_ARGUMENTS];
+    let mut argument_lengths = [0usize; scheduler::MAX_PROCESS_ARGUMENTS];
+    let mut total_bytes = 0usize;
+
+    for index in 0..argc {
+        let Some(pointer_offset) = index.checked_mul(core::mem::size_of::<u64>()) else {
+            return ERROR_INVALID_ARGUMENT;
+        };
+        let Some(pointer_address) = argv_address.checked_add(pointer_offset as u64) else {
+            return ERROR_BAD_ADDRESS;
+        };
+        let argument_address = unsafe {
+            (pointer_address as *const u64).read_unaligned()
+        };
+        let length = match copy_user_string(argument_address, &mut argument_storage[index]) {
+            Ok(length) => length,
+            Err(error) => return error,
+        };
+        if index == 0 && length == 0 {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        let Some(argument_size) = length.checked_add(1) else {
+            return ERROR_INVALID_ARGUMENT;
+        };
+        let Some(new_total) = total_bytes.checked_add(argument_size) else {
+            return ERROR_INVALID_ARGUMENT;
+        };
+        if new_total > scheduler::MAX_PROCESS_ARGUMENT_BYTES {
+            return ERROR_TOO_MANY_ARGUMENTS;
+        }
+        total_bytes = new_total;
+        argument_lengths[index] = length;
+    }
+
+    let argument_slices: [&[u8]; scheduler::MAX_PROCESS_ARGUMENTS] =
+        core::array::from_fn(|index| &argument_storage[index][..argument_lengths[index]]);
+
+    process::spawn(&path_storage[..path_length], &argument_slices[..argc])
+        .map_or_else(map_process_error, |pid| pid.as_raw())
+}
+
+fn map_wait_error(error: scheduler::WaitError) -> u64 {
+    match error {
+        scheduler::WaitError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::WaitError::SchedulerInactive
+        | scheduler::WaitError::InterruptsDisabled
+        | scheduler::WaitError::InvalidCurrentTask
+        | scheduler::WaitError::MissingExitCode => ERROR_IO,
+        scheduler::WaitError::InvalidTaskId
+        | scheduler::WaitError::SelfWait
+        | scheduler::WaitError::NotChild => ERROR_NO_CHILD,
+    }
+}
+
+fn wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+
+    let Some(process_id) = scheduler::ProcessId::from_raw(raw_process_id) else {
+        return ERROR_NO_CHILD;
+    };
+    if status_address != 0
+        && !paging::current_user_range_writable(status_address, core::mem::size_of::<i64>())
+    {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    match scheduler::wait_for_child(process_id) {
+        Ok(exit_code) => {
+            if status_address != 0 {
+                unsafe {
+                    core::ptr::write_unaligned(status_address as *mut i64, exit_code);
+                }
+            }
+            0
+        }
+        Err(error) => map_wait_error(error),
+    }
+}
+
+/// Verifies explicit EACCES mapping at both process-execution and file APIs.
+pub fn process_permission_mapping_self_test() -> bool {
+    map_process_error(process::ProcessError::PermissionDenied) == ERROR_PERMISSION_DENIED
+        && map_process_error(process::ProcessError::Vfs(VfsError::PermissionDenied))
+            == ERROR_PERMISSION_DENIED
+        && map_user_file_error(scheduler::UserFileError::PermissionDenied)
+            == ERROR_PERMISSION_DENIED
 }
 
 fn map_user_file_error(error: scheduler::UserFileError) -> u64 {

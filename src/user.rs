@@ -30,6 +30,34 @@ shinu_user_program_start:
     cmpq $(shinu_user_message_end - shinu_user_message), %rax
     jne shinu_user_program_write_failed
 
+    // Kernel-owned ring-3 self-tests must not acquire the user process API.
+    movq $8, %rax
+    int $0x80
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
+    // Kernel-owned ring-3 tasks cannot wait for user-process children.
+    movq $7, %rax
+    movq $1, %rdi
+    xorq %rsi, %rsi
+    int $0x80
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
+    // The valid spawn request must be rejected before argument capture or VFS lookup.
+    subq $16, %rsp
+    leaq shinu_user_probe_argument(%rip), %rbx
+    movq %rbx, (%rsp)
+    leaq shinu_user_probe_path(%rip), %rdi
+    movq $(shinu_user_probe_path_end - shinu_user_probe_path), %rsi
+    movq %rsp, %rdx
+    movq $1, %rcx
+    movq $6, %rax
+    int $0x80
+    addq $16, %rsp
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
     xorq %rdi, %rdi
     xorq %rax, %rax
     int $0x80
@@ -43,6 +71,11 @@ shinu_user_program_write_failed:
 shinu_user_message:
     .ascii "SHINU_USERMODE_HELLO\n"
 shinu_user_message_end:
+shinu_user_probe_path:
+    .ascii "MISSING.ELF"
+shinu_user_probe_path_end:
+shinu_user_probe_argument:
+    .asciz "kernel-test"
 shinu_user_program_end:
 "#,
     options(att_syntax)

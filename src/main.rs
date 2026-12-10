@@ -41,6 +41,7 @@ mod interrupts;
 mod memory;
 mod paging;
 mod pic;
+mod process;
 mod pci;
 mod partition;
 mod scheduler;
@@ -456,9 +457,54 @@ fn verify_page_allocator() {
     serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 
+const BOOTSTRAP_STACK_SIZE: usize = 128 * 1024;
+
+#[repr(C, align(4096))]
+struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
+
+#[used]
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+static mut BOOTSTRAP_STACK: BootstrapStack =
+    BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
+
+core::arch::global_asm!(
+    ".intel_syntax noprefix",
+    ".section .text, \"ax\", @progbits",
+    ".global _start",
+    ".type _start,@function",
+    "_start:",
+    "cli",
+    "lea rsp, [rip + {stack}]",
+    "add rsp, {stack_size}",
+    "and rsp, -16",
+    "xor rbp, rbp",
+    "call {kernel_main}",
+    "1:",
+    "hlt",
+    "jmp 1b",
+    stack = sym BOOTSTRAP_STACK,
+    stack_size = const BOOTSTRAP_STACK_SIZE,
+    kernel_main = sym kernel_main,
+);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_main() -> ! {
     serial_init();
+
+    let current_stack_pointer: u64;
+    unsafe {
+        asm!(
+            "mov {}, rsp",
+            out(reg) current_stack_pointer,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    let stack_start = core::ptr::addr_of!(BOOTSTRAP_STACK) as u64;
+    let stack_end = stack_start + BOOTSTRAP_STACK_SIZE as u64;
+    if current_stack_pointer < stack_start || current_stack_pointer > stack_end {
+        fail(b"kernel entry did not switch to the dedicated bootstrap stack");
+    }
+    serial_write(b"SHINU_BOOTSTRAP_STACK_READY\r\n");
     serial_write(b"\r\nShinu OS kernel\r\n");
     serial_write(b"Architecture: x86_64\r\n");
 
@@ -540,6 +586,9 @@ pub extern "C" fn _start() -> ! {
 
     serial_write(b"CPU exception IDT and IRQ vectors: 49 gates installed, including APIC spurious vector; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
+    serial_write(b"SHINU_KERNEL_SYMBOL_ANCHOR=0x");
+    serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
+    serial_write(b"\r\n");
 
     run_exception_self_test_if_requested();
 
@@ -589,6 +638,10 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" free bytes; Vec capacity ");
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
+    if !syscall::process_permission_mapping_self_test() {
+        fail(b"process and user-file permission errors did not map to EACCES");
+    }
+    serial_write(b"Process and user-file permission errno mapping: verified\r\n");
     if !elf::self_test() {
         fail(b"ELF64 parser self-test failed");
     }
@@ -1051,6 +1104,8 @@ pub extern "C" fn _start() -> ! {
         fail(b"ring-3 write syscall did not validate and print the user buffer");
     }
     serial_write(b"Ring-3 execution and int 0x80 write/exit syscalls: verified\r\n");
+    serial_write(b"Kernel-owned ring-3 test task is excluded from process syscalls: verified\r\n");
+    serial_write(b"SHINU_USERMODE_PROCESS_API_ISOLATION_READY\r\n");
     serial_write(b"SHINU_USERMODE_BAD_ADDRESS_REJECTED\r\n");
     serial_write(b"SHINU_USERMODE_WRITE_OK\r\n");
     serial_write(b"SHINU_USERMODE_READY\r\n");
@@ -1102,6 +1157,22 @@ pub extern "C" fn _start() -> ! {
     serial_write(b"SHINU_IRQ_READY\r\n");
 
     serial_write(b"SHINU_KERNEL_READY\r\n");
+    let current_root = paging::current_root_physical().unwrap_or(0);
+    let kernel_root = scheduler::kernel_root_physical().unwrap_or(0);
+    serial_write(b"SHINU_KERNEL_ROOT=0x");
+    serial_write_hex(kernel_root);
+    serial_write(b"\r\nSHINU_CURRENT_ROOT=0x");
+    serial_write_hex(current_root);
+    let exception_address = interrupts::shinu_exception_dispatch as *const () as usize as u64;
+    let exception_mapping = paging::inspect_current_mapping(exception_address);
+    serial_write(b"\r\nSHINU_EXCEPTION_PML4E=0x");
+    serial_write_hex(exception_mapping[0]);
+    serial_write(b"\r\nSHINU_EXCEPTION_PTE=0x");
+    serial_write_hex(exception_mapping[3]);
+    let kernel_mapping = paging::inspect_kernel_mapping_from_root(kernel_root, exception_address);
+    serial_write(b"\r\nSHINU_KERNEL_EXCEPTION_PTE=0x");
+    serial_write_hex(kernel_mapping[3]);
+    serial_write(b"\r\n");
 
     if keyboard_ready {
         shell::run(block_test_requested(), vfs_test_requested());

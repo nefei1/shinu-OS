@@ -204,6 +204,11 @@ shinu_isr_13:
 .global shinu_isr_14
 .type shinu_isr_14, @function
 shinu_isr_14:
+    # Raw UART breadcrumb before Rust exception dispatch. This distinguishes
+    # a failure to enter the IDT stub from a recursive fault in its handler.
+    movb $0x46, %al
+    movw $0x3F8, %dx
+    outb %al, %dx
     pushq $14
     jmp shinu_exception_common
 
@@ -633,7 +638,9 @@ pub fn initialize() -> bool {
             8 => 1,  // Double fault: dedicated IST1 stack.
             2 => 2,  // NMI: dedicated IST2 stack.
             18 => 3, // Machine check: dedicated IST3 stack.
-            14 => 4, // Page fault: dedicated IST4 stack.
+            // Use the interrupted kernel stack for page faults until IST4
+            // mapping is validated across every CR3 used by the scheduler.
+            14 => 0,
             _ => 0,
         };
         let gate = IdtEntry::interrupt_gate(address, code_segment, ist);
@@ -707,6 +714,96 @@ pub fn disable() {
     }
 }
 
+// Minimal exception-path UART output. This path deliberately avoids string
+// literals and normal formatting helpers because a page fault can be caused by
+// an unmapped .rodata page, making those helpers fault recursively.
+fn exception_raw_byte(byte: u8) {
+    let mut remaining = 100_000u32;
+    while remaining != 0 {
+        let status: u8;
+        unsafe {
+            asm!(
+                "in al, dx",
+                in("dx") 0x3FDu16,
+                out("al") status,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        if status & 0x20 != 0 {
+            break;
+        }
+        remaining -= 1;
+        core::hint::spin_loop();
+    }
+    unsafe {
+        asm!(
+            "out dx, al",
+            in("dx") 0x3F8u16,
+            in("al") byte,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+fn exception_raw_hex(value: u64) {
+    for shift in (0..16).rev() {
+        let digit = ((value >> (shift * 4)) & 0x0F) as u8;
+        let ascii = if digit < 10 { b'0' + digit } else { b'a' + digit - 10 };
+        exception_raw_byte(ascii);
+    }
+}
+
+fn exception_raw_label(a: u8, b: u8, c: u8, d: u8, value: u64) {
+    exception_raw_byte(a);
+    exception_raw_byte(b);
+    exception_raw_byte(c);
+    exception_raw_byte(d);
+    exception_raw_hex(value);
+    exception_raw_byte(b' ');
+}
+
+fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
+    let root_physical: u64;
+    unsafe {
+        asm!(
+            "mov {}, cr3",
+            out(reg) root_physical,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+
+    exception_raw_byte(b'P');
+    exception_raw_byte(b'F');
+    exception_raw_byte(b' ');
+    exception_raw_label(b'R', b'I', b'P', b'=', unsafe { frame.add(17).read_volatile() });
+    exception_raw_label(b'C', b'R', b'2', b'=', fault_address);
+    exception_raw_label(b'C', b'R', b'3', b'=', root_physical);
+
+    let entries = crate::paging::inspect_current_mapping(fault_address);
+    exception_raw_label(b'P', b'4', b'E', b'=', entries[0]);
+    exception_raw_label(b'P', b'3', b'E', b'=', entries[1]);
+    exception_raw_label(b'P', b'2', b'E', b'=', entries[2]);
+    exception_raw_label(b'P', b'1', b'E', b'=', entries[3]);
+    exception_raw_label(b'R', b'D', b'I', b'=', unsafe { frame.add(9).read_volatile() });
+    exception_raw_label(b'R', b'S', b'I', b'=', unsafe { frame.add(10).read_volatile() });
+
+    let base_pointer = unsafe { frame.add(8).read_volatile() };
+    exception_raw_label(b'R', b'B', b'P', b'=', base_pointer);
+    // serial_write keeps a conventional frame pointer. Capture its caller
+    // without symbolization or any access to static strings.
+    if (0xFFFF_8000_0000_0000..0xFFFF_9000_0000_0000).contains(&base_pointer)
+        && base_pointer & 7 == 0
+    {
+        let previous = unsafe { (base_pointer as *const u64).read_volatile() };
+        let return_address = unsafe { (base_pointer as *const u64).add(1).read_volatile() };
+        exception_raw_label(b'P', b'R', b'E', b'V', previous);
+        exception_raw_label(b'R', b'E', b'T', b'=', return_address);
+    }
+
+    exception_raw_byte(b'\r');
+    exception_raw_byte(b'\n');
+}
+
 /// Common fatal exception path.
 ///
 /// The assembly entry stubs push 15 general-purpose registers followed by the
@@ -728,6 +825,22 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         crate::scheduler::exit_current_with_code(-((vector + 1) as i64));
     }
 
+    // A kernel page fault may be caused by an absent .rodata mapping. Emit
+    // CR3/page-table diagnostics before any string formatting or other read
+    // from static data, so the diagnostic path cannot recursively fault.
+    if vector == 14 {
+        let fault_address: u64;
+        unsafe {
+            asm!(
+                "mov {}, cr2",
+                out(reg) fault_address,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        exception_raw_page_table_dump(frame, fault_address);
+        halt();
+    }
+
     serial_write(b"SHINU_EXCEPTION_VECTOR=");
     serial_write_u64(vector);
     serial_write(b"\r\nSHINU_EXCEPTION_ERROR=");
@@ -742,20 +855,6 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     serial_write_u64(error_code);
     serial_write(b"\r\nRIP: 0x");
     serial_write_hex(instruction_pointer);
-
-    if vector == 14 {
-        let fault_address: u64;
-        unsafe {
-            asm!(
-                "mov {}, cr2",
-                out(reg) fault_address,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-
-        serial_write(b"\r\nCR2: 0x");
-        serial_write_hex(fault_address);
-    }
 
     serial_write(b"\r\nSystem halted.\r\n");
     halt()
