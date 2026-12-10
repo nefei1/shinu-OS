@@ -127,7 +127,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(
             args.log,
-            ("SH.ELF (", "LIST-39.TXT (1 bytes)", "Long-directory-entry-crossing-vfat-slots.txt", "résumé-資料.txt"),
+            ("SH.ELF (", "LIST-38.TXT (1 bytes)", "LIST-39.TXT (1 bytes)", "BOUNDARY.TXT (1 bytes)", "Long-directory-entry-crossing-vfat-slots.txt", "résumé-資料.txt"),
             args.timeout,
         )
 
