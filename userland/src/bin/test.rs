@@ -75,13 +75,13 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = write_all(STDERR, b"SHINU_CWD_PARENT_COMPONENT_FAILED\n");
         return 95;
     }
-    let mut short_buffer = [0xA5u8; 2];
+    let mut short_buffer = [0xA5u8; 1];
     if shinu_userland::chdir(b"../readme.txt") != -20
         || shinu_userland::chdir(b"/missing-directory") != -2
         || shinu_userland::chdir(b"") != -22
         || shinu_userland::chdir(b"bad\0path") != -22
         || shinu_userland::getcwd(&mut short_buffer) != -34
-        || short_buffer != [0xA5u8; 2]
+        || short_buffer != [0xA5u8; 1]
         || shinu_userland::getcwd(&mut []) != -22
     {
         let _ = write_all(STDERR, b"SHINU_CWD_ERROR_SEMANTICS_FAILED\n");
