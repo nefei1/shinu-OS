@@ -2539,6 +2539,7 @@ jobs:
           grep -Fq "SHINU_PROCESS_NON_CHILD_REJECTED" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_ORPHAN_SPAWNED" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_ORPHAN_ENTRY_OK" build/qemu-shell.log
+          test "$(grep -o "SHINU_PROCESS_NON_CHILD_REJECTED" build/qemu-shell.log | wc -l)" -eq 2
           ! grep -Fq "SHINU_PROCESS_CHILD_FIXTURE_FAILED" build/qemu-shell.log
           test "$(grep -o "SHINU_PROCESS_CHILD_OK" build/qemu-shell.log | wc -l)" -eq 3
           grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
