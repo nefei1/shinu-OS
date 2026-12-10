@@ -2023,6 +2023,7 @@ jobs:
           for variant, executable in (
               ("invalid-shell", invalid_shell),
               ("oversized-shell", oversized_shell),
+              ("fault-shell", Path("target/x86_64-unknown-none/release/fault")),
           ):
               fallback_disk = Path(f"build/virtio-userland-{variant}.img")
               shutil.copyfile(image_path, fallback_disk)
@@ -3053,7 +3054,7 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
 
-          for variant in invalid-shell oversized-shell; do
+          for variant in invalid-shell oversized-shell fault-shell; do
             disk_image="build/virtio-userland-${variant}.img"
             log_file="build/qemu-userland-${variant}.log"
             vars_file="build/OVMF_VARS-userland-${variant}.fd"
@@ -3093,8 +3094,10 @@ jobs:
 
             if [ "$variant" = invalid-shell ]; then
               grep -Fq "User shell ELF validation or startup failed; using kernel shell." "$log_file"
-            else
+            elif [ "$variant" = oversized-shell ]; then
               grep -Fq "User shell has an unsupported executable size; using kernel shell." "$log_file"
+            else
+              grep -Fq "SHINU_USER_SHELL_EXIT_STATUS=-7" "$log_file"
             fi
             grep -Fq "SHINU_SHELL_READY" "$log_file"
           done
