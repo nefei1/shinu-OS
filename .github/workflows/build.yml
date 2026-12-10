@@ -610,6 +610,7 @@ jobs:
               elf_process_child_argv1_ok_message = b"SHINU_PROCESS_CHILD_ARGV1_OK\n"
               elf_process_child_waitable_route_message = b"SHINU_PROCESS_CHILD_WAITABLE_ROUTE\n"
               elf_process_child_orphan_route_message = b"SHINU_PROCESS_CHILD_ORPHAN_ROUTE\n"
+              elf_process_child_failure_message = b"SHINU_PROCESS_CHILD_FIXTURE_FAILED\n"
               elf_child_argv0 = b"child.elf\x00"
               elf_child_argv1 = b"hello world\x00"
               elf_child_argv2 = b"second\x00"
@@ -1402,6 +1403,11 @@ jobs:
                       "<i", elf_code, branch_offset + 2,
                       failure_offset - (branch_offset + 6)
                   )
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write fixture failure marker
+              child_failure_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_failure_message))
+              elf_code += b"\xCD\x80"
               elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")       # exit(42) if BSS is dirty
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
@@ -1437,6 +1443,7 @@ jobs:
               child_argv1_ok_message_virtual_address = child_argv0_ok_message_virtual_address + len(elf_process_child_argv0_ok_message)
               child_waitable_route_virtual_address = child_argv1_ok_message_virtual_address + len(elf_process_child_argv1_ok_message)
               child_orphan_route_virtual_address = child_waitable_route_virtual_address + len(elf_process_child_waitable_route_message)
+              child_failure_message_virtual_address = child_orphan_route_virtual_address + len(elf_process_child_orphan_route_message)
               struct.pack_into("<Q", elf_code, child_message_immediate, child_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_start_message_immediate, child_start_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_prefix_message_immediate, child_prefix_message_virtual_address)
@@ -1444,6 +1451,7 @@ jobs:
               struct.pack_into("<Q", elf_code, child_argv1_ok_message_immediate, child_argv1_ok_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_waitable_route_immediate, child_waitable_route_virtual_address)
               struct.pack_into("<Q", elf_code, child_orphan_route_immediate, child_orphan_route_virtual_address)
+              struct.pack_into("<Q", elf_code, child_failure_message_immediate, child_failure_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_wait_message_immediate, child_wait_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_file_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv0_immediate, child_argv0_virtual_address)
@@ -1499,6 +1507,7 @@ jobs:
                   + len(elf_process_child_prefix_ok_message)
                   + len(elf_process_child_argv0_ok_message) + len(elf_process_child_argv1_ok_message)
                   + len(elf_process_child_waitable_route_message) + len(elf_process_child_orphan_route_message)
+                  + len(elf_process_child_failure_message)
               )
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
@@ -1547,6 +1556,7 @@ jobs:
               elf_image.extend(elf_process_child_argv1_ok_message)
               elf_image.extend(elf_process_child_waitable_route_message)
               elf_image.extend(elf_process_child_orphan_route_message)
+              elf_image.extend(elf_process_child_failure_message)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
