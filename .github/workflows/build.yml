@@ -1872,7 +1872,7 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-shell.fd
-          rm -f build/qemu-shell.log build/qmp-shell.sock
+          rm -f build/qemu-shell.log build/qemu-shell-debug.log build/qmp-shell.sock
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -1893,7 +1893,9 @@ jobs:
             -qmp unix:build/qmp-shell.sock,server=on,wait=off \
             -display none \
             -no-reboot \
-            -no-shutdown &
+            -no-shutdown \
+            -d int,cpu_reset,guest_errors \
+            -D build/qemu-shell-debug.log &
           qemu_pid=$!
           trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
 
@@ -1931,6 +1933,12 @@ jobs:
                           print(stream.read().decode(errors="replace"))
                   except FileNotFoundError:
                       print("QEMU serial log was not created.")
+                  try:
+                      with open("build/qemu-shell-debug.log", "r", errors="replace") as stream:
+                          print("QEMU interrupt/reset trace (last 160 lines):")
+                          print("".join(stream.readlines()[-160:]))
+                  except FileNotFoundError:
+                      print("QEMU debug trace was not created.")
                   raise SystemExit("Shinu did not reach the interactive shell.")
               time.sleep(0.05)
 
