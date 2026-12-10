@@ -129,6 +129,14 @@ def main() -> int:
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")
 
+        type_text(stream, "missing-command")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("sh: spawn failed (errno -2)",), args.timeout)
+
+        type_text(stream, "echo 'unmatched")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("sh: unmatched quote",), args.timeout)
+
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(
@@ -137,7 +145,7 @@ def main() -> int:
             args.timeout,
         )
 
-    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, exit, and fallback verified")
+    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, error recovery, exit, and fallback verified")
     return 0
 
 
