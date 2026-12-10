@@ -438,9 +438,38 @@ fn run_directory_syscall_self_test() {
         let _ = runtime::close(directory as u64);
         return;
     }
+    let extra_one = runtime::open(b"/readme.txt", OPEN_READ);
+    let extra_two = runtime::open(b"/readme.txt", OPEN_READ);
+    let overflow = runtime::open(b"/readme.txt", OPEN_READ);
+    if extra_one < 0 || extra_two < 0 || overflow != -24 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED shared-table\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(directory as u64);
+        if extra_one >= 0 { let _ = runtime::close(extra_one as u64); }
+        if extra_two >= 0 { let _ = runtime::close(extra_two as u64); }
+        return;
+    }
+    if runtime::close(directory as u64) != 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-close\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(extra_one as u64);
+        let _ = runtime::close(extra_two as u64);
+        return;
+    }
+    let reused = runtime::open(b"/readme.txt", OPEN_READ);
+    if reused != directory {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-reuse\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(extra_one as u64);
+        let _ = runtime::close(extra_two as u64);
+        if reused >= 0 { let _ = runtime::close(reused as u64); }
+        return;
+    }
     let file_close = runtime::close(file as u64);
-    let directory_close = runtime::close(directory as u64);
-    if file_close == 0 && directory_close == 0 {
+    let extra_one_close = runtime::close(extra_one as u64);
+    let extra_two_close = runtime::close(extra_two as u64);
+    let reused_close = runtime::close(reused as u64);
+    if file_close == 0 && extra_one_close == 0 && extra_two_close == 0 && reused_close == 0 {
         let _ = runtime::write_all(STDOUT, b"SHINU_DIRECTORY_SYSCALL_SELFTEST_OK\n");
     } else {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED close\n");
