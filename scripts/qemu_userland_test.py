@@ -104,6 +104,8 @@ def main() -> int:
             args.log,
             (
                 "SHINU_USERLAND_CHILD_ARGS_OK",
+                "SHINU_CWD_PROCESS_RELATIVE_OK",
+                "SHINU_CWD_INVALID_USER_POINTERS_OK",
                 "SHINU_USERLAND_SELFTEST_OK",
                 "SHINU_USER_SHELL_READY",
             ),
@@ -115,6 +117,59 @@ def main() -> int:
         wait_for_occurrences(args.log, "hello world", 2, args.timeout)
         wait_for_log(args.log, ("SHINU_DIRECTORY_SYSCALL_SELFTEST_OK",), args.timeout)
 
+        type_text(stream, "cd /bin")
+        press_key(stream, "ret")
+        type_text(stream, "pwd")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "\n/bin\n", 1, args.timeout)
+
+        type_text(stream, "ls")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SH.ELF (",), args.timeout)
+
+        type_text(stream, "ls .")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "SH.ELF (", 2, args.timeout)
+
+        type_text(stream, "ls ..")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("BIN/",), args.timeout)
+
+        type_text(stream, "cat ../readme.txt")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("Shinu OS FAT32 VFS is online.",), args.timeout)
+
+        type_text(stream, "cat /readme.txt")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "Shinu OS FAT32 VFS is online.", 2, args.timeout)
+
+        type_text(stream, "cd /missing-directory")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("cd: unable to change directory (errno -2)",), args.timeout)
+        type_text(stream, "pwd")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "\n/bin\n", 2, args.timeout)
+
+        type_text(stream, "cd ..")
+        press_key(stream, "ret")
+        type_text(stream, "pwd")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "\n/\n", 1, args.timeout)
+
+        type_text(stream, "cd ..")
+        press_key(stream, "ret")
+        type_text(stream, "pwd")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "\n/\n", 2, args.timeout)
+
+        type_text(stream, "cd /bin")
+        press_key(stream, "ret")
+        type_text(stream, "./test.elf 'hello world' 42")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("exit status: 23",), args.timeout)
+
+        type_text(stream, "cd /")
+        press_key(stream, "ret")
         type_text(stream, "cat /readme.txt")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Shinu OS FAT32 VFS is online.",), args.timeout)
@@ -187,7 +242,7 @@ def main() -> int:
             args.timeout,
         )
 
-    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, ls streaming/VFAT/UTF-8/error recovery, invalid-ELF/capacity recovery, exit, and fallback verified")
+    print("QEMU user shell: startup, argv, CWD inheritance and invalid-pointer EFAULT handling, cd/pwd, relative open/exec, spawn/wait, quoted echo, cat, ls streaming/VFAT/UTF-8/error recovery, invalid-ELF/capacity recovery, exit, and fallback verified")
     return 0
 
 

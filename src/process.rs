@@ -11,6 +11,7 @@ pub const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessError {
     InvalidPath,
+    NameTooLong,
     InvalidArguments,
     TooManyArguments,
     NotUserTask,
@@ -71,8 +72,19 @@ pub fn spawn(path: &[u8], argv: &[&[u8]]) -> Result<ProcessId, ProcessError> {
         }
     }
 
+    let mut resolved_path = [0u8; scheduler::MAX_PROCESS_ARGUMENT_LENGTH + 1];
+    let resolved_length = scheduler::resolve_current_path(path, &mut resolved_path)
+        .map_err(|error| match error {
+            scheduler::CwdError::NotUserTask => ProcessError::NotUserTask,
+            scheduler::CwdError::NameTooLong => ProcessError::NameTooLong,
+            scheduler::CwdError::InvalidPath
+            | scheduler::CwdError::NotDirectory
+            | scheduler::CwdError::Vfs(_) 
+            | scheduler::CwdError::BufferTooSmall => ProcessError::InvalidPath,
+        })?;
+
     // VFS I/O and allocations happen before the scheduler publishes a task.
-    let mut file = vfs::open(path).map_err(map_vfs_error)?;
+    let mut file = vfs::open(&resolved_path[..resolved_length]).map_err(map_vfs_error)?;
     let file_size = usize::try_from(file.size())
         .map_err(|_| ProcessError::ExecutableTooLarge)?;
     if file_size < 64 {

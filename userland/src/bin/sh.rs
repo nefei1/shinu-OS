@@ -172,7 +172,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, cat <path>, ls [path], exit\nExternal programs: /BIN/<name>.ELF\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], exit\nExternal programs: /BIN/<name>.ELF\n",
     );
 }
 
@@ -183,6 +183,33 @@ fn execute_echo(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
         }
         let _ = runtime::write_all(STDOUT, command_argument(arguments, index));
     }
+    let _ = runtime::write_all(STDOUT, b"\n");
+}
+
+fn execute_cd(path: &[u8]) {
+    let result = runtime::chdir(path);
+    if result < 0 {
+        write_error(b"cd: unable to change directory (errno ");
+        write_signed_to(STDERR, result);
+        write_error(b")\n");
+    }
+}
+
+fn execute_pwd() {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    let length = runtime::getcwd(&mut buffer);
+    if length < 0 {
+        write_error(b"pwd: unable to get working directory (errno ");
+        write_signed_to(STDERR, length);
+        write_error(b")\n");
+        return;
+    }
+    let length = length as usize;
+    if length >= buffer.len() {
+        write_error(b"pwd: invalid working-directory result\n");
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, &buffer[..length]);
     let _ = runtime::write_all(STDOUT, b"\n");
 }
 
@@ -364,22 +391,41 @@ fn execute_external(
 
 #[cfg(feature = "qemu-self-test")]
 fn run_qemu_self_test() {
+    if runtime::chdir(b"/bin") != 0 {
+        write_error(b"SHINU_CWD_SELFTEST_FAILED chdir\n");
+        return;
+    }
+    let mut cwd = [0u8; PATH_CAPACITY];
+    if runtime::getcwd(&mut cwd) != 4 || &cwd[..5] != b"/bin\0" {
+        write_error(b"SHINU_CWD_SELFTEST_FAILED getcwd\n");
+        return;
+    }
     let first = b"test.elf\0";
     let second = b"hello world\0";
     let third = b"42\0";
     let argv = [first.as_ptr(), second.as_ptr(), third.as_ptr()];
-    let process_id = runtime::spawn(b"/BIN/TEST.ELF", &argv);
+    let process_id = runtime::spawn(b"test.elf", &argv);
     if process_id <= 0 {
         write_error(b"SHINU_USERLAND_SELFTEST_FAILED spawn\n");
         return;
     }
+    // Change the parent after spawn; the child must retain the CWD copied at creation.
+    if runtime::chdir(b"/") != 0 {
+        write_error(b"SHINU_CWD_SELFTEST_FAILED parent-chdir\n");
+        return;
+    }
     let mut status = 0i64;
     let result = runtime::wait(process_id as u64, &mut status);
-    if result == 0 && status == 23 {
-        let _ = runtime::write_all(STDOUT, b"SHINU_USERLAND_SELFTEST_OK\n");
-    } else {
-        write_error(b"SHINU_USERLAND_SELFTEST_FAILED wait/status\n");
+    let mut parent_cwd = [0u8; PATH_CAPACITY];
+    if result != 0
+        || status != 23
+        || runtime::getcwd(&mut parent_cwd) != 1
+        || &parent_cwd[..2] != b"/\0"
+    {
+        write_error(b"SHINU_CWD_SELFTEST_FAILED process-isolation\n");
+        return;
     }
+    let _ = runtime::write_all(STDOUT, b"SHINU_USERLAND_SELFTEST_OK\n");
 }
 
 #[cfg(feature = "qemu-self-test")]
@@ -530,6 +576,18 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             return 0;
         } else if argument_equals(arguments[0], b"echo") {
             execute_echo(&arguments, count);
+        } else if argument_equals(arguments[0], b"pwd") {
+            if count != 1 {
+                write_error(b"Usage: pwd\n");
+            } else {
+                execute_pwd();
+            }
+        } else if argument_equals(arguments[0], b"cd") {
+            if count != 2 {
+                write_error(b"Usage: cd <path>\n");
+            } else {
+                execute_cd(command_argument(&arguments, 1));
+            }
         } else if argument_equals(arguments[0], b"cat") {
             if count != 2 {
                 write_error(b"Usage: cat <path>\n");
@@ -540,7 +598,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             if count > 2 {
                 write_error(b"Usage: ls [path]\n");
             } else if count == 1 {
-                execute_ls(b"/");
+                execute_ls(b".");
             } else {
                 execute_ls(command_argument(&arguments, 1));
             }
