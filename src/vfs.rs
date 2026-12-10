@@ -145,6 +145,7 @@ pub enum VfsError {
     Partition(PartitionError),
     Fat32(Fat32Error),
     NotMounted,
+    PermissionDenied,
     Busy,
     TooManyOpenFiles,
 }

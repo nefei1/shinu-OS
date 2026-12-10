@@ -139,6 +139,8 @@ fn map_process_error(error: process::ProcessError) -> u64 {
         }
         process::ProcessError::TooManyArguments => ERROR_TOO_MANY_ARGUMENTS,
         process::ProcessError::NotUserTask => ERROR_NOT_PERMITTED,
+        process::ProcessError::PermissionDenied
+        | process::ProcessError::Vfs(VfsError::PermissionDenied) => ERROR_PERMISSION_DENIED,
         process::ProcessError::NotFound => (-2i64) as u64,
         process::ProcessError::IsDirectory => ERROR_IS_DIRECTORY,
         process::ProcessError::ExecutableTooLarge => ERROR_FILE_TOO_LARGE,
@@ -331,6 +333,15 @@ fn wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
         }
         Err(error) => map_wait_error(error),
     }
+}
+
+/// Verifies explicit EACCES mapping at both process-execution and file APIs.
+pub fn process_permission_mapping_self_test() -> bool {
+    map_process_error(process::ProcessError::PermissionDenied) == ERROR_PERMISSION_DENIED
+        && map_process_error(process::ProcessError::Vfs(VfsError::PermissionDenied))
+            == ERROR_PERMISSION_DENIED
+        && map_user_file_error(scheduler::UserFileError::PermissionDenied)
+            == ERROR_PERMISSION_DENIED
 }
 
 fn map_user_file_error(error: scheduler::UserFileError) -> u64 {

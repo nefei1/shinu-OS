@@ -14,6 +14,7 @@ pub enum ProcessError {
     InvalidArguments,
     TooManyArguments,
     NotUserTask,
+    PermissionDenied,
     NotFound,
     IsDirectory,
     ExecutableTooLarge,
@@ -30,6 +31,7 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
         VfsError::Fat32(Fat32Error::InvalidPath) => ProcessError::InvalidPath,
         VfsError::Fat32(Fat32Error::IsDirectory) => ProcessError::IsDirectory,
         VfsError::Fat32(Fat32Error::FileTooLarge) => ProcessError::ExecutableTooLarge,
+        VfsError::PermissionDenied => ProcessError::PermissionDenied,
         other => ProcessError::Vfs(other),
     }
 }

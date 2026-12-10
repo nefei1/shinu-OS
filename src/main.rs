@@ -593,6 +593,10 @@ pub extern "C" fn _start() -> ! {
     serial_write(b" free bytes; Vec capacity ");
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
+    if !syscall::process_permission_mapping_self_test() {
+        fail(b"process and user-file permission errors did not map to EACCES");
+    }
+    serial_write(b"Process and user-file permission errno mapping: verified\r\n");
     if !elf::self_test() {
         fail(b"ELF64 parser self-test failed");
     }
