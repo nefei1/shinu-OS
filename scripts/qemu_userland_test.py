@@ -129,7 +129,7 @@ def main() -> int:
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")
 
-        type_text(stream, "missing-command")
+        type_text(stream, "missing")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -2)",), args.timeout)
 
