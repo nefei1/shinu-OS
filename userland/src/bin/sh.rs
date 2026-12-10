@@ -760,12 +760,155 @@ fn run_directory_syscall_self_test() {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
+fn run_filesystem_mutation_self_test() {
+    let root = b"/bin/.shinu-fs-selftest";
+    let source = b"/bin/.shinu-fs-selftest/source.txt";
+    let copied = b"/bin/.shinu-fs-selftest/copied.txt";
+    let renamed = b"/bin/.shinu-fs-selftest/renamed.txt";
+    let child = b"/bin/.shinu-fs-selftest/child";
+    let moved = b"/bin/.shinu-fs-selftest/moved";
+    let empty = b"/bin/.shinu-fs-selftest/empty";
+    let empty_moved = b"/bin/.shinu-fs-selftest/empty-moved";
+
+    if runtime::mkdir(root) != 0 || runtime::mkdir(root) != -17 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir\n");
+        return;
+    }
+    let file = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
+    if file < 3 || runtime::write_all(file as u64, b"alpha") != 5
+        || runtime::ftruncate(file as u64, 3) != 0
+        || runtime::close(file as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED create-write-truncate\n");
+        return;
+    }
+    let append = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_APPEND);
+    if append < 3 || runtime::write_all(append as u64, b"ha") != 2
+        || runtime::close(append as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED append\n");
+        return;
+    }
+    if runtime::copy(source, copied) != 5 || runtime::copy(source, copied) != -17 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED copy-collision\n");
+        return;
+    }
+    let read_only = runtime::open(source, runtime::OPEN_READ);
+    if read_only < 3 || runtime::ftruncate(read_only as u64, 1) != -13 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED truncate-permission\n");
+        if read_only >= 3 { let _ = runtime::close(read_only as u64); }
+        return;
+    }
+    let process_id = runtime::getpid();
+    let mut file_handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(source, &mut file_handles) != 1
+        || file_handles.written != 1
+        || file_handles.required != 1
+        || file_handles.truncated != 0
+        || file_handles.records[0].process_id != process_id as u64
+        || file_handles.records[0].kind != runtime::KIND_FILE
+        || file_handles.records[0].access != runtime::ACCESS_READ
+        || runtime::unlink(source) != -16
+        || runtime::rename(source, renamed) != -16
+    {
+        write_error(b"SHINU_OPEN_HANDLE_SELFTEST_FAILED file-owner-or-busy\n");
+        let _ = runtime::close(read_only as u64);
+        return;
+    }
+    if runtime::close(read_only as u64) != 0 || runtime::rename(source, renamed) != 0 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED close-rename\n");
+        return;
+    }
+    let writable = runtime::open(renamed, runtime::OPEN_WRITE);
+    if writable < 3 || runtime::ftruncate(writable as u64, 2) != 0
+        || runtime::ftruncate(writable as u64, 5) != 0
+        || runtime::close(writable as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED truncate-extend\n");
+        return;
+    }
+    let verify = runtime::open(renamed, runtime::OPEN_READ);
+    let mut contents = [0xA5u8; 8];
+    if verify < 3 || runtime::read(verify as u64, &mut contents) != 5
+        || contents[..5] != [b'a', b'l', 0, 0, 0]
+        || runtime::close(verify as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED zero-fill\n");
+        if verify >= 3 { let _ = runtime::close(verify as u64); }
+        return;
+    }
+    if runtime::unlink(copied) != 0 || runtime::unlink(renamed) != 0 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED unlink\n");
+        return;
+    }
+
+    if runtime::mkdir(empty) != 0 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir-empty\n");
+        return;
+    }
+    let directory = runtime::open(empty, runtime::OPEN_READ | runtime::OPEN_DIRECTORY);
+    let mut directory_handles = runtime::OpenHandleList::empty();
+    if directory < 3 || runtime::lsof(empty, &mut directory_handles) != 1
+        || directory_handles.written != 1
+        || directory_handles.records[0].process_id != process_id as u64
+        || directory_handles.records[0].kind != runtime::KIND_DIRECTORY
+        || runtime::rmdir(empty) != -16
+        || runtime::rename(empty, empty_moved) != -16
+    {
+        write_error(b"SHINU_OPEN_HANDLE_SELFTEST_FAILED directory-owner-or-busy\n");
+        if directory >= 3 { let _ = runtime::close(directory as u64); }
+        return;
+    }
+    if runtime::close(directory as u64) != 0
+        || runtime::rename(empty, empty_moved) != 0
+        || runtime::rmdir(empty_moved) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED directory-release\n");
+        return;
+    }
+
+    if runtime::mkdir(child) != 0 || runtime::chdir(child) != 0
+        || runtime::rename(child, moved) != -16
+        || runtime::rmdir(child) != -16
+    {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED guard\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    let mut cwd_handles = runtime::OpenHandleList::empty();
+    let cwd_query = runtime::lsof(root, &mut cwd_handles);
+    let mut found_cwd = false;
+    for record in cwd_handles.records.iter().take(cwd_handles.written as usize) {
+        if record.process_id == process_id as u64 && record.kind == runtime::KIND_CWD {
+            found_cwd = true;
+        }
+    }
+    if cwd_query < 0 || !found_cwd {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED lsof\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    if runtime::chdir(b"/") != 0 || runtime::rename(child, moved) != 0
+        || runtime::rmdir(moved) != 0
+        || runtime::unlink(root) != -21
+        || runtime::rmdir(b"/") != -22
+        || runtime::rmdir(root) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED cleanup-or-errors\n");
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"SHINU_OPEN_HANDLE_SELFTEST_OK\n");
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILESYSTEM_MUTATION_SELFTEST_OK\n");
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     {
         run_qemu_self_test();
         run_directory_syscall_self_test();
+        run_filesystem_mutation_self_test();
     }
 
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
