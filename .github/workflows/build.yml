@@ -611,47 +611,13 @@ jobs:
               elf_process_child_argv1_ok_message = b"SHINU_PROCESS_CHILD_ARGV1_OK\n"
               elf_process_child_failure_message = b"SHINU_PROCESS_CHILD_FIXTURE_FAILED\n"
               elf_process_non_child_message = b"SHINU_PROCESS_NON_CHILD_REJECTED\n"
-              elf_non_child_argv0 = b"nonchild\x00"
               elf_child_argv0 = b"child.elf\x00"
               elf_child_argv1 = b"hello world\x00"
-              elf_child_argv2 = b"second\x00"
               elf_orphan_argv0 = b"orphan\x00"
               elf_child_path = b"init.elf"
               elf_missing_path = b"no-such.elf"
               elf_code = bytearray()
               failure_branches = []
-
-              # argc=2 selects the non-child wait guard. argc=3 selects a
-              # waitable child. argc=1 with argv[0]="orphan" selects the
-              # detached child; "init.elf" remains the root fixture.
-              elf_code += bytes.fromhex("48 83 3C 24 02")                # argc == 2?
-              non_child_mode_skip = len(elf_code)
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"                 # otherwise continue
-              elf_code += bytes.fromhex("48 8B 44 24 08")                # argv[0]
-              elf_code += bytes.fromhex("80 38 6E")                      # 'n' => non-child probe
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 8B 44 24 10")                # argv[1] PID byte
-              elf_code += bytes.fromhex("0F B6 38")                      # rdi = zero-extended PID
-              elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")          # wait(parent PID, NULL)
-              elf_code += bytes.fromhex("48 31 F6")
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 F6")                   # must return -ECHILD
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")          # write rejected-wait marker
-              non_child_message_immediate = len(elf_code) + 2
-              elf_code += b"\x48\xBF" + bytes(8)
-              elf_code += bytes.fromhex("48 C7 C6") + struct.pack("<I", len(elf_process_non_child_message))
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_non_child_message),))
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("48 31 FF 48 31 C0 CD 80 0F 0B") # exit(0)
-              struct.pack_into(
-                  "<i", elf_code, non_child_mode_skip + 2,
-                  len(elf_code) - (non_child_mode_skip + 6)
-              )
 
               elf_code += bytes.fromhex("48 83 3C 24 01")                # argc == 1?
               orphan_argc_branch = len(elf_code)
@@ -713,11 +679,21 @@ jobs:
               elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_child_prefix_ok_message),))
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
+              # argv[2] contains the parent's PID; wait must reject a non-child.
               elf_code += bytes.fromhex("48 8B 44 24 18")                # argv[2]
-              elf_code += bytes.fromhex("80 38 73")                      # 's'
+              elf_code += bytes.fromhex("0F B6 38")                      # rdi = parent PID
+              elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")          # wait(parent PID, NULL)
+              elf_code += bytes.fromhex("48 31 F6")
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8 F6")                   # -ECHILD
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += bytes.fromhex("80 78 05 64")                   # "second"[5] == 'd'
+              elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")          # write rejected-wait marker
+              non_child_message_immediate = len(elf_code) + 2
+              elf_code += b"\x48\xBF" + bytes(8)
+              elf_code += bytes.fromhex("48 C7 C6") + struct.pack("<I", len(elf_process_non_child_message))
+              elf_code += b"\xCD\x80"
+              elf_code += bytes.fromhex("48 83 F8") + bytes((len(elf_process_non_child_message),))
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
               elf_code += bytes.fromhex("48 83 7C 24 20 00")             # argv[3] == NULL
@@ -1157,6 +1133,12 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x84\x00\x00\x00\x00"
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410118) # save parent PID
+              elf_code += bytes.fromhex("48 3D FF 00 00 00")            # fixture PID fits in one byte
+              failure_branches.append(len(elf_code))
+              elf_code += b"\x0F\x87\x00\x00\x00\x00"
+              elf_code += b"\xA2" + struct.pack("<Q", 0x00410A00)       # NUL-terminated PID argument
+              elf_code += b"\x48\xB8" + struct.pack("<Q", 0x00410A00)
+              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410110)  # argv[2] pointer
 
               # Invalid status pointers fail before wait is allowed to block.
               elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")      # wait(self, bad status)
@@ -1185,7 +1167,7 @@ jobs:
               elf_code += b"\x48\xB8" + bytes(8)
               child_argv1_immediate = len(elf_code) - 8
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410108)
-              elf_code += b"\x48\xB8" + bytes(8)
+              elf_code += b"\x48\xB8" + struct.pack("<Q", 0x00410A00)
               child_argv2_immediate = len(elf_code) - 8
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410110)
 
@@ -1385,43 +1367,6 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Give a child the parent's PID and require wait(parent_pid) to
-              # fail with -ECHILD. The PID buffer is a one-byte NUL-terminated
-              # argument; the fixture asserts the monotonic PID fits in one byte.
-              elf_code += b"\x48\xA1" + struct.pack("<Q", 0x00410118) # parent PID
-              elf_code += bytes.fromhex("48 3D FF 00 00 00")            # PID <= 255
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x87\x00\x00\x00\x00"
-              elf_code += b"\xA2" + struct.pack("<Q", 0x00410A00)       # write argv[1] PID byte
-              elf_code += b"\x48\xB8" + bytes(8)
-              non_child_argv0_immediate = len(elf_code) - 8
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410A10)  # argv[0]
-              elf_code += b"\x48\xB8" + struct.pack("<Q", 0x00410A00)
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410A18)  # argv[1]
-              elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")         # spawn probe
-              elf_code += b"\x48\xBF" + bytes(8)
-              non_child_path_immediate = len(elf_code) - 8
-              elf_code += bytes.fromhex("48 C7 C6") + struct.pack("<I", len(elf_child_path))
-              elf_code += b"\x48\xBA" + struct.pack("<Q", 0x00410A10)
-              elf_code += bytes.fromhex("48 C7 C1 02 00 00 00")         # argc = 2
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 85 C0")
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x8E\x00\x00\x00\x00"
-              elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410A20) # probe PID
-              elf_code += bytes.fromhex("48 C7 C0 07 00 00 00")         # wait(probe, &status)
-              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410A20)
-              elf_code += bytes.fromhex("48 8B 3F")
-              elf_code += b"\x48\xBE" + struct.pack("<Q", 0x00410A31)
-              elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 83 F8 00")
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-              elf_code += b"\x48\xBB" + struct.pack("<Q", 0x00410A31)
-              elf_code += bytes.fromhex("48 83 3B 00")                  # probe exit status == 0
-              failure_branches.append(len(elf_code))
-              elf_code += b"\x0F\x85\x00\x00\x00\x00"
-
               # Reuse the existing argv table and replace argv[0] with "orphan".
               elf_code += bytes.fromhex("48 B8") + bytes(8)
               orphan_argv0_immediate = len(elf_code) - 8
@@ -1485,8 +1430,7 @@ jobs:
               child_message_virtual_address = tty_max_ok_message_virtual_address + len(elf_tty_max_ok_message)
               child_argv0_virtual_address = child_message_virtual_address + len(elf_process_child_message)
               child_argv1_virtual_address = child_argv0_virtual_address + len(elf_child_argv0)
-              child_argv2_virtual_address = child_argv1_virtual_address + len(elf_child_argv1)
-              child_path_virtual_address = child_argv2_virtual_address + len(elf_child_argv2)
+              child_path_virtual_address = child_argv1_virtual_address + len(elf_child_argv1)
               orphan_argv0_virtual_address = child_path_virtual_address + len(elf_child_path)
               missing_path_virtual_address = orphan_argv0_virtual_address + len(elf_orphan_argv0)
               parent_message_virtual_address = missing_path_virtual_address + len(elf_missing_path)
@@ -1499,11 +1443,8 @@ jobs:
               child_argv1_ok_message_virtual_address = child_argv0_ok_message_virtual_address + len(elf_process_child_argv0_ok_message)
               child_failure_message_virtual_address = child_argv1_ok_message_virtual_address + len(elf_process_child_argv1_ok_message)
               non_child_message_virtual_address = child_failure_message_virtual_address + len(elf_process_child_failure_message)
-              non_child_argv0_virtual_address = non_child_message_virtual_address + len(elf_process_non_child_message)
               struct.pack_into("<Q", elf_code, child_message_immediate, child_message_virtual_address)
               struct.pack_into("<Q", elf_code, non_child_message_immediate, non_child_message_virtual_address)
-              struct.pack_into("<Q", elf_code, non_child_argv0_immediate, non_child_argv0_virtual_address)
-              struct.pack_into("<Q", elf_code, non_child_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, child_start_message_immediate, child_start_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_prefix_message_immediate, child_prefix_message_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv0_ok_message_immediate, child_argv0_ok_message_virtual_address)
@@ -1513,7 +1454,7 @@ jobs:
               struct.pack_into("<Q", elf_code, child_file_path_immediate, path_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv0_immediate, child_argv0_virtual_address)
               struct.pack_into("<Q", elf_code, child_argv1_immediate, child_argv1_virtual_address)
-              struct.pack_into("<Q", elf_code, child_argv2_immediate, child_argv2_virtual_address)
+              struct.pack_into("<Q", elf_code, child_argv2_immediate, 0x00410A00)
               struct.pack_into("<Q", elf_code, child_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, second_child_path_immediate, child_path_virtual_address)
               struct.pack_into("<Q", elf_code, missing_path_immediate, missing_path_virtual_address)
@@ -1554,14 +1495,14 @@ jobs:
                   + len(elf_tty_edit_ok_message) + len(elf_tty_empty_wait_message)
                   + len(elf_tty_empty_ok_message) + len(elf_tty_max_wait_message)
                   + len(elf_tty_max_ok_message) + len(elf_process_child_message)
-                  + len(elf_child_argv0) + len(elf_child_argv1) + len(elf_child_argv2)
+                  + len(elf_child_argv0) + len(elf_child_argv1)
                   + len(elf_child_path) + len(elf_orphan_argv0) + len(elf_missing_path)
                   + len(elf_process_parent_message) + len(elf_process_child_wait_message)
                   + len(elf_process_orphan_spawned_message) + len(elf_process_orphan_entry_message)
                   + len(elf_process_child_prefix_ok_message)
                   + len(elf_process_child_argv0_ok_message) + len(elf_process_child_argv1_ok_message)
                   + len(elf_process_child_failure_message)
-                  + len(elf_process_non_child_message) + len(elf_non_child_argv0)
+                  + len(elf_process_non_child_message)
               )
               elf_image = bytearray(0x1000)
               elf_image[:16] = b"\x7FELF" + bytes((2, 1, 1, 0)) + bytes(8)
@@ -1595,7 +1536,6 @@ jobs:
               elf_image.extend(elf_process_child_message)
               elf_image.extend(elf_child_argv0)
               elf_image.extend(elf_child_argv1)
-              elf_image.extend(elf_child_argv2)
               elf_image.extend(elf_child_path)
               elf_image.extend(elf_orphan_argv0)
               elf_image.extend(elf_missing_path)
@@ -1609,7 +1549,6 @@ jobs:
               elf_image.extend(elf_process_child_argv1_ok_message)
               elf_image.extend(elf_process_child_failure_message)
               elf_image.extend(elf_process_non_child_message)
-              elf_image.extend(elf_non_child_argv0)
 
               elf_first_cluster = 5
               elf_cluster_count = (len(elf_image) + sector_size - 1) // sector_size
