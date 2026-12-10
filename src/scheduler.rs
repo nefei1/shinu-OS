@@ -1368,6 +1368,9 @@ pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserF
     let UserDescriptor::File(file) = descriptor else {
         return Err(UserFileError::IsDirectory);
     };
+    if output.is_empty() {
+        return Ok(0);
+    }
     if !file.readable {
         return Err(UserFileError::PermissionDenied);
     }
@@ -1394,6 +1397,9 @@ pub fn write_user_file(descriptor: u64, input: &[u8]) -> Result<usize, UserFileE
     let UserDescriptor::File(file) = descriptor else {
         return Err(UserFileError::IsDirectory);
     };
+    if input.is_empty() {
+        return Ok(0);
+    }
     if !file.writable {
         return Err(UserFileError::PermissionDenied);
     }
