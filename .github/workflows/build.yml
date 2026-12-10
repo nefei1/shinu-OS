@@ -2786,12 +2786,51 @@ jobs:
                       f"Kernel relocation slide: 0x{slide:x} "
                       f"(runtime anchor 0x{runtime_address:x}, linked anchor 0x{linked_address:x})"
                   )
+                  symbols = []
+                  for line in linked.stdout.splitlines():
+                      fields = line.split()
+                      if len(fields) == 3:
+                          try:
+                              symbols.append((int(fields[0], 16), fields[2]))
+                          except ValueError:
+                              pass
+
+                  cr2_addresses = []
+                  for value in re.findall(r"\\bCR2=([0-9a-fA-F]{16})\\b", debug_output):
+                      if value not in cr2_addresses:
+                          cr2_addresses.append(value)
+                  for value in cr2_addresses[-8:]:
+                      linked_fault = int(value, 16) - slide
+                      nearest = next(
+                          ((address, name) for address, name in reversed(symbols)
+                           if address <= linked_fault),
+                          None,
+                      )
+                      print(f"Runtime CR2 0x{value}, linked 0x{linked_fault:x}, nearest symbol {nearest}")
+                      result = subprocess.run(
+                          ["addr2line", "-a", "-f", "-C", "-i", "-e", kernel_path, hex(linked_fault)],
+                          capture_output=True,
+                          text=True,
+                      )
+                      print(result.stdout or result.stderr)
+                      dump = subprocess.run(
+                          ["objdump", "-s", "--start-address", hex(linked_fault & ~0xFFF),
+                           "--stop-address", hex((linked_fault & ~0xFFF) + 64), kernel_path],
+                          capture_output=True,
+                          text=True,
+                      )
+                      print("Fault-page bytes:")
+                      print(dump.stdout or dump.stderr)
+
                   rip_addresses = []
-                  for value in re.findall(r"\bRIP=([0-9a-fA-F]{16})\b", debug_output):
+                  for value in re.findall(r"\\bRIP=([0-9a-fA-F]{16})\\b", debug_output):
                       if value not in rip_addresses:
                           rip_addresses.append(value)
                   for value in rip_addresses[-12:]:
-                      adjusted = int(value, 16) - slide
+                      runtime_ip = int(value, 16)
+                      if runtime_ip < 0xFFFFFFFF80000000:
+                          continue
+                      adjusted = runtime_ip - slide
                       result = subprocess.run(
                           [
                               "addr2line", "-a", "-f", "-C", "-i",
