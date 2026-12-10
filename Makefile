@@ -51,12 +51,12 @@ run: image
 clean:
 	rm -rf build target
 
-USERLAND_RUSTFLAGS = ["-C","target-feature=-avx,-avx2,-avx512f,-fma","-C","relocation-model=static","-C","code-model=small","-C","link-arg=-Tlinker/x86_64-user.ld","-C","link-arg=--gc-sections","-C","codegen-units=1"]
+USERLAND_RUSTFLAGS = -C target-feature=-avx,-avx2,-avx512f,-fma -C relocation-model=static -C code-model=small -C link-arg=-Tlinker/x86_64-user.ld -C link-arg=--gc-sections -C codegen-units=1
 
 userland:
-	cd userland && CARGO_TARGET_DIR=../target cargo +$(RUST_TOOLCHAIN) build --release --target $(RUST_TARGET) --config 'target.x86_64-unknown-none.rustflags=$(USERLAND_RUSTFLAGS)'
+	cd userland && CARGO_TARGET_DIR=../target CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) build --release --target $(RUST_TARGET)
 	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test
 
 userland-test:
-	cd userland && CARGO_TARGET_DIR=../target cargo +$(RUST_TOOLCHAIN) build --release --target $(RUST_TARGET) --features qemu-self-test --config 'target.x86_64-unknown-none.rustflags=$(USERLAND_RUSTFLAGS)'
+	cd userland && CARGO_TARGET_DIR=../target CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) build --release --target $(RUST_TARGET) --features qemu-self-test
 	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test

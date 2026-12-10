@@ -25,6 +25,23 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     raise TimeoutError(f"serial log did not contain {markers!r}; last output:\n{last}")
 
 
+
+def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        if last.count(marker) >= count:
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(
+        f"serial log contained {last.count(marker)} occurrences of {marker!r}, expected {count}; "
+        f"last output:\\n{last}"
+    )
+
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
     payload = {"execute": command}
     if arguments is not None:
@@ -95,7 +112,7 @@ def main() -> int:
 
         type_text(stream, "echo 'hello world'")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("hello world",), args.timeout)
+        wait_for_occurrences(args.log, "hello world", 2, args.timeout)
 
         type_text(stream, "cat /README.TXT")
         press_key(stream, "ret")
