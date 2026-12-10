@@ -469,7 +469,7 @@ static mut BOOTSTRAP_STACK: BootstrapStack =
 
 core::arch::global_asm!(
     ".intel_syntax noprefix",
-    ".section .text.boot",
+    ".section .text, \"ax\", @progbits",
     ".global _start",
     ".type _start,@function",
     "_start:",
