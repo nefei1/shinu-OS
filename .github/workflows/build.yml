@@ -2015,6 +2015,40 @@ jobs:
                   "build/invalid-user-program.elf", "::/BIN/BAD.ELF",
               ], check=True)
 
+              # Force multiple getdents batches and cover VFAT/UTF-8 names.
+              for index in range(40):
+                  fixture = Path(f"build/ls-entry-{index:02}.txt")
+                  fixture.write_bytes(b"x")
+                  subprocess.run([
+                      "mcopy", "-i", image_spec, str(fixture),
+                      f"::/BIN/LIST-{index:02}.TXT",
+                  ], check=True)
+              boundary_fixture = Path("build/ls-boundary-fixture.txt")
+              boundary_fixture.write_bytes(b"b")
+              subprocess.run([
+                  "mcopy", "-i", image_spec, str(boundary_fixture),
+                  "::/BIN/BOUNDARY.TXT",
+              ], check=True)
+              long_name_fixture = Path("build/ls-long-name-fixture.txt")
+              long_name_fixture.write_bytes(b"long")
+              subprocess.run([
+                  "mcopy", "-i", image_spec, str(long_name_fixture),
+                  "::/BIN/Long-directory-entry-crossing-vfat-slots.txt",
+              ], check=True)
+              unicode_fixture = Path("build/ls-unicode-fixture.txt")
+              unicode_fixture.write_bytes(b"utf8")
+              subprocess.run([
+                  "mcopy", "-i", image_spec, str(unicode_fixture),
+                  "::/BIN/résumé-資料.txt",
+              ], check=True)
+              subprocess.run(["mmd", "-i", image_spec, "::/BIN/NESTED"], check=True)
+              nested_fixture = Path("build/ls-nested-fixture.txt")
+              nested_fixture.write_bytes(b"nested")
+              subprocess.run([
+                  "mcopy", "-i", image_spec, str(nested_fixture),
+                  "::/BIN/NESTED/INNER.TXT",
+              ], check=True)
+
           # Separate boot fixtures exercise invalid and oversized shell fallback.
           invalid_shell = Path("build/invalid-shell.elf")
           invalid_shell.write_bytes(bytes(64))

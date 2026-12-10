@@ -4,6 +4,9 @@
 
 extern crate alloc;
 
+#[path = "../abi/directory.rs"]
+mod directory_abi;
+
 use core::{
     alloc::Layout,
     arch::asm,

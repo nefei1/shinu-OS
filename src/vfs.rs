@@ -5,6 +5,7 @@ use core::{
 };
 
 use crate::{
+    directory_abi,
     block::{BlockError, BlockDevice},
     fat32::{self, Fat32Error},
     partition::{self, PartitionError},
@@ -148,11 +149,33 @@ pub enum VfsError {
     PermissionDenied,
     Busy,
     TooManyOpenFiles,
+    DirectoryBufferTooSmall,
+}
+
+pub struct Directory {
+    cursor: fat32::DirectoryCursor,
 }
 
 pub struct File {
     inner: fat32::File,
     registry_slot: usize,
+}
+
+impl Directory {
+    /// Returns the next owned directory entry. The VFS lock is held only for
+    /// this operation, never for the lifetime of the handle.
+    pub fn next_entry(&mut self) -> Result<Option<fat32::DirectoryEntryInfo>, VfsError> {
+        let _guard = VfsLockGuard::acquire();
+        if !MOUNTED.load(Ordering::Acquire) {
+            return Err(VfsError::NotMounted);
+        }
+        let volume = unsafe { &*MOUNT.0.get() }
+            .as_ref()
+            .ok_or(VfsError::NotMounted)?;
+        let mut device = VirtioBlockDevice;
+        volume.next_directory_entry(&mut device, &mut self.cursor)
+            .map_err(VfsError::Fat32)
+    }
 }
 
 impl Drop for File {
@@ -275,6 +298,21 @@ pub fn mounted_info() -> Option<MountInfo> {
         cluster_count: info.cluster_count,
         sectors_per_cluster: info.sectors_per_cluster,
     })
+}
+
+/// Opens a directory stream without retaining a VFS lock or volume borrow.
+pub fn open_directory(path: &[u8]) -> Result<Directory, VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    let cursor = volume.open_directory_cursor(&mut device, path)
+        .map_err(VfsError::Fat32)?;
+    Ok(Directory { cursor })
 }
 
 pub fn open(path: &[u8]) -> Result<File, VfsError> {
@@ -496,26 +534,69 @@ pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
 }
 
 
-/// Visits the entries in a directory. The callback executes while the global
-/// VFS operation lock is held and must not re-enter VFS.
-pub fn list_directory<F>(
-    path: &[u8],
-    visitor: F,
-) -> Result<(), VfsError>
-where
-    F: FnMut(fat32::DirectoryEntryInfo),
-{
+/// Encodes as many complete Shinu directory records as fit. The cursor is
+/// copied first and committed only after the entire batch has been encoded.
+pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Result<usize, VfsError> {
+    if output.is_empty() || output.len() > directory_abi::MAX_BUFFER_SIZE {
+        return Err(VfsError::DirectoryBufferTooSmall);
+    }
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
-
     let volume = unsafe { &*MOUNT.0.get() }
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    volume
-        .visit_directory(&mut device, path, visitor)
-        .map_err(VfsError::Fat32)
+    let mut cursor = directory.cursor.clone();
+    let mut written = 0usize;
+
+    loop {
+        let Some(entry) = volume.next_directory_entry(&mut device, &mut cursor)
+            .map_err(VfsError::Fat32)? else {
+            break;
+        };
+        let name = entry.name.as_bytes();
+        let record_length = directory_abi::aligned_record_length(name.len())
+            .ok_or(VfsError::DirectoryBufferTooSmall)?;
+        if record_length > output.len() - written {
+            if written == 0 {
+                return Err(VfsError::DirectoryBufferTooSmall);
+            }
+            break;
+        }
+
+        let record = &mut output[written..written + record_length];
+        record.fill(0);
+        record[directory_abi::RECORD_LENGTH_OFFSET..directory_abi::RECORD_LENGTH_OFFSET + 2]
+            .copy_from_slice(&(record_length as u16).to_le_bytes());
+        record[directory_abi::NAME_LENGTH_OFFSET..directory_abi::NAME_LENGTH_OFFSET + 2]
+            .copy_from_slice(&(name.len() as u16).to_le_bytes());
+        record[directory_abi::FILE_TYPE_OFFSET] = if entry.is_directory() {
+            directory_abi::TYPE_DIRECTORY
+        } else {
+            directory_abi::TYPE_REGULAR
+        };
+        let size = if entry.is_directory() { 0 } else { entry.size };
+        record[directory_abi::SIZE_OFFSET..directory_abi::SIZE_OFFSET + 4]
+            .copy_from_slice(&size.to_le_bytes());
+        record[directory_abi::NAME_OFFSET..directory_abi::NAME_OFFSET + name.len()]
+            .copy_from_slice(name);
+        written += record_length;
+    }
+
+    directory.cursor = cursor;
+    Ok(written)
 }
 
+/// Visits directory entries without holding the VFS lock while user code runs.
+pub fn list_directory<F>(path: &[u8], mut visitor: F) -> Result<(), VfsError>
+where
+    F: FnMut(fat32::DirectoryEntryInfo),
+{
+    let mut directory = open_directory(path)?;
+    while let Some(entry) = directory.next_entry()? {
+        visitor(entry);
+    }
+    Ok(())
+}

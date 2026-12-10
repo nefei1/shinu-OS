@@ -99,6 +99,136 @@ struct DirectoryEntry {
     lfn_count: u8,
 }
 
+
+#[derive(Clone)]
+pub struct DirectoryCursor {
+    directory_cluster: u32,
+    cluster: u32,
+    sector_index: usize,
+    slot_index: usize,
+    traversed_clusters: u32,
+    long_name_state: LongNameState,
+    sector: [u8; SECTOR_SIZE],
+    sector_loaded: bool,
+    ended: bool,
+}
+
+impl DirectoryCursor {
+    fn new(directory_cluster: u32) -> Self {
+        Self {
+            directory_cluster,
+            cluster: directory_cluster,
+            sector_index: 0,
+            slot_index: 0,
+            traversed_clusters: 0,
+            long_name_state: LongNameState::new(),
+            sector: [0; SECTOR_SIZE],
+            sector_loaded: false,
+            ended: false,
+        }
+    }
+
+    fn next_entry<B: BlockDevice>(
+        &mut self,
+        volume: &Volume,
+        device: &mut B,
+    ) -> Result<Option<DirectoryEntry>, Fat32Error> {
+        if self.ended {
+            return Ok(None);
+        }
+        loop {
+            if self.sector_index >= usize::from(volume.sectors_per_cluster) {
+                let Some(next) = volume.next_cluster(device, self.cluster)? else {
+                    self.ended = true;
+                    return Ok(None);
+                };
+                self.cluster = next;
+                self.sector_index = 0;
+                self.slot_index = 0;
+                self.sector_loaded = false;
+                self.traversed_clusters = self.traversed_clusters.saturating_add(1);
+                if self.traversed_clusters >= volume.cluster_count {
+                    return Err(Fat32Error::CorruptVolume);
+                }
+            }
+
+            if self.slot_index >= SECTOR_SIZE / 32 {
+                self.sector_index += 1;
+                self.slot_index = 0;
+                self.sector_loaded = false;
+                continue;
+            }
+
+            if !self.sector_loaded {
+                let lba = volume.cluster_lba(self.cluster)?
+                    .checked_add(self.sector_index as u64)
+                    .ok_or(Fat32Error::CorruptVolume)?;
+                device.read_sectors(lba, &mut self.sector).map_err(Fat32Error::Block)?;
+                self.sector_loaded = true;
+            }
+
+            let slot_index = self.slot_index;
+            self.slot_index += 1;
+            let offset = slot_index * 32;
+            let raw_entry = &self.sector[offset..offset + 32];
+            if raw_entry[0] == 0 {
+                self.long_name_state.reset();
+                self.ended = true;
+                return Ok(None);
+            }
+            if raw_entry[0] == 0xE5 {
+                self.long_name_state.reset();
+                continue;
+            }
+
+            let lba = volume.cluster_lba(self.cluster)?
+                .checked_add(self.sector_index as u64)
+                .ok_or(Fat32Error::CorruptVolume)?;
+            let slot = DirectorySlot { sector_lba: lba, offset };
+            let attributes = raw_entry[11];
+            if attributes == LONG_NAME_ATTRIBUTE {
+                let _ = self.long_name_state.push(slot, raw_entry);
+                continue;
+            }
+
+            let mut short_name = [0u8; 11];
+            short_name.copy_from_slice(&raw_entry[..11]);
+            let decoded_name = self.long_name_state.decode(&short_name);
+            let (lfn_slots, lfn_count) = self.long_name_state.slots();
+            self.long_name_state.reset();
+            if attributes & VOLUME_LABEL_ATTRIBUTE != 0
+                || short_name == *b".          "
+                || short_name == *b"..         "
+            {
+                continue;
+            }
+
+            let name = decoded_name.unwrap_or_else(|| {
+                fat32_lfn::format_short_name(&short_name, raw_entry[12])
+            });
+            let high_cluster = u32::from(read_u16(raw_entry, 20)?);
+            let low_cluster = u32::from(read_u16(raw_entry, 26)?);
+            let first_cluster = ((high_cluster << 16) | low_cluster) & 0x0FFF_FFFF;
+            let size = read_u32(raw_entry, 28)?;
+            return Ok(Some(DirectoryEntry {
+                name,
+                short_name,
+                attributes,
+                first_cluster,
+                size,
+                directory_sector: lba,
+                directory_offset: offset,
+                lfn_slots,
+                lfn_count,
+            }));
+        }
+    }
+
+    pub const fn directory_cluster(&self) -> u32 {
+        self.directory_cluster
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Volume {
     partition: Partition,
@@ -1118,85 +1248,13 @@ impl Volume {
         B: BlockDevice,
         F: FnMut(DirectoryEntry) -> bool,
     {
-        let mut cluster = directory_cluster;
-        let mut traversed_clusters = 0u32;
-        let mut long_name_state = LongNameState::new();
-
-        loop {
-            let first_sector = self.cluster_lba(cluster)?;
-            for sector_index in 0..u64::from(self.sectors_per_cluster) {
-                let lba = first_sector
-                    .checked_add(sector_index)
-                    .ok_or(Fat32Error::CorruptVolume)?;
-                let mut sector = [0u8; SECTOR_SIZE];
-                device.read_sectors(lba, &mut sector).map_err(Fat32Error::Block)?;
-
-                for (index, raw_entry) in sector.chunks_exact(32).enumerate() {
-                    if raw_entry[0] == 0 {
-                        return Ok(());
-                    }
-                    if raw_entry[0] == 0xE5 {
-                        long_name_state.reset();
-                        continue;
-                    }
-
-                    let slot = DirectorySlot {
-                        sector_lba: lba,
-                        offset: index * 32,
-                    };
-                    let attributes = raw_entry[11];
-                    if attributes == LONG_NAME_ATTRIBUTE {
-                        let _ = long_name_state.push(slot, raw_entry);
-                        continue;
-                    }
-
-                    let mut short_name = [0u8; 11];
-                    short_name.copy_from_slice(&raw_entry[..11]);
-                    let decoded_name = long_name_state.decode(&short_name);
-                    let (lfn_slots, lfn_count) = long_name_state.slots();
-                    long_name_state.reset();
-
-                    if attributes & VOLUME_LABEL_ATTRIBUTE != 0
-                        || short_name == *b".          "
-                        || short_name == *b"..         "
-                    {
-                        continue;
-                    }
-
-                    let name = decoded_name.unwrap_or_else(|| {
-                        fat32_lfn::format_short_name(&short_name, raw_entry[12])
-                    });
-                    let high_cluster = u32::from(read_u16(raw_entry, 20)?);
-                    let low_cluster = u32::from(read_u16(raw_entry, 26)?);
-                    let first_cluster = ((high_cluster << 16) | low_cluster) & 0x0FFF_FFFF;
-                    let size = read_u32(raw_entry, 28)?;
-
-                    let entry = DirectoryEntry {
-                        name,
-                        short_name,
-                        attributes,
-                        first_cluster,
-                        size,
-                        directory_sector: lba,
-                        directory_offset: index * 32,
-                        lfn_slots,
-                        lfn_count,
-                    };
-                    if !visitor(entry) {
-                        return Ok(());
-                    }
-                }
-            }
-
-            let Some(next) = self.next_cluster(device, cluster)? else {
-                return Ok(());
-            };
-            cluster = next;
-            traversed_clusters = traversed_clusters.saturating_add(1);
-            if traversed_clusters >= self.cluster_count {
-                return Err(Fat32Error::CorruptVolume);
+        let mut cursor = DirectoryCursor::new(directory_cluster);
+        while let Some(entry) = cursor.next_entry(self, device)? {
+            if !visitor(entry) {
+                break;
             }
         }
+        Ok(())
     }
 
     fn find_directory_entry<B: BlockDevice>(
@@ -1328,7 +1386,41 @@ impl Volume {
         Ok(directory_cluster)
     }
 
-    /// Visits visible directory entries using their validated long names when available.
+    /// Opens an incremental cursor for a root-relative or absolute directory path.
+    pub fn open_directory_cursor<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        path: &[u8],
+    ) -> Result<DirectoryCursor, Fat32Error> {
+        let cluster = self.resolve_directory_cluster(device, path)?;
+        let first = self.read_fat_entry(device, cluster)?;
+        if first <= 1
+            || first == FAT32_BAD_CLUSTER
+            || (first >= FAT32_RESERVED_MIN && first < FAT32_EOC_MIN)
+            || (first < FAT32_EOC_MIN && !self.is_valid_cluster(first))
+        {
+            return Err(Fat32Error::CorruptVolume);
+        }
+        Ok(DirectoryCursor::new(cluster))
+    }
+
+    /// Advances one directory cursor and returns an owned visible entry.
+    pub fn next_directory_entry<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        cursor: &mut DirectoryCursor,
+    ) -> Result<Option<DirectoryEntryInfo>, Fat32Error> {
+        cursor.next_entry(self, device).map(|entry| {
+            entry.map(|entry| DirectoryEntryInfo {
+                name: entry.name,
+                short_name: entry.short_name,
+                attributes: entry.attributes,
+                size: entry.size,
+            })
+        })
+    }
+
+    /// Visits visible entries using the same incremental VFAT cursor as userland.
     pub fn visit_directory<B, F>(
         &self,
         device: &mut B,

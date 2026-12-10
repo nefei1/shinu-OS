@@ -26,7 +26,8 @@ const USER_FILE_READ: u64 = 1 << 0;
 const USER_FILE_WRITE: u64 = 1 << 1;
 const USER_FILE_CREATE: u64 = 1 << 2;
 const USER_FILE_APPEND: u64 = 1 << 3;
-const USER_FILE_OPEN_FLAGS: u64 = USER_FILE_READ | USER_FILE_WRITE | USER_FILE_CREATE | USER_FILE_APPEND;
+const USER_FILE_OPEN_DIRECTORY: u64 = 1 << 4;
+const USER_FILE_OPEN_FLAGS: u64 = USER_FILE_READ | USER_FILE_WRITE | USER_FILE_CREATE | USER_FILE_APPEND | USER_FILE_OPEN_DIRECTORY;
 pub const MAX_PROCESS_ARGUMENTS: usize = 16;
 pub const MAX_PROCESS_ARGUMENT_LENGTH: usize = 255;
 pub const MAX_PROCESS_ARGUMENT_BYTES: usize = 1024;
@@ -95,6 +96,11 @@ struct UserFile {
     append: bool,
 }
 
+enum UserDescriptor {
+    File(UserFile),
+    Directory(vfs::Directory),
+}
+
 impl UserPage {
     fn allocate() -> Option<Self> {
         memory::allocate_zeroed_page().map(Self)
@@ -125,7 +131,7 @@ struct Task {
     completion_consumed: bool,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
-    user_files: [Option<UserFile>; MAX_USER_FILES],
+    user_files: [Option<UserDescriptor>; MAX_USER_FILES],
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -271,6 +277,9 @@ pub enum UserFileError {
     DescriptorTableFull,
     InvalidFlags,
     PermissionDenied,
+    IsDirectory,
+    NotDirectory,
+    DirectoryBufferTooSmall,
     Vfs(vfs::VfsError),
 }
 
@@ -1293,12 +1302,15 @@ fn spawn_elf_with_parent(
     )
 }
 
-/// Opens a file in the current user process and returns a process-local descriptor.
-///
-/// Flags: READ, WRITE, CREATE, and APPEND. Creation requires WRITE; APPEND
-/// also requires WRITE and uses the VFS's atomic append operation.
+/// Opens a file or directory in the current user process and returns a
+/// process-local descriptor. Directory descriptors share the same four slots.
 pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
-    if flags & !USER_FILE_OPEN_FLAGS != 0
+    let directory = flags & USER_FILE_OPEN_DIRECTORY != 0;
+    if directory {
+        if flags != (USER_FILE_READ | USER_FILE_OPEN_DIRECTORY) {
+            return Err(UserFileError::InvalidFlags);
+        }
+    } else if flags & !USER_FILE_OPEN_FLAGS != 0
         || flags & (USER_FILE_READ | USER_FILE_WRITE) == 0
         || (flags & USER_FILE_CREATE != 0 && flags & USER_FILE_WRITE == 0)
         || (flags & USER_FILE_APPEND != 0 && flags & USER_FILE_WRITE == 0)
@@ -1313,38 +1325,36 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         return Err(UserFileError::NotUserTask);
     }
 
-    let descriptor = state.tasks[current]
-        .user_files
-        .iter()
+    let descriptor = state.tasks[current].user_files.iter()
         .position(Option::is_none)
         .ok_or(UserFileError::DescriptorTableFull)?;
-    let file = if flags & USER_FILE_CREATE != 0 {
-        vfs::create(path)
-    } else {
-        vfs::open(path)
-    }
-    .map_err(UserFileError::Vfs)?;
 
-    state.tasks[current].user_files[descriptor] = Some(UserFile {
-        file,
-        readable: flags & USER_FILE_READ != 0,
-        writable: flags & USER_FILE_WRITE != 0,
-        append: flags & USER_FILE_APPEND != 0,
-    });
+    let opened = if directory {
+        UserDescriptor::Directory(vfs::open_directory(path).map_err(UserFileError::Vfs)?)
+    } else {
+        let file = if flags & USER_FILE_CREATE != 0 {
+            vfs::create(path)
+        } else {
+            vfs::open(path)
+        }.map_err(UserFileError::Vfs)?;
+        UserDescriptor::File(UserFile {
+            file,
+            readable: flags & USER_FILE_READ != 0,
+            writable: flags & USER_FILE_WRITE != 0,
+            append: flags & USER_FILE_APPEND != 0,
+        })
+    };
+    state.tasks[current].user_files[descriptor] = Some(opened);
     Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
 
-/// Reads from a readable descriptor owned by the current user process.
-pub fn read_user_file(
-    descriptor: u64,
-    output: &mut [u8],
-) -> Result<usize, UserFileError> {
+/// Reads from a readable regular-file descriptor owned by the current process.
+pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
         .ok()
-        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
         .filter(|&slot| slot < MAX_USER_FILES)
         .ok_or(UserFileError::InvalidDescriptor)?;
-
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1352,26 +1362,25 @@ pub fn read_user_file(
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
-    let file = state.tasks[current].user_files[descriptor]
+    let descriptor = state.tasks[current].user_files[descriptor]
         .as_mut()
         .ok_or(UserFileError::InvalidDescriptor)?;
+    let UserDescriptor::File(file) = descriptor else {
+        return Err(UserFileError::IsDirectory);
+    };
     if !file.readable {
         return Err(UserFileError::PermissionDenied);
     }
     vfs::read(&mut file.file, output).map_err(UserFileError::Vfs)
 }
 
-/// Writes to a writable descriptor owned by the current user process.
-pub fn write_user_file(
-    descriptor: u64,
-    input: &[u8],
-) -> Result<usize, UserFileError> {
+/// Writes to a writable regular-file descriptor owned by the current process.
+pub fn write_user_file(descriptor: u64, input: &[u8]) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
         .ok()
-        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
         .filter(|&slot| slot < MAX_USER_FILES)
         .ok_or(UserFileError::InvalidDescriptor)?;
-
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1379,9 +1388,12 @@ pub fn write_user_file(
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
-    let file = state.tasks[current].user_files[descriptor]
+    let descriptor = state.tasks[current].user_files[descriptor]
         .as_mut()
         .ok_or(UserFileError::InvalidDescriptor)?;
+    let UserDescriptor::File(file) = descriptor else {
+        return Err(UserFileError::IsDirectory);
+    };
     if !file.writable {
         return Err(UserFileError::PermissionDenied);
     }
@@ -1392,14 +1404,16 @@ pub fn write_user_file(
     }
 }
 
-/// Closes a descriptor owned by the current user process.
-pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
+/// Reads a bounded batch of records from a process-owned directory descriptor.
+pub fn getdents_user_directory(
+    descriptor: u64,
+    output: &mut [u8],
+) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
         .ok()
-        .and_then(|descriptor| descriptor.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
         .filter(|&slot| slot < MAX_USER_FILES)
         .ok_or(UserFileError::InvalidDescriptor)?;
-
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -1407,10 +1421,39 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
-    let file = state.tasks[current].user_files[descriptor]
+    let descriptor = state.tasks[current].user_files[descriptor]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    let UserDescriptor::Directory(directory) = descriptor else {
+        return Err(UserFileError::NotDirectory);
+    };
+    vfs::read_directory_batch(directory, output).map_err(|error| {
+        if error == vfs::VfsError::DirectoryBufferTooSmall {
+            UserFileError::DirectoryBufferTooSmall
+        } else {
+            UserFileError::Vfs(error)
+        }
+    })
+}
+
+/// Closes either kind of descriptor owned by the current user process.
+pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .ok()
+        .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let descriptor = state.tasks[current].user_files[descriptor]
         .take()
         .ok_or(UserFileError::InvalidDescriptor)?;
-    drop(file);
+    drop(descriptor);
     Ok(())
 }
 
