@@ -442,22 +442,27 @@ fn run_vfs_self_test() {
     if !crate::fat32_lfn::self_test() {
         fail_storage_self_test(b"VFAT long-name codec self-test failed");
     }
+    serial_write(b"SHINU_VFS_TEST_PARSER_OK\r\n");
 
     const EXPECTED: &[u8] = b"Shinu OS FAT32 VFS is online.\n";
+    serial_write(b"SHINU_VFS_TEST_OPEN_BEGIN\r\n");
     let mut file = match vfs::open(b"/README.TXT") {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not open the FAT32 test file"),
     };
+    serial_write(b"SHINU_VFS_TEST_OPEN_OK\r\n");
 
     if file.size() != EXPECTED.len() as u64 || file.position() != 0 {
         fail_storage_self_test(b"FAT32 file metadata did not match the test image");
     }
 
     let mut contents = [0u8; 64];
+    serial_write(b"SHINU_VFS_TEST_READ_BEGIN\r\n");
     let bytes_read = match vfs::read(&mut file, &mut contents) {
         Ok(bytes_read) => bytes_read,
         Err(_) => fail_storage_self_test(b"FAT32 file read failed"),
     };
+    serial_write(b"SHINU_VFS_TEST_READ_OK\r\n");
     if bytes_read != EXPECTED.len() || &contents[..bytes_read] != EXPECTED {
         fail_storage_self_test(b"FAT32 file contents did not match the test image");
     }
