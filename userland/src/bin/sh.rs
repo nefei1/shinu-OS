@@ -768,6 +768,9 @@ fn run_filesystem_mutation_self_test() {
     let renamed = b"/bin/.shinu-fs-selftest/renamed.txt";
     let child = b"/bin/.shinu-fs-selftest/child";
     let moved = b"/bin/.shinu-fs-selftest/moved";
+    let root_moved = b"/bin/.shinu-fs-selftest-moved";
+    let sibling = b"/bin/.shinu-fs-selftest-sibling";
+    let sibling_moved = b"/bin/.shinu-fs-selftest-sibling-moved";
     let empty = b"/bin/.shinu-fs-selftest/empty";
     let empty_moved = b"/bin/.shinu-fs-selftest/empty-moved";
 
@@ -870,9 +873,19 @@ fn run_filesystem_mutation_self_test() {
 
     if runtime::mkdir(child) != 0 || runtime::chdir(child) != 0
         || runtime::rename(child, moved) != -16
+        || runtime::rename(root, root_moved) != -16
         || runtime::rmdir(child) != -16
     {
-        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED guard\n");
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED exact-or-ancestor-guard\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    // A sibling sharing the source byte prefix is not an ancestor of this CWD.
+    if runtime::mkdir(sibling) != 0
+        || runtime::rename(sibling, sibling_moved) != 0
+        || runtime::rmdir(sibling_moved) != 0
+    {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED component-boundary\n");
         let _ = runtime::chdir(b"/");
         return;
     }
