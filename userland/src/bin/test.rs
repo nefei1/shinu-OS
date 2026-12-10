@@ -25,7 +25,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
-    if !(argument_equals(arguments[0], b"test.elf") || argument_equals(arguments[0], b"test")) {
+    if !(argument_equals(arguments[0], b"test.elf")
+        || argument_equals(arguments[0], b"test")
+        || argument_equals(arguments[0], b"./TEST.ELF")) {
         let _ = write_all(STDERR, b"SHINU_TEST_ARGV0_MISMATCH\n");
         return 91;
     }
@@ -41,6 +43,69 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if shinu_userland::getpid() <= 0 {
         let _ = write_all(STDERR, b"test: getpid failed\n");
         return 92;
+    }
+
+    let expected_cwd = if argument_equals(arguments[0], b"test") {
+        b"/" as &[u8]
+    } else {
+        b"/BIN"
+    };
+    let expected_cwd_length = expected_cwd.len();
+    let mut cwd = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
+    let cwd_length = shinu_userland::getcwd(&mut cwd);
+    if cwd_length != expected_cwd_length as i64
+        || &cwd[..expected_cwd_length] != expected_cwd
+        || cwd[expected_cwd_length] != 0
+    {
+        let _ = write_all(STDERR, b"SHINU_CWD_CHILD_INHERITANCE_FAILED\n");
+        return 93;
+    }
+    let relative_executable = if expected_cwd_length == 1 {
+        b"BIN/TEST.ELF" as &[u8]
+    } else {
+        b"TEST.ELF"
+    };
+    let relative_file = shinu_userland::open(relative_executable, shinu_userland::OPEN_READ);
+    if relative_file < 3 || shinu_userland::close(relative_file as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_CWD_RELATIVE_OPEN_FAILED\n");
+        return 94;
+    }
+    let parent_relative_file = shinu_userland::open(b"../readme.txt", shinu_userland::OPEN_READ);
+    if parent_relative_file < 3 || shinu_userland::close(parent_relative_file as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_CWD_PARENT_COMPONENT_FAILED\n");
+        return 95;
+    }
+    let mut short_buffer = [0xA5u8; 2];
+    if shinu_userland::chdir(b"../readme.txt") != -20
+        || shinu_userland::chdir(b"/missing-directory") != -2
+        || shinu_userland::chdir(b"") != -22
+        || shinu_userland::chdir(b"bad\0path") != -22
+        || shinu_userland::getcwd(&mut short_buffer) != -34
+        || short_buffer != [0xA5u8; 2]
+        || shinu_userland::getcwd(&mut []) != -22
+    {
+        let _ = write_all(STDERR, b"SHINU_CWD_ERROR_SEMANTICS_FAILED\n");
+        return 96;
+    }
+    let mut unchanged = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
+    let unchanged_length = shinu_userland::getcwd(&mut unchanged);
+    if unchanged_length != expected_cwd_length as i64
+        || &unchanged[..expected_cwd_length] != expected_cwd
+        || unchanged[expected_cwd_length] != 0
+    {
+        let _ = write_all(STDERR, b"SHINU_CWD_FAILED_CHDIR_CHANGED_STATE\n");
+        return 97;
+    }
+    if shinu_userland::chdir(b"/BIN/NESTED") != 0 {
+        let _ = write_all(STDERR, b"SHINU_CWD_CHILD_CHDIR_FAILED\n");
+        return 98;
+    }
+    let mut child_directory = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
+    if shinu_userland::getcwd(&mut child_directory) != 11
+        || &child_directory[..12] != b"/BIN/NESTED\0"
+    {
+        let _ = write_all(STDERR, b"SHINU_CWD_CHILD_DIRECTORY_FAILED\n");
+        return 99;
     }
 
     let directory = shinu_userland::open(b"/bin", shinu_userland::OPEN_READ | shinu_userland::OPEN_DIRECTORY);
@@ -76,6 +141,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return 99;
     }
     let _ = write_all(STDOUT, b"SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK\n");
+    let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
 
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23

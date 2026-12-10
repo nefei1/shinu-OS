@@ -13,6 +13,8 @@ const SYSCALL_SPAWN: u64 = 6;
 const SYSCALL_WAIT: u64 = 7;
 const SYSCALL_GETPID: u64 = 8;
 const SYSCALL_GETDENTS: u64 = 9;
+const SYSCALL_CHDIR: u64 = 10;
+const SYSCALL_GETCWD: u64 = 11;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
@@ -39,6 +41,8 @@ const ERROR_TOO_MANY_TRIES: u64 = (-11i64) as u64;
 const ERROR_IS_DIRECTORY: u64 = (-21i64) as u64;
 const ERROR_NOT_DIRECTORY: u64 = (-20i64) as u64;
 const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
+const ERROR_RANGE: u64 = (-34i64) as u64;
+const ERROR_NAME_TOO_LONG: u64 = (-36i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -135,6 +139,18 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 frame.add(14).write_volatile(result);
             }
         }
+        SYSCALL_CHDIR => {
+            let result = change_user_directory(first_argument, second_argument);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_GETCWD => {
+            let result = get_user_working_directory(first_argument, second_argument);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
@@ -146,6 +162,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
         process::ProcessError::InvalidPath | process::ProcessError::InvalidArguments => {
             ERROR_INVALID_ARGUMENT
         }
+        process::ProcessError::NameTooLong => ERROR_NAME_TOO_LONG,
         process::ProcessError::TooManyArguments => ERROR_TOO_MANY_ARGUMENTS,
         process::ProcessError::NotUserTask => ERROR_NOT_PERMITTED,
         process::ProcessError::PermissionDenied
@@ -358,7 +375,8 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::UserFileError::InvalidDescriptor => ERROR_BAD_FILE_DESCRIPTOR,
         scheduler::UserFileError::DescriptorTableFull => ERROR_TOO_MANY_FILES,
-        scheduler::UserFileError::InvalidFlags => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::InvalidFlags | scheduler::UserFileError::InvalidPath => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::NameTooLong => ERROR_NAME_TOO_LONG,
         scheduler::UserFileError::PermissionDenied => ERROR_PERMISSION_DENIED,
         scheduler::UserFileError::IsDirectory => ERROR_IS_DIRECTORY,
         scheduler::UserFileError::NotDirectory => ERROR_NOT_DIRECTORY,
@@ -380,6 +398,73 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         }
         scheduler::UserFileError::Vfs(_) => ERROR_IO,
     }
+}
+
+
+/// Maps process CWD errors to stable negative errno values.
+fn map_cwd_error(error: scheduler::CwdError) -> u64 {
+    match error {
+        scheduler::CwdError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::CwdError::InvalidPath => ERROR_INVALID_ARGUMENT,
+        scheduler::CwdError::NameTooLong => ERROR_NAME_TOO_LONG,
+        scheduler::CwdError::NotDirectory => ERROR_NOT_DIRECTORY,
+        scheduler::CwdError::BufferTooSmall => ERROR_RANGE,
+        scheduler::CwdError::Vfs(VfsError::NotMounted) => ERROR_NO_DEVICE,
+        scheduler::CwdError::Vfs(VfsError::PermissionDenied) => ERROR_PERMISSION_DENIED,
+        scheduler::CwdError::Vfs(VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath)) => {
+            ERROR_INVALID_ARGUMENT
+        }
+        scheduler::CwdError::Vfs(VfsError::Fat32(crate::fat32::Fat32Error::NotFound)) => {
+            (-2i64) as u64
+        }
+        scheduler::CwdError::Vfs(VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => {
+            ERROR_NOT_DIRECTORY
+        }
+        scheduler::CwdError::Vfs(_) => ERROR_IO,
+    }
+}
+
+fn change_user_directory(address: u64, raw_length: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let Ok(length) = usize::try_from(raw_length) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if length == 0 || length > MAX_PROCESS_PATH_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_accessible(address, length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    let mut path = [0u8; MAX_PROCESS_PATH_LENGTH];
+    unsafe {
+        core::ptr::copy_nonoverlapping(address as *const u8, path.as_mut_ptr(), length);
+    }
+    if path[..length].contains(&0) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    scheduler::change_directory(&path[..length]).map_or_else(map_cwd_error, |_| 0)
+}
+
+fn get_user_working_directory(address: u64, raw_length: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let Ok(length) = usize::try_from(raw_length) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if length == 0 || length > MAX_PROCESS_PATH_LENGTH + 1 {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(address, length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
+    scheduler::copy_current_working_directory(output)
+        .map_or_else(map_cwd_error, |written| written as u64)
 }
 
 fn open_user_file(address: u64, raw_length: u64, flags: u64) -> u64 {

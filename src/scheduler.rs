@@ -1,4 +1,4 @@
-use crate::{clock, elf, fpu::FxState, gdt, memory, paging, vfs};
+use crate::{clock, elf, fpu::FxState, gdt, memory, paging, path, vfs};
 
 use core::{
     arch::asm,
@@ -21,6 +21,13 @@ const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
 const MAX_USER_FILES: usize = 4;
+const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
+
+const fn root_cwd() -> [u8; MAX_CWD_LENGTH + 1] {
+    let mut cwd = [0u8; MAX_CWD_LENGTH + 1];
+    cwd[0] = b'/';
+    cwd
+}
 const USER_FILE_DESCRIPTOR_BASE: usize = 3;
 const USER_FILE_READ: u64 = 1 << 0;
 const USER_FILE_WRITE: u64 = 1 << 1;
@@ -132,6 +139,8 @@ struct Task {
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
     user_files: [Option<UserDescriptor>; MAX_USER_FILES],
+    cwd: [u8; MAX_CWD_LENGTH + 1],
+    cwd_length: usize,
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -152,6 +161,8 @@ impl Task {
             address_space: None,
             user_pages: [const { None }; MAX_USER_PAGES],
             user_files: [const { None }; MAX_USER_FILES],
+            cwd: root_cwd(),
+            cwd_length: 1,
             user_mode: false,
             exit_code: None,
             state: TaskState::Empty,
@@ -273,6 +284,8 @@ pub enum SchedulerError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UserFileError {
     NotUserTask,
+    InvalidPath,
+    NameTooLong,
     InvalidDescriptor,
     DescriptorTableFull,
     InvalidFlags,
@@ -563,6 +576,8 @@ fn release_user_resources(task: &mut Task) {
         drop(page.take());
     }
     task.user_mode = false;
+    task.cwd = root_cwd();
+    task.cwd_length = 1;
     task.process_id = 0;
     task.parent = None;
     task.completion_consumed = true;
@@ -1112,12 +1127,20 @@ fn enqueue_user_task(
                         match process_id {
                             Err(error) => Err(error),
                             Ok(process_id) => {
+                                let (inherited_cwd, inherited_cwd_length) = parent
+                                    .map(|parent_id| {
+                                        let parent_task = &state.tasks[parent_id.slot];
+                                        (parent_task.cwd, parent_task.cwd_length)
+                                    })
+                                    .unwrap_or((root_cwd(), 1));
                                 let task = &mut state.tasks[slot];
                                 release_user_resources(task);
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
                                     task.address_space = address_space.take();
                                     task.user_pages = user_pages;
                                     task.user_mode = true;
+                                    task.cwd = inherited_cwd;
+                                    task.cwd_length = inherited_cwd_length;
                                     task.exit_code = None;
                                     task.generation = generation;
                                     task.parent = parent;
@@ -1302,6 +1325,86 @@ fn spawn_elf_with_parent(
     )
 }
 
+
+/// Errors returned by process working-directory operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CwdError {
+    NotUserTask,
+    InvalidPath,
+    NameTooLong,
+    NotDirectory,
+    Vfs(vfs::VfsError),
+    BufferTooSmall,
+}
+
+/// Resolves a user path against the currently running process's CWD.
+pub fn resolve_current_path(
+    input: &[u8],
+    output: &mut [u8; MAX_CWD_LENGTH + 1],
+) -> Result<usize, CwdError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(CwdError::NotUserTask);
+    }
+    let task = &state.tasks[current];
+    path::normalize(&task.cwd[..task.cwd_length], input, output).map_err(|error| match error {
+        path::PathError::NameTooLong => CwdError::NameTooLong,
+        path::PathError::InvalidPath | path::PathError::InvalidBase => CwdError::InvalidPath,
+    })
+}
+
+/// Changes the current process CWD only after the target is confirmed to be a directory.
+pub fn change_directory(input: &[u8]) -> Result<(), CwdError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(CwdError::NotUserTask);
+    }
+
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = path::normalize(
+        &state.tasks[current].cwd[..state.tasks[current].cwd_length],
+        input,
+        &mut resolved,
+    ).map_err(|error| match error {
+        path::PathError::NameTooLong => CwdError::NameTooLong,
+        path::PathError::InvalidPath | path::PathError::InvalidBase => CwdError::InvalidPath,
+    })?;
+
+    let directory = vfs::open_directory(&resolved[..length]).map_err(|error| match error {
+        vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)
+        | vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory) => CwdError::NotDirectory,
+        other => CwdError::Vfs(other),
+    })?;
+    drop(directory);
+
+    state.tasks[current].cwd[..length].copy_from_slice(&resolved[..length]);
+    state.tasks[current].cwd[length] = 0;
+    state.tasks[current].cwd_length = length;
+    Ok(())
+}
+
+/// Copies the current absolute CWD and a trailing NUL into a caller-owned buffer.
+pub fn copy_current_working_directory(output: &mut [u8]) -> Result<usize, CwdError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(CwdError::NotUserTask);
+    }
+    let task = &state.tasks[current];
+    let required = task.cwd_length.checked_add(1).ok_or(CwdError::BufferTooSmall)?;
+    if output.len() < required {
+        return Err(CwdError::BufferTooSmall);
+    }
+    output[..task.cwd_length].copy_from_slice(&task.cwd[..task.cwd_length]);
+    output[task.cwd_length] = 0;
+    Ok(task.cwd_length)
+}
+
 /// Opens a file or directory in the current user process and returns a
 /// process-local descriptor. Directory descriptors share the same four slots.
 pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
@@ -1329,13 +1432,24 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         .position(Option::is_none)
         .ok_or(UserFileError::DescriptorTableFull)?;
 
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let resolved_length = path::normalize(
+        &state.tasks[current].cwd[..state.tasks[current].cwd_length],
+        path,
+        &mut resolved,
+    ).map_err(|error| match error {
+        path::PathError::NameTooLong => UserFileError::NameTooLong,
+        path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+    })?;
+    let resolved_path = &resolved[..resolved_length];
+
     let opened = if directory {
-        UserDescriptor::Directory(vfs::open_directory(path).map_err(UserFileError::Vfs)?)
+        UserDescriptor::Directory(vfs::open_directory(resolved_path).map_err(UserFileError::Vfs)?)
     } else {
         let file = if flags & USER_FILE_CREATE != 0 {
-            vfs::create(path)
+            vfs::create(resolved_path)
         } else {
-            vfs::open(path)
+            vfs::open(resolved_path)
         }.map_err(UserFileError::Vfs)?;
         UserDescriptor::File(UserFile {
             file,

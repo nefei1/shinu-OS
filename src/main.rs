@@ -43,6 +43,7 @@ mod keyboard;
 mod interrupts;
 mod memory;
 mod paging;
+mod path;
 mod pic;
 mod process;
 mod pci;

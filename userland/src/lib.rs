@@ -152,6 +152,23 @@ pub fn open(path: &[u8], flags: u64) -> i64 {
     syscall4(2, path.as_ptr() as u64, path.len() as u64, flags, 0)
 }
 
+/// Changes the current process working directory.
+pub fn chdir(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(10, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
+/// Copies the canonical absolute working directory, including its trailing NUL.
+/// Returns the path length excluding the NUL byte.
+pub fn getcwd(output: &mut [u8]) -> i64 {
+    if output.is_empty() || output.len() > MAX_PATH_LENGTH + 1 {
+        return -22;
+    }
+    syscall4(11, output.as_mut_ptr() as u64, output.len() as u64, 0, 0)
+}
+
 /// Reads a batch of complete Shinu directory records from a directory descriptor.
 pub fn getdents(descriptor: u64, output: &mut [u8]) -> i64 {
     if output.is_empty() || output.len() > MAX_GETDENTS_BUFFER {
