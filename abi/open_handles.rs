@@ -3,7 +3,7 @@
 //! The kernel reports exact-object handles and current-working-directory users.
 //! This is diagnostic information, not an authorization boundary.
 
-pub const MAX_RECORDS: usize = 64;
+pub const MAX_RECORDS: usize = 32;
 pub const KIND_FILE: u8 = 1;
 pub const KIND_DIRECTORY: u8 = 2;
 pub const KIND_CWD: u8 = 3;
