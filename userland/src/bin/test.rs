@@ -3,7 +3,7 @@
 
 use core::slice;
 
-use shinu_userland::{exit, write_all, STDERR, STDOUT};
+use shinu_userland::{write_all, STDERR, STDOUT};
 
 fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
     if pointer.is_null() {

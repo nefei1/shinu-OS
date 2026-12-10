@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Exercise the ring-3 shell through QEMU's QMP keyboard interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import sys
+import time
+from pathlib import Path
+
+
+def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        if all(marker in last for marker in markers):
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(f"serial log did not contain {markers!r}; last output:\n{last}")
+
+
+def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
+    payload = {"execute": command}
+    if arguments is not None:
+        payload["arguments"] = arguments
+    stream.write((json.dumps(payload) + "\r\n").encode())
+    while True:
+        response = json.loads(stream.readline())
+        if "return" in response:
+            return response
+        if "error" in response:
+            raise RuntimeError(f"QMP {command} failed: {response['error']}")
+
+
+def press_key(stream, key: str) -> None:
+    qmp_command(
+        stream,
+        "send-key",
+        {"keys": [{"type": "qcode", "data": key}], "hold-time": 80},
+    )
+
+
+def type_text(stream, text: str) -> None:
+    mapping = {" ": "spc", "/": "slash", ".": "dot", "'": "apostrophe"}
+    for character in text:
+        key = mapping.get(character, character)
+        press_key(stream, key)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--qmp", required=True, type=Path)
+    parser.add_argument("--log", required=True, type=Path)
+    parser.add_argument("--timeout", type=float, default=20.0)
+    args = parser.parse_args()
+
+    deadline = time.monotonic() + args.timeout
+    connection = None
+    while time.monotonic() < deadline:
+        try:
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection.settimeout(2.0)
+            connection.connect(str(args.qmp))
+            break
+        except OSError:
+            if connection is not None:
+                connection.close()
+            connection = None
+            time.sleep(0.1)
+    if connection is None:
+        raise TimeoutError(f"QMP socket did not become available: {args.qmp}")
+
+    with connection:
+        stream = connection.makefile("rwb", buffering=0)
+        greeting = json.loads(stream.readline())
+        if "QMP" not in greeting:
+            raise RuntimeError(f"unexpected QMP greeting: {greeting}")
+        qmp_command(stream, "qmp_capabilities")
+
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_USERLAND_CHILD_ARGS_OK",
+                "SHINU_USERLAND_SELFTEST_OK",
+                "SHINU_USER_SHELL_READY",
+            ),
+            args.timeout,
+        )
+
+        type_text(stream, "echo 'hello world'")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("hello world",), args.timeout)
+
+        type_text(stream, "cat /README.TXT")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("Shinu OS FAT32 VFS is online.",), args.timeout)
+
+        type_text(stream, "test 'hello world' 42")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            ("SHINU_USERLAND_CHILD_ARGS_OK", "exit status: 23"),
+            args.timeout,
+        )
+        output = args.log.read_text(errors="replace")
+        if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
+            raise RuntimeError("external command did not run its argument-checking child")
+
+        type_text(stream, "exit")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_SHELL_READY"),
+            args.timeout,
+        )
+
+    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, exit, and fallback verified")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+        print(f"user shell QEMU test failed: {error}", file=sys.stderr)
+        raise SystemExit(1)
