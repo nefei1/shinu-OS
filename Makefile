@@ -55,8 +55,8 @@ USERLAND_RUSTFLAGS = -C target-feature=-avx,-avx2,-avx512f,-fma -C relocation-mo
 
 userland:
 	cd userland && CARGO_TARGET_DIR=../target CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,compiler_builtins build --locked --release --target $(RUST_TARGET)
-	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test
+	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test target/$(RUST_TARGET)/release/capacity
 
 userland-test:
 	cd userland && CARGO_TARGET_DIR=../target CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
-	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test
+	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test target/$(RUST_TARGET)/release/capacity

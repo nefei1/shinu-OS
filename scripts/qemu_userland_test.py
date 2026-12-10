@@ -133,6 +133,18 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -2)",), args.timeout)
 
+        type_text(stream, "bad")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("sh: spawn failed (errno -8)",), args.timeout)
+
+        type_text(stream, "capacity")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            ("SHINU_USERLAND_CAPACITY_LIMIT_OK", "exit status: 0"),
+            args.timeout,
+        )
+
         type_text(stream, "echo 'unmatched")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: unmatched quote",), args.timeout)
@@ -145,7 +157,7 @@ def main() -> int:
             args.timeout,
         )
 
-    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, error recovery, exit, and fallback verified")
+    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, invalid-ELF/capacity recovery, exit, and fallback verified")
     return 0
 
 

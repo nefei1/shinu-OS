@@ -18,6 +18,10 @@ path = "src/bin/sh.rs"
 name = "test"
 path = "src/bin/test.rs"
 
+[[bin]]
+name = "capacity"
+path = "src/bin/capacity.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

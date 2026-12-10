@@ -1986,6 +1986,11 @@ jobs:
           import subprocess
           shutil.copyfile(image_path, "build/virtio-modern-disk.img")
 
+          # Create malformed ELF fixtures for the user-shell fallback and
+          # invalid-executable command tests.
+          invalid_program = Path("build/invalid-user-program.elf")
+          invalid_program.write_bytes(bytes(64))
+
           # Build isolated copies so the existing privileged-shell regression
           # fixture remains unchanged. Install native user programs into /BIN.
           for transport in ("modern", "transitional"):
@@ -2000,6 +2005,31 @@ jobs:
               subprocess.run([
                   "mcopy", "-i", image_spec,
                   "target/x86_64-unknown-none/release/test", "::/BIN/TEST.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "target/x86_64-unknown-none/release/capacity", "::/BIN/CAPACITY.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "build/invalid-user-program.elf", "::/BIN/BAD.ELF",
+              ], check=True)
+
+          # Separate boot fixtures exercise invalid and oversized shell fallback.
+          invalid_shell = Path("build/invalid-shell.elf")
+          invalid_shell.write_bytes(bytes(64))
+          oversized_shell = Path("build/oversized-shell.elf")
+          oversized_shell.write_bytes(bytes(1024 * 1024 + 1))
+          for variant, executable in (
+              ("invalid-shell", invalid_shell),
+              ("oversized-shell", oversized_shell),
+          ):
+              fallback_disk = Path(f"build/virtio-userland-{variant}.img")
+              shutil.copyfile(image_path, fallback_disk)
+              fallback_spec = f"{fallback_disk}@@{partition_start * sector_size}"
+              subprocess.run(["mmd", "-i", fallback_spec, "::/BIN"], check=True)
+              subprocess.run([
+                  "mcopy", "-i", fallback_spec, str(executable), "::/BIN/SH.ELF",
               ], check=True)
           PY
 
@@ -3013,6 +3043,60 @@ jobs:
             kill "$qemu_pid" 2>/dev/null || true
             wait "$qemu_pid" 2>/dev/null || true
             trap - EXIT
+          done
+
+      - name: Test invalid and oversized user-shell fallback
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+
+          for variant in invalid-shell oversized-shell; do
+            disk_image="build/virtio-userland-${variant}.img"
+            log_file="build/qemu-userland-${variant}.log"
+            vars_file="build/OVMF_VARS-userland-${variant}.fd"
+            cp "$ovmf_vars" "$vars_file"
+            rm -f "$log_file"
+
+            qemu_args=(
+              -machine q35
+              -drive "id=blockdisk,file=$disk_image,if=none,format=raw"
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1
+              -device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on
+              -netdev user,id=net-rp1
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0
+              -m 512M
+              -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code"
+              -drive "if=pflash,format=raw,file=$vars_file"
+              -cdrom build/shinu-virtio-blk-test.iso
+              -boot order=d
+              -serial "file:$log_file"
+              -monitor none
+              -display none
+              -no-reboot
+              -no-shutdown
+            )
+
+            set +e
+            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
+            qemu_status=$?
+            set -e
+            if [ "$qemu_status" -ne 124 ]; then
+              cat "$log_file"
+              echo "User-shell fallback QEMU test exited unexpectedly (status: $qemu_status)." >&2
+              exit 1
+            fi
+
+            if [ "$variant" = invalid-shell ]; then
+              grep -Fq "User shell ELF validation or startup failed; using kernel shell." "$log_file"
+            else
+              grep -Fq "User shell has an unsupported executable size; using kernel shell." "$log_file"
+            fi
+            grep -Fq "SHINU_SHELL_READY" "$log_file"
           done
 
       - name: Upload bootable normal ISO
