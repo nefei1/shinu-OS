@@ -746,10 +746,11 @@ fn exception_raw_hex(value: u64) {
     }
 }
 
-fn exception_raw_label(label: &[u8; 4], value: u64) {
-    for byte in label {
-        exception_raw_byte(*byte);
-    }
+fn exception_raw_label(a: u8, b: u8, c: u8, d: u8, value: u64) {
+    exception_raw_byte(a);
+    exception_raw_byte(b);
+    exception_raw_byte(c);
+    exception_raw_byte(d);
     exception_raw_hex(value);
     exception_raw_byte(b' ');
 }
@@ -767,20 +768,20 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
     exception_raw_byte(b'P');
     exception_raw_byte(b'F');
     exception_raw_byte(b' ');
-    exception_raw_label(b'RIP=', unsafe { frame.add(17).read_volatile() });
-    exception_raw_label(b'CR2=', fault_address);
-    exception_raw_label(b'CR3=', root_physical);
+    exception_raw_label(b'R', b'I', b'P', b'=', unsafe { frame.add(17).read_volatile() });
+    exception_raw_label(b'C', b'R', b'2', b'=', fault_address);
+    exception_raw_label(b'C', b'R', b'3', b'=', root_physical);
 
     let entries = crate::paging::inspect_current_mapping(fault_address);
-    exception_raw_label(b'P4E=', entries[0]);
-    exception_raw_label(b'P3E=', entries[1]);
-    exception_raw_label(b'P2E=', entries[2]);
-    exception_raw_label(b'P1E=', entries[3]);
-    exception_raw_label(b'RDI=', unsafe { frame.add(9).read_volatile() });
-    exception_raw_label(b'RSI=', unsafe { frame.add(10).read_volatile() });
+    exception_raw_label(b'P', b'4', b'E', b'=', entries[0]);
+    exception_raw_label(b'P', b'3', b'E', b'=', entries[1]);
+    exception_raw_label(b'P', b'2', b'E', b'=', entries[2]);
+    exception_raw_label(b'P', b'1', b'E', b'=', entries[3]);
+    exception_raw_label(b'R', b'D', b'I', b'=', unsafe { frame.add(9).read_volatile() });
+    exception_raw_label(b'R', b'S', b'I', b'=', unsafe { frame.add(10).read_volatile() });
 
     let base_pointer = unsafe { frame.add(8).read_volatile() };
-    exception_raw_label(b'RBP=', base_pointer);
+    exception_raw_label(b'R', b'B', b'P', b'=', base_pointer);
 
     exception_raw_byte(b'\r');
     exception_raw_byte(b'\n');
