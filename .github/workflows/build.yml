@@ -1220,12 +1220,12 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # A 256-byte argument without a terminator is rejected at the
-              # configured bound; the scan must not continue into another page.
-              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410300)
+              # A 256-byte argument without a terminator ends exactly at the
+              # mapped BSS page boundary; the scan must stop before the next page.
+              elf_code += b"\x48\xBF" + struct.pack("<Q", 0x00410F00)
               elf_code += bytes.fromhex("48 C7 C1 00 01 00 00")      # 256 bytes
               elf_code += bytes.fromhex("B0 41 F3 AA")                # AL='A'; REP STOSB
-              elf_code += bytes.fromhex("48 B8") + struct.pack("<Q", 0x00410300)
+              elf_code += bytes.fromhex("48 B8") + struct.pack("<Q", 0x00410F00)
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410180)
               elf_code += bytes.fromhex("48 C7 C0 06 00 00 00")
               elf_code += b"\x48\xBF" + bytes(8)
@@ -1499,7 +1499,7 @@ jobs:
                   + len(elf_child_path) + len(elf_orphan_argv0) + len(elf_missing_path)
                   + len(elf_process_parent_message) + len(elf_process_child_wait_message)
                   + len(elf_process_orphan_spawned_message) + len(elf_process_orphan_entry_message)
-                  + len(elf_process_child_prefix_ok_message)
+                  + len(elf_process_child_start_message) + len(elf_process_child_prefix_ok_message)
                   + len(elf_process_child_argv0_ok_message) + len(elf_process_child_argv1_ok_message)
                   + len(elf_process_child_failure_message)
                   + len(elf_process_non_child_message)
