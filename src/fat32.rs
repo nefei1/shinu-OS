@@ -1364,7 +1364,9 @@ impl Volume {
             return Err(Fat32Error::AlreadyExists);
         }
 
+        crate::serial_write(b"SHINU_FAT32_DIR_ALLOC_BEGIN\r\n");
         let child_cluster = self.allocate_cluster(device)?;
+        crate::serial_write(b"SHINU_FAT32_DIR_ALLOC_OK\r\n");
         let child_lba = self.cluster_lba(child_cluster)?;
         let mut sector = [0u8; SECTOR_SIZE];
 
@@ -1387,11 +1389,14 @@ impl Volume {
 
         sector[..32].copy_from_slice(&dot_entry);
         sector[32..64].copy_from_slice(&dotdot_entry);
+        crate::serial_write(b"SHINU_FAT32_DIR_DOT_ENTRIES_BEGIN\r\n");
         if let Err(error) = device.write_sectors(child_lba, &sector) {
             let _ = self.release_cluster_chain(device, child_cluster);
             return Err(Fat32Error::Block(error));
         }
 
+        crate::serial_write(b"SHINU_FAT32_DIR_DOT_ENTRIES_OK\r\n");
+        crate::serial_write(b"SHINU_FAT32_DIR_ENTRY_BEGIN\r\n");
         if let Err(error) = self.create_directory_entry(
             device,
             parent_cluster,
@@ -1403,6 +1408,7 @@ impl Volume {
             return Err(error);
         }
 
+        crate::serial_write(b"SHINU_FAT32_DIR_ENTRY_OK\r\n");
         self.flush_if_supported(device)
     }
 
