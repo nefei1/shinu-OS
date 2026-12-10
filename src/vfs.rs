@@ -594,14 +594,20 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
     Ok(written)
 }
 
-/// Visits directory entries without holding the VFS lock while user code runs.
-pub fn list_directory<F>(path: &[u8], mut visitor: F) -> Result<(), VfsError>
+/// Visits directory entries while holding the VFS operation lock. The callback
+/// must not re-enter VFS; this preserves the original listing consistency contract.
+pub fn list_directory<F>(path: &[u8], visitor: F) -> Result<(), VfsError>
 where
     F: FnMut(fat32::DirectoryEntryInfo),
 {
-    let mut directory = open_directory(path)?;
-    while let Some(entry) = directory.next_entry()? {
-        visitor(entry);
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
     }
-    Ok(())
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume.visit_directory(&mut device, path, visitor)
+        .map_err(VfsError::Fat32)
 }
