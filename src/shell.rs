@@ -552,6 +552,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"FAT32 write/read contents or file size were incorrect");
     }
+    serial_write(b"SHINU_VFS_TEST_READBACK_VALIDATED\r\n");
 
     if created.seek(10).is_err() || created.position() != 10 {
         fail_storage_self_test(b"FAT32 seek within an existing file failed");
@@ -607,6 +608,7 @@ fn run_vfs_self_test() {
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
         fail_storage_self_test(b"VFS did not release a file after its final handle was dropped");
     }
+    serial_write(b"SHINU_VFS_APPEND_STAGE_OK\r\n");
 
     let recreated = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
@@ -727,6 +729,7 @@ fn run_vfs_self_test() {
     if vfs::remove_file(TRUNCATE_PATH).is_err() {
         fail_storage_self_test(b"could not remove the file-size test file");
     }
+    serial_write(b"SHINU_VFS_TRUNCATE_STAGE_OK\r\n");
 
     const SHARED_FILE_PATH: &[u8] = b"/SHARED.TXT";
     let mut shared_writer = match vfs::create(SHARED_FILE_PATH) {
@@ -821,6 +824,7 @@ fn run_vfs_self_test() {
     if vfs::remove_file(SHARED_FILE_PATH).is_err() {
         fail_storage_self_test(b"VFS did not release the file after all handles were dropped");
     }
+    serial_write(b"SHINU_VFS_OPEN_FILES_STAGE_OK\r\n");
 
     if vfs::create_directory(b"/TESTDIR").is_err() {
         fail_storage_self_test(b"could not create a FAT32 subdirectory");
@@ -865,6 +869,7 @@ fn run_vfs_self_test() {
     if vfs::create(b"/TESTDIR/CHILD.TXT").is_ok() {
         fail_storage_self_test(b"FAT32 lookup accepted a removed directory");
     }
+    serial_write(b"SHINU_VFS_DIRECTORY_STAGE_OK\r\n");
 
     const LONG_FILE_PATH: &[u8] = b"/Long file name with spaces.txt";
     const LONG_FILE_CONTENT: &[u8] = b"Created through VFAT long-name support.";
@@ -1043,7 +1048,7 @@ fn run_vfs_self_test() {
     if vfs::open(LONG_FILE_PATH).is_ok() {
         fail_storage_self_test(b"VFAT long-name lookup found a deleted file");
     }
-
+    serial_write(b"SHINU_VFS_LFN_STAGE_OK\r\n");
 
     const RENAME_SOURCE_PATH: &[u8] = b"/Rename source name.txt";
     const RENAME_DESTINATION_PATH: &[u8] = b"/Renamed long document.txt";
@@ -1124,7 +1129,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"could not remove the file-rename test entries");
     }
-
+    serial_write(b"SHINU_VFS_RENAME_STAGE_OK\r\n");
 
     serial_write(b"SHINU_VFS_ALIAS_STAGE_BEGIN\r\n");
     const ALIAS_LFN_PATH: &[u8] = b"/collis~1.txt";
