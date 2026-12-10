@@ -118,7 +118,7 @@ impl LongNameState {
         if terminated && self.units[name_length + 1..maximum_units].iter().any(|unit| *unit != 0xFFFF) {
             return None;
         }
-        if name_length == 0 || name_length > 255 {
+        if name_length == 0 || name_length > crate::directory_abi::MAX_UTF16_NAME_UNITS {
             return None;
         }
 

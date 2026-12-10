@@ -42,7 +42,7 @@ fn write_error(message: &[u8]) {
     let _ = runtime::write_all(STDERR, message);
 }
 
-fn write_signed(value: i64) {
+fn write_signed_to(descriptor: u64, value: i64) {
     let mut buffer = [0u8; 21];
     let mut cursor = buffer.len();
     let negative = value < 0;
@@ -51,15 +51,17 @@ fn write_signed(value: i64) {
         cursor -= 1;
         buffer[cursor] = b'0' + (magnitude % 10) as u8;
         magnitude /= 10;
-        if magnitude == 0 {
-            break;
-        }
+        if magnitude == 0 { break; }
     }
     if negative {
         cursor -= 1;
         buffer[cursor] = b'-';
     }
-    let _ = runtime::write_all(STDOUT, &buffer[cursor..]);
+    let _ = runtime::write_all(descriptor, &buffer[cursor..]);
+}
+
+fn write_signed(value: i64) {
+    write_signed_to(STDOUT, value);
 }
 
 fn read_line(buffer: &mut [u8; INPUT_CAPACITY]) -> Result<usize, i64> {
@@ -170,7 +172,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, cat <path>, exit\nExternal programs: /BIN/<name>.ELF\n",
+        b"Commands: help, echo, cat <path>, ls [path], exit\nExternal programs: /BIN/<name>.ELF\n",
     );
 }
 
@@ -219,6 +221,81 @@ fn execute_cat(path: &[u8]) {
     } else if close_result < 0 {
         write_error(b"cat: close failed (errno ");
         write_signed(close_result);
+        write_error(b")\n");
+    }
+}
+
+fn execute_ls(path: &[u8]) {
+    let descriptor = runtime::open(path, OPEN_READ | runtime::OPEN_DIRECTORY);
+    if descriptor < 0 {
+        write_error(b"ls: unable to open directory (errno ");
+        write_signed_to(STDERR, descriptor);
+        write_error(b")\n");
+        return;
+    }
+
+    let mut buffer = [0u8; runtime::MAX_GETDENTS_BUFFER];
+    let mut failure = 0i64;
+    loop {
+        let count = runtime::getdents(descriptor as u64, &mut buffer);
+        if count < 0 {
+            failure = count;
+            break;
+        }
+        if count == 0 { break; }
+        let count = count as usize;
+        if count > buffer.len() {
+            failure = -5;
+            break;
+        }
+        for item in runtime::directory_entries(&buffer[..count]) {
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(_) => {
+                    failure = -5;
+                    break;
+                }
+            };
+            let mut output_error = runtime::write_all(STDOUT, entry.name.as_bytes());
+            if output_error >= 0 && entry.file_type == runtime::DIRECTORY_ENTRY_TYPE_DIRECTORY {
+                output_error = runtime::write_all(STDOUT, b"/\n");
+            } else if output_error >= 0 && entry.file_type == runtime::DIRECTORY_ENTRY_TYPE_REGULAR {
+                output_error = runtime::write_all(STDOUT, b" (");
+                if output_error >= 0 {
+                    let mut digits = [0u8; 10];
+                    let mut cursor = digits.len();
+                    let mut size = u64::from(entry.size);
+                    loop {
+                        cursor -= 1;
+                        digits[cursor] = b'0' + (size % 10) as u8;
+                        size /= 10;
+                        if size == 0 { break; }
+                    }
+                    output_error = runtime::write_all(STDOUT, &digits[cursor..]);
+                }
+                if output_error >= 0 {
+                    output_error = runtime::write_all(STDOUT, b" bytes)\n");
+                }
+            } else if output_error >= 0 {
+                output_error = runtime::write_all(STDOUT, b"\n");
+            }
+            if output_error < 0 {
+                failure = output_error;
+                break;
+            }
+        }
+        if failure < 0 { break; }
+    }
+
+    let close_result = runtime::close(descriptor as u64);
+    if failure < 0 {
+        write_error(b"ls: directory read failed (errno ");
+        write_signed_to(STDERR, failure);
+        write_error(b")\n");
+    }
+    if close_result < 0 {
+        write_error(b"ls: close failed (errno ");
+        write_signed_to(STDERR, close_result);
         write_error(b")\n");
     }
 }
@@ -305,10 +382,107 @@ fn run_qemu_self_test() {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
+fn run_directory_syscall_self_test() {
+    let directory = runtime::open(b"/BIN", OPEN_READ | runtime::OPEN_DIRECTORY);
+    if directory < 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED open\n");
+        return;
+    }
+    if runtime::read(directory as u64, &mut [0u8; 1]) != -21 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED read-kind\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    if runtime::write(directory as u64, b"x") != -21 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED write-kind\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    let mut tiny = [0u8; 1];
+    if runtime::getdents(directory as u64, &mut tiny) != -22 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED small-buffer\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    let mut buffer = [0u8; runtime::MAX_GETDENTS_BUFFER];
+    let count = runtime::getdents(directory as u64, &mut buffer);
+    if count <= 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED getdents\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    let mut entries = runtime::directory_entries(&buffer[..count as usize]);
+    if !matches!(entries.next(), Some(Ok(_))) || entries.any(|entry| entry.is_err()) {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED record-parser\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    if runtime::open(b"/BIN", runtime::OPEN_DIRECTORY) != -22
+        || runtime::open(b"/readme.txt", OPEN_READ | runtime::OPEN_DIRECTORY) != -20
+        || runtime::open(b"/BIN", OPEN_READ) != -21
+    {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED open-flags\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    let file = runtime::open(b"/readme.txt", OPEN_READ);
+    if file < 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-open\n");
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    if runtime::getdents(file as u64, &mut buffer) != -20 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-kind\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(directory as u64);
+        return;
+    }
+    let extra_one = runtime::open(b"/readme.txt", OPEN_READ);
+    let extra_two = runtime::open(b"/readme.txt", OPEN_READ);
+    let overflow = runtime::open(b"/readme.txt", OPEN_READ);
+    if extra_one < 0 || extra_two < 0 || overflow != -24 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED shared-table\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(directory as u64);
+        if extra_one >= 0 { let _ = runtime::close(extra_one as u64); }
+        if extra_two >= 0 { let _ = runtime::close(extra_two as u64); }
+        return;
+    }
+    if runtime::close(directory as u64) != 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-close\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(extra_one as u64);
+        let _ = runtime::close(extra_two as u64);
+        return;
+    }
+    let reused = runtime::open(b"/readme.txt", OPEN_READ);
+    if reused != directory {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-reuse\n");
+        let _ = runtime::close(file as u64);
+        let _ = runtime::close(extra_one as u64);
+        let _ = runtime::close(extra_two as u64);
+        if reused >= 0 { let _ = runtime::close(reused as u64); }
+        return;
+    }
+    let file_close = runtime::close(file as u64);
+    let extra_one_close = runtime::close(extra_one as u64);
+    let extra_two_close = runtime::close(extra_two as u64);
+    let reused_close = runtime::close(reused as u64);
+    if file_close == 0 && extra_one_close == 0 && extra_two_close == 0 && reused_close == 0 {
+        let _ = runtime::write_all(STDOUT, b"SHINU_DIRECTORY_SYSCALL_SELFTEST_OK\n");
+    } else {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED close\n");
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     #[cfg(feature = "qemu-self-test")]
-    run_qemu_self_test();
+    {
+        run_qemu_self_test();
+        run_directory_syscall_self_test();
+    }
 
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
     let mut input = [0u8; INPUT_CAPACITY];
@@ -361,6 +535,14 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"Usage: cat <path>\n");
             } else {
                 execute_cat(command_argument(&arguments, 1));
+            }
+        } else if argument_equals(arguments[0], b"ls") {
+            if count > 2 {
+                write_error(b"Usage: ls [path]\n");
+            } else if count == 1 {
+                execute_ls(b"/");
+            } else {
+                execute_ls(command_argument(&arguments, 1));
             }
         } else {
             execute_external(&arguments, count, &mut path);

@@ -64,7 +64,7 @@ def press_key(stream, key: str) -> None:
 
 
 def type_text(stream, text: str) -> None:
-    mapping = {" ": "spc", "/": "slash", ".": "dot", "'": "apostrophe"}
+    mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     for character in text:
         key = mapping.get(character, character)
         press_key(stream, key)
@@ -113,10 +113,39 @@ def main() -> int:
         type_text(stream, "echo 'hello world'")
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "hello world", 2, args.timeout)
+        wait_for_log(args.log, ("SHINU_DIRECTORY_SYSCALL_SELFTEST_OK",), args.timeout)
 
         type_text(stream, "cat /readme.txt")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Shinu OS FAT32 VFS is online.",), args.timeout)
+
+        type_text(stream, "ls")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("BIN/",), args.timeout)
+
+        type_text(stream, "ls /bin")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            ("SH.ELF (", "LIST-38.TXT (1 bytes)", "LIST-39.TXT (1 bytes)", "BOUNDARY.TXT (1 bytes)", "Long-directory-entry-crossing-vfat-slots.txt", "résumé-資料.txt"),
+            args.timeout,
+        )
+
+        type_text(stream, "ls /bin/nested")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("INNER.TXT (6 bytes)",), args.timeout)
+
+        type_text(stream, "ls /readme.txt")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("ls: unable to open directory (errno -20)",), args.timeout)
+
+        type_text(stream, "ls /missing-directory")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("ls: unable to open directory (errno -2)",), args.timeout)
+
+        type_text(stream, "echo lsrecoveryok")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "lsrecoveryok", 1, args.timeout)
 
         type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
@@ -125,6 +154,7 @@ def main() -> int:
             ("SHINU_USERLAND_CHILD_ARGS_OK", "exit status: 23"),
             args.timeout,
         )
+        wait_for_log(args.log, ("SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK",), args.timeout)
         output = args.log.read_text(errors="replace")
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")
@@ -157,7 +187,7 @@ def main() -> int:
             args.timeout,
         )
 
-    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, invalid-ELF/capacity recovery, exit, and fallback verified")
+    print("QEMU user shell: startup, argv, spawn/wait, quoted echo, cat, ls streaming/VFAT/UTF-8/error recovery, invalid-ELF/capacity recovery, exit, and fallback verified")
     return 0
 
 

@@ -1,5 +1,8 @@
 #![no_std]
 
+#[path = "../../abi/directory.rs"]
+mod directory_abi;
+
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
 
@@ -79,6 +82,10 @@ pub const STDIN: u64 = 0;
 pub const STDOUT: u64 = 1;
 pub const STDERR: u64 = 2;
 pub const OPEN_READ: u64 = 1;
+pub const OPEN_DIRECTORY: u64 = 1 << 4;
+pub const MAX_GETDENTS_BUFFER: usize = directory_abi::MAX_BUFFER_SIZE;
+pub const DIRECTORY_ENTRY_TYPE_REGULAR: u8 = directory_abi::TYPE_REGULAR;
+pub const DIRECTORY_ENTRY_TYPE_DIRECTORY: u8 = directory_abi::TYPE_DIRECTORY;
 pub const MAX_SYSCALL_IO: usize = 256;
 pub const MAX_PATH_LENGTH: usize = 255;
 pub const MAX_ARGUMENTS: usize = 16;
@@ -143,6 +150,98 @@ pub fn open(path: &[u8], flags: u64) -> i64 {
         return -22;
     }
     syscall4(2, path.as_ptr() as u64, path.len() as u64, flags, 0)
+}
+
+/// Reads a batch of complete Shinu directory records from a directory descriptor.
+pub fn getdents(descriptor: u64, output: &mut [u8]) -> i64 {
+    if output.is_empty() || output.len() > MAX_GETDENTS_BUFFER {
+        return -22;
+    }
+    syscall4(9, descriptor, output.as_mut_ptr() as u64, output.len() as u64, 0)
+}
+
+/// One validated entry borrowed from the caller's getdents buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryEntry<'a> {
+    pub name: &'a str,
+    pub file_type: u8,
+    pub size: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryEntryError {
+    MalformedRecord,
+}
+
+pub struct DirectoryEntries<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+    failed: bool,
+}
+
+impl<'a> Iterator for DirectoryEntries<'a> {
+    type Item = Result<DirectoryEntry<'a>, DirectoryEntryError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed || self.offset == self.bytes.len() {
+            return None;
+        }
+        let remaining = self.bytes.len().checked_sub(self.offset)?;
+        if remaining < directory_abi::HEADER_SIZE {
+            self.failed = true;
+            return Some(Err(DirectoryEntryError::MalformedRecord));
+        }
+        let record = &self.bytes[self.offset..];
+        let record_length = u16::from_le_bytes([record[0], record[1]]) as usize;
+        let name_length = u16::from_le_bytes([record[2], record[3]]) as usize;
+        let file_type = record[directory_abi::FILE_TYPE_OFFSET];
+        let size = u32::from_le_bytes([
+            record[directory_abi::SIZE_OFFSET],
+            record[directory_abi::SIZE_OFFSET + 1],
+            record[directory_abi::SIZE_OFFSET + 2],
+            record[directory_abi::SIZE_OFFSET + 3],
+        ]);
+        let valid = directory_abi::aligned_record_length(name_length) == Some(record_length)
+            && record_length <= remaining
+            && record_length % directory_abi::RECORD_ALIGNMENT == 0
+            && name_length != 0
+            && record[directory_abi::RESERVED_OFFSET..directory_abi::SIZE_OFFSET]
+                .iter().all(|byte| *byte == 0)
+            && matches!(file_type, directory_abi::TYPE_UNKNOWN
+                | directory_abi::TYPE_REGULAR | directory_abi::TYPE_DIRECTORY)
+            && (file_type != directory_abi::TYPE_DIRECTORY || size == 0);
+        if !valid {
+            self.failed = true;
+            return Some(Err(DirectoryEntryError::MalformedRecord));
+        }
+
+        let name_end = directory_abi::NAME_OFFSET + name_length;
+        if name_end >= record_length
+            || record[name_end] != 0
+            || record[name_end + 1..record_length].iter().any(|byte| *byte != 0)
+        {
+            self.failed = true;
+            return Some(Err(DirectoryEntryError::MalformedRecord));
+        }
+        let name = match core::str::from_utf8(&record[directory_abi::NAME_OFFSET..name_end]) {
+            Ok(name) => name,
+            Err(_) => {
+                self.failed = true;
+                return Some(Err(DirectoryEntryError::MalformedRecord));
+            }
+        };
+        if name.as_bytes().contains(&0) {
+            self.failed = true;
+            return Some(Err(DirectoryEntryError::MalformedRecord));
+        }
+        self.offset += record_length;
+        Some(Ok(DirectoryEntry { name, file_type, size }))
+    }
+}
+
+/// Creates a defensive, allocation-free iterator over one getdents result.
+pub fn directory_entries(bytes: &[u8]) -> DirectoryEntries<'_> {
+    DirectoryEntries { bytes, offset: 0, failed: false }
 }
 
 /// Closes a process-owned descriptor (3–6).

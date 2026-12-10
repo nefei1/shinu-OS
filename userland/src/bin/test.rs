@@ -43,6 +43,40 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return 92;
     }
 
+    let directory = shinu_userland::open(b"/bin", shinu_userland::OPEN_READ | shinu_userland::OPEN_DIRECTORY);
+    if directory < 3 {
+        let _ = write_all(STDERR, b"SHINU_ZERO_IO_DIRECTORY_OPEN_FAILED\n");
+        return 94;
+    }
+    let mut empty_read = [];
+    if shinu_userland::read(directory as u64, &mut empty_read) != -21
+        || shinu_userland::write(directory as u64, &[]) != -21
+    {
+        let _ = write_all(STDERR, b"SHINU_ZERO_IO_DIRECTORY_TYPE_CHECK_FAILED\n");
+        return 95;
+    }
+    if shinu_userland::close(directory as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_ZERO_IO_DIRECTORY_CLOSE_FAILED\n");
+        return 96;
+    }
+
+    let file = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+    if file < 3 {
+        let _ = write_all(STDERR, b"SHINU_ZERO_IO_FILE_OPEN_FAILED\n");
+        return 97;
+    }
+    if shinu_userland::read(file as u64, &mut empty_read) != 0
+        || shinu_userland::write(file as u64, &[]) != 0
+    {
+        let _ = write_all(STDERR, b"SHINU_ZERO_IO_FILE_BEHAVIOR_CHANGED\n");
+        return 98;
+    }
+    if shinu_userland::close(file as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_ZERO_IO_FILE_CLOSE_FAILED\n");
+        return 99;
+    }
+    let _ = write_all(STDOUT, b"SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK\n");
+
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
 }

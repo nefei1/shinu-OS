@@ -12,10 +12,12 @@ const SYSCALL_FILE_WRITE: u64 = 5;
 const SYSCALL_SPAWN: u64 = 6;
 const SYSCALL_WAIT: u64 = 7;
 const SYSCALL_GETPID: u64 = 8;
+const SYSCALL_GETDENTS: u64 = 9;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
 const MAX_FILE_WRITE_LENGTH: u64 = 256;
+const MAX_GETDENTS_LENGTH: u64 = crate::directory_abi::MAX_BUFFER_SIZE as u64;
 const MAX_PROCESS_PATH_LENGTH: usize = 255;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
@@ -35,6 +37,7 @@ const ERROR_NO_EXECUTABLE: u64 = (-8i64) as u64;
 const ERROR_TOO_MANY_ARGUMENTS: u64 = (-7i64) as u64;
 const ERROR_TOO_MANY_TRIES: u64 = (-11i64) as u64;
 const ERROR_IS_DIRECTORY: u64 = (-21i64) as u64;
+const ERROR_NOT_DIRECTORY: u64 = (-20i64) as u64;
 const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -122,6 +125,12 @@ pub extern "C" fn dispatch(frame: *const u64) {
         SYSCALL_GETPID => {
             let result = scheduler::current_process_id()
                 .map_or(ERROR_NOT_PERMITTED, |process_id| process_id.as_raw());
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_GETDENTS => {
+            let result = getdents_user_directory(first_argument, second_argument, third_argument);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -351,9 +360,18 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::DescriptorTableFull => ERROR_TOO_MANY_FILES,
         scheduler::UserFileError::InvalidFlags => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::PermissionDenied => ERROR_PERMISSION_DENIED,
+        scheduler::UserFileError::IsDirectory => ERROR_IS_DIRECTORY,
+        scheduler::UserFileError::NotDirectory => ERROR_NOT_DIRECTORY,
+        scheduler::UserFileError::DirectoryBufferTooSmall => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::NotMounted) => ERROR_NO_DEVICE,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath)) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotFound)) => {
             (-2i64) as u64
         }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => ERROR_NOT_DIRECTORY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory)) => ERROR_IS_DIRECTORY,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) => {
             ERROR_FILE_EXISTS
         }
@@ -380,6 +398,20 @@ fn open_user_file(address: u64, raw_length: u64, flags: u64) -> u64 {
     scheduler::open_user_file(path, flags).unwrap_or_else(map_user_file_error)
 }
 
+fn getdents_user_directory(descriptor: u64, address: u64, raw_length: u64) -> u64 {
+    if raw_length == 0 || raw_length > MAX_GETDENTS_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let length = raw_length as usize;
+    // Validate the entire destination before the VFS cursor is even inspected.
+    if !paging::current_user_range_writable(address, length) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
+    scheduler::getdents_user_directory(descriptor, output)
+        .map_or_else(map_user_file_error, |written| written as u64)
+}
+
 fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     if raw_length > MAX_READ_LENGTH {
         return ERROR_INVALID_ARGUMENT;
@@ -390,7 +422,11 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     }
     let length = raw_length as usize;
     if length == 0 {
-        return 0;
+        if descriptor == 0 {
+            return 0;
+        }
+        return scheduler::read_user_file(descriptor, &mut [])
+            .map_or_else(map_user_file_error, |read| read as u64);
     }
     // Validate the complete destination before either TTY blocking or VFS I/O.
     if !paging::current_user_range_writable(address, length) {
@@ -426,7 +462,11 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
     }
     let length = raw_length as usize;
     if length == 0 {
-        return 0;
+        if descriptor == 1 || descriptor == 2 {
+            return 0;
+        }
+        return scheduler::write_user_file(descriptor, &[])
+            .map_or_else(map_user_file_error, |written| written as u64);
     }
     if !paging::current_user_range_accessible(address, length) {
         return ERROR_BAD_ADDRESS;
