@@ -782,6 +782,16 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
 
     let base_pointer = unsafe { frame.add(8).read_volatile() };
     exception_raw_label(b'R', b'B', b'P', b'=', base_pointer);
+    // serial_write keeps a conventional frame pointer. Capture its caller
+    // without symbolization or any access to static strings.
+    if (0xFFFF_8000_0000_0000..0xFFFF_9000_0000_0000).contains(&base_pointer)
+        && base_pointer & 7 == 0
+    {
+        let previous = unsafe { (base_pointer as *const u64).read_volatile() };
+        let return_address = unsafe { (base_pointer as *const u64).add(1).read_volatile() };
+        exception_raw_label(b'P', b'R', b'E', b'V', previous);
+        exception_raw_label(b'R', b'E', b'T', b'=', return_address);
+    }
 
     exception_raw_byte(b'\r');
     exception_raw_byte(b'\n');
