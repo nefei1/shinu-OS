@@ -552,8 +552,12 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
     let mut written = 0usize;
 
     loop {
-        let Some(entry) = volume.next_directory_entry(&mut device, &mut cursor)
+        // Advance a candidate cursor first. If the next record does not fit,
+        // leave the committed cursor before that entry for the next syscall.
+        let mut next_cursor = cursor.clone();
+        let Some(entry) = volume.next_directory_entry(&mut device, &mut next_cursor)
             .map_err(VfsError::Fat32)? else {
+            cursor = next_cursor;
             break;
         };
         let name = entry.name.as_bytes();
@@ -566,6 +570,7 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
             break;
         }
 
+        cursor = next_cursor;
         let record = &mut output[written..written + record_length];
         record.fill(0);
         record[directory_abi::RECORD_LENGTH_OFFSET..directory_abi::RECORD_LENGTH_OFFSET + 2]
