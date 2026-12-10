@@ -123,7 +123,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("BIN/",), args.timeout)
 
-        type_text(stream, "ls /BIN")
+        type_text(stream, "ls /bin")
         press_key(stream, "ret")
         wait_for_log(
             args.log,
@@ -131,7 +131,7 @@ def main() -> int:
             args.timeout,
         )
 
-        type_text(stream, "ls /BIN/NESTED")
+        type_text(stream, "ls /bin/nested")
         press_key(stream, "ret")
         wait_for_log(args.log, ("INNER.TXT (6 bytes)",), args.timeout)
 
@@ -143,9 +143,9 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("ls: unable to open directory (errno -2)",), args.timeout)
 
-        type_text(stream, "echo LS_RECOVERY_OK")
+        type_text(stream, "echo ls_recovery_ok")
         press_key(stream, "ret")
-        wait_for_occurrences(args.log, "LS_RECOVERY_OK", 1, args.timeout)
+        wait_for_occurrences(args.log, "ls_recovery_ok", 1, args.timeout)
 
         type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
