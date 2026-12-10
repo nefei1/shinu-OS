@@ -105,6 +105,7 @@ def main() -> int:
             (
                 "SHINU_USERLAND_CHILD_ARGS_OK",
                 "SHINU_CWD_PROCESS_RELATIVE_OK",
+                "SHINU_CWD_INVALID_USER_POINTERS_OK",
                 "SHINU_USERLAND_SELFTEST_OK",
                 "SHINU_USER_SHELL_READY",
             ),
@@ -241,7 +242,7 @@ def main() -> int:
             args.timeout,
         )
 
-    print("QEMU user shell: startup, argv, CWD inheritance, cd/pwd, relative open/exec, spawn/wait, quoted echo, cat, ls streaming/VFAT/UTF-8/error recovery, invalid-ELF/capacity recovery, exit, and fallback verified")
+    print("QEMU user shell: startup, argv, CWD inheritance and invalid-pointer EFAULT handling, cd/pwd, relative open/exec, spawn/wait, quoted echo, cat, ls streaming/VFAT/UTF-8/error recovery, invalid-ELF/capacity recovery, exit, and fallback verified")
     return 0
 
 

@@ -1,9 +1,27 @@
 #![no_std]
 #![no_main]
 
-use core::slice;
+use core::{arch::asm, slice};
 
 use shinu_userland::{write_all, STDERR, STDOUT};
+
+/// Issues a raw syscall so the kernel, rather than the safe runtime wrapper,
+/// validates the deliberately unmapped user address.
+fn raw_syscall(number: u64, first: u64, second: u64) -> i64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") first,
+            in("rsi") second,
+            in("rdx") 0u64,
+            in("rcx") 0u64,
+            options(nostack),
+        );
+    }
+    result as i64
+}
 
 fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
     if pointer.is_null() {
@@ -60,6 +78,28 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHILD_INHERITANCE_FAILED\n");
         return 93;
     }
+    // USER_STACK_BASE is 0x0000_7FFF_FFFF_E000; this adjacent page is
+    // inside the user address range but intentionally has no user mapping.
+    let unmapped_user_address = 0x0000_7FFF_FFFF_D000;
+    if raw_syscall(10, unmapped_user_address, 1) != -14 {
+        let _ = write_all(STDERR, b"SHINU_CWD_CHDIR_BAD_ADDRESS_FAILED\\n");
+        return 100;
+    }
+    if raw_syscall(11, unmapped_user_address, (expected_cwd_length + 1) as u64) != -14 {
+        let _ = write_all(STDERR, b"SHINU_CWD_GETCWD_BAD_ADDRESS_FAILED\\n");
+        return 101;
+    }
+    let mut cwd_after_invalid_pointers = [0u8; shinu_userland::MAX_PATH_LENGTH + 1];
+    let cwd_after_invalid_pointers_length = shinu_userland::getcwd(&mut cwd_after_invalid_pointers);
+    if cwd_after_invalid_pointers_length != expected_cwd_length as i64
+        || &cwd_after_invalid_pointers[..expected_cwd_length] != expected_cwd
+        || cwd_after_invalid_pointers[expected_cwd_length] != 0
+    {
+        let _ = write_all(STDERR, b"SHINU_CWD_INVALID_POINTER_CHANGED_STATE\\n");
+        return 102;
+    }
+    let _ = write_all(STDOUT, b"SHINU_CWD_INVALID_USER_POINTERS_OK\\n");
+
     let relative_executable = if expected_cwd_length == 1 {
         b"bin/test.elf" as &[u8]
     } else {
