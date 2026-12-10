@@ -204,6 +204,11 @@ shinu_isr_13:
 .global shinu_isr_14
 .type shinu_isr_14, @function
 shinu_isr_14:
+    # Raw UART breadcrumb before Rust exception dispatch. This distinguishes
+    # a failure to enter the IDT stub from a recursive fault in its handler.
+    movb $0x46, %al
+    movw $0x3F8, %dx
+    outb %al, %dx
     pushq $14
     jmp shinu_exception_common
 
