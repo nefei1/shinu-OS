@@ -113,6 +113,7 @@ jobs:
           grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-normal.log
           grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-normal.log
           grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-normal.log
           grep -Fq "SHINU_USERMODE_READY" build/qemu-normal.log
           grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-normal.log
           grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
@@ -293,6 +294,7 @@ jobs:
           grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-keyboard.log
           grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-keyboard.log
           grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-keyboard.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
 
