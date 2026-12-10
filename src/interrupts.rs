@@ -808,6 +808,22 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         crate::scheduler::exit_current_with_code(-((vector + 1) as i64));
     }
 
+    // A kernel page fault may be caused by an absent .rodata mapping. Emit
+    // CR3/page-table diagnostics before any string formatting or other read
+    // from static data, so the diagnostic path cannot recursively fault.
+    if vector == 14 {
+        let fault_address: u64;
+        unsafe {
+            asm!(
+                "mov {}, cr2",
+                out(reg) fault_address,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        exception_raw_page_table_dump(frame, fault_address);
+        halt();
+    }
+
     serial_write(b"SHINU_EXCEPTION_VECTOR=");
     serial_write_u64(vector);
     serial_write(b"\r\nSHINU_EXCEPTION_ERROR=");
@@ -822,19 +838,6 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     serial_write_u64(error_code);
     serial_write(b"\r\nRIP: 0x");
     serial_write_hex(instruction_pointer);
-
-    if vector == 14 {
-        let fault_address: u64;
-        unsafe {
-            asm!(
-                "mov {}, cr2",
-                out(reg) fault_address,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-        exception_raw_page_table_dump(frame, fault_address);
-        halt();
-    }
 
     serial_write(b"\r\nSystem halted.\r\n");
     halt()
