@@ -172,7 +172,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], exit\nExternal programs: /BIN/<name>.ELF\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /BIN/<name>.ELF\n",
     );
 }
 
@@ -324,6 +324,244 @@ fn execute_ls(path: &[u8]) {
         write_error(b"ls: close failed (errno ");
         write_signed_to(STDERR, close_result);
         write_error(b")\n");
+    }
+}
+
+fn write_unsigned_to(descriptor: u64, mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+    loop {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 { break; }
+    }
+    let _ = runtime::write_all(descriptor, &buffer[cursor..]);
+}
+
+fn write_fs_error(command: &[u8], error: i64, path: &[u8]) {
+    write_error(command);
+    write_error(b": operation failed for ");
+    write_error(path);
+    write_error(b" (errno ");
+    write_signed_to(STDERR, error);
+    write_error(b")\n");
+    if error == -16 {
+        print_busy_details(path);
+    }
+}
+
+fn print_busy_details(path: &[u8]) {
+    let mut handles = runtime::OpenHandleList::empty();
+    let result = runtime::lsof(path, &mut handles);
+    if result < 0 {
+        write_error(b"lsof: unable to inspect blockers (errno ");
+        write_signed_to(STDERR, result);
+        write_error(b")\n");
+        return;
+    }
+    if handles.written == 0 {
+        write_error(b"lsof: no matching handles in the current snapshot\n");
+        return;
+    }
+    write_error(b"Blocking references:\n");
+    for record in handles.records.iter().take(handles.written as usize) {
+        write_error(b"  PID ");
+        write_signed_to(STDERR, record.process_id as i64);
+        write_error(b": ");
+        match record.kind {
+            runtime::KIND_FILE => write_error(b"open file"),
+            runtime::KIND_DIRECTORY => write_error(b"open directory"),
+            runtime::KIND_CWD => write_error(b"process CWD"),
+            _ => write_error(b"unknown handle"),
+        }
+        if record.kind != runtime::KIND_CWD {
+            write_error(b" [");
+            let mut separator = false;
+            if record.access & runtime::ACCESS_READ != 0 {
+                write_error(b"read");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_WRITE != 0 {
+                if separator { write_error(b","); }
+                write_error(b"write");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_APPEND != 0 {
+                if separator { write_error(b","); }
+                write_error(b"append");
+            }
+            write_error(b"]");
+        }
+        write_error(b"\n");
+    }
+    if handles.truncated != 0 {
+        write_error(b"lsof: results truncated; run lsof again for a fresh snapshot\n");
+    }
+}
+
+fn execute_lsof(path: &[u8]) {
+    let mut handles = runtime::OpenHandleList::empty();
+    let result = runtime::lsof(path, &mut handles);
+    if result < 0 {
+        write_fs_error(b"lsof", result, path);
+        return;
+    }
+    if handles.written == 0 {
+        let _ = runtime::write_all(STDOUT, b"No open handles or CWD users.\n");
+        return;
+    }
+    for record in handles.records.iter().take(handles.written as usize) {
+        let _ = runtime::write_all(STDOUT, b"PID ");
+        write_unsigned_to(STDOUT, record.process_id);
+        let description: &[u8] = match record.kind {
+            runtime::KIND_FILE => b" open file",
+            runtime::KIND_DIRECTORY => b" open directory",
+            runtime::KIND_CWD => b" process CWD",
+            _ => b" unknown handle",
+        };
+        let _ = runtime::write_all(STDOUT, description);
+        if record.kind != runtime::KIND_CWD {
+            let _ = runtime::write_all(STDOUT, b" [");
+            let mut separator = false;
+            if record.access & runtime::ACCESS_READ != 0 {
+                let _ = runtime::write_all(STDOUT, b"read");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_WRITE != 0 {
+                if separator { let _ = runtime::write_all(STDOUT, b","); }
+                let _ = runtime::write_all(STDOUT, b"write");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_APPEND != 0 {
+                if separator { let _ = runtime::write_all(STDOUT, b","); }
+                let _ = runtime::write_all(STDOUT, b"append");
+            }
+            let _ = runtime::write_all(STDOUT, b"]");
+        }
+        let _ = runtime::write_all(STDOUT, b"\n");
+    }
+    if handles.truncated != 0 {
+        let _ = runtime::write_all(STDOUT, b"lsof: results truncated; run lsof again for a fresh snapshot\n");
+    }
+}
+
+fn execute_touch(path: &[u8]) {
+    let existing = runtime::open(path, OPEN_READ);
+    if existing >= 0 {
+        let _ = runtime::close(existing as u64);
+        return;
+    }
+    if existing != -2 {
+        write_fs_error(b"touch", existing, path);
+        return;
+    }
+    let created = runtime::open(path, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
+    if created < 0 {
+        write_fs_error(b"touch", created, path);
+        return;
+    }
+    let close_result = runtime::close(created as u64);
+    if close_result < 0 {
+        write_fs_error(b"touch: close", close_result, path);
+    }
+}
+
+fn open_writable_file(path: &[u8], append: bool) -> i64 {
+    let flags = runtime::OPEN_WRITE | if append { runtime::OPEN_APPEND } else { 0 };
+    let descriptor = runtime::open(path, flags);
+    if descriptor != -2 {
+        return descriptor;
+    }
+    runtime::open(path, flags | runtime::OPEN_CREATE)
+}
+
+fn execute_write(path: &[u8], content: &[u8], append: bool) {
+    let descriptor = open_writable_file(path, append);
+    if descriptor < 0 {
+        write_fs_error(if append { b"append" } else { b"write" }, descriptor, path);
+        return;
+    }
+    if !append {
+        let truncate_result = runtime::ftruncate(descriptor as u64, 0);
+        if truncate_result < 0 {
+            let _ = runtime::close(descriptor as u64);
+            write_fs_error(b"write: truncate", truncate_result, path);
+            return;
+        }
+    }
+    let write_result = runtime::write_all(descriptor as u64, content);
+    let close_result = runtime::close(descriptor as u64);
+    if write_result < 0 {
+        write_fs_error(if append { b"append" } else { b"write" }, write_result, path);
+    } else if close_result < 0 {
+        write_fs_error(b"write: close", close_result, path);
+    }
+}
+
+fn parse_file_length(input: &[u8]) -> Option<u64> {
+    if input.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for byte in input {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+    }
+    Some(value)
+}
+
+fn execute_truncate(path: &[u8], raw_length: &[u8]) {
+    let Some(length) = parse_file_length(raw_length) else {
+        write_error(b"truncate: size must be a non-negative integer\n");
+        return;
+    };
+    let descriptor = runtime::open(path, runtime::OPEN_WRITE);
+    if descriptor < 0 {
+        write_fs_error(b"truncate", descriptor, path);
+        return;
+    }
+    let result = runtime::ftruncate(descriptor as u64, length);
+    let close_result = runtime::close(descriptor as u64);
+    if result < 0 {
+        write_fs_error(b"truncate", result, path);
+    } else if close_result < 0 {
+        write_fs_error(b"truncate: close", close_result, path);
+    }
+}
+
+fn execute_mkdir(path: &[u8]) {
+    let result = runtime::mkdir(path);
+    if result < 0 { write_fs_error(b"mkdir", result, path); }
+}
+
+fn execute_unlink(path: &[u8]) {
+    let result = runtime::unlink(path);
+    if result < 0 { write_fs_error(b"rm", result, path); }
+}
+
+fn execute_rmdir(path: &[u8]) {
+    let result = runtime::rmdir(path);
+    if result < 0 { write_fs_error(b"rmdir", result, path); }
+}
+
+fn execute_rename(source: &[u8], destination: &[u8]) {
+    let result = runtime::rename(source, destination);
+    if result < 0 {
+        write_fs_error(b"mv", result, source);
+    }
+}
+
+fn execute_copy(source: &[u8], destination: &[u8]) {
+    let result = runtime::copy(source, destination);
+    if result < 0 {
+        write_fs_error(b"cp", result, source);
+    } else {
+        let _ = runtime::write_all(STDOUT, b"copied ");
+        write_unsigned_to(STDOUT, result as u64);
+        let _ = runtime::write_all(STDOUT, b" bytes\n");
     }
 }
 
@@ -602,6 +840,37 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             } else {
                 execute_ls(command_argument(&arguments, 1));
             }
+        } else if argument_equals(arguments[0], b"touch") {
+            if count != 2 { write_error(b"Usage: touch <path>\n"); }
+            else { execute_touch(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"write") {
+            if count != 3 { write_error(b"Usage: write <path> <text>\n"); }
+            else { execute_write(command_argument(&arguments, 1), command_argument(&arguments, 2), false); }
+        } else if argument_equals(arguments[0], b"append") {
+            if count != 3 { write_error(b"Usage: append <path> <text>\n"); }
+            else { execute_write(command_argument(&arguments, 1), command_argument(&arguments, 2), true); }
+        } else if argument_equals(arguments[0], b"truncate") {
+            if count != 3 { write_error(b"Usage: truncate <path> <size>\n"); }
+            else { execute_truncate(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+        } else if argument_equals(arguments[0], b"mkdir") {
+            if count != 2 { write_error(b"Usage: mkdir <path>\n"); }
+            else { execute_mkdir(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"rm") {
+            if count != 2 { write_error(b"Usage: rm <path>\n"); }
+            else { execute_unlink(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"rmdir") {
+            if count != 2 { write_error(b"Usage: rmdir <path>\n"); }
+            else { execute_rmdir(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"mv") {
+            if count != 3 { write_error(b"Usage: mv <source> <destination>\n"); }
+            else { execute_rename(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+        } else if argument_equals(arguments[0], b"cp") {
+            if count != 3 { write_error(b"Usage: cp <source> <destination>\n"); }
+            else { execute_copy(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+        } else if argument_equals(arguments[0], b"lsof") {
+            if count > 2 { write_error(b"Usage: lsof [path]\n"); }
+            else if count == 1 { execute_lsof(b"."); }
+            else { execute_lsof(command_argument(&arguments, 1)); }
         } else {
             execute_external(&arguments, count, &mut path);
         }
