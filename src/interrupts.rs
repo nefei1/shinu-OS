@@ -638,7 +638,9 @@ pub fn initialize() -> bool {
             8 => 1,  // Double fault: dedicated IST1 stack.
             2 => 2,  // NMI: dedicated IST2 stack.
             18 => 3, // Machine check: dedicated IST3 stack.
-            14 => 4, // Page fault: dedicated IST4 stack.
+            // Use the interrupted kernel stack for page faults until IST4
+            // mapping is validated across every CR3 used by the scheduler.
+            14 => 0,
             _ => 0,
         };
         let gate = IdtEntry::interrupt_gate(address, code_segment, ist);
