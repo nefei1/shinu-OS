@@ -1412,9 +1412,9 @@ jobs:
               elf_code += b"\x0F\x8E\x00\x00\x00\x00"
               elf_code += b"\x48\xA3" + struct.pack("<Q", 0x00410120) # quick child PID
 
-              # One hundred million PAUSE/LOOP iterations span multiple 100 Hz
+              # Twenty million PAUSE/LOOP iterations span multiple 100 Hz
               # scheduler ticks, allowing the child to exit before wait begins.
-              elf_code += b"\xB9" + struct.pack("<I", 100_000_000)    # mov ecx, count
+              elf_code += b"\xB9" + struct.pack("<I", 20_000_000)    # mov ecx, count
               elf_code += b"\xF3\x90\xE2\xFC"                      # pause; loop back to pause
 
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write wait-begins marker
@@ -2634,6 +2634,12 @@ jobs:
           grep -Fq "SHINU_PROCESS_ORPHAN_SPAWNED" build/qemu-shell.log
           grep -Fq "SHINU_PROCESS_ORPHAN_ENTRY_OK" build/qemu-shell.log
           test "$(grep -o "SHINU_PROCESS_NON_CHILD_REJECTED" build/qemu-shell.log | wc -l)" -eq 2
+          grep -Fq "SHINU_PROCESS_EARLY_EXIT_CHILD_DONE" build/qemu-shell.log
+          grep -Fq "SHINU_PROCESS_EARLY_WAIT_BEGIN" build/qemu-shell.log
+          grep -Fq "SHINU_PROCESS_EARLY_EXIT_OK" build/qemu-shell.log
+          early_exit_child_line=$(grep -n -m1 "SHINU_PROCESS_EARLY_EXIT_CHILD_DONE" build/qemu-shell.log | cut -d: -f1)
+          early_wait_begin_line=$(grep -n -m1 "SHINU_PROCESS_EARLY_WAIT_BEGIN" build/qemu-shell.log | cut -d: -f1)
+          test "$early_exit_child_line" -lt "$early_wait_begin_line"
           ! grep -Fq "SHINU_PROCESS_CHILD_FIXTURE_FAILED" build/qemu-shell.log
           test "$(grep -o "SHINU_PROCESS_CHILD_OK" build/qemu-shell.log | wc -l)" -eq 3
           grep -Fq "SHINU_STDOUT_OK" build/qemu-shell.log
