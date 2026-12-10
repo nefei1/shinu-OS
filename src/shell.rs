@@ -922,9 +922,22 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"could not write a second colliding long-name alias");
     }
     serial_write(b"SHINU_VFS_LFN_SECOND_WRITE_OK\r\n");
-    if vfs::open(b"/LONGFI~1.TXT").is_err() || vfs::open(b"/LONGFI~2.TXT").is_err() {
-        fail_storage_self_test(b"VFAT short-name alias collision handling failed");
+    serial_write(b"SHINU_VFS_LFN_ALIAS_FIRST_OPEN_BEGIN\\r\\n");
+    let first_alias = vfs::open(b"/LONGFI~1.TXT");
+    serial_write(b"SHINU_VFS_LFN_ALIAS_FIRST_OPEN_RETURNED\\r\\n");
+    if first_alias.is_err() {
+        fail_storage_self_test(b"VFAT first generated short-name alias could not be opened");
     }
+
+    serial_write(b"SHINU_VFS_LFN_ALIAS_SECOND_OPEN_BEGIN\\r\\n");
+    let second_alias = vfs::open(b"/LONGFI~2.TXT");
+    serial_write(b"SHINU_VFS_LFN_ALIAS_SECOND_OPEN_RETURNED\\r\\n");
+    if second_alias.is_err() {
+        fail_storage_self_test(b"VFAT second generated short-name alias could not be opened");
+    }
+    drop(first_alias);
+    drop(second_alias);
+    serial_write(b"SHINU_VFS_LFN_ALIAS_OK\\r\\n");
 
     let mut saw_second_long_file = false;
     if vfs::list_directory(b"/", |entry| {
