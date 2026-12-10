@@ -27,7 +27,11 @@ pub const fn aligned_record_length(name_length: usize) -> Option<usize> {
     if name_length > MAX_UTF8_NAME_BYTES {
         return None;
     }
-    let unpadded = match HEADER_SIZE.checked_add(name_length).and_then(|n| n.checked_add(1)) {
+    let header_and_name = match HEADER_SIZE.checked_add(name_length) {
+        Some(value) => value,
+        None => return None,
+    };
+    let unpadded = match header_and_name.checked_add(1) {
         Some(value) => value,
         None => return None,
     };
