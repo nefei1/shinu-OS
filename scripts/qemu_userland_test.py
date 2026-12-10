@@ -237,6 +237,8 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: unmatched quote",), args.timeout)
 
+        type_text(stream, "cd /bin")
+        press_key(stream, "ret")
         type_text(stream, "rmdir .")
         press_key(stream, "ret")
         wait_for_log(
@@ -251,11 +253,11 @@ def main() -> int:
         press_key(stream, "ret")
         type_text(stream, "write .shinu-shell/file.txt 'hello world'")
         press_key(stream, "ret")
-        type_text(stream, "append .shinu-shell/file.txt '!'")
+        type_text(stream, "append .shinu-shell/file.txt ' again'")
         press_key(stream, "ret")
         type_text(stream, "cat .shinu-shell/file.txt")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("hello world!",), args.timeout)
+        wait_for_log(args.log, ("hello world again",), args.timeout)
 
         type_text(stream, "truncate .shinu-shell/file.txt 5")
         press_key(stream, "ret")
@@ -278,7 +280,11 @@ def main() -> int:
         press_key(stream, "ret")
         type_text(stream, "rmdir .shinu-shell")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("rmdir .shinu-shell",), args.timeout) if False else None
+        type_text(stream, "ls .shinu-shell")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("ls: unable to open directory (errno -2)",), args.timeout)
+        type_text(stream, "cd /")
+        press_key(stream, "ret")
 
         type_text(stream, "exit")
         press_key(stream, "ret")
