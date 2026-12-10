@@ -1045,7 +1045,8 @@ fn enqueue_user_task(
     entry_point: u64,
     user_stack_pointer: u64,
     parent: Option<TaskId>,
-) -> Result<(TaskId, ProcessId), SchedulerError> {
+    expose_process_identity: bool,
+) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
     let mut address_space = Some(address_space);
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
@@ -1063,6 +1064,7 @@ fn enqueue_user_task(
                 || state.current_task != parent_id.slot
                 || state.tasks[parent_id.slot].generation != parent_id.generation
                 || !state.tasks[parent_id.slot].user_mode
+                || state.tasks[parent_id.slot].process_id == 0
                 || state.tasks[parent_id.slot].state != TaskState::Running
         }) {
             Err(SchedulerError::NotUserTask)
@@ -1072,19 +1074,25 @@ fn enqueue_user_task(
                 Some(slot) => match state.tasks[slot].generation.checked_add(1) {
                     None => Err(SchedulerError::TaskGenerationExhausted),
                     Some(generation) => {
-                        let process_id = NEXT_PROCESS_ID
-                            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                                if current <= i64::MAX as u64 {
-                                    current.checked_add(1)
-                                } else {
-                                    None
-                                }
-                            })
-                            .map_err(|_| SchedulerError::ProcessIdExhausted);
+                        let process_id = if expose_process_identity {
+                            NEXT_PROCESS_ID
+                                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                                    if current <= i64::MAX as u64 {
+                                        current.checked_add(1)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .map(ProcessId)
+                                .map(Some)
+                                .map_err(|_| SchedulerError::ProcessIdExhausted)
+                        } else {
+                            Ok(None)
+                        };
 
                         match process_id {
                             Err(error) => Err(error),
-                            Ok(raw_process_id) => {
+                            Ok(process_id) => {
                                 let task = &mut state.tasks[slot];
                                 release_user_resources(task);
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
@@ -1094,14 +1102,14 @@ fn enqueue_user_task(
                                     task.exit_code = None;
                                     task.generation = generation;
                                     task.parent = parent;
-                                    task.process_id = raw_process_id;
+                                    task.process_id = process_id.map_or(0, ProcessId::as_raw);
                                     // Even a kernel-launched top-level process may
                                     // terminate before its TaskId waiter is registered.
                                     // Preserve every completion until wait consumes it
                                     // or a user parent explicitly detaches the child.
                                     task.completion_consumed = false;
                                     let task_id = TaskId { slot, generation };
-                                    Ok((task_id, ProcessId(raw_process_id)))
+                                    Ok((task_id, process_id))
                                 } else {
                                     Err(SchedulerError::InvalidTaskStack)
                                 }
@@ -1163,7 +1171,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     let mut user_pages = core::array::from_fn(|_| None);
     user_pages[0] = Some(code_page);
     user_pages[1] = Some(stack_page);
-    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None)
+    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None, false)
         .map(|(task_id, _)| task_id)
 }
 
@@ -1180,14 +1188,15 @@ pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError>
 /// Starts a child for the currently running user process and returns its opaque PID.
 pub fn spawn_child_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<ProcessId, SchedulerError> {
     let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
-    spawn_elf_with_parent(bytes, argv, Some(parent)).map(|(_, process_id)| process_id)
+    spawn_elf_with_parent(bytes, argv, Some(parent))
+        .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
 }
 
 fn spawn_elf_with_parent(
     bytes: &[u8],
     argv: &[&[u8]],
     parent: Option<TaskId>,
-) -> Result<(TaskId, ProcessId), SchedulerError> {
+) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
     let image = elf::parse(bytes).map_err(SchedulerError::Elf)?;
     let mut address_space =
         paging::AddressSpace::new().map_err(SchedulerError::Paging)?;
@@ -1264,7 +1273,14 @@ fn spawn_elf_with_parent(
         .map_err(SchedulerError::Paging)?;
     user_pages[page_index] = Some(stack_page);
 
-    enqueue_user_task(address_space, user_pages, image.entry_point, user_stack_pointer, parent)
+    enqueue_user_task(
+        address_space,
+        user_pages,
+        image.entry_point,
+        user_stack_pointer,
+        parent,
+        true,
+    )
 }
 
 /// Opens a file in the current user process and returns a process-local descriptor.
@@ -1399,6 +1415,7 @@ pub fn current_user_task_id() -> Option<TaskId> {
     let current = state.current_task;
     let result = (current < state.task_count
         && state.tasks[current].user_mode
+        && state.tasks[current].process_id != 0
         && state.tasks[current].state == TaskState::Running)
         .then_some(TaskId {
             slot: current,
@@ -1462,7 +1479,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             || state.tasks[current].state != TaskState::Running
         {
             Err(WaitError::InvalidCurrentTask)
-        } else if !state.tasks[current].user_mode {
+        } else if !state.tasks[current].user_mode || state.tasks[current].process_id == 0 {
             Err(WaitError::NotUserTask)
         } else {
             let parent_id = TaskId {
