@@ -154,6 +154,7 @@ def main() -> int:
             ("SHINU_USERLAND_CHILD_ARGS_OK", "exit status: 23"),
             args.timeout,
         )
+        wait_for_log(args.log, ("SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK",), args.timeout)
         output = args.log.read_text(errors="replace")
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")
