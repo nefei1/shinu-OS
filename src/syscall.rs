@@ -422,7 +422,11 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     }
     let length = raw_length as usize;
     if length == 0 {
-        return 0;
+        if descriptor == 0 {
+            return 0;
+        }
+        return scheduler::read_user_file(descriptor, &mut [])
+            .map_or_else(map_user_file_error, |read| read as u64);
     }
     // Validate the complete destination before either TTY blocking or VFS I/O.
     if !paging::current_user_range_writable(address, length) {
@@ -458,7 +462,11 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
     }
     let length = raw_length as usize;
     if length == 0 {
-        return 0;
+        if descriptor == 1 || descriptor == 2 {
+            return 0;
+        }
+        return scheduler::write_user_file(descriptor, &[])
+            .map_or_else(map_user_file_error, |written| written as u64);
     }
     if !paging::current_user_range_accessible(address, length) {
         return ERROR_BAD_ADDRESS;
