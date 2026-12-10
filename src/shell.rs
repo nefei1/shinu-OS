@@ -871,15 +871,18 @@ fn run_vfs_self_test() {
     }
     serial_write(b"SHINU_VFS_TEST_DIRECTORIES_OK\r\n");
 
+    serial_write(b"SHINU_VFS_LFN_FIRST_CREATE_BEGIN\r\n");
     const LONG_FILE_PATH: &[u8] = b"/Long file name with spaces.txt";
     const LONG_FILE_CONTENT: &[u8] = b"Created through VFAT long-name support.";
     let mut long_file = match vfs::create(LONG_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a file with a long VFAT name"),
     };
+    serial_write(b"SHINU_VFS_LFN_FIRST_CREATE_OK\r\n");
     if vfs::write(&mut long_file, LONG_FILE_CONTENT).ok() != Some(LONG_FILE_CONTENT.len()) {
         fail_storage_self_test(b"could not write a file with a long VFAT name");
     }
+    serial_write(b"SHINU_VFS_LFN_FIRST_WRITE_OK\r\n");
 
     let mut reopened_long_file = match vfs::open(LONG_FILE_PATH) {
         Ok(file) => file,
@@ -893,6 +896,7 @@ fn run_vfs_self_test() {
     if long_length != LONG_FILE_CONTENT.len() || &long_contents[..long_length] != LONG_FILE_CONTENT {
         fail_storage_self_test(b"VFAT long-name file read-back did not match");
     }
+    serial_write(b"SHINU_VFS_LFN_FIRST_READ_OK\r\n");
 
     let mut saw_long_file = false;
     if vfs::list_directory(b"/", |entry| {
@@ -902,18 +906,22 @@ fn run_vfs_self_test() {
     }).is_err() || !saw_long_file {
         fail_storage_self_test(b"directory listing did not expose a VFAT long filename");
     }
+    serial_write(b"SHINU_VFS_LFN_FIRST_LIST_OK\r\n");
     drop(long_file);
     drop(reopened_long_file);
 
+    serial_write(b"SHINU_VFS_LFN_SECOND_CREATE_BEGIN\r\n");
     const SECOND_LONG_FILE_PATH: &[u8] = b"/Long file name other.txt";
     let mut second_long_file = match vfs::create(SECOND_LONG_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a second colliding long-name alias"),
     };
+    serial_write(b"SHINU_VFS_LFN_SECOND_CREATE_OK\r\n");
     const SECOND_LONG_CONTENT: &[u8] = b"Alias collision test.";
     if vfs::write(&mut second_long_file, SECOND_LONG_CONTENT).ok() != Some(SECOND_LONG_CONTENT.len()) {
         fail_storage_self_test(b"could not write a second colliding long-name alias");
     }
+    serial_write(b"SHINU_VFS_LFN_SECOND_WRITE_OK\r\n");
     if vfs::open(b"/LONGFI~1.TXT").is_err() || vfs::open(b"/LONGFI~2.TXT").is_err() {
         fail_storage_self_test(b"VFAT short-name alias collision handling failed");
     }
@@ -927,18 +935,22 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"directory listing lost the generated VFAT short-name alias");
     }
     drop(second_long_file);
+    serial_write(b"SHINU_VFS_LFN_ALIAS_OK\r\n");
 
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_CREATE_BEGIN\r\n");
     const CROSS_CLUSTER_FILE_PATH: &[u8] = b"/Cross boundary long filename fixture.txt";
     const CROSS_CLUSTER_CONTENT: &[u8] = b"LFN directory-cluster boundary read-back.";
     let mut cross_cluster_file = match vfs::create(CROSS_CLUSTER_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create an LFN sequence across directory clusters"),
     };
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_CREATE_OK\r\n");
     if vfs::write(&mut cross_cluster_file, CROSS_CLUSTER_CONTENT).ok()
         != Some(CROSS_CLUSTER_CONTENT.len())
     {
         fail_storage_self_test(b"could not write an LFN sequence across directory clusters");
     }
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_WRITE_OK\r\n");
     let mut reopened_cross_cluster_file = match vfs::open(CROSS_CLUSTER_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not reopen an LFN sequence across directory clusters"),
@@ -956,6 +968,7 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"LFN directory-cluster boundary read-back did not match");
     }
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_READ_OK\r\n");
     let mut saw_cross_cluster_file = false;
     if vfs::list_directory(b"/", |entry| {
         if entry.name == "Cross boundary long filename fixture.txt" {
@@ -967,11 +980,13 @@ fn run_vfs_self_test() {
     {
         fail_storage_self_test(b"directory listing lost an LFN sequence across directory clusters");
     }
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_LIST_OK\r\n");
     drop(cross_cluster_file);
     drop(reopened_cross_cluster_file);
 
     const RENAMED_CROSS_CLUSTER_PATH: &[u8] =
         b"/Renamed boundary fixture long filename.txt";
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_RENAME_BEGIN\r\n");
     if vfs::rename(CROSS_CLUSTER_FILE_PATH, RENAMED_CROSS_CLUSTER_PATH).is_err()
         || vfs::open(CROSS_CLUSTER_FILE_PATH).is_ok()
     {
@@ -995,6 +1010,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"renaming a cross-cluster LFN changed file contents");
     }
     drop(renamed_cross_file);
+    serial_write(b"SHINU_VFS_LFN_BOUNDARY_RENAME_OK\r\n");
 
     const LONG_DIRECTORY_PATH: &[u8] = b"/Long Directory Example";
     if vfs::create_directory(LONG_DIRECTORY_PATH).is_err() {
@@ -1003,10 +1019,12 @@ fn run_vfs_self_test() {
 
     const UNICODE_FILE_PATH: &[u8] = "/Long Directory Example/Пример документа.txt".as_bytes();
     const UNICODE_FILE_CONTENT: &[u8] = b"Unicode VFAT filename.";
+    serial_write(b"SHINU_VFS_LFN_UNICODE_CREATE_BEGIN\r\n");
     let mut unicode_file = match vfs::create(UNICODE_FILE_PATH) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a Unicode VFAT filename"),
     };
+    serial_write(b"SHINU_VFS_LFN_UNICODE_CREATE_OK\r\n");
     if vfs::write(&mut unicode_file, UNICODE_FILE_CONTENT).ok() != Some(UNICODE_FILE_CONTENT.len()) {
         fail_storage_self_test(b"could not write a Unicode VFAT filename");
     }
@@ -1037,6 +1055,7 @@ fn run_vfs_self_test() {
     drop(unicode_file);
     drop(reopened_unicode_file);
 
+    serial_write(b"SHINU_VFS_LFN_UNICODE_READ_OK\r\n");
     if vfs::remove_file(UNICODE_FILE_PATH).is_err()
         || vfs::remove_directory(LONG_DIRECTORY_PATH).is_err()
         || vfs::remove_file(RENAMED_CROSS_CLUSTER_PATH).is_err()
