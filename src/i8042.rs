@@ -91,10 +91,10 @@ pub fn initialize() -> Result<bool, ControllerError> {
         }
     } else { false };
 
-    if auxiliary_available {
-        controller_command(0xA7)?; // Keep it disabled until mouse setup.
-        config |= 1 << 5;
-    }
+    // Leave the auxiliary clock disabled until the mouse driver starts its
+    // own bounded device-command transaction, whether or not the probe passed.
+    controller_command(0xA7)?;
+    config |= 1 << 5;
     config &= !0x03;
     controller_command(0x60)?;
     controller_data(config)?;
