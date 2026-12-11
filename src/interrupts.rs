@@ -2,36 +2,12 @@ use core::{
     arch::{asm, global_asm},
     mem::size_of,
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{fpu::FxState, halt, serial_write, serial_write_hex, serial_write_u64};
 
 #[unsafe(no_mangle)]
 pub static mut SHINU_IRQ_FX_SCRATCH: FxState = FxState::initial();
-
-static INTERRUPT_CONTEXT_DEPTH: AtomicUsize = AtomicUsize::new(0);
-
-/// Marks execution inside a hardware IRQ or CPU exception dispatcher.
-pub(crate) struct InterruptContextGuard;
-
-impl InterruptContextGuard {
-    pub(crate) fn new() -> Self {
-        INTERRUPT_CONTEXT_DEPTH.fetch_add(1, Ordering::AcqRel);
-        Self
-    }
-}
-
-impl Drop for InterruptContextGuard {
-    fn drop(&mut self) {
-        INTERRUPT_CONTEXT_DEPTH.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Returns true while a hardware IRQ or CPU exception is being dispatched.
-pub(crate) fn in_interrupt_context() -> bool {
-    INTERRUPT_CONTEXT_DEPTH.load(Ordering::Acquire) != 0
-}
 
 /// Returns the per-CPU interrupt scratch image used by the assembly IRQ entry.
 pub fn irq_fx_scratch_ptr() -> *const FxState {
@@ -835,7 +811,6 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
 /// this path does not attempt to recover or resume a faulting kernel thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
-    let interrupt_context = InterruptContextGuard::new();
     let vector = unsafe { frame.add(15).read_volatile() };
     let error_code = unsafe { frame.add(16).read_volatile() };
     let instruction_pointer = unsafe { frame.add(17).read_volatile() };
@@ -861,7 +836,6 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         serial_write(b"\r\nSHINU_USER_EXCEPTION_RIP=0x");
         serial_write_hex(instruction_pointer);
         serial_write(b"\r\n");
-        drop(interrupt_context);
         crate::scheduler::exit_current_with_code(-((vector + 1) as i64));
     }
 
