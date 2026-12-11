@@ -17,6 +17,12 @@ const SYSCALL_CHDIR: u64 = 10;
 const SYSCALL_GETCWD: u64 = 11;
 const SYSCALL_IPC_SEND: u64 = 12;
 const SYSCALL_IPC_RECEIVE: u64 = 13;
+const SYSCALL_SHM_CREATE: u64 = 14;
+const SYSCALL_SHM_GRANT: u64 = 15;
+const SYSCALL_SHM_MAP: u64 = 16;
+const SYSCALL_SHM_UNMAP: u64 = 17;
+const SYSCALL_SHM_CLOSE: u64 = 18;
+const SYSCALL_SHM_REVOKE: u64 = 19;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
@@ -163,12 +169,36 @@ pub extern "C" fn dispatch(frame: *const u64) {
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_IPC_RECEIVE => {
-            let result = receive_ipc_message(
-                first_argument,
-                second_argument,
-                third_argument,
-                fourth_argument,
-            );
+            let result = receive_ipc_message(first_argument, second_argument, third_argument, fourth_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_CREATE => {
+            let result = usize::try_from(first_argument).ok().map_or(ERROR_INVALID_ARGUMENT, |size|
+                scheduler::shared_memory_create(size).map_or_else(map_shared_error, |token| token));
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_GRANT => {
+            let result = scheduler::ProcessId::from_raw(first_argument)
+                .ok_or(scheduler::SharedMemoryError::TargetNotFound)
+                .and_then(|pid| scheduler::shared_memory_grant(pid, second_argument, third_argument))
+                .map_or_else(map_shared_error, |token| token);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_MAP => {
+            let result = map_shared_memory(second_argument, third_argument, first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_UNMAP => {
+            let result = scheduler::shared_memory_unmap(first_argument).map_or_else(map_shared_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_CLOSE => {
+            let result = scheduler::shared_memory_close(first_argument).map_or_else(map_shared_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_REVOKE => {
+            let result = scheduler::shared_memory_revoke(first_argument)
+                .map_or_else(map_shared_error, |count| count as u64);
             unsafe { frame.add(14).write_volatile(result); }
         }
         _ => unsafe {
@@ -177,6 +207,42 @@ pub extern "C" fn dispatch(frame: *const u64) {
     }
 }
 
+
+fn map_shared_error(error: scheduler::SharedMemoryError) -> u64 {
+    match error {
+        scheduler::SharedMemoryError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::SharedMemoryError::InvalidArgument => ERROR_INVALID_ARGUMENT,
+        scheduler::SharedMemoryError::InvalidHandle => ERROR_BAD_FILE_DESCRIPTOR,
+        scheduler::SharedMemoryError::HandleTableFull | scheduler::SharedMemoryError::ObjectTableFull => ERROR_TOO_MANY_FILES,
+        scheduler::SharedMemoryError::OutOfMemory => ERROR_NO_MEMORY,
+        scheduler::SharedMemoryError::TokenExhausted => ERROR_TOO_MANY_TRIES,
+        scheduler::SharedMemoryError::TargetNotFound => ERROR_NO_SUCH_PROCESS,
+        scheduler::SharedMemoryError::PermissionDenied => ERROR_PERMISSION_DENIED,
+        scheduler::SharedMemoryError::AlreadyMapped => ERROR_BUSY,
+        scheduler::SharedMemoryError::NotMapped => ERROR_INVALID_ARGUMENT,
+        scheduler::SharedMemoryError::Paging(crate::paging::PagingError::OutOfMemory | crate::paging::PagingError::NoVirtualRegion) => ERROR_NO_MEMORY,
+        scheduler::SharedMemoryError::Paging(_) | scheduler::SharedMemoryError::MappingInconsistent => ERROR_IO,
+    }
+}
+
+fn map_shared_memory(base_output: u64, size_output: u64, handle: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if !paging::current_user_range_writable(base_output, core::mem::size_of::<u64>())
+        || !paging::current_user_range_writable(size_output, core::mem::size_of::<u64>()) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let Some(base_end) = base_output.checked_add(8) else { return ERROR_BAD_ADDRESS; };
+    let Some(size_end) = size_output.checked_add(8) else { return ERROR_BAD_ADDRESS; };
+    if base_output < size_end && size_output < base_end { return ERROR_BAD_ADDRESS; }
+    match scheduler::shared_memory_map(handle) {
+        Ok((base, size)) => unsafe {
+            core::ptr::write_unaligned(base_output as *mut u64, base);
+            core::ptr::write_unaligned(size_output as *mut u64, size);
+            0
+        },
+        Err(error) => map_shared_error(error),
+    }
+}
 
 fn map_ipc_error(error: scheduler::IpcError) -> u64 {
     match error {

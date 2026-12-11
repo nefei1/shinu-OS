@@ -9,6 +9,40 @@ use core::{
 };
 
 const MAX_TASKS: usize = 8;
+const MAX_SHARED_OBJECTS: usize = 8;
+const MAX_SHARED_HANDLES: usize = 8;
+pub const SHM_MAX_OBJECT_SIZE: usize = crate::shared_memory_abi::MAX_OBJECT_SIZE;
+const SHM_MAX_OBJECT_PAGES: usize = crate::shared_memory_abi::MAX_OBJECT_PAGES;
+const SHM_MAX_TOTAL_PAGES: usize = crate::shared_memory_abi::MAX_TOTAL_PAGES;
+pub const SHM_RIGHT_READ: u64 = 1;
+pub const SHM_RIGHT_WRITE: u64 = 2;
+pub const SHM_RIGHT_GRANT: u64 = 4;
+
+#[derive(Clone, Copy)]
+struct SharedHandle {
+    token: u64,
+    object_slot: usize,
+    object_generation: u64,
+    rights: u64,
+    mapped_base: u64,
+}
+struct SharedObject {
+    active: bool,
+    quarantined: bool,
+    generation: u64,
+    byte_size: usize,
+    page_count: usize,
+    handle_count: usize,
+    frames: [u64; SHM_MAX_OBJECT_PAGES],
+}
+impl SharedObject {
+    const fn new() -> Self {
+        Self { active: false, quarantined: false, generation: 0, byte_size: 0,
+            page_count: 0, handle_count: 0, frames: [0; SHM_MAX_OBJECT_PAGES] }
+    }
+}
+
+
 const WORKER_TASKS: usize = 2;
 const TASK_STACK_SIZE: usize = 16 * 1024;
 const SAVED_FRAME_WORDS: usize = 22;
@@ -143,6 +177,7 @@ struct Task {
     cwd: [u8; MAX_CWD_LENGTH + 1],
     cwd_length: usize,
     mailbox: Mailbox,
+    shared_handles: [Option<SharedHandle>; MAX_SHARED_HANDLES],
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -166,6 +201,7 @@ impl Task {
             cwd: root_cwd(),
             cwd_length: 1,
             mailbox: Mailbox::new(),
+            shared_handles: [None; MAX_SHARED_HANDLES],
             user_mode: false,
             exit_code: None,
             state: TaskState::Empty,
@@ -180,6 +216,9 @@ struct SchedulerState {
     task_count: usize,
     kernel_root_physical: u64,
     tasks: [Task; MAX_TASKS],
+    shared_objects: [SharedObject; MAX_SHARED_OBJECTS],
+    shared_pages: usize,
+    next_shared_handle_token: u64,
 }
 
 impl SchedulerState {
@@ -190,6 +229,9 @@ impl SchedulerState {
             current_task: 0,
             task_count: 0,
             kernel_root_physical: 0,
+            shared_objects: [const { SharedObject::new() }; MAX_SHARED_OBJECTS],
+            shared_pages: 0,
+            next_shared_handle_token: 1,
             tasks: [
                 Task::new(),
                 Task::new(),
@@ -590,21 +632,47 @@ fn close_user_files(task: &mut Task) {
     }
 }
 
-fn release_user_resources(task: &mut Task) {
-    close_user_files(task);
-    // Drop page tables before returning the user frames to the physical allocator.
-    drop(task.address_space.take());
-    for page in &mut task.user_pages {
-        drop(page.take());
+fn release_user_resources(state: &mut SchedulerState, slot: usize) {
+    let handles = {
+        let task = &mut state.tasks[slot];
+        close_user_files(task);
+        // Drop the address space before releasing shared object references: no
+        // stale page table can retain access when the final frame is returned.
+        drop(task.address_space.take());
+        for page in &mut task.user_pages { drop(page.take()); }
+        let handles = core::mem::replace(&mut task.shared_handles, [None; MAX_SHARED_HANDLES]);
+        task.user_mode = false;
+        task.cwd = root_cwd();
+        task.cwd_length = 1;
+        task.mailbox.clear();
+        task.process_id = 0;
+        task.parent = None;
+        task.completion_consumed = true;
+        task.exit_code = None;
+        handles
+    };
+    for handle in handles.into_iter().flatten() {
+        release_shared_handle_reference(state, handle);
     }
-    task.user_mode = false;
-    task.cwd = root_cwd();
-    task.cwd_length = 1;
-    task.mailbox.clear();
-    task.process_id = 0;
-    task.parent = None;
-    task.completion_consumed = true;
-    task.exit_code = None;
+}
+
+fn release_terminated_task_shared_handles(state: &mut SchedulerState, slot: usize) {
+    // The target task is terminated and is not the current task, so its CR3 is
+    // inactive. Remove every mapping before dropping the corresponding object
+    // reference, even if the parent has not consumed the exit status yet.
+    for index in 0..MAX_SHARED_HANDLES {
+        let Some(handle) = state.tasks[slot].shared_handles[index] else {
+            continue;
+        };
+        if handle.mapped_base != 0
+            && unmap_shared_handle(state, slot, handle.token).is_err()
+        {
+            state.shared_objects[handle.object_slot].quarantined = true;
+            continue;
+        }
+        state.tasks[slot].shared_handles[index] = None;
+        release_shared_handle_reference(state, handle);
+    }
 }
 
 fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
@@ -675,7 +743,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 state.tasks[child_slot].parent = None;
                 state.tasks[child_slot].completion_consumed = true;
                 if state.tasks[child_slot].state == TaskState::Terminated {
-                    release_user_resources(&mut state.tasks[child_slot]);
+                    release_user_resources(state, child_slot);
                 }
             }
 
@@ -1075,7 +1143,8 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
                     match task.generation.checked_add(1) {
                         None => Err(SchedulerError::TaskGenerationExhausted),
                         Some(generation) => {
-                            release_user_resources(task);
+                            release_user_resources(state, slot);
+                            let task = &mut state.tasks[slot];
                             if prepare_task(task, entry, argument) {
                                 task.generation = generation;
                                 Ok(TaskId { slot, generation })
@@ -1163,8 +1232,8 @@ fn enqueue_user_task(
                                         (parent_task.cwd, parent_task.cwd_length)
                                     })
                                     .unwrap_or((root_cwd(), 1));
+                                release_user_resources(state, slot);
                                 let task = &mut state.tasks[slot];
-                                release_user_resources(task);
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
                                     task.address_space = address_space.take();
                                     task.user_pages = user_pages;
@@ -1634,6 +1703,300 @@ pub fn current_user_task_id() -> Option<TaskId> {
     result
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SharedMemoryError {
+    NotUserTask, InvalidArgument, InvalidHandle, HandleTableFull, ObjectTableFull,
+    OutOfMemory, TokenExhausted, TargetNotFound, PermissionDenied, AlreadyMapped,
+    NotMapped, Paging(paging::PagingError), MappingInconsistent,
+}
+
+fn next_shared_handle_token(state: &mut SchedulerState) -> Result<u64, SharedMemoryError> {
+    let (token, next) = crate::shared_memory_abi::next_token(state.next_shared_handle_token)
+        .ok_or(SharedMemoryError::TokenExhausted)?;
+    state.next_shared_handle_token = next;
+    Ok(token)
+}
+
+fn find_shared_handle(task: &Task, token: u64) -> Result<usize, SharedMemoryError> {
+    task.shared_handles.iter().position(|entry| entry.is_some_and(|handle| handle.token == token))
+        .ok_or(SharedMemoryError::InvalidHandle)
+}
+
+fn release_shared_handle_reference(state: &mut SchedulerState, handle: SharedHandle) {
+    let slot = handle.object_slot;
+    if slot >= MAX_SHARED_OBJECTS { return; }
+    let mut free_count = 0usize;
+    let mut failed = false;
+    {
+        let object = &mut state.shared_objects[slot];
+        if !crate::shared_memory_abi::generation_matches(object.active && !object.quarantined, object.generation, handle.object_generation) || object.handle_count == 0 {
+            return;
+        }
+        let Some(next_count) = crate::shared_memory_abi::release_reference(object.handle_count) else {
+            return;
+        };
+        object.handle_count = next_count;
+        if next_count != 0 { return; }
+        for index in 0..object.page_count {
+            let address = object.frames[index];
+            if address == 0 { continue; }
+            let Some(page) = NonNull::new(address as *mut u8) else { failed = true; break; };
+            if unsafe { memory::free_page(page) }.is_err() {
+                failed = true;
+                object.quarantined = true;
+                break;
+            }
+            object.frames[index] = 0;
+            free_count += 1;
+        }
+        object.active = false;
+        if failed {
+            object.quarantined = true;
+        } else {
+            object.byte_size = 0;
+            object.page_count = 0;
+            object.handle_count = 0;
+        }
+    }
+    state.shared_pages = state.shared_pages.saturating_sub(free_count);
+}
+
+pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        return Err(SharedMemoryError::NotUserTask);
+    }
+    let rounded = crate::shared_memory_abi::round_size(byte_size)
+        .ok_or(SharedMemoryError::InvalidArgument)?;
+    let pages = rounded / memory::PAGE_SIZE as usize;
+    if !crate::shared_memory_abi::quota_allows(state.shared_pages, pages) {
+        return Err(SharedMemoryError::OutOfMemory);
+    }
+    let handle_slot = state.tasks[current].shared_handles.iter().position(Option::is_none)
+        .ok_or(SharedMemoryError::HandleTableFull)?;
+    let object_slot = state.shared_objects.iter().position(|object| !object.active && !object.quarantined)
+        .ok_or(SharedMemoryError::ObjectTableFull)?;
+    let token = next_shared_handle_token(state)?;
+    let generation = crate::shared_memory_abi::next_generation(state.shared_objects[object_slot].generation)
+        .ok_or(SharedMemoryError::TokenExhausted)?;
+    state.shared_pages += pages;
+    let mut allocated = 0usize;
+    for index in 0..pages {
+        let Some(page) = memory::allocate_zeroed_page() else { break; };
+        state.shared_objects[object_slot].frames[index] = page.as_ptr() as u64;
+        allocated += 1;
+    }
+    if allocated != pages {
+        let mut freed = 0usize;
+        for index in 0..allocated {
+            let address = state.shared_objects[object_slot].frames[index];
+            if let Some(page) = NonNull::new(address as *mut u8) {
+                if unsafe { memory::free_page(page) }.is_ok() {
+                    state.shared_objects[object_slot].frames[index] = 0;
+                    freed += 1;
+                } else {
+                    state.shared_objects[object_slot].quarantined = true;
+                }
+            }
+        }
+        let remaining = crate::shared_memory_abi::allocation_rollback(pages, allocated, freed)
+            .unwrap_or(allocated.saturating_sub(freed));
+        state.shared_pages = state.shared_pages.saturating_sub(pages - remaining);
+        if state.shared_objects[object_slot].quarantined {
+            state.shared_objects[object_slot].page_count = remaining;
+        }
+        return Err(SharedMemoryError::OutOfMemory);
+    }
+    let object = &mut state.shared_objects[object_slot];
+    object.generation = generation;
+    object.byte_size = rounded;
+    object.page_count = pages;
+    object.handle_count = 1;
+    object.active = true;
+    state.tasks[current].shared_handles[handle_slot] = Some(SharedHandle {
+        token, object_slot, object_generation: generation,
+        rights: SHM_RIGHT_READ | SHM_RIGHT_WRITE | SHM_RIGHT_GRANT, mapped_base: 0,
+    });
+    Ok(token)
+}
+
+pub fn shared_memory_grant(target_pid: ProcessId, token: u64, rights: u64) -> Result<u64, SharedMemoryError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        return Err(SharedMemoryError::NotUserTask);
+    }
+    if !crate::shared_memory_abi::rights_valid(rights) {
+        return Err(SharedMemoryError::InvalidArgument);
+    }
+    let source_index = find_shared_handle(&state.tasks[current], token)?;
+    let source = state.tasks[current].shared_handles[source_index].unwrap();
+    if source.rights & SHM_RIGHT_GRANT == 0 || !crate::shared_memory_abi::rights_subset(rights, source.rights) {
+        return Err(SharedMemoryError::PermissionDenied);
+    }
+    let target_slot = state.tasks.iter().take(state.task_count).position(|task|
+        task.process_id == target_pid.as_raw() && task.user_mode
+            && task.state != TaskState::Empty && task.state != TaskState::Terminated
+    ).ok_or(SharedMemoryError::TargetNotFound)?;
+    if target_slot == current { return Err(SharedMemoryError::InvalidArgument); }
+    let target_handle_slot = state.tasks[target_slot].shared_handles.iter().position(Option::is_none)
+        .ok_or(SharedMemoryError::HandleTableFull)?;
+    let new_token = next_shared_handle_token(state)?;
+    let object = &mut state.shared_objects[source.object_slot];
+    if !object.active || object.quarantined || object.generation != source.object_generation {
+        return Err(SharedMemoryError::InvalidHandle);
+    }
+    object.handle_count = crate::shared_memory_abi::retain_reference(object.handle_count)
+        .ok_or(SharedMemoryError::OutOfMemory)?;
+    state.tasks[target_slot].shared_handles[target_handle_slot] = Some(SharedHandle {
+        token: new_token, object_slot: source.object_slot,
+        object_generation: source.object_generation, rights, mapped_base: 0,
+    });
+    Ok(new_token)
+}
+
+pub fn shared_memory_map(token: u64) -> Result<(u64, u64), SharedMemoryError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        return Err(SharedMemoryError::NotUserTask);
+    }
+    let handle_index = find_shared_handle(&state.tasks[current], token)?;
+    let handle = state.tasks[current].shared_handles[handle_index].unwrap();
+    if handle.mapped_base != 0 { return Err(SharedMemoryError::AlreadyMapped); }
+    let SchedulerState { tasks, shared_objects, .. } = state;
+    let object = &shared_objects[handle.object_slot];
+    if !crate::shared_memory_abi::generation_matches(object.active && !object.quarantined, object.generation, handle.object_generation) {
+        return Err(SharedMemoryError::InvalidHandle);
+    }
+    let task = &mut tasks[current];
+    let address_space = task.address_space.as_mut().ok_or(SharedMemoryError::MappingInconsistent)?;
+    let byte_size = object.byte_size;
+    let page_count = object.page_count;
+    let base = address_space.find_shared_mapping_range(byte_size)
+        .map_err(SharedMemoryError::Paging)?;
+    let map_result = address_space.map_user_shared_frames(base, &object.frames[..page_count],
+        handle.rights & SHM_RIGHT_WRITE != 0);
+    if let Err(error) = map_result {
+        if error == paging::PagingError::AddressSpaceCleanupFailed {
+            shared_objects[handle.object_slot].quarantined = true;
+            // Keep the address-space range associated with this handle so a
+            // later unmap/close/revoke can retry cleanup of any remaining leaves.
+            task.shared_handles[handle_index].as_mut().unwrap().mapped_base = base;
+        }
+        return Err(SharedMemoryError::Paging(error));
+    }
+    task.shared_handles[handle_index].as_mut().unwrap().mapped_base = base;
+    Ok((base, byte_size as u64))
+}
+
+pub fn shared_memory_unmap(token: u64) -> Result<(), SharedMemoryError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        return Err(SharedMemoryError::NotUserTask);
+    }
+    unmap_shared_handle(state, current, token)
+}
+
+fn unmap_shared_handle(state: &mut SchedulerState, task_slot: usize, token: u64) -> Result<(), SharedMemoryError> {
+    let index = find_shared_handle(&state.tasks[task_slot], token)?;
+    let handle = state.tasks[task_slot].shared_handles[index].unwrap();
+    if handle.mapped_base == 0 { return Err(SharedMemoryError::NotMapped); }
+    let object = &state.shared_objects[handle.object_slot];
+    if !crate::shared_memory_abi::generation_matches(object.active, object.generation, handle.object_generation) {
+        return Err(SharedMemoryError::InvalidHandle);
+    }
+    let page_count = object.page_count;
+    let Some(address_space) = state.tasks[task_slot].address_space.as_mut() else {
+        state.shared_objects[handle.object_slot].quarantined = true;
+        return Err(SharedMemoryError::MappingInconsistent);
+    };
+    let result = address_space.unmap_user_pages(handle.mapped_base, page_count);
+    if result.is_err() {
+        state.shared_objects[handle.object_slot].quarantined = true;
+        return Err(SharedMemoryError::MappingInconsistent);
+    }
+    state.tasks[task_slot].shared_handles[index].as_mut().unwrap().mapped_base = 0;
+    Ok(())
+}
+
+pub fn shared_memory_close(token: u64) -> Result<(), SharedMemoryError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        return Err(SharedMemoryError::NotUserTask);
+    }
+    let index = find_shared_handle(&state.tasks[current], token)?;
+    let handle = state.tasks[current].shared_handles[index].unwrap();
+    if handle.object_slot >= MAX_SHARED_OBJECTS
+        || !crate::shared_memory_abi::generation_matches(
+            state.shared_objects[handle.object_slot].active,
+            state.shared_objects[handle.object_slot].generation,
+            handle.object_generation,
+        ) {
+        return Err(SharedMemoryError::InvalidHandle);
+    }
+    if handle.mapped_base != 0 {
+        unmap_shared_handle(state, current, token)?;
+    }
+    let handle = state.tasks[current].shared_handles[index].take().unwrap();
+    release_shared_handle_reference(state, handle);
+    Ok(())
+}
+
+pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        return Err(SharedMemoryError::NotUserTask);
+    }
+    let index = find_shared_handle(&state.tasks[current], token)?;
+    let source = state.tasks[current].shared_handles[index].unwrap();
+    if source.object_slot >= MAX_SHARED_OBJECTS
+        || !crate::shared_memory_abi::generation_matches(
+            state.shared_objects[source.object_slot].active,
+            state.shared_objects[source.object_slot].generation,
+            source.object_generation,
+        ) {
+        return Err(SharedMemoryError::InvalidHandle);
+    }
+    if source.rights & SHM_RIGHT_GRANT == 0 { return Err(SharedMemoryError::PermissionDenied); }
+    let mut revoked = 0usize;
+    for slot in 0..state.task_count {
+        for handle_index in 0..MAX_SHARED_HANDLES {
+            if slot == current && handle_index == index { continue; }
+            let Some(handle) = state.tasks[slot].shared_handles[handle_index] else { continue; };
+            if handle.object_slot != source.object_slot || handle.object_generation != source.object_generation {
+                continue;
+            }
+            if handle.mapped_base != 0 {
+                if unmap_shared_handle(state, slot, handle.token).is_err() {
+                    state.shared_objects[source.object_slot].quarantined = true;
+                    return Err(SharedMemoryError::MappingInconsistent);
+                }
+            }
+            state.tasks[slot].shared_handles[handle_index] = None;
+            release_shared_handle_reference(state, handle);
+            revoked += 1;
+        }
+    }
+    Ok(revoked)
+}
+
 /// Returns the opaque PID of the currently running user process.
 pub fn current_process_id() -> Option<ProcessId> {
     let restore_interrupts = !interrupts_are_disabled();
@@ -1887,7 +2250,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                             Some(exit_code) => {
                                 // The parent is current and the child is no longer executing,
                                 // so its files, address space, and user frames can be reaped now.
-                                release_user_resources(&mut state.tasks[slot]);
+                                release_user_resources(state, slot);
                                 Ok((current, child_id, Some(exit_code)))
                             }
                             None => Err(WaitError::MissingExitCode),
@@ -1959,7 +2322,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             state.tasks[current].waiting_for = None;
             // The scheduler has switched back to the parent's CR3 and kernel
             // stack. Releasing the terminated child's resources is now safe.
-            release_user_resources(&mut state.tasks[child_id.slot]);
+            release_user_resources(state, child_id.slot);
             unsafe {
                 asm!("sti", options(nostack));
             }
@@ -2011,7 +2374,7 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             match state.tasks[task_id.slot].exit_code {
                 Some(exit_code) => {
                     if state.tasks[task_id.slot].user_mode {
-                        release_user_resources(&mut state.tasks[task_id.slot]);
+                        release_user_resources(state, task_id.slot);
                     }
                     Ok((current, Some(exit_code)))
                 }
@@ -2069,7 +2432,7 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             let exit_code = state.tasks[task_id.slot].exit_code;
             state.tasks[current].waiting_for = None;
             if state.tasks[task_id.slot].user_mode {
-                release_user_resources(&mut state.tasks[task_id.slot]);
+                release_user_resources(state, task_id.slot);
             }
             unsafe {
                 asm!("sti", options(nostack));
@@ -2181,6 +2544,9 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             continue;
         }
 
+        if state.tasks[slot].state == TaskState::Terminated && state.tasks[slot].user_mode {
+            release_terminated_task_shared_handles(state, slot);
+        }
         let task = &state.tasks[slot];
         if task.state != TaskState::Terminated
             || !task.user_mode
@@ -2202,7 +2568,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             // CR3 belongs to the current task; the target process's kernel
             // stack is no longer active, so its address space and user frames
             // can now be returned to the allocator safely.
-            release_user_resources(&mut state.tasks[slot]);
+            release_user_resources(state, slot);
         }
     }
 
