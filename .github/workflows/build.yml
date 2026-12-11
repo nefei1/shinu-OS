@@ -3873,33 +3873,33 @@ jobs:
               grep -Fq "$marker" "build/provision-$kind.log"
             done
             PROVISION_KIND="$kind" python3 - <<'PY'
-            import os, struct
-            kind=os.environ["PROVISION_KIND"]; path=f"build/provision-{kind}-disk.img"
-            def sector(f,lba):
-                f.seek(lba*512); return f.read(512)
-            with open(path,"rb") as f:
-                m=sector(f,0)
-                if kind=="mbr":
-                    assert m[450]==0x07 and m[466]==0x0C
-                    assert struct.unpack_from("<II",m,470)==(4096,2097152)
-                else:
-                    p=sector(f,1); b=sector(f,2199999)
-                    assert p[:8]==b[:8]==b"EFI PART"
-                    plba=struct.unpack_from("<Q",p,72)[0]; blba=struct.unpack_from("<Q",b,72)[0]
-                    a=b"".join(sector(f,plba+i) for i in range(32))[:16384]
-                    z=b"".join(sector(f,blba+i) for i in range(32))[:16384]
-                    assert a==z
-                    e=a[128:256]
-                    assert struct.unpack_from("<QQ",e,32)==(4096,4096+2097152-1)
-                for lba,mark in ((2048,b"SHINU-EXISTING-FIRST"),(3072,b"SHINU-EXISTING-MIDDLE"),(4095,b"SHINU-EXISTING-LAST")):
-                    assert sector(f,lba).startswith(mark)
-                boot=sector(f,4096)
-                assert boot[510:512]==bytes([85,170]) and boot[82:90]==b"FAT32   "
-                assert sector(f,4102)==boot
-                fs=sector(f,4097)
-                assert struct.unpack_from("<I",fs,0)[0]==0x41615252
-                assert sector(f,4103)==fs
-            PY
+          import os, struct
+          kind=os.environ["PROVISION_KIND"]; path=f"build/provision-{kind}-disk.img"
+          def sector(f,lba):
+              f.seek(lba*512); return f.read(512)
+          with open(path,"rb") as f:
+              m=sector(f,0)
+              if kind=="mbr":
+                  assert m[450]==0x07 and m[466]==0x0C
+                  assert struct.unpack_from("<II",m,470)==(4096,2097152)
+              else:
+                  p=sector(f,1); b=sector(f,2199999)
+                  assert p[:8]==b[:8]==b"EFI PART"
+                  plba=struct.unpack_from("<Q",p,72)[0]; blba=struct.unpack_from("<Q",b,72)[0]
+                  a=b"".join(sector(f,plba+i) for i in range(32))[:16384]
+                  z=b"".join(sector(f,blba+i) for i in range(32))[:16384]
+                  assert a==z
+                  e=a[128:256]
+                  assert struct.unpack_from("<QQ",e,32)==(4096,4096+2097152-1)
+              for lba,mark in ((2048,b"SHINU-EXISTING-FIRST"),(3072,b"SHINU-EXISTING-MIDDLE"),(4095,b"SHINU-EXISTING-LAST")):
+                  assert sector(f,lba).startswith(mark)
+              boot=sector(f,4096)
+              assert boot[510:512]==bytes([85,170]) and boot[82:90]==b"FAT32   "
+              assert sector(f,4102)==boot
+              fs=sector(f,4097)
+              assert struct.unpack_from("<I",fs,0)[0]==0x41615252
+              assert sector(f,4103)==fs
+          PY
           done
 
   userland-integration-tests:
