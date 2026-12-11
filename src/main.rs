@@ -1035,7 +1035,7 @@ pub extern "C" fn kernel_main() -> ! {
         }
     };
 
-    let keyboard_ready = if controller_ready {
+    let mut keyboard_ready = if controller_ready {
         match keyboard::initialize() {
             Ok(()) => {
                 serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
@@ -1051,7 +1051,7 @@ pub extern "C" fn kernel_main() -> ! {
     };
 
     let mouse_disabled = mouse_disabled_requested();
-    let mouse_ready = if controller_ready && !mouse_disabled {
+    let mut mouse_ready = if controller_ready && !mouse_disabled {
         match mouse::initialize() {
             Ok(()) => {
                 serial_write(b"PS/2 mouse initialized; awaiting interrupt routing\r\n");
@@ -1126,6 +1126,9 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(
             b"WARNING: i8042 device IRQ configuration failed; input devices remain unavailable\r\n",
         );
+        keyboard_ready = false;
+        mouse_ready = false;
+        mouse_route_ready = false;
     }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {
