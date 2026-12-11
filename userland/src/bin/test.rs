@@ -451,32 +451,26 @@ fn shared_memory_hold_object(parent_pid: u64) -> i64 {
 }
 
 fn run_shared_memory_self_test() -> bool {
-    macro_rules! shm_fail {
-        ($stage:literal) => {{
-            let _ = write_all(STDOUT, concat!("SHINU_SHM_FAIL_", $stage, "\n").as_bytes());
-            return false;
-        }};
-    }
     if shinu_userland::shm_create(0) != -22
         || shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE + 1) != -22 {
-        shm_fail!("02");
+        return false;
     }
     let parent_pid = shinu_userland::getpid();
-    if parent_pid <= 0 { shm_fail!("03"); }
+    if parent_pid <= 0 { return false; }
 
     // Occupy the first 2 MiB-aligned arena slot so the main object must be
     // placed at another base in this address space.
     let dummy_handle = shinu_userland::shm_create(4096);
-    if dummy_handle <= 0 { shm_fail!("04"); }
+    if dummy_handle <= 0 { return false; }
     let mut dummy_base = 0u64;
     let mut dummy_size = 0u64;
     if shinu_userland::shm_map(dummy_handle as u64, &mut dummy_base, &mut dummy_size) != 0
         || dummy_size != 4096 {
-        shm_fail!("05");
+        return false;
     }
 
     let handle = shinu_userland::shm_create(SHM_TEST_SIZE);
-    if handle <= 0 { shm_fail!("06"); }
+    if handle <= 0 { return false; }
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
     let child_arguments = [
@@ -485,7 +479,7 @@ fn run_shared_memory_self_test() -> bool {
         parent_argument.as_ptr(),
     ];
     let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &child_arguments);
-    if child_pid <= 0 { shm_fail!("07"); }
+    if child_pid <= 0 { return false; }
 
     let mut child_handles = [0u64; 8];
     child_handles[0] = shinu_userland::shm_grant(
@@ -497,19 +491,19 @@ fn run_shared_memory_self_test() -> bool {
     ) as u64;
     if child_handles[0] == 0 || child_handles[0] > i64::MAX as u64
         || child_handles[1] == 0 || child_handles[1] > i64::MAX as u64 {
-        shm_fail!("08");
+        return false;
     }
     for slot in 2..child_handles.len() {
         let granted = shinu_userland::shm_grant(
             child_pid as u64, handle as u64, shinu_userland::SHM_RIGHT_READ,
         );
-        if granted <= 0 { shm_fail!("09"); }
+        if granted <= 0 { return false; }
         child_handles[slot] = granted as u64;
     }
     if shinu_userland::shm_grant(
         child_pid as u64, handle as u64, shinu_userland::SHM_RIGHT_READ,
     ) != -24 {
-        shm_fail!("10");
+        return false;
     }
 
     let mut transfer = [0u8; 24];
@@ -517,14 +511,14 @@ fn run_shared_memory_self_test() -> bool {
     transfer[8..16].copy_from_slice(&child_handles[1].to_le_bytes());
     transfer[16..].copy_from_slice(&(handle as u64).to_le_bytes());
     if shinu_userland::ipc_send(child_pid as u64, &transfer) != 24 {
-        shm_fail!("11");
+        return false;
     }
 
     let mut response = [0u8; 16];
     let mut sender = 0u64;
     if shinu_userland::ipc_receive(&mut response, Some(&mut sender), 0) != 16
         || sender != child_pid as u64 {
-        shm_fail!("12");
+        return false;
     }
     let child_writable_base = u64::from_le_bytes(response[..8].try_into().unwrap());
     let child_readonly_base = u64::from_le_bytes(response[8..].try_into().unwrap());
@@ -539,7 +533,7 @@ fn run_shared_memory_self_test() -> bool {
         || raw_syscall4(23, handle as u64, valid_output, 0xFFFF_8000_0000_0000, 0) != -14
         || raw_syscall4(23, handle as u64, valid_output, u64::MAX - 3, 0) != -14
         || raw_syscall4(23, handle as u64, valid_output, valid_output + 4, 0) != -14 {
-        shm_fail!("13");
+        return false;
     }
 
     let mut base = 0u64;
@@ -548,23 +542,23 @@ fn run_shared_memory_self_test() -> bool {
         || size != SHM_TEST_MAPPED_SIZE || base == 0
         || base & ((2 * 1024 * 1024) - 1) != 0
         || base == child_writable_base || child_writable_base == child_readonly_base {
-        shm_fail!("14");
+        return false;
     }
     if shinu_userland::shm_map(handle as u64, &mut base, &mut size) != -16 {
-        shm_fail!("15");
+        return false;
     }
     if unsafe { core::slice::from_raw_parts(base as *const u8, 16) } != b"shared-buffer-ok" {
-        shm_fail!("16");
+        return false;
     }
     if shinu_userland::ipc_send(child_pid as u64, b"write-ro") != 8 {
-        shm_fail!("17");
+        return false;
     }
     let mut child_status = -1i64;
     if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
-        shm_fail!("18");
+        return false;
     }
     if unsafe { core::slice::from_raw_parts(base as *const u8, 16) } != b"shared-buffer-ok" {
-        shm_fail!("19");
+        return false;
     }
 
     // A second child is revoked while its mapping is installed and blocked in
@@ -575,7 +569,7 @@ fn run_shared_memory_self_test() -> bool {
         parent_argument.as_ptr(),
     ];
     let revoke_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &revoke_arguments);
-    if revoke_pid <= 0 { shm_fail!("20"); }
+    if revoke_pid <= 0 { return false; }
     let mut revoke_handles = [0u64; 8];
     for slot in 0..revoke_handles.len() {
         let rights = if slot == 0 {
@@ -584,36 +578,36 @@ fn run_shared_memory_self_test() -> bool {
             shinu_userland::SHM_RIGHT_READ
         };
         let granted = shinu_userland::shm_grant(revoke_pid as u64, handle as u64, rights);
-        if granted <= 0 { shm_fail!("21"); }
+        if granted <= 0 { return false; }
         revoke_handles[slot] = granted as u64;
     }
     let mut revoke_transfer = [0u8; 16];
     revoke_transfer[..8].copy_from_slice(&revoke_handles[0].to_le_bytes());
     revoke_transfer[8..].copy_from_slice(&(handle as u64).to_le_bytes());
     if shinu_userland::ipc_send(revoke_pid as u64, &revoke_transfer) != 16 {
-        shm_fail!("22");
+        return false;
     }
     let mut revoke_base_bytes = [0u8; 8];
     if shinu_userland::ipc_receive(&mut revoke_base_bytes, Some(&mut sender), 0) != 8
         || sender != revoke_pid as u64 {
-        shm_fail!("23");
+        return false;
     }
     let revoke_base = u64::from_le_bytes(revoke_base_bytes);
     if revoke_base == base {
-        shm_fail!("24");
+        return false;
     }
     if shinu_userland::shm_revoke(handle as u64) != 8 {
-        shm_fail!("25");
+        return false;
     }
     if shinu_userland::ipc_send(revoke_pid as u64, b"revoke-write") != 12 {
-        shm_fail!("26");
+        return false;
     }
     child_status = -1;
     if shinu_userland::wait(revoke_pid as u64, &mut child_status) != 0 || child_status != -15 {
-        shm_fail!("27");
+        return false;
     }
     if unsafe { (base as *const u8).read_volatile() } != b'R' {
-        shm_fail!("28");
+        return false;
     }
 
     if shinu_userland::shm_unmap(handle as u64) != 0
@@ -623,22 +617,22 @@ fn run_shared_memory_self_test() -> bool {
         || shinu_userland::shm_map(handle as u64, &mut base, &mut size) != -9
         || shinu_userland::shm_close(dummy_handle as u64) != 0
         || shinu_userland::shm_map(dummy_handle as u64, &mut dummy_base, &mut dummy_size) != -9 {
-        shm_fail!("29");
+        return false;
     }
 
     // The global quota is shared across objects and is restored after close.
     let quota_a = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
     let quota_b = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
     if quota_a <= 0 || quota_b <= 0 || shinu_userland::shm_create(4096) != -12 {
-        shm_fail!("30");
+        return false;
     }
     if shinu_userland::shm_close(quota_a as u64) != 0
         || shinu_userland::shm_close(quota_b as u64) != 0 {
-        shm_fail!("31");
+        return false;
     }
     let recovered = shinu_userland::shm_create(4096);
     if recovered <= 0 || shinu_userland::shm_close(recovered as u64) != 0 {
-        shm_fail!("32");
+        return false;
     }
 
     // Fill the global object table from two processes while leaving one local
@@ -646,7 +640,7 @@ fn run_shared_memory_self_test() -> bool {
     let mut held_handles = [0u64; 7];
     for slot in 0..held_handles.len() {
         let created = shinu_userland::shm_create(4096);
-        if created <= 0 { shm_fail!("33"); }
+        if created <= 0 { return false; }
         held_handles[slot] = created as u64;
     }
     let hold_arguments = [
@@ -655,34 +649,34 @@ fn run_shared_memory_self_test() -> bool {
         parent_argument.as_ptr(),
     ];
     let hold_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &hold_arguments);
-    if hold_pid <= 0 { shm_fail!("34"); }
+    if hold_pid <= 0 { return false; }
     let mut created_message = [0u8; 8];
     if shinu_userland::ipc_receive(&mut created_message, Some(&mut sender), 0) != 7
         || sender != hold_pid as u64 || &created_message[..7] != b"created"
         || shinu_userland::shm_create(4096) != -24 {
-        shm_fail!("35");
+        return false;
     }
     if shinu_userland::ipc_send(hold_pid as u64, b"grant") != 5 {
-        shm_fail!("36");
+        return false;
     }
     let mut old_handle_bytes = [0u8; 8];
     if shinu_userland::ipc_receive(&mut old_handle_bytes, Some(&mut sender), 0) != 8
         || sender != hold_pid as u64 {
-        shm_fail!("37");
+        return false;
     }
     let old_handle = u64::from_le_bytes(old_handle_bytes);
     if shinu_userland::ipc_send(hold_pid as u64, b"release") != 7 {
-        shm_fail!("38");
+        return false;
     }
     child_status = -1;
     if shinu_userland::wait(hold_pid as u64, &mut child_status) != 0 || child_status != 0 {
-        shm_fail!("39");
+        return false;
     }
     if shinu_userland::shm_close(old_handle) != 0 {
-        shm_fail!("40");
+        return false;
     }
     for held in held_handles {
-        if shinu_userland::shm_close(held) != 0 { shm_fail!("41"); }
+        if shinu_userland::shm_close(held) != 0 { return false; }
     }
     let recovered_slot = shinu_userland::shm_create(4096);
     let mut stale_base = 0u64;
@@ -690,7 +684,7 @@ fn run_shared_memory_self_test() -> bool {
     if recovered_slot <= 0
         || shinu_userland::shm_map(old_handle, &mut stale_base, &mut stale_size) != -9
         || shinu_userland::shm_close(recovered_slot as u64) != 0 {
-        shm_fail!("42");
+        return false;
     }
     true
 }
