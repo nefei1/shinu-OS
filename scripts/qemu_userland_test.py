@@ -106,6 +106,9 @@ def main() -> int:
                 "SHINU_USERLAND_CHILD_ARGS_OK",
                 "SHINU_CWD_PROCESS_RELATIVE_OK",
                 "SHINU_CWD_INVALID_USER_POINTERS_OK",
+                "SHINU_FILESYSTEM_INVALID_POINTERS_OK",
+                "SHINU_OPEN_HANDLE_SELFTEST_OK",
+                "SHINU_FILESYSTEM_MUTATION_SELFTEST_OK",
                 "SHINU_USERLAND_SELFTEST_OK",
                 "SHINU_USER_SHELL_READY",
             ),
@@ -234,6 +237,56 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: unmatched quote",), args.timeout)
 
+        type_text(stream, "cd /bin")
+        press_key(stream, "ret")
+        type_text(stream, "rmdir .")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            ("rmdir: operation failed for . (errno -16)", "Blocking references:", "process CWD"),
+            args.timeout,
+        )
+
+        type_text(stream, "mkdir .shinu-shell")
+        press_key(stream, "ret")
+        type_text(stream, "touch .shinu-shell/file.txt")
+        press_key(stream, "ret")
+        type_text(stream, "write .shinu-shell/file.txt 'hello world'")
+        press_key(stream, "ret")
+        type_text(stream, "append .shinu-shell/file.txt ' again'")
+        press_key(stream, "ret")
+        type_text(stream, "cat .shinu-shell/file.txt")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("hello world again",), args.timeout)
+
+        type_text(stream, "truncate .shinu-shell/file.txt 5")
+        press_key(stream, "ret")
+        before_truncated_cat = args.log.read_text(errors="replace").count("hello")
+        type_text(stream, "cat .shinu-shell/file.txt")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "hello", before_truncated_cat + 1, args.timeout)
+
+        type_text(stream, "cp .shinu-shell/file.txt .shinu-shell/copy.txt")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("copied 5 bytes",), args.timeout)
+        type_text(stream, "mv .shinu-shell/copy.txt .shinu-shell/moved.txt")
+        press_key(stream, "ret")
+        type_text(stream, "ls .shinu-shell")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("file.txt (5 bytes)", "moved.txt (5 bytes)"), args.timeout)
+
+        type_text(stream, "rm .shinu-shell/file.txt")
+        press_key(stream, "ret")
+        type_text(stream, "rm .shinu-shell/moved.txt")
+        press_key(stream, "ret")
+        type_text(stream, "rmdir .shinu-shell")
+        press_key(stream, "ret")
+        type_text(stream, "ls .shinu-shell")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "ls: unable to open directory (errno -2)", 2, args.timeout)
+        type_text(stream, "cd /")
+        press_key(stream, "ret")
+
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(
@@ -242,7 +295,7 @@ def main() -> int:
             args.timeout,
         )
 
-    print("QEMU user shell: startup, argv, CWD inheritance and invalid-pointer EFAULT handling, cd/pwd, relative open/exec, spawn/wait, quoted echo, cat, ls streaming/VFAT/UTF-8/error recovery, invalid-ELF/capacity recovery, exit, and fallback verified")
+    print("QEMU user shell: startup, filesystem syscall EFAULT handling, open-handle/CWD protection, lsof diagnostics, mkdir/touch/write/append/truncate/cat/cp/mv/ls/rm/rmdir, process CWD, spawn/wait, VFAT/UTF-8 listing, error recovery, exit and fallback verified")
     return 0
 
 
