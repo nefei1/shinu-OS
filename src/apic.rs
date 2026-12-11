@@ -44,6 +44,7 @@ const LOCAL_APIC_LVT_NMI_CONFIG_MASK: u32 =
 const SPURIOUS_VECTOR: u32 = 0xFF;
 const LOCAL_APIC_TIMER_VECTOR: u8 = 34;
 const KEYBOARD_VECTOR: u8 = 33;
+const MOUSE_VECTOR: u8 = 49;
 const PIT_CHANNEL_2: u16 = 0x42;
 const PIT_COMMAND: u16 = 0x43;
 const PIT_SPEAKER_CONTROL: u16 = 0x61;
@@ -102,6 +103,7 @@ pub struct ProbeSummary {
 pub struct RouteSummary {
     pub local_timer_initial_count: u32,
     pub keyboard_gsi: Option<u32>,
+    pub mouse_gsi: Option<u32>,
     pub local_nmi_lint_mask: u8,
 }
 
@@ -499,6 +501,7 @@ pub fn initialize(
     info: &AcpiInfo,
     probe: &ProbeSummary,
     keyboard_ready: bool,
+    mouse_ready: bool,
 ) -> Result<RouteSummary, ApicError> {
     if APIC_ACTIVE.load(Ordering::Acquire) {
         return Err(ApicError::AlreadyInitialized);
@@ -562,16 +565,14 @@ pub fn initialize(
     }
 
     let keyboard_route = if keyboard_ready {
-        Some(resolve_isa_route(
-            info,
-            &mapped_io_apics,
-            io_apic_count,
-            1,
-            KEYBOARD_VECTOR,
-        )?)
-    } else {
-        None
-    };
+        Some(resolve_isa_route(info, &mapped_io_apics, io_apic_count, 1, KEYBOARD_VECTOR)?)
+    } else { None };
+
+    // Mouse support is optional: an absent IRQ12 override or uncovered GSI
+    // must not disable otherwise valid keyboard/timer APIC routing.
+    let mouse_route = if mouse_ready {
+        resolve_isa_route(info, &mapped_io_apics, io_apic_count, 12, MOUSE_VECTOR).ok()
+    } else { None };
 
     // Create uncached device mappings and keep their guards alive for setup.
     let mut io_mappings: [Option<MappedRange>; MAX_IO_APICS] =
@@ -640,6 +641,19 @@ pub fn initialize(
         let observed_low = read_io_register(io_apic.base, low_register);
         if observed_high != destination
             || observed_low & 0x1FFFF != (route.redirection_low | IO_APIC_MASKED) & 0x1FFFF
+        {
+            return Err(ApicError::InvalidIoApicVersion);
+        }
+    }
+    if let Some(route) = mouse_route {
+        let io_apic = mapped_io_apics[route.io_apic_index];
+        let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
+        let high_register = low_register + 1;
+        write_io_register(io_apic.base, high_register, destination);
+        write_io_register(io_apic.base, low_register, route.redirection_low | IO_APIC_MASKED);
+        if read_io_register(io_apic.base, high_register) != destination
+            || read_io_register(io_apic.base, low_register) & 0x1FFFF
+                != (route.redirection_low | IO_APIC_MASKED) & 0x1FFFF
         {
             return Err(ApicError::InvalidIoApicVersion);
         }
@@ -724,6 +738,11 @@ pub fn initialize(
         let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
         write_io_register(io_apic.base, low_register, route.redirection_low);
     }
+    if let Some(route) = mouse_route {
+        let io_apic = mapped_io_apics[route.io_apic_index];
+        let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
+        write_io_register(io_apic.base, low_register, route.redirection_low);
+    }
 
     LOCAL_APIC_MMIO.store(local_base as usize, Ordering::Release);
     APIC_ACTIVE.store(true, Ordering::Release);
@@ -747,6 +766,7 @@ pub fn initialize(
     Ok(RouteSummary {
         local_timer_initial_count,
         keyboard_gsi: keyboard_route.map(|route| route.gsi),
+        mouse_gsi: mouse_route.map(|route| route.gsi),
         local_nmi_lint_mask,
     })
 }
