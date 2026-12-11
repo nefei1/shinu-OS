@@ -403,7 +403,13 @@ fn run_qemu_self_test() {
     let first = b"test.elf\0";
     let second = b"hello world\0";
     let third = b"42\0";
-    let argv = [first.as_ptr(), second.as_ptr(), third.as_ptr()];
+    let fourth = b"ipc-selftest\0";
+    let argv = [
+        first.as_ptr(),
+        second.as_ptr(),
+        third.as_ptr(),
+        fourth.as_ptr(),
+    ];
     let process_id = runtime::spawn(b"test.elf", &argv);
     if process_id <= 0 {
         write_error(b"SHINU_USERLAND_SELFTEST_FAILED spawn\n");

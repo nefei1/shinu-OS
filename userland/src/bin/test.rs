@@ -323,12 +323,17 @@ fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
-    if argc != 3 || argv.is_null() {
+    if !(argc == 3 || argc == 4) || argv.is_null() {
         let _ = write_all(STDERR, b"test: invalid argc/argv\n");
         return 90;
     }
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
+    let run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
+    if argc == 4 && !run_ipc_self_test {
+        let _ = write_all(STDERR, b"test: unknown test mode\n");
+        return 90;
+    }
     if argc == 3 && argument_equals(arguments[1], b"ipc-server") {
         return parse_pid_argument(arguments[2]).map_or(117, ipc_server_process);
     }
@@ -481,11 +486,13 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let _ = write_all(STDOUT, b"SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK\n");
     let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
 
-    if !run_ipc_self_test() {
-        let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
-        return 119;
+    if run_ipc_self_test {
+        if !run_ipc_self_test() {
+            let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
+            return 119;
+        }
+        let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
     }
-    let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
 }
