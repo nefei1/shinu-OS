@@ -370,6 +370,7 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         fail(b"PS/2 mouse event queue overflowed during self-test");
     }
     let _keyboard_event_drops = input::KEY_EVENTS.dropped();
+    let _tty_event_drops = input::TTY_EVENTS.dropped();
     serial_write(b"SHINU_MOUSE_MOTION_READY\r\n");
     serial_write(b"SHINU_MOUSE_BUTTON_READY\r\n");
 }

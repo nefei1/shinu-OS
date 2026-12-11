@@ -106,7 +106,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
             return Ok(count);
         }
 
-        let Some(event) = keyboard::pop_event() else {
+        let Some(event) = keyboard::pop_tty_event() else {
             scheduler::wait_for_input(keyboard::has_pending_tty_event)
                 .map_err(|_| TtyError::SchedulerUnavailable)?;
             continue;

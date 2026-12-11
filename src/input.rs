@@ -259,6 +259,9 @@ pub struct PointerSnapshot {
 }
 
 pub static KEY_EVENTS: SpscQueue<KeyEvent, 128> = SpscQueue::new();
+/// Character-producing key presses for the canonical TTY; navigation traffic
+/// remains available through KEY_EVENTS without filling the blocking TTY queue.
+pub static TTY_EVENTS: SpscQueue<KeyEvent, 128> = SpscQueue::new();
 pub static POINTER_EVENTS: SpscQueue<PointerEvent, 128> = SpscQueue::new();
 
 static POINTER_X: AtomicI32 = AtomicI32::new(0);

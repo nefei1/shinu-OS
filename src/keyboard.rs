@@ -475,11 +475,17 @@ pub fn is_initialized() -> bool {
     INITIALIZED.load(Ordering::Acquire)
 }
 
+/// Pops any normalized keyboard event for future graphical consumers.
 pub fn pop_event() -> Option<KeyEvent> {
-    let event = input::KEY_EVENTS.pop()?;
+    input::KEY_EVENTS.pop()
+}
+
+/// Pops only character-producing key presses for the canonical TTY.
+pub fn pop_tty_event() -> Option<KeyEvent> {
+    let event = input::TTY_EVENTS.pop()?;
     if event.state == KeyState::Pressed && event.character.is_some() {
-        let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-            Some(v.saturating_sub(1))
+        let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            Some(value.saturating_sub(1))
         });
     }
     Some(event)
@@ -491,11 +497,9 @@ pub fn has_pending_tty_event() -> bool {
 
 pub fn pop_char() -> Option<u8> {
     loop {
-        let event = pop_event()?;
-        if event.state == KeyState::Pressed {
-            if let Some(character) = event.character {
-                return Some(character);
-            }
+        let event = pop_tty_event()?;
+        if let Some(character) = event.character {
+            return Some(character);
         }
     }
 }
@@ -506,10 +510,11 @@ pub fn handle_scancode(byte: u8) -> bool {
     let Some(event) = event else {
         return false;
     };
-    if !input::KEY_EVENTS.push(event) {
-        return false;
-    }
+    let _ = input::KEY_EVENTS.push(event);
     if event.state == KeyState::Pressed && event.character.is_some() {
+        if !input::TTY_EVENTS.push(event) {
+            return false;
+        }
         TTY_PENDING.fetch_add(1, Ordering::Release);
         true
     } else {
@@ -544,6 +549,16 @@ mod tests {
         parser.feed(0xE0);
         let arrow = parser.feed(0x48).unwrap();
         assert_eq!(arrow.code, KeyCode::Up);
+    }
+
+    #[test]
+    fn repeated_make_code_is_marked_without_repeating_lock_toggles() {
+        let mut parser = KeyboardParser::new();
+        let first = parser.feed(0x1E).unwrap();
+        let repeat = parser.feed(0x1E).unwrap();
+        assert!(!first.repeat);
+        assert!(repeat.repeat);
+        assert_eq!(repeat.character, Some(b'a'));
     }
 
     #[test]
