@@ -733,11 +733,24 @@ fn run_descriptor_table_probe(marker: &[u8]) -> bool {
         write_signed(overflow);
         let _ = write_all(STDERR, b"\n");
     }
-    let mut close_ok = true;
-    for descriptor in [directory, file, extra_one, extra_two, overflow] {
-        if descriptor >= 0 && shinu_userland::close(descriptor as u64) != 0 {
-            close_ok = false;
+    let mut close_results = [0i64; 4];
+    for (index, descriptor) in [directory, file, extra_one, extra_two].into_iter().enumerate() {
+        if descriptor >= 0 {
+            close_results[index] = shinu_userland::close(descriptor as u64);
+        } else {
+            close_results[index] = descriptor;
         }
+    }
+    let close_ok = close_results.iter().all(|result| *result == 0);
+    if !(valid && close_ok) {
+        let _ = write_all(STDERR, b"SHINU_DESCRIPTOR_CLOSE_VALUES ");
+        for (index, result) in close_results.iter().enumerate() {
+            if index != 0 {
+                let _ = write_all(STDERR, b",");
+            }
+            write_signed(*result);
+        }
+        let _ = write_all(STDERR, b"\\n");
     }
     if valid && close_ok {
         let _ = write_all(STDOUT, marker);
