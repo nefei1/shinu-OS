@@ -106,3 +106,46 @@ Ring-3 processes can exchange short messages through PID-addressed kernel mailbo
 - The syscall boundary validates complete user ranges and copies payloads; the kernel never retains user pointers.
 
 This first version intentionally authorizes any live user process that knows a target PID to send it messages. PIDs are identifiers, not capabilities or secrets. Mailboxes bound kernel memory and copy cost, but this model is not a security boundary between mutually hostile applications. Shared-memory buffers, endpoint capabilities, access-control policy, and large payloads are separate future work.
+
+
+## Shared memory objects
+
+User processes can create bounded, zero-initialized shared-memory objects and explicitly grant process-local handles to other live processes. The recipient receives its opaque handle token through the existing IPC mechanism and maps the object at a kernel-selected address.
+
+- At most 8 objects exist globally; each process has at most 8 handles.
+- One object is limited to 16 MiB and all shared objects together are limited to 32 MiB.
+- Shared mappings are user-accessible and non-executable. READ-only grants map pages without write permission; READ | WRITE grants permit writes.
+- The kernel chooses a 2 MiB-aligned virtual range inside the reserved 128 MiB shared-memory arena. Applications never supply virtual or physical addresses.
+- `shm_unmap` removes the current mapping but retains its handle; `shm_close` unmaps and releases the handle; a handle with GRANT rights can `shm_revoke` every other process-local handle for the object, including existing mappings.
+- Handles are process-local and are not inherited by spawned children. Physical frames remain owned by the shared object until its final handle is released and every mapping has been removed.
+- Shared memory does not synchronize concurrent access. Use IPC messages to coordinate ownership and handoff; the initial implementation is single-CPU and does not provide futexes or locks.
+
+The userland API is exposed through `shm_create`, `shm_grant`, `shm_map`, `shm_unmap`, `shm_close`, and `shm_revoke`. No physical address or kernel pointer is returned to applications.
+
+Shared-memory syscalls use the existing `int 0x80` ABI: `shm_create` = 21, `shm_grant` = 22, `shm_map` = 23, `shm_unmap` = 24, `shm_close` = 25, and `shm_revoke` = 26. `shm_map` returns the kernel-selected base and page-rounded size through two writable `u64` output pointers. The kernel rejects invalid, overlapping, or non-writable output ranges before installing a mapping.
+
+Rights are cumulative: READ is required; WRITE adds user write permission; GRANT allows delegating a subset of the caller's rights. A READ-only mapping is user-accessible, read-only at the leaf PTE, and non-executable. Every mapping is page-aligned and 2 MiB-base-aligned inside the reserved 128 MiB lower-half arena. A handle can have only one mapping per process at a time.
+
+The bounded kernel metadata has a fixed cost: eight object records each reserve 4096 64-bit frame references (256 KiB total), in addition to the task-local handle tables. Each address space retains its fixed 256-entry intermediate page-table ownership bound; page-table frames are allocated only as mappings require them. Shared frames themselves are allocated on demand and are charged against the 32 MiB global quota.
+
+A process starts with an empty handle table. Closing a mapped handle unmaps it before releasing the reference. A GRANT holder can revoke every other process-local handle for the object; the caller's own handle and mapping remain valid. Terminated processes release shared mappings and handles after switching away from their address space, even if the parent has not yet consumed the exit status.
+
+The kernel does not lock shared bytes. Applications must use IPC for ownership handoff and avoid concurrent unsynchronized writes. The implementation is single-CPU: inactive address spaces are flushed by the scheduler's CR3 reload before they can resume; PCID and cross-core TLB shootdown are not enabled.
+
+Shared-memory syscall errors use the kernel's negative errno convention:
+
+| Error | Meaning |
+| --- | --- |
+| `-1` | Caller is not an eligible user process. |
+| `-3` | Grant target PID is not live. |
+| `-5` | Internal paging or mapping-cleanup inconsistency; affected backing frames are quarantined. |
+| `-9` | Handle is unknown, stale, or not present in the caller's table. |
+| `-11` | Handle-token or object-generation space is exhausted. |
+| `-12` | Physical-memory quota, allocator, page-table, or arena capacity exhausted. |
+| `-13` | Caller lacks GRANT permission or requests rights outside its grant. |
+| `-14` | A `shm_map` output range is invalid, non-writable, overflowing, or overlapping. |
+| `-16` | The handle is already mapped. |
+| `-22` | Invalid size/rights, or an `shm_unmap` call for a handle that is not mapped. |
+| `-24` | Global object table or target process handle table is full. |
+
+`shm_revoke` returns the number of other process-local handles revoked; it does not close or unmap the caller's own handle.

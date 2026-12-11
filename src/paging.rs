@@ -14,11 +14,16 @@ const PAGE_NO_EXECUTE: u64 = 1 << 63;
 // limited to 44 pages. Each slot needs at most a PDPT, PD, and PT. Reserve
 // another three tables for the independently mapped user stack. The root
 // PML4 is owned separately by AddressSpace.
-const PAGE_TABLES_PER_LOAD_SEGMENT: usize = 6;
-const PAGE_TABLES_FOR_USER_STACK: usize = 3;
-const MAX_ADDRESS_SPACE_TABLES: usize =
-    crate::elf::MAX_LOAD_SEGMENTS * PAGE_TABLES_PER_LOAD_SEGMENT
-        + PAGE_TABLES_FOR_USER_STACK;
+// Includes room for the bounded ELF image, private stack, and the complete
+// 128 MiB shared-memory arena (64 page-table leaves plus upper levels).
+const MAX_ADDRESS_SPACE_TABLES: usize = 256;
+const SHARED_ARENA_BASE: u64 = 0x0000_4000_0000_0000;
+const SHARED_ARENA_SIZE: u64 = 128 * 1024 * 1024;
+const SHARED_MAPPING_ALIGNMENT: u64 = 2 * 1024 * 1024;
+const USER_CANONICAL_LIMIT: u64 = 1 << 47;
+const _: () = assert!(SHARED_ARENA_BASE < USER_CANONICAL_LIMIT);
+const _: () = assert!(SHARED_ARENA_BASE + SHARED_ARENA_SIZE <= USER_CANONICAL_LIMIT);
+const _: () = assert!(SHARED_ARENA_BASE % SHARED_MAPPING_ALIGNMENT == 0);
 
 const CR4_LA57: u64 = 1 << 12;
 const PHYSICAL_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
@@ -228,6 +233,29 @@ impl PageMapper {
         let pte = Self::read_entry(pt, ((virtual_address >> 12) & 0x1FF) as usize);
         Ok(pte & (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE)
             == (PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE))
+    }
+
+    fn is_user_executable(&self, virtual_address: u64) -> Result<bool, PagingError> {
+        if !is_canonical(virtual_address) { return Err(PagingError::InvalidAddress); }
+        let root = self.table_pointer(self.root_physical)?;
+        let pml4e = Self::read_entry(root, ((virtual_address >> 39) & 0x1FF) as usize);
+        if pml4e & (PAGE_PRESENT | PAGE_USER) != (PAGE_PRESENT | PAGE_USER)
+            || pml4e & PAGE_NO_EXECUTE != 0 { return Ok(false); }
+        if pml4e & PAGE_LARGE != 0 { return Err(PagingError::HugePageConflict); }
+        let pdpt = self.table_pointer(pml4e & PHYSICAL_ADDRESS_MASK)?;
+        let pdpte = Self::read_entry(pdpt, ((virtual_address >> 30) & 0x1FF) as usize);
+        if pdpte & (PAGE_PRESENT | PAGE_USER) != (PAGE_PRESENT | PAGE_USER)
+            || pdpte & PAGE_NO_EXECUTE != 0 { return Ok(false); }
+        if pdpte & PAGE_LARGE != 0 { return Ok(true); }
+        let pd = self.table_pointer(pdpte & PHYSICAL_ADDRESS_MASK)?;
+        let pde = Self::read_entry(pd, ((virtual_address >> 21) & 0x1FF) as usize);
+        if pde & (PAGE_PRESENT | PAGE_USER) != (PAGE_PRESENT | PAGE_USER)
+            || pde & PAGE_NO_EXECUTE != 0 { return Ok(false); }
+        if pde & PAGE_LARGE != 0 { return Ok(true); }
+        let pt = self.table_pointer(pde & PHYSICAL_ADDRESS_MASK)?;
+        let pte = Self::read_entry(pt, ((virtual_address >> 12) & 0x1FF) as usize);
+        Ok(pte & (PAGE_PRESENT | PAGE_USER) == (PAGE_PRESENT | PAGE_USER)
+            && pte & PAGE_NO_EXECUTE == 0)
     }
 
     fn is_user_accessible(&self, virtual_address: u64) -> Result<bool, PagingError> {
@@ -815,7 +843,134 @@ impl AddressSpace {
             return Err(PagingError::UserAccessConflict);
         }
 
+        // Read CR3 before mutating the PTE. If the active root cannot be
+        // validated, leave the mapping intact rather than risk a stale TLB entry.
+        let active_root = PageMapper::current()?.root_physical;
         PageMapper::write_entry(pt, index, 0);
+        // An inactive address space is flushed by the scheduler's CR3 reload
+        // before it can run again; PCID is disabled in this kernel.
+        if active_root == self.root_physical {
+            unsafe { asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags)); }
+        }
+        Ok(())
+    }
+
+    /// Finds a free contiguous range in the reserved shared-memory arena.
+    pub fn find_shared_mapping_range(&self, byte_length: usize) -> Result<u64, PagingError> {
+        if byte_length == 0 {
+            return Err(PagingError::InvalidAddress);
+        }
+        let rounded = (byte_length as u64)
+            .checked_add(PAGE_SIZE - 1)
+            .ok_or(PagingError::AddressOverflow)?
+            & !(PAGE_SIZE - 1);
+        let arena_end = SHARED_ARENA_BASE
+            .checked_add(SHARED_ARENA_SIZE)
+            .filter(|end| *end <= USER_CANONICAL_LIMIT)
+            .ok_or(PagingError::AddressOverflow)?;
+        let mut candidate = SHARED_ARENA_BASE;
+        while candidate
+            .checked_add(rounded)
+            .is_some_and(|end| end <= arena_end)
+        {
+            let mut offset = 0;
+            let mut free = true;
+            while offset < rounded {
+                let address = candidate.checked_add(offset).ok_or(PagingError::AddressOverflow)?;
+                if self.translate(address)?.is_some() {
+                    free = false;
+                    break;
+                }
+                offset += PAGE_SIZE;
+            }
+            if free {
+                return Ok(candidate);
+            }
+            candidate = candidate
+                .checked_add(SHARED_MAPPING_ALIGNMENT)
+                .ok_or(PagingError::AddressOverflow)?;
+        }
+        Err(PagingError::NoVirtualRegion)
+    }
+
+    /// Maps HHDM virtual frame addresses as shared user pages. The caller retains
+    /// ownership of every frame; a partial mapping is rolled back before error.
+    pub fn map_user_shared_frames(
+        &mut self,
+        virtual_base: u64,
+        frames: &[u64],
+        writable: bool,
+    ) -> Result<(), PagingError> {
+        if frames.is_empty()
+            || virtual_base < SHARED_ARENA_BASE
+            || virtual_base & (SHARED_MAPPING_ALIGNMENT - 1) != 0
+        {
+            return Err(PagingError::InvalidAddress);
+        }
+        let byte_length = (frames.len() as u64)
+            .checked_mul(PAGE_SIZE)
+            .ok_or(PagingError::AddressOverflow)?;
+        let end = virtual_base.checked_add(byte_length).ok_or(PagingError::AddressOverflow)?;
+        if end > SHARED_ARENA_BASE + SHARED_ARENA_SIZE || end > USER_CANONICAL_LIMIT {
+            return Err(PagingError::NoVirtualRegion);
+        }
+        for (index, frame_virtual) in frames.iter().copied().enumerate() {
+            if frame_virtual == 0 || frame_virtual & (PAGE_SIZE - 1) != 0 {
+                if self.unmap_user_pages(virtual_base, index).is_err() {
+                    return Err(PagingError::AddressSpaceCleanupFailed);
+                }
+                return Err(PagingError::UnalignedAddress);
+            }
+            let physical = match frame_virtual.checked_sub(self.hhdm_offset) {
+                Some(value) if value != 0 && value & !PHYSICAL_ADDRESS_MASK == 0 => value,
+                _ => {
+                    if self.unmap_user_pages(virtual_base, index).is_err() {
+                    return Err(PagingError::AddressSpaceCleanupFailed);
+                }
+                    return Err(PagingError::PhysicalAddressOutOfRange);
+                }
+            };
+            let address = virtual_base
+                .checked_add((index as u64) * PAGE_SIZE)
+                .ok_or(PagingError::AddressOverflow)?;
+            if let Err(error) = self.map_user_page_with_permissions(address, physical, writable, false) {
+                if self.unmap_user_pages(virtual_base, index).is_err() {
+                    return Err(PagingError::AddressSpaceCleanupFailed);
+                }
+                return Err(error);
+            }
+            let permissions_match = matches!(self.is_user_accessible(address), Ok(true))
+                && matches!(self.is_user_writable(address), Ok(value) if value == writable)
+                && matches!(self.is_user_executable(address), Ok(false));
+            if !permissions_match {
+                if self.unmap_user_pages(virtual_base, index + 1).is_err() {
+                    return Err(PagingError::AddressSpaceCleanupFailed);
+                }
+                return Err(PagingError::VerificationFailed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes a complete shared mapping. Frames remain owned by the object.
+    pub fn unmap_user_pages(
+        &mut self,
+        virtual_base: u64,
+        page_count: usize,
+    ) -> Result<(), PagingError> {
+        if virtual_base & (PAGE_SIZE - 1) != 0 {
+            return Err(PagingError::UnalignedAddress);
+        }
+        for index in 0..page_count {
+            let address = virtual_base
+                .checked_add((index as u64) * PAGE_SIZE)
+                .ok_or(PagingError::AddressOverflow)?;
+            // Rollback may already have removed part of a prefix. Missing
+            // leaves are safe to skip; malformed page-table paths still fail.
+            if self.translate(address)?.is_some() {
+                self.unmap_user_page(address)?;
+            }
+        }
         Ok(())
     }
 
@@ -825,6 +980,22 @@ impl AddressSpace {
             hhdm_offset: self.hhdm_offset,
         }
         .translate(virtual_address)
+    }
+
+    pub fn is_user_executable(&self, virtual_address: u64) -> Result<bool, PagingError> {
+        PageMapper {
+            root_physical: self.root_physical,
+            hhdm_offset: self.hhdm_offset,
+        }
+        .is_user_executable(virtual_address)
+    }
+
+    pub fn is_user_writable(&self, virtual_address: u64) -> Result<bool, PagingError> {
+        PageMapper {
+            root_physical: self.root_physical,
+            hhdm_offset: self.hhdm_offset,
+        }
+        .is_user_writable(virtual_address)
     }
 
     pub fn is_user_accessible(&self, virtual_address: u64) -> Result<bool, PagingError> {

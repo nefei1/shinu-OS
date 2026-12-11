@@ -1,0 +1,39 @@
+FROM ubuntu:24.04
+
+LABEL org.opencontainers.image.source="https://github.com/nefei1/shinu-OS"
+LABEL org.opencontainers.image.description="Reproducible Rust and QEMU CI environment for Shinu OS"
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG RUST_TOOLCHAIN=nightly-2026-06-07
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        make \
+        mtools \
+        nasm \
+        ovmf \
+        python3 \
+        qemu-system-x86 \
+        xorriso \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CARGO_HOME="/opt/cargo"
+ENV RUSTUP_HOME="/opt/rustup"
+ENV PATH="/opt/cargo/bin:${PATH}"
+ENV RUST_TOOLCHAIN="${RUST_TOOLCHAIN}"
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init \
+    && sh /tmp/rustup-init -y --profile minimal --default-toolchain none \
+    && rm /tmp/rustup-init \
+    && rustup toolchain install "${RUST_TOOLCHAIN}" \
+        --profile minimal \
+        --component rust-src \
+        --component rustfmt \
+        --target x86_64-unknown-none \
+    && test -f "${RUSTUP_HOME}/toolchains/${RUST_TOOLCHAIN}-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/Cargo.lock"
+
+WORKDIR /workspace

@@ -28,6 +28,14 @@ const SYSCALL_LSOF: u64 = 18;
 
 const SYSCALL_IPC_SEND: u64 = 19;
 const SYSCALL_IPC_RECEIVE: u64 = 20;
+
+const SYSCALL_SHM_CREATE: u64 = 21;
+const SYSCALL_SHM_GRANT: u64 = 22;
+const SYSCALL_SHM_MAP: u64 = 23;
+const SYSCALL_SHM_UNMAP: u64 = 24;
+const SYSCALL_SHM_CLOSE: u64 = 25;
+const SYSCALL_SHM_REVOKE: u64 = 26;
+
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
@@ -183,6 +191,48 @@ pub extern "C" fn dispatch(frame: *const u64) {
             );
             unsafe { frame.add(14).write_volatile(result); }
         }
+        SYSCALL_SHM_CREATE => {
+            interrupts::enable();
+            let result = usize::try_from(first_argument).ok().map_or(
+                ERROR_INVALID_ARGUMENT,
+                |size| scheduler::shared_memory_create(size)
+                    .map_or_else(map_shared_error, |token| token),
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_GRANT => {
+            interrupts::enable();
+            let result = scheduler::ProcessId::from_raw(first_argument)
+                .ok_or(scheduler::SharedMemoryError::TargetNotFound)
+                .and_then(|pid| scheduler::shared_memory_grant(
+                    pid, second_argument, third_argument,
+                ))
+                .map_or_else(map_shared_error, |token| token);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_MAP => {
+            interrupts::enable();
+            let result = map_shared_memory(second_argument, third_argument, first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_UNMAP => {
+            interrupts::enable();
+            let result = scheduler::shared_memory_unmap(first_argument)
+                .map_or_else(map_shared_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_CLOSE => {
+            interrupts::enable();
+            let result = scheduler::shared_memory_close(first_argument)
+                .map_or_else(map_shared_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SHM_REVOKE => {
+            interrupts::enable();
+            let result = scheduler::shared_memory_revoke(first_argument)
+                .map_or_else(map_shared_error, |count| count as u64);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         SYSCALL_MKDIR => {
             let result = mutate_user_path(first_argument, second_argument, scheduler::mkdir_user_path);
             unsafe { frame.add(14).write_volatile(result); }
@@ -229,6 +279,49 @@ pub extern "C" fn dispatch(frame: *const u64) {
     }
 }
 
+
+fn map_shared_error(error: scheduler::SharedMemoryError) -> u64 {
+    match error {
+        scheduler::SharedMemoryError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::SharedMemoryError::InvalidArgument => ERROR_INVALID_ARGUMENT,
+        scheduler::SharedMemoryError::InvalidHandle => ERROR_BAD_FILE_DESCRIPTOR,
+        scheduler::SharedMemoryError::HandleTableFull | scheduler::SharedMemoryError::ObjectTableFull => ERROR_TOO_MANY_FILES,
+        scheduler::SharedMemoryError::OutOfMemory => ERROR_NO_MEMORY,
+        scheduler::SharedMemoryError::TokenExhausted => ERROR_TOO_MANY_TRIES,
+        scheduler::SharedMemoryError::TargetNotFound => ERROR_NO_SUCH_PROCESS,
+        scheduler::SharedMemoryError::PermissionDenied => ERROR_PERMISSION_DENIED,
+        scheduler::SharedMemoryError::AlreadyMapped => ERROR_BUSY,
+        scheduler::SharedMemoryError::NotMapped => ERROR_INVALID_ARGUMENT,
+        scheduler::SharedMemoryError::Paging(crate::paging::PagingError::OutOfMemory | crate::paging::PagingError::NoVirtualRegion) => ERROR_NO_MEMORY,
+        scheduler::SharedMemoryError::Paging(_) | scheduler::SharedMemoryError::MappingInconsistent => ERROR_IO,
+    }
+}
+
+fn map_shared_memory(base_output: u64, size_output: u64, handle: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    // Keep mapping publication and copy-out in one non-preemptible operation.
+    // Otherwise a GRANT holder could revoke the handle after the PTEs are
+    // installed but before this process receives the returned virtual address.
+    let _preemption = scheduler::PreemptionGuard::new();
+    // The guard's depth counter prevents context switches, so IRQ delivery can
+    // resume while the mapping and its output pointers are handled atomically.
+    interrupts::enable();
+    if !paging::current_user_range_writable(base_output, core::mem::size_of::<u64>())
+        || !paging::current_user_range_writable(size_output, core::mem::size_of::<u64>()) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let Some(base_end) = base_output.checked_add(8) else { return ERROR_BAD_ADDRESS; };
+    let Some(size_end) = size_output.checked_add(8) else { return ERROR_BAD_ADDRESS; };
+    if base_output < size_end && size_output < base_end { return ERROR_BAD_ADDRESS; }
+    match scheduler::shared_memory_map(handle) {
+        Ok((base, size)) => unsafe {
+            core::ptr::write_unaligned(base_output as *mut u64, base);
+            core::ptr::write_unaligned(size_output as *mut u64, size);
+            0
+        },
+        Err(error) => map_shared_error(error),
+    }
+}
 
 fn map_ipc_error(error: scheduler::IpcError) -> u64 {
     match error {

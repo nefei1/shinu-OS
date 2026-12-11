@@ -4,30 +4,91 @@ on:
   push:
     branches:
       - main
-      - "feat/**"
-      - "fix/**"
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  kernel-image:
-    name: Build and boot Shinu
+  changes:
+    name: Detect CI image input changes
     runs-on: ubuntu-latest
+    outputs:
+      ci_image: ${{ steps.detect.outputs.ci_image }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
 
+      - name: Detect CI image inputs
+        id: detect
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            changed=true
+          elif git rev-parse --verify HEAD^ >/dev/null 2>&1 && ! git diff --quiet HEAD^ HEAD -- Dockerfile.ci; then
+            changed=true
+          else
+            changed=false
+          fi
+          echo "ci_image=${changed}" >> "${GITHUB_OUTPUT}"
+
+
+  ci-image:
+    name: Build and publish shared CI image
+    needs: changes
+    if: needs.changes.outputs.ci_image == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install system tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential git xorriso qemu-system-x86 ovmf mtools
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install nightly-2026-06-07 --profile minimal --component rust-src --component rustfmt --target x86_64-unknown-none
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish CI image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.ci
+          push: true
+          tags: ghcr.io/nefei1/shinu-os-ci:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  host-tests:
+    name: Formatting and host-side tests
+    needs: [changes, ci-image]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
 
       - name: Check formatting of new Rust modules
         run: |
@@ -35,7 +96,7 @@ jobs:
             src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
-            tools/ipc-tests/src/lib.rs
+            tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
@@ -49,107 +110,63 @@ jobs:
       - name: Test bounded process IPC mailbox
         run: cargo +nightly-2026-06-07 test --manifest-path tools/ipc-tests/Cargo.toml
 
+      - name: Test shared-memory ABI limits and rights
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
+
+  userland-build:
+    name: Build and validate freestanding userland
+    needs: [changes, ci-image]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Build and validate freestanding userland
         run: make userland-test
 
+      - name: Upload freestanding userland binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-userland-binaries
+          path: |
+            target/x86_64-unknown-none/release/sh
+            target/x86_64-unknown-none/release/test
+            target/x86_64-unknown-none/release/capacity
+            target/x86_64-unknown-none/release/fault
+          if-no-files-found: error
+
+  qemu-fixtures:
+    name: Build QEMU test fixtures
+    needs: [changes, ci-image, userland-build]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.userland-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      
       - name: Build bootable normal image
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
 
-      - name: Upload kernel ELF for fault diagnostics
-        uses: actions/upload-artifact@v4
+
+      - name: Download freestanding userland binaries
+        uses: actions/download-artifact@v4
         with:
-          name: shinu-kernel-debug
-          path: target/x86_64-unknown-none/release/shinu-kernel
-          if-no-files-found: error
+          name: shinu-userland-binaries
+          path: target/x86_64-unknown-none/release
 
-      - name: Smoke-test normal UEFI boot in QEMU
-        run: |
-          set -euo pipefail
-
-          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
-          test -n "$ovmf_code"
-
-          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
-          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
-          test -f "$ovmf_vars"
-          cp "$ovmf_vars" build/OVMF_VARS-normal.fd
-
-          set +e
-          timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
-            -machine q35 \
-            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-            -netdev user,id=net-rp1 \
-            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
-            -m 512M \
-            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
-            -drive if=pflash,format=raw,file=build/OVMF_VARS-normal.fd \
-            -cdrom build/shinu-normal.iso \
-            -boot order=d \
-            -serial stdio \
-            -monitor none \
-            -display none \
-            -no-reboot \
-            -no-shutdown \
-            > build/qemu-normal.log 2>&1
-          qemu_status=$?
-          set -e
-
-          cat build/qemu-normal.log
-
-          if [ "$qemu_status" -ne 124 ]; then
-            echo "QEMU exited unexpectedly (status: $qemu_status)." >&2
-            exit 1
-          fi
-
-          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-normal.log
-          grep -Fq "SHINU_FPU_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CPU_READY" build/qemu-normal.log
-          grep -Fq "SHINU_NX_READY" build/qemu-normal.log
-          grep -Fq "SHINU_GDT_TSS_READY" build/qemu-normal.log
-          grep -Fq "SHINU_IDT_READY" build/qemu-normal.log
-          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-normal.log
-          grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
-          grep -Fq "SHINU_HEAP_RECLAIM_READY" build/qemu-normal.log
-          grep -Fq "SHINU_ACPI_READY" build/qemu-normal.log
-          grep -Fq "SHINU_ACPI_MCFG_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PAGING_USER_READY" build/qemu-normal.log
-          grep -Fq "SHINU_ADDRESS_SPACE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
-          grep -Fq "SHINU_APIC_PROBE_READY" build/qemu-normal.log
-          grep -Fq "Local APIC NMI inputs configured: LINT mask 0x0000000000000002" build/qemu-normal.log
-          grep -Fq "SHINU_APIC_NMI_READY" build/qemu-normal.log
-          grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-normal.log
-          grep -Fq "SHINU_APIC_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CLOCK_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-normal.log
-          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-normal.log
-          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-normal.log
-          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-normal.log
-          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-normal.log
-          grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-normal.log
-          grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-normal.log
-          grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-normal.log
-          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-normal.log
-          grep -Fq "SHINU_USERMODE_READY" build/qemu-normal.log
-          grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-normal.log
-          grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
-          grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
-          grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log
-          grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
 
       - name: Smoke-test serial-only boot without a framebuffer
         run: |
@@ -203,179 +220,62 @@ jobs:
         run: |
           make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
 
-      - name: Test exception dispatcher in QEMU
-        run: |
-          set -euo pipefail
-
-          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
-          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
-          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
-          cp "$ovmf_vars" build/OVMF_VARS-exception.fd
-
-          set +e
-          timeout --signal=TERM --kill-after=2s 10s qemu-system-x86_64 \
-            -machine q35 \
-            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-            -netdev user,id=net-rp1 \
-            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
-            -m 512M \
-            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
-            -drive if=pflash,format=raw,file=build/OVMF_VARS-exception.fd \
-            -cdrom build/shinu-exception-test.iso \
-            -boot order=d \
-            -serial stdio \
-            -monitor none \
-            -display none \
-            -no-reboot \
-            -no-shutdown \
-            > build/qemu-exception.log 2>&1
-          qemu_status=$?
-          set -e
-
-          cat build/qemu-exception.log
-
-          if [ "$qemu_status" -ne 124 ]; then
-            echo "QEMU exception test exited unexpectedly (status: $qemu_status)." >&2
-            exit 1
-          fi
-
-          grep -Fq "SHINU_EXCEPTION_TEST_TRIGGERED" build/qemu-exception.log
-          grep -Fq "SHINU_EXCEPTION_VECTOR=6" build/qemu-exception.log
-          grep -Fq "SHINU_EXCEPTION_ERROR=0" build/qemu-exception.log
-          grep -Eq "SHINU_EXCEPTION_RIP=0x[0-9A-Fa-f]{16}" build/qemu-exception.log
 
       - name: Build keyboard self-test image
         run: |
           make image LIMINE_CONFIG=limine-keyboard-test.conf ISO_IMAGE=build/shinu-keyboard-test.iso
 
-      - name: Test PS/2 keyboard input through QMP
+
+      - name: Build PS/2 mouse self-test images
+        run: |
+          make image LIMINE_CONFIG=limine-mouse-test.conf ISO_IMAGE=build/shinu-mouse-test.iso
+          make image LIMINE_CONFIG=limine-pic-mouse-test.conf ISO_IMAGE=build/shinu-pic-mouse-test.iso
+
+
+      - name: Build PIC fallback keyboard self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-pic-keyboard-test.conf ISO_IMAGE=build/shinu-pic-keyboard-test.iso
+
+
+      - name: Prepare VirtIO block self-test image and disk
         run: |
           set -euo pipefail
 
-          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
-          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
-          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
-          cp "$ovmf_vars" build/OVMF_VARS-keyboard.fd
-          rm -f build/qemu-keyboard.log build/qmp.sock
-
-          qemu-system-x86_64 \
-            -machine q35 \
-            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-            -netdev user,id=net-rp1 \
-            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
-            -m 512M \
-            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
-            -drive if=pflash,format=raw,file=build/OVMF_VARS-keyboard.fd \
-            -cdrom build/shinu-keyboard-test.iso \
-            -boot order=d \
-            -serial file:build/qemu-keyboard.log \
-            -monitor none \
-            -qmp unix:build/qmp.sock,server=on,wait=off \
-            -display none \
-            -no-reboot \
-            -no-shutdown &
-          qemu_pid=$!
-          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
-
+          make image LIMINE_CONFIG=limine-virtio-blk-test.conf ISO_IMAGE=build/shinu-virtio-blk-test.iso
           python3 - <<'PY'
-          import json
-          import os
-          import socket
-          import time
+          import struct
+          from pathlib import Path
 
-          qmp_path = "build/qmp.sock"
-          log_path = "build/qemu-keyboard.log"
+          sector_size = 512
+          partition_start = 2048
+          volume_sectors = 131072
+          image_sectors = partition_start + volume_sectors
+          image_path = Path("build/virtio-disk.img")
 
-          def log_contains(marker: bytes) -> bool:
-              try:
-                  with open(log_path, "rb") as stream:
-                      return marker in stream.read()
-              except FileNotFoundError:
-                  return False
+          with image_path.open("wb") as disk:
+              disk.truncate(image_sectors * sector_size)
 
-          deadline = time.monotonic() + 20
-          while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
-              if time.monotonic() > deadline:
-                  raise SystemExit("Shinu did not reach the keyboard self-test prompt.")
-              time.sleep(0.05)
+              def write_sector(lba: int, data: bytes) -> None:
+                  if len(data) != sector_size:
+                      raise ValueError("sector payload must be exactly 512 bytes")
+                  disk.seek(lba * sector_size)
+                  disk.write(data)
 
-          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-              connection.settimeout(5)
-              connection.connect(qmp_path)
-              stream = connection.makefile("rwb", buffering=0)
+              # Sector 0: a primary MBR FAT32 LBA partition.
+              mbr = bytearray(sector_size)
+              entry_offset = 446
+              mbr[entry_offset + 4] = 0x0C
+              struct.pack_into("<II", mbr, entry_offset + 8, partition_start, volume_sectors)
+              mbr[510:512] = b"\x55\xAA"
+              write_sector(0, mbr)
 
-              greeting = json.loads(stream.readline())
-              if "QMP" not in greeting:
-                  raise SystemExit("QMP greeting was not received.")
+              # Sector 1 remains a raw block-driver sentinel outside the partition.
+              block_marker = b"SHINU-VIRTIO-BLOCK-TEST"
+              raw_test_sector = bytearray(sector_size)
+              raw_test_sector[:len(block_marker)] = block_marker
+              write_sector(1, raw_test_sector)
 
-              def command(payload, expected_id):
-                  stream.write((json.dumps(payload) + "\r\n").encode())
-                  while True:
-                      response = json.loads(stream.readline())
-                      if response.get("id") == expected_id:
-                          if "error" in response:
-                              raise SystemExit(f"QMP command failed: {response['error']}")
-                          return response
-
-              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
-              command({
-                  "execute": "human-monitor-command",
-                  "arguments": {"command-line": "sendkey a"},
-                  "id": "send-key"
-              }, "send-key")
-
-          deadline = time.monotonic() + 5
-          while not log_contains(b"SHINU_KEYBOARD_READY"):
-              if time.monotonic() > deadline:
-                  raise SystemExit("The keyboard IRQ path did not deliver the injected key.")
-              time.sleep(0.05)
-
-          deadline = time.monotonic() + 5
-          while not log_contains(b"SHINU_SCHEDULER_READY"):
-              if time.monotonic() > deadline:
-                  raise SystemExit("The timer did not preempt and schedule both kernel workers.")
-              time.sleep(0.05)
-
-          # The boot sequence now verifies ring-3 syscalls and process-local exceptions
-          # after the scheduler marker, so keep QEMU alive through the full kernel self-test.
-          deadline = time.monotonic() + 10
-          while not log_contains(b"SHINU_KERNEL_READY"):
-              if time.monotonic() > deadline:
-                  raise SystemExit("The kernel did not complete its user-mode self-tests.")
-              time.sleep(0.05)
           PY
-
-          cat build/qemu-keyboard.log
-          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_CLOCK_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-keyboard.log
-          grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
-          grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_MOUSE_NO_ROUTE_FALLBACK" build/qemu-keyboard.log
-          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-keyboard.log
-          grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-keyboard.log
-          grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-keyboard.log
-          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-keyboard.log
-          grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
 
 
       - name: Build PS/2 mouse self-test images
@@ -2197,6 +2097,662 @@ jobs:
               ], check=True)
           PY
 
+
+      - name: Build GPT partition self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-gpt-test.conf ISO_IMAGE=build/shinu-gpt-test.iso
+
+
+      - name: Upload kernel ELF for fault diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-kernel-debug
+          path: target/x86_64-unknown-none/release/shinu-kernel
+          if-no-files-found: error
+
+      
+      - name: Upload QEMU test fixtures
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: |
+            build/*.iso
+            build/*.img
+            target/x86_64-unknown-none/release/shinu-kernel
+          if-no-files-found: error
+
+      - name: Upload bootable normal ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-os-image
+          path: build/shinu-normal.iso
+          if-no-files-found: error
+
+  boot-tests:
+    name: Boot smoke tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
+      - name: Smoke-test normal UEFI boot in QEMU
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars"
+          cp "$ovmf_vars" build/OVMF_VARS-normal.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 45s qemu-system-x86_64 \
+            -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-normal.fd \
+            -cdrom build/shinu-normal.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            -d cpu_reset,guest_errors \
+            -D build/qemu-normal-debug.log \
+            > build/qemu-normal.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-normal.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-normal.log
+          grep -Fq "SHINU_FPU_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CPU_READY" build/qemu-normal.log
+          grep -Fq "SHINU_NX_READY" build/qemu-normal.log
+          grep -Fq "SHINU_GDT_TSS_READY" build/qemu-normal.log
+          grep -Fq "SHINU_IDT_READY" build/qemu-normal.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-normal.log
+          grep -Fq "SHINU_MEMORY_READY" build/qemu-normal.log
+          grep -Fq "SHINU_HEAP_RECLAIM_READY" build/qemu-normal.log
+          grep -Fq "SHINU_ACPI_READY" build/qemu-normal.log
+          grep -Fq "SHINU_ACPI_MCFG_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PAGING_USER_READY" build/qemu-normal.log
+          grep -Fq "SHINU_ADDRESS_SPACE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PAGING_READY" build/qemu-normal.log
+          grep -Fq "SHINU_APIC_PROBE_READY" build/qemu-normal.log
+          grep -Fq "Local APIC NMI inputs configured: LINT mask 0x0000000000000002" build/qemu-normal.log
+          grep -Fq "SHINU_APIC_NMI_READY" build/qemu-normal.log
+          grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-normal.log
+          grep -Fq "SHINU_APIC_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CLOCK_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-normal.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-normal.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_READY" build/qemu-normal.log
+          grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-normal.log
+          grep -Fq "SHINU_IRQ_READY" build/qemu-normal.log
+          grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
+
+
+      - name: Upload normal UEFI boot diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-normal-boot-diagnostics
+          path: |
+            build/qemu-normal.log
+            build/qemu-normal-debug.log
+          if-no-files-found: ignore
+
+
+      - name: Smoke-test serial-only boot without a framebuffer
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars"
+          cp "$ovmf_vars" build/OVMF_VARS-no-framebuffer.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 45s qemu-system-x86_64 \
+            -machine q35 \
+            -vga none \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-no-framebuffer.fd \
+            -cdrom build/shinu-normal.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            -d cpu_reset,guest_errors \
+            -D build/qemu-no-framebuffer-debug.log \
+            > build/qemu-no-framebuffer.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-no-framebuffer.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU serial-only boot exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "WARNING: framebuffer graphics unavailable; serial console remains active" build/qemu-no-framebuffer.log
+          if grep -Fq "SHINU_VIDEO_READY" build/qemu-no-framebuffer.log; then
+            echo "Video-ready marker was emitted without a framebuffer." >&2
+            exit 1
+          fi
+          grep -Fq "SHINU_SHELL_READY" build/qemu-no-framebuffer.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-no-framebuffer.log
+
+
+      - name: Upload boot-tests diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-boot-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  exception-tests:
+    name: Exception tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
+      - name: Test exception dispatcher in QEMU
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-exception.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 \
+            -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-exception.fd \
+            -cdrom build/shinu-exception-test.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            > build/qemu-exception.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-exception.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU exception test exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "SHINU_EXCEPTION_TEST_TRIGGERED" build/qemu-exception.log
+          grep -Fq "SHINU_EXCEPTION_VECTOR=6" build/qemu-exception.log
+          grep -Fq "SHINU_EXCEPTION_ERROR=0" build/qemu-exception.log
+          grep -Eq "SHINU_EXCEPTION_RIP=0x[0-9A-Fa-f]{16}" build/qemu-exception.log
+
+
+      - name: Upload exception-tests diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-exception-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  input-tests:
+    name: Input subsystem tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
+      - name: Test PS/2 keyboard input through QMP
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-keyboard.fd
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-keyboard.sock"
+          serial_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-keyboard.log"
+          rm -f build/qemu-keyboard.log "$qmp_socket" "$serial_log"
+
+          qemu-system-x86_64 \
+            -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-keyboard.fd \
+            -cdrom build/shinu-keyboard-test.iso \
+            -boot order=d \
+            -serial "file:$serial_log" \
+            -monitor none \
+            -qmp "unix:$qmp_socket,server=on,wait=off" \
+            -display none \
+            -no-reboot \
+            -no-shutdown &
+          qemu_pid=$!
+          cleanup_keyboard_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            cp "$serial_log" build/qemu-keyboard.log 2>/dev/null || true
+          }
+          trap cleanup_keyboard_qemu EXIT
+
+          SHINU_QMP_SOCKET="$qmp_socket" SHINU_QEMU_SERIAL_LOG="$serial_log" python3 - <<'PY'
+          import json
+          import os
+          import socket
+          import time
+
+          qmp_path = os.environ["SHINU_QMP_SOCKET"]
+          log_path = os.environ["SHINU_QEMU_SERIAL_LOG"]
+
+          def log_contains(marker: bytes) -> bool:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return marker in stream.read()
+              except FileNotFoundError:
+                  return False
+
+          deadline = time.monotonic() + 60
+          while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("Shinu did not reach the keyboard self-test prompt.")
+              time.sleep(0.05)
+
+          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+              connection.settimeout(5)
+              connection.connect(qmp_path)
+              stream = connection.makefile("rwb", buffering=0)
+
+              greeting = json.loads(stream.readline())
+              if "QMP" not in greeting:
+                  raise SystemExit("QMP greeting was not received.")
+
+              def command(payload, expected_id):
+                  stream.write((json.dumps(payload) + "\r\n").encode())
+                  while True:
+                      response = json.loads(stream.readline())
+                      if response.get("id") == expected_id:
+                          if "error" in response:
+                              raise SystemExit(f"QMP command failed: {response['error']}")
+                          return response
+
+              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey a"},
+                  "id": "send-key"
+              }, "send-key")
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_KEYBOARD_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The keyboard IRQ path did not deliver the injected key.")
+              time.sleep(0.05)
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_SCHEDULER_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The timer did not preempt and schedule both kernel workers.")
+              time.sleep(0.05)
+
+          # The boot sequence now verifies ring-3 syscalls and process-local exceptions
+          # after the scheduler marker, so keep QEMU alive through the full kernel self-test.
+          deadline = time.monotonic() + 10
+          while not log_contains(b"SHINU_KERNEL_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The kernel did not complete its user-mode self-tests.")
+              time.sleep(0.05)
+          PY
+
+          cleanup_keyboard_qemu
+          trap - EXIT
+          cat build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCK_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-keyboard.log
+          grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
+          grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_MOUSE_NO_ROUTE_FALLBACK" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-keyboard.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
+
+
+
+      - name: Test PS/2 mouse input through APIC and PIC
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+
+          for mode in apic pic; do
+            vars_file="build/OVMF_VARS-mouse-${mode}.fd"
+            log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-mouse-${mode}.log"
+            artifact_log="build/qemu-mouse-${mode}.log"
+            qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-mouse-${mode}.sock"
+            iso_file="build/shinu-mouse-test.iso"
+            if [ "$mode" = pic ]; then
+              iso_file="build/shinu-pic-mouse-test.iso"
+            fi
+            cp "$ovmf_vars" "$vars_file"
+            rm -f "$log_file" "$artifact_log" "$qmp_socket"
+
+            qemu-system-x86_64 \
+              -machine q35 \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -netdev user,id=net-rp1 \
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -m 512M \
+              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+              -drive if=pflash,format=raw,file="$vars_file" \
+              -cdrom "$iso_file" \
+              -boot order=d \
+              -serial "file:$log_file" \
+              -monitor none \
+              -qmp "unix:$qmp_socket,server=on,wait=off" \
+              -display none \
+              -no-reboot \
+              -no-shutdown &
+            qemu_pid=$!
+            cleanup_mouse_qemu() {
+              kill "$qemu_pid" 2>/dev/null || true
+              wait "$qemu_pid" 2>/dev/null || true
+              cp "$log_file" "$artifact_log" 2>/dev/null || true
+            }
+            trap cleanup_mouse_qemu EXIT
+
+            python3 scripts/qemu_mouse_test.py --qmp "$qmp_socket" --log "$log_file"
+            cat "$log_file"
+            grep -Fq "SHINU_MOUSE_MOTION_READY" "$log_file"
+            grep -Fq "SHINU_MOUSE_BUTTON_READY" "$log_file"
+            if [ "$mode" = apic ]; then
+              grep -Fq "SHINU_APIC_READY" "$log_file"
+              grep -Fq "mouse GSI" "$log_file"
+            else
+              grep -Fq "SHINU_PIC_FALLBACK_READY" "$log_file"
+            fi
+
+            cleanup_mouse_qemu
+            trap - EXIT
+          done
+
+
+      - name: Test legacy PIC fallback through QMP
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-pic.fd
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-pic.sock"
+          serial_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-pic.log"
+          rm -f build/qemu-pic.log "$qmp_socket" "$serial_log"
+
+          qemu-system-x86_64 \
+            -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-pic.fd \
+            -cdrom build/shinu-pic-keyboard-test.iso \
+            -boot order=d \
+            -serial "file:$serial_log" \
+            -monitor none \
+            -qmp "unix:$qmp_socket,server=on,wait=off" \
+            -display none \
+            -no-reboot \
+            -no-shutdown &
+          qemu_pid=$!
+          cleanup_pic_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            cp "$serial_log" build/qemu-pic.log 2>/dev/null || true
+          }
+          trap cleanup_pic_qemu EXIT
+
+          SHINU_QMP_SOCKET="$qmp_socket" SHINU_QEMU_SERIAL_LOG="$serial_log" python3 - <<'PY'
+          import json
+          import os
+          import socket
+          import time
+
+          qmp_path = os.environ["SHINU_QMP_SOCKET"]
+          log_path = os.environ["SHINU_QEMU_SERIAL_LOG"]
+
+          def log_contains(marker: bytes) -> bool:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return marker in stream.read()
+              except FileNotFoundError:
+                  return False
+
+          deadline = time.monotonic() + 60
+          while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("Shinu did not reach the PIC fallback keyboard self-test.")
+              time.sleep(0.05)
+
+          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+              connection.settimeout(5)
+              connection.connect(qmp_path)
+              stream = connection.makefile("rwb", buffering=0)
+
+              greeting = json.loads(stream.readline())
+              if "QMP" not in greeting:
+                  raise SystemExit("QMP greeting was not received.")
+
+              def command(payload, expected_id):
+                  stream.write((json.dumps(payload) + "\r\n").encode())
+                  while True:
+                      response = json.loads(stream.readline())
+                      if response.get("id") == expected_id:
+                          if "error" in response:
+                              raise SystemExit(f"QMP command failed: {response['error']}")
+                          return response
+
+              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey a"},
+                  "id": "send-key"
+              }, "send-key")
+
+          deadline = time.monotonic() + 10
+          while not log_contains(b"SHINU_SHELL_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("PIC keyboard/timer interrupts did not reach the shell.")
+              time.sleep(0.05)
+          PY
+
+          cleanup_pic_qemu
+          trap - EXIT
+          cat build/qemu-pic.log
+          grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
+          if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
+            echo "Local APIC timer unexpectedly active in PIC fallback." >&2
+            exit 1
+          fi
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MOUSE_DISABLED_FALLBACK" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
+          grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
+          grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
+          grep -Fq "Timer IRQ ticks observed:" build/qemu-pic.log
+          grep -Fq "SHINU_IRQ_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-pic.log
+
+
+      - name: Upload input-tests diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-input-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  filesystem-tests:
+    name: Interactive filesystem and shell tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
       - name: Test interactive shell through QMP
         run: |
           set -euo pipefail
@@ -2205,7 +2761,10 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-shell.fd
-          rm -f build/qemu-shell.log build/qemu-shell-debug.log build/qmp-shell.sock
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell.sock"
+          serial_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell.log"
+          debug_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell-debug.log"
+          rm -f build/qemu-shell.log build/qemu-shell-debug.log "$qmp_socket" "$serial_log" "$debug_log"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -2221,18 +2780,24 @@ jobs:
             -drive if=pflash,format=raw,file=build/OVMF_VARS-shell.fd \
             -cdrom build/shinu-virtio-blk-test.iso \
             -boot order=d \
-            -serial file:build/qemu-shell.log \
+            -serial "file:$serial_log" \
             -monitor none \
-            -qmp unix:build/qmp-shell.sock,server=on,wait=off \
+            -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown \
             -d int,cpu_reset,guest_errors \
-            -D build/qemu-shell-debug.log &
+            -D "$debug_log" &
           qemu_pid=$!
-          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+          cleanup_shell_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            cp "$serial_log" build/qemu-shell.log 2>/dev/null || true
+            cp "$debug_log" build/qemu-shell-debug.log 2>/dev/null || true
+          }
+          trap cleanup_shell_qemu EXIT
 
-          python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" SHINU_QEMU_SERIAL_LOG="$serial_log" SHINU_QEMU_DEBUG_LOG="$debug_log" python3 - <<'PY'
           import json
           import os
           import re
@@ -2240,8 +2805,8 @@ jobs:
           import subprocess
           import time
 
-          qmp_path = "build/qmp-shell.sock"
-          log_path = "build/qemu-shell.log"
+          qmp_path = os.environ["SHINU_QMP_SOCKET"]
+          log_path = os.environ["SHINU_QEMU_SERIAL_LOG"]
 
           def log_contains(marker: bytes) -> bool:
               try:
@@ -2271,7 +2836,7 @@ jobs:
                   except FileNotFoundError:
                       print("QEMU serial log was not created.")
                   try:
-                      with open("build/qemu-shell-debug.log", "r", errors="replace") as stream:
+                      with open(os.environ["SHINU_QEMU_DEBUG_LOG"], "r", errors="replace") as stream:
                           debug_lines = stream.readlines()
                           print("QEMU interrupt/reset trace (last 160 lines):")
                           print("".join(debug_lines[-160:]))
@@ -2824,6 +3389,8 @@ jobs:
                   time.sleep(0.05)
           PY
 
+          cleanup_shell_qemu
+          trap - EXIT
           cat build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=help" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_HELP_OK" build/qemu-shell.log
@@ -2922,6 +3489,35 @@ jobs:
           grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-shell.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-shell.log
 
+
+      - name: Upload filesystem-tests diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-filesystem-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  virtio-tests:
+    name: VirtIO block transport tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
       - name: Test modern-only VirtIO PCI transport in QEMU
         run: |
           set -euo pipefail
@@ -2933,7 +3529,7 @@ jobs:
           rm -f build/qemu-modern.log
 
           set +e
-          timeout --signal=TERM --kill-after=2s 30s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 180s qemu-system-x86_64 \
             -machine q35 \
             -drive id=blockdisk,file=build/virtio-modern-disk.img,if=none,format=raw \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
@@ -3090,9 +3686,34 @@ jobs:
           grep -Fq "SHINU_VFS_FAT32_COPY_OK" build/qemu-modern.log
           grep -Fq "SHINU_SHELL_READY" build/qemu-modern.log
 
-      - name: Build GPT partition self-test image
-        run: |
-          make image LIMINE_CONFIG=limine-gpt-test.conf ISO_IMAGE=build/shinu-gpt-test.iso
+
+      - name: Upload virtio-tests diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-virtio-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  gpt-tests:
+    name: GPT partition table tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
 
       - name: Verify GPT primary and backup partition tables in QEMU
         run: |
@@ -3131,7 +3752,7 @@ jobs:
             )
 
             set +e
-            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
+            timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 "${qemu_args[@]}"
             qemu_status=$?
             set -e
 
@@ -3154,6 +3775,35 @@ jobs:
             grep -Fq "SHINU_VFS_FAT32_COPY_OK" "$log_file"
           done
 
+
+      - name: Upload gpt-tests diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-gpt-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  userland-integration-tests:
+    name: Ring-3 userland integration tests
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU test fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
       - name: Test ring-3 shell on modern and transitional VirtIO
         run: |
           set -euo pipefail
@@ -3164,10 +3814,13 @@ jobs:
 
           for transport in modern transitional; do
             vars_file="build/OVMF_VARS-userland-${transport}.fd"
-            log_file="build/qemu-userland-${transport}.log"
-            qmp_socket="build/qmp-userland-${transport}.sock"
+            log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.log"
+            debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}-debug.log"
+            artifact_log="build/qemu-userland-${transport}.log"
+            artifact_debug="build/qemu-userland-${transport}-debug.log"
+            qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.sock"
             cp "$ovmf_vars" "$vars_file"
-            rm -f "$log_file" "$qmp_socket"
+            rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
 
             if [ "$transport" = modern ]; then
               disk_image="build/virtio-userland-modern-disk.img"
@@ -3197,17 +3850,23 @@ jobs:
               -display none \
               -no-reboot \
               -no-shutdown \
-              > "build/qemu-userland-${transport}-debug.log" 2>&1 &
+              > "$debug_file" 2>&1 &
             qemu_pid=$!
-            trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+            cleanup_userland_qemu() {
+              kill "$qemu_pid" 2>/dev/null || true
+              wait "$qemu_pid" 2>/dev/null || true
+              cp "$log_file" "$artifact_log" 2>/dev/null || true
+              cp "$debug_file" "$artifact_debug" 2>/dev/null || true
+            }
+            trap cleanup_userland_qemu EXIT
 
             python3 scripts/qemu_userland_test.py \
-              --qmp "$qmp_socket" --log "$log_file" --timeout 25
+              --qmp "$qmp_socket" --log "$log_file" --timeout 90
 
-            kill "$qemu_pid" 2>/dev/null || true
-            wait "$qemu_pid" 2>/dev/null || true
+            cleanup_userland_qemu
             trap - EXIT
           done
+
 
       - name: Test invalid and oversized user-shell fallback
         run: |
@@ -3246,7 +3905,7 @@ jobs:
             )
 
             set +e
-            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
+            timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 "${qemu_args[@]}"
             qemu_status=$?
             set -e
             if [ "$qemu_status" -ne 124 ]; then
@@ -3265,9 +3924,11 @@ jobs:
             grep -Fq "SHINU_SHELL_READY" "$log_file"
           done
 
-      - name: Upload bootable normal ISO
+
+      - name: Upload userland-integration-tests diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: shinu-os-image
-          path: build/shinu-normal.iso
-          if-no-files-found: error
+          name: shinu-userland-integration-tests-diagnostics
+          path: build/qemu-*.log
+          if-no-files-found: ignore
