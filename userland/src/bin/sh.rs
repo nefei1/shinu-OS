@@ -960,6 +960,13 @@ fn run_filesystem_mutation_self_test() {
         return;
     }
 
+    // The alias fixture above leaves this process at /. Restore the original
+    // nested CWD before checking the pre-existing lsof ancestry regression.
+    if runtime::chdir(child) != 0 {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED restore-cwd\\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
     let mut cwd_handles = runtime::OpenHandleList::empty();
     let cwd_query = runtime::lsof(root, &mut cwd_handles);
     let mut found_cwd = false;
