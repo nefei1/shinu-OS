@@ -85,7 +85,6 @@ impl KeyboardParser {
         let released = byte & 0x80 != 0;
         let scan = byte & 0x7F;
         let code = map_key(scan, extended);
-        if code == KeyCode::Unknown { return None; }
 
         let was_held = self.is_held(code);
         self.set_held(code, !released);
