@@ -114,6 +114,7 @@ fn ipc_deny_parent_process(main_pid: u64, revoke_first: bool) -> i64 {
         return 159;
     }
 
+    let mut sender = 0u64;
     let mut finished = [0u8; 8];
     if shinu_userland::ipc_receive(&mut finished, Some(&mut sender), 0) != 6
         || &finished[..6] != b"finish"
