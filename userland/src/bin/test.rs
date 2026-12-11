@@ -875,7 +875,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
     let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
-    if argc == 4 && !should_run_ipc_self_test {
+    let is_ipc_hold = argc == 4 && argument_equals(arguments[1], b"ipc-hold");
+    let is_ipc_deny_helper = argc == 4 && argument_equals(arguments[1], b"ipc-deny-helper");
+    if argc == 4 && !(should_run_ipc_self_test || is_ipc_hold || is_ipc_deny_helper) {
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
     }
