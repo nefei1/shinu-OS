@@ -2,6 +2,8 @@ extern crate alloc;
 
 #[path = "../../../src/block.rs"]
 mod block;
+#[path = "../../../abi/directory.rs"]
+mod directory_abi;
 #[path = "../../../src/fat32.rs"]
 mod fat32;
 #[path = "../../../src/fat32_lfn.rs"]
@@ -14,6 +16,7 @@ mod partition_provision;
 use std::collections::BTreeMap;
 
 use block::{BlockDevice, BlockDeviceInfo, BlockError, SECTOR_SIZE};
+#[cfg(test)]
 use partition_provision::{PartitionTable, ProvisionError};
 
 struct MemoryDisk {

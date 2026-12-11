@@ -13,7 +13,7 @@ use crate::{
 const MBR_TYPE_EXTENDED: [u8; 3] = [0x05, 0x0F, 0x85];
 const ALIGNMENT_SECTORS: u64 = 2048;
 const SECTORS_PER_GIB: u64 = 2 * 1024 * 1024;
-const FAT32_MIN_CLUSTERS: u64 = 65_525;
+const FAT32_MIN_CLUSTERS: u32 = 65_525;
 const FAT32_MIN_SECTORS: u64 = 66_600;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,7 +83,6 @@ impl Extent {
 
 struct Layout {
     table: PartitionTable,
-    occupied: Vec<Extent>,
     free: Vec<Extent>,
     free_entry_indices: Vec<usize>,
     mbr_sector: Option<[u8; SECTOR_SIZE]>,
@@ -247,7 +246,7 @@ fn has_damaged_gpt_fat32_marker<B: BlockDevice>(
             && fat32 != 0
             && fs_version == 0
             && cluster_count.is_some_and(|count| {
-                (65_525..=0x0FFF_FFEE).contains(&count)
+                (FAT32_MIN_CLUSTERS..=0x0FFF_FFEE).contains(&count)
                     && root_cluster >= 2
                     && root_cluster <= count.saturating_add(1)
                     && u64::from(fat32) * 128 >= u64::from(count) + 2
@@ -344,7 +343,6 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         );
         return Ok(Layout {
             table: PartitionTable::Gpt,
-            occupied,
             free,
             free_entry_indices,
             mbr_sector: None,
@@ -407,7 +405,6 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
     );
     Ok(Layout {
         table: PartitionTable::Mbr,
-        occupied,
         free,
         free_entry_indices,
         mbr_sector: Some(mbr),
@@ -434,7 +431,7 @@ fn choose_plan(
         .free_entry_indices
         .first()
         .ok_or(ProvisionError::NoFreeEntry)?;
-    let mut candidates: Vec<Extent> = layout
+    let candidates: Vec<Extent> = layout
         .free
         .iter()
         .filter_map(|gap| aligned_candidate(*gap))
@@ -664,14 +661,14 @@ fn commit_gpt<B: BlockDevice>(
 
     update_gpt_copy(device, primary, &primary_padded, entries_crc)?;
     flush_if_supported(device)?;
-    let verified_primary = read_gpt_copy(
+    let verified_primary = read_provision_gpt_copy(
         device,
         layout.capacity,
         primary.header_lba,
         layout.capacity - 1,
         true,
     )?;
-    let verified_backup = read_gpt_copy(device, layout.capacity, backup.header_lba, 1, false)?;
+    let verified_backup = read_provision_gpt_copy(device, layout.capacity, backup.header_lba, 1, false)?;
     if verified_primary.entries != entries || verified_backup.entries != entries {
         return Err(ProvisionError::VerificationFailed);
     }
