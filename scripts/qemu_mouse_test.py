@@ -59,7 +59,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
     }, "select-ps2-mouse")
 
     for command_id, command_line in [
-        ("move-mouse", "mouse_move 45 -25"),
+        ("move-mouse", "mouse_move 45 25"),
         ("press-left", "mouse_button 1"),
         ("release-left", "mouse_button 0"),
     ]:
@@ -68,6 +68,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             "arguments": {"command-line": command_line},
             "id": command_id,
         }, command_id)
+        time.sleep(0.05)
 
 deadline = time.monotonic() + 8
 while not (log_contains(b"SHINU_MOUSE_MOTION_READY") and log_contains(b"SHINU_MOUSE_BUTTON_READY")):
