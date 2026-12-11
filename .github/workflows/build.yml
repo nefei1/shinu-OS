@@ -32,13 +32,17 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs
+            src/path.rs src/graphics.rs src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs \\
+            tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
 
       - name: Test framebuffer graphics primitives
         run: cargo +nightly-2026-06-07 test --manifest-path tools/graphics-tests/Cargo.toml
+
+      - name: Test normalized input subsystem
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/input-tests/Cargo.toml
 
       - name: Build and validate freestanding userland
         run: make userland-test
@@ -367,6 +371,44 @@ jobs:
           grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-keyboard.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
 
+
+      - name: Build PS/2 mouse self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-mouse-test.conf ISO_IMAGE=build/shinu-mouse-test.iso
+
+      - name: Test PS/2 mouse input through QMP
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-mouse.fd
+          rm -f build/qemu-mouse.log build/qmp-mouse.sock
+
+          qemu-system-x86_64 \
+            -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-mouse.fd \
+            -cdrom build/shinu-mouse-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-mouse.log \
+            -monitor none \
+            -qmp unix:build/qmp-mouse.sock,server=on,wait=off \
+            -display none \
+            -no-reboot \
+            -no-shutdown &
+          qemu_pid=$!
+          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+
+          python3 scripts/qemu_mouse_test.py
+          cat build/qemu-mouse.log
+          grep -Fq "SHINU_MOUSE_MOTION_READY" build/qemu-mouse.log
+          grep -Fq "SHINU_MOUSE_BUTTON_READY" build/qemu-mouse.log
 
       - name: Build PIC fallback keyboard self-test image
         run: |
