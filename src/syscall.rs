@@ -492,6 +492,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
             ERROR_NO_MEMORY
         }
         process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
+        process::ProcessError::Scheduler(SchedulerError::IpcPermissionCapacity) => ERROR_NO_SPACE,
         process::ProcessError::Scheduler(SchedulerError::Elf(_))
         | process::ProcessError::Scheduler(SchedulerError::InvalidUserProgram)
         | process::ProcessError::Scheduler(SchedulerError::UserProgramTooLarge) => {
