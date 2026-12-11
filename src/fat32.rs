@@ -1880,7 +1880,56 @@ impl Volume {
         Ok(())
     }
 
-    /// Returns the on-disk identity of a regular file without opening it.
+    /// Resolves a directory path to its stable first-cluster identity.
+    pub fn directory_identity<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        path: &[u8],
+    ) -> Result<u32, Fat32Error> {
+        self.resolve_directory_cluster(device, path)
+    }
+
+    /// Checks directory ancestry using FAT32 directory-cluster identities.
+    ///
+    /// Both paths must be normalized absolute paths. Each candidate component
+    /// is resolved through find_directory_entry, so long names, ASCII
+    /// case-insensitive matches, and their 8.3 aliases identify the same object.
+    pub fn directory_is_ancestor_or_equal<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        ancestor_path: &[u8],
+        candidate_path: &[u8],
+    ) -> Result<bool, Fat32Error> {
+        let ancestor_cluster = self.resolve_directory_cluster(device, ancestor_path)?;
+        if ancestor_cluster == self.root_cluster {
+            return Ok(true);
+        }
+
+        let mut directory_cluster = self.root_cluster;
+        let mut found_ancestor = false;
+        for component in candidate_path
+            .split(|byte| *byte == b'/')
+            .filter(|part| !part.is_empty())
+        {
+            let name = core::str::from_utf8(component).map_err(|_| Fat32Error::InvalidPath)?;
+            let entry = self
+                .find_directory_entry(device, directory_cluster, name)?
+                .ok_or(Fat32Error::NotFound)?;
+            if entry.attributes & DIRECTORY_ATTRIBUTE == 0 {
+                return Err(Fat32Error::NotDirectory);
+            }
+            if !self.is_valid_cluster(entry.first_cluster)
+                || entry.first_cluster == self.root_cluster
+            {
+                return Err(Fat32Error::CorruptVolume);
+            }
+            directory_cluster = entry.first_cluster;
+            found_ancestor |= directory_cluster == ancestor_cluster;
+        }
+
+        Ok(found_ancestor)
+    }
+
     pub fn file_identity<B: BlockDevice>(
         &self,
         device: &mut B,

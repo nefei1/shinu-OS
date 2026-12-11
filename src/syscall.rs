@@ -1,6 +1,9 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{interrupts, paging, process, scheduler, serial_write, tty, vfs::VfsError};
+use crate::{
+    interrupts, open_handle_abi::OpenHandleList, paging, process, scheduler, serial_write, tty,
+    vfs::VfsError,
+};
 use scheduler::SchedulerError;
 
 const SYSCALL_EXIT: u64 = 0;
@@ -15,6 +18,13 @@ const SYSCALL_GETPID: u64 = 8;
 const SYSCALL_GETDENTS: u64 = 9;
 const SYSCALL_CHDIR: u64 = 10;
 const SYSCALL_GETCWD: u64 = 11;
+const SYSCALL_MKDIR: u64 = 12;
+const SYSCALL_UNLINK: u64 = 13;
+const SYSCALL_RMDIR: u64 = 14;
+const SYSCALL_RENAME: u64 = 15;
+const SYSCALL_COPY: u64 = 16;
+const SYSCALL_FTRUNCATE: u64 = 17;
+const SYSCALL_LSOF: u64 = 18;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
@@ -43,6 +53,7 @@ const ERROR_NOT_DIRECTORY: u64 = (-20i64) as u64;
 const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
 const ERROR_RANGE: u64 = (-34i64) as u64;
 const ERROR_NAME_TOO_LONG: u64 = (-36i64) as u64;
+const ERROR_DIRECTORY_NOT_EMPTY: u64 = (-39i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -150,6 +161,46 @@ pub extern "C" fn dispatch(frame: *const u64) {
             unsafe {
                 frame.add(14).write_volatile(result);
             }
+        }
+        SYSCALL_MKDIR => {
+            let result = mutate_user_path(first_argument, second_argument, scheduler::mkdir_user_path);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_UNLINK => {
+            let result = mutate_user_path(first_argument, second_argument, scheduler::unlink_user_path);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_RMDIR => {
+            let result = mutate_user_path(first_argument, second_argument, scheduler::rmdir_user_path);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_RENAME => {
+            let result = mutate_user_two_paths(
+                first_argument, second_argument, third_argument, fourth_argument,
+                scheduler::rename_user_path,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_COPY => {
+            let result = copy_user_two_paths(
+                first_argument, second_argument, third_argument, fourth_argument,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_FTRUNCATE => {
+            let result = if scheduler::current_user_task_id().is_none() {
+                ERROR_NOT_PERMITTED
+            } else {
+                scheduler::truncate_user_file(first_argument, second_argument)
+                    .map_or_else(map_user_file_error, |_| 0)
+            };
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_LSOF => {
+            let result = list_user_open_handles(
+                first_argument, second_argument, third_argument, fourth_argument,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
         }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
@@ -396,10 +447,138 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NoSpace)) => {
             ERROR_NO_SPACE
         }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Busy) => ERROR_BUSY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::DirectoryNotEmpty)) => {
+            ERROR_DIRECTORY_NOT_EMPTY
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge)) => {
+            ERROR_FILE_TOO_LARGE
+        }
         scheduler::UserFileError::Vfs(_) => ERROR_IO,
     }
 }
 
+/// Copies and validates a complete path into fixed kernel-owned storage.
+fn copy_user_path(
+    address: u64,
+    raw_length: u64,
+    destination: &mut [u8; MAX_PROCESS_PATH_LENGTH],
+) -> Result<usize, u64> {
+    let length = usize::try_from(raw_length).map_err(|_| ERROR_INVALID_ARGUMENT)?;
+    if length == 0 || length > MAX_PROCESS_PATH_LENGTH {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    if !paging::current_user_range_accessible(address, length) {
+        return Err(ERROR_BAD_ADDRESS);
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(address as *const u8, destination.as_mut_ptr(), length);
+    }
+    if destination[..length].contains(&0) {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    Ok(length)
+}
+
+fn mutate_user_path(
+    address: u64,
+    raw_length: u64,
+    operation: fn(&[u8]) -> Result<(), scheduler::UserFileError>,
+) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let mut path = [0u8; MAX_PROCESS_PATH_LENGTH];
+    let length = match copy_user_path(address, raw_length, &mut path) {
+        Ok(length) => length,
+        Err(error) => return error,
+    };
+    operation(&path[..length]).map_or_else(map_user_file_error, |_| 0)
+}
+
+/// Captures both operands completely before the scheduler can mutate the volume.
+fn capture_user_two_paths(
+    first_address: u64,
+    first_length: u64,
+    second_address: u64,
+    second_length: u64,
+) -> Result<([u8; MAX_PROCESS_PATH_LENGTH], usize, [u8; MAX_PROCESS_PATH_LENGTH], usize), u64> {
+    let mut first = [0u8; MAX_PROCESS_PATH_LENGTH];
+    let first_length = copy_user_path(first_address, first_length, &mut first)?;
+    let mut second = [0u8; MAX_PROCESS_PATH_LENGTH];
+    let second_length = copy_user_path(second_address, second_length, &mut second)?;
+    Ok((first, first_length, second, second_length))
+}
+
+fn mutate_user_two_paths(
+    first_address: u64,
+    first_length: u64,
+    second_address: u64,
+    second_length: u64,
+    operation: fn(&[u8], &[u8]) -> Result<(), scheduler::UserFileError>,
+) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let (first, first_length, second, second_length) = match capture_user_two_paths(
+        first_address, first_length, second_address, second_length,
+    ) {
+        Ok(paths) => paths,
+        Err(error) => return error,
+    };
+    operation(&first[..first_length], &second[..second_length])
+        .map_or_else(map_user_file_error, |_| 0)
+}
+
+fn copy_user_two_paths(
+    first_address: u64,
+    first_length: u64,
+    second_address: u64,
+    second_length: u64,
+) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let (first, first_length, second, second_length) = match capture_user_two_paths(
+        first_address, first_length, second_address, second_length,
+    ) {
+        Ok(paths) => paths,
+        Err(error) => return error,
+    };
+    scheduler::copy_user_path(&first[..first_length], &second[..second_length])
+        .map_or_else(map_user_file_error, |copied| copied)
+}
+
+fn list_user_open_handles(
+    path_address: u64,
+    raw_path_length: u64,
+    output_address: u64,
+    raw_output_length: u64,
+) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let expected_length = core::mem::size_of::<OpenHandleList>();
+    if raw_output_length != expected_length as u64 {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(output_address, expected_length) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let mut path = [0u8; MAX_PROCESS_PATH_LENGTH];
+    let path_length = match copy_user_path(path_address, raw_path_length, &mut path) {
+        Ok(length) => length,
+        Err(error) => return error,
+    };
+    let mut output = OpenHandleList::empty();
+    if let Err(error) = scheduler::list_user_open_handles(&path[..path_length], &mut output) {
+        return map_user_file_error(error);
+    }
+    unsafe {
+        core::ptr::write_unaligned(output_address as *mut OpenHandleList, output);
+    }
+    output.written as u64
+}
 
 /// Maps process CWD errors to stable negative errno values.
 fn map_cwd_error(error: scheduler::CwdError) -> u64 {
