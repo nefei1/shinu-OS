@@ -16,6 +16,7 @@ pub(crate) enum VideoError {
 }
 
 #[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Channel {
     maximum: u32,
     shift: u8,
@@ -42,7 +43,7 @@ impl Channel {
 }
 
 /// A validated copy of the Limine framebuffer fields needed after boot setup.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct FramebufferInfo {
     address: usize,
     width: usize,
@@ -423,8 +424,8 @@ mod tests {
     #[test]
     fn packs_rgb_channels_and_leaves_reserved_bits_zero() {
         let mut scanout = [SENTINEL; 4];
-        let info = rgb_info(&mut scanout, 1, 1, 4);
-        assert_eq!(info.pack_color((255, 128, 0)), 0x00FF_8000);
+        let normal_info = rgb_info(&mut scanout, 1, 1, 4);
+        assert_eq!(normal_info.pack_color((255, 128, 0)), 0x00FF_8000);
 
         let mut reversed_scanout = [SENTINEL; 4];
         let reversed = info(
@@ -434,7 +435,7 @@ mod tests {
             4,
             [(8, 0), (8, 8), (8, 16)],
         );
-        assert_eq!(reversed.pack_color((255, 128, 0)), 0x00FF_8000 | 0x0080_0000);
+        assert_eq!(reversed.pack_color((255, 128, 0)), 0x0000_80FF);
     }
 
     #[test]

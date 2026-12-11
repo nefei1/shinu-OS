@@ -643,9 +643,9 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write_u64(width as u64);
         serial_write(b"x");
         serial_write_u64(height as u64);
-        serial_write(b"\\r\\nSHINU_VIDEO_READY\\r\\n");
+        serial_write(b"\r\nSHINU_VIDEO_READY\r\n");
     } else {
-        serial_write(b"WARNING: framebuffer graphics unavailable; serial console remains active\\r\\n");
+        serial_write(b"WARNING: framebuffer graphics unavailable; serial console remains active\r\n");
     }
     if !syscall::process_permission_mapping_self_test() {
         fail(b"process and user-file permission errors did not map to EACCES");
