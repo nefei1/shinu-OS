@@ -219,6 +219,7 @@ static WORKER_FX_FAILURES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_TIMER_RESUMES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
+static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Prevents the single-CPU scheduler from switching tasks while a short,
@@ -1746,6 +1747,25 @@ pub fn consume_current_ipc() -> Result<Option<Message>, IpcError> {
     result
 }
 
+/// Resets the IPC wait self-test counter before a userland integration run.
+pub fn reset_ipc_wait_verification() {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    IPC_WAIT_SPURIOUS_RESUMES.store(0, Ordering::Release);
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+}
+
+/// Number of times an IPC waiter resumed while its mailbox was still empty.
+pub fn ipc_wait_spurious_resumes() -> u64 {
+    IPC_WAIT_SPURIOUS_RESUMES.load(Ordering::Acquire)
+}
+
 /// Atomically checks the mailbox and parks the current process when it is empty.
 pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
     let restore_interrupts = !interrupts_are_disabled();
@@ -1799,6 +1819,7 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
             return Ok(());
         }
         if state.current_task == current && state.tasks[current].state == TaskState::Running {
+            IPC_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
             state.tasks[current].state = TaskState::WaitingIpc;
         }
     }

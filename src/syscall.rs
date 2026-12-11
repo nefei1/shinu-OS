@@ -276,22 +276,21 @@ fn receive_ipc_message(
             return ERROR_MESSAGE_TOO_LARGE;
         }
 
-        let consumed = match scheduler::consume_current_ipc() {
-            Ok(Some(consumed)) => consumed,
-            Ok(None) => return ERROR_TRY_AGAIN,
-            Err(error) => return map_ipc_error(error),
-        };
         unsafe {
             core::ptr::copy_nonoverlapping(
-                consumed.payload().as_ptr(),
+                message.payload().as_ptr(),
                 address as *mut u8,
-                consumed.len(),
+                message.len(),
             );
             if sender_pid_address != 0 {
-                core::ptr::write_unaligned(sender_pid_address as *mut u64, consumed.sender_pid);
+                core::ptr::write_unaligned(sender_pid_address as *mut u64, message.sender_pid);
             }
         }
-        return consumed.len() as u64;
+        match scheduler::consume_current_ipc() {
+            Ok(Some(consumed)) if consumed == message => return message.len() as u64,
+            Ok(_) => return ERROR_IO,
+            Err(error) => return map_ipc_error(error),
+        }
     }
 }
 

@@ -100,6 +100,10 @@ def main() -> int:
             raise RuntimeError(f"unexpected QMP greeting: {greeting}")
         qmp_command(stream, "qmp_capabilities")
 
+        wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 1, args.timeout)
+        type_text(stream, "x")
+        press_key(stream, "ret")
+
         wait_for_log(
             args.log,
             (
@@ -167,6 +171,9 @@ def main() -> int:
         press_key(stream, "ret")
         type_text(stream, "./test.elf 'hello world' 42")
         press_key(stream, "ret")
+        wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 2, args.timeout)
+        type_text(stream, "x")
+        press_key(stream, "ret")
         wait_for_log(args.log, ("exit status: 23",), args.timeout)
         wait_for_occurrences(args.log, "SHINU_IPC_SELFTEST_OK", 2, args.timeout)
 
@@ -206,6 +213,9 @@ def main() -> int:
 
         type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
+        wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 3, args.timeout)
+        type_text(stream, "x")
+        press_key(stream, "ret")
         wait_for_log(
             args.log,
             ("SHINU_USERLAND_CHILD_ARGS_OK", "exit status: 23"),
@@ -241,7 +251,12 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(
             args.log,
-            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_SHELL_READY"),
+            (
+                "SHINU_USER_SHELL_EXIT_STATUS=0",
+                "SHINU_IPC_WAIT_WAKEUP_OK",
+                "SHINU_TTY_UNRELATED_WAKE_OK",
+                "SHINU_SHELL_READY",
+            ),
             args.timeout,
         )
 
