@@ -15,6 +15,7 @@ const GPT_HEADER_MIN_SIZE: usize = 92;
 const GPT_ENTRY_MIN_SIZE: usize = 128;
 const GPT_ENTRY_MAX_SIZE: usize = 4096;
 const GPT_MAX_ENTRY_COUNT: u32 = 8192;
+const GPT_MIN_ARRAY_BYTES: usize = 16 * 1024;
 const GPT_MAX_ARRAY_BYTES: usize = 1024 * 1024;
 
 pub const GPT_TYPE_EFI_SYSTEM: [u8; 16] = [
@@ -297,7 +298,7 @@ pub(crate) fn read_gpt_copy<B: BlockDevice>(
     if entry_count == 0
         || entry_count > GPT_MAX_ENTRY_COUNT
         || !(GPT_ENTRY_MIN_SIZE..=GPT_ENTRY_MAX_SIZE).contains(&entry_size)
-        || entry_size % 8 != 0
+        || !entry_size.is_power_of_two()
     {
         return Err(PartitionError::InvalidGptHeader);
     }
@@ -307,7 +308,7 @@ pub(crate) fn read_gpt_copy<B: BlockDevice>(
         .ok_or(PartitionError::InvalidGptHeader)?;
     let entries_len = usize::try_from(entries_bytes)
         .map_err(|_| PartitionError::InvalidGptHeader)?;
-    if entries_len > GPT_MAX_ARRAY_BYTES {
+    if !(GPT_MIN_ARRAY_BYTES..=GPT_MAX_ARRAY_BYTES).contains(&entries_len) {
         return Err(PartitionError::InvalidGptHeader);
     }
     let entries_sectors = entries_bytes

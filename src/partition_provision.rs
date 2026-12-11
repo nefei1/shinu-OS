@@ -131,9 +131,12 @@ fn validate_entries(
         let entry = entries
             .get(offset..offset + entry_size)
             .ok_or(ProvisionError::InvalidTable)?;
-        if entry[..16].iter().all(|byte| *byte == 0) {
+        if entry.iter().all(|byte| *byte == 0) {
             free_slots.push(index);
             continue;
+        }
+        if entry[..16].iter().all(|byte| *byte == 0) {
+            return Err(ProvisionError::InvalidTable);
         }
         let unique_guid: [u8; 16] = entry[16..32]
             .try_into()
@@ -301,9 +304,9 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
             || (0..4).any(|index| {
                 let offset = MBR_TABLE_OFFSET + index * MBR_ENTRY_SIZE;
                 offset != protective_offset
-                    && (mbr[offset + 4] != 0
-                        || mbr[offset] != 0
-                        || mbr[offset + 8..offset + 16].iter().any(|byte| *byte != 0))
+                    && mbr[offset..offset + MBR_ENTRY_SIZE]
+                        .iter()
+                        .any(|byte| *byte != 0)
             })
             || primary.first_usable != backup.first_usable
             || primary.last_usable != backup.last_usable
@@ -365,7 +368,7 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
             entry[12], entry[13], entry[14], entry[15],
         ]));
         if kind == 0 {
-            if start != 0 || count != 0 || entry[0] != 0 {
+            if entry.iter().any(|byte| *byte != 0) {
                 return Err(ProvisionError::InvalidTable);
             }
             free_entry_indices.push(index);

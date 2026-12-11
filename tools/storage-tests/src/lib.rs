@@ -271,6 +271,20 @@ fn mbr_rejects_overlaps_and_uninitialized_whole_disk() {
 }
 
 #[test]
+fn mbr_unused_entry_with_nonzero_bytes_is_rejected_without_writes() {
+    let mut disk = MemoryDisk::mbr_with_partition(100_000);
+    let mut mbr = disk.sector(0);
+    mbr[446 + 16 + 1] = 0xFE;
+    disk.set_sector(0, mbr);
+
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::InvalidTable)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
 fn read_only_device_is_never_written() {
     let mut disk = MemoryDisk::mbr_with_partition(100_000);
     disk.read_only = true;
@@ -318,6 +332,111 @@ fn degraded_gpt_is_rejected_without_writes() {
     let mut backup = disk.sector(disk.capacity - 1);
     backup[16] ^= 0xFF;
     disk.set_sector(disk.capacity - 1, backup);
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::DegradedGpt)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
+fn gpt_unused_entry_with_nonzero_tail_is_rejected_without_writes() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let backup_header_lba = disk.capacity - 1;
+    let backup_entries_lba = backup_header_lba - 32;
+
+    let mut primary_first = disk.sector(2);
+    primary_first[128 + 16] = 0x5A;
+    disk.set_sector(2, primary_first);
+    let mut backup_first = disk.sector(backup_entries_lba);
+    backup_first[128 + 16] = 0x5A;
+    disk.set_sector(backup_entries_lba, backup_first);
+
+    let entries = disk.read_entry_array(2, 32);
+    let entries_crc = crc32(&entries);
+    disk.set_sector(
+        1,
+        make_gpt_header(
+            1,
+            backup_header_lba,
+            34,
+            backup_entries_lba - 1,
+            2,
+            128,
+            128,
+            entries_crc,
+        ),
+    );
+    disk.set_sector(
+        backup_header_lba,
+        make_gpt_header(
+            backup_header_lba,
+            1,
+            34,
+            backup_entries_lba - 1,
+            backup_entries_lba,
+            128,
+            128,
+            entries_crc,
+        ),
+    );
+
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::InvalidTable)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
+fn gpt_entry_array_smaller_than_uefi_minimum_is_rejected_without_writes() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let backup_header_lba = disk.capacity - 1;
+    let backup_entries_lba = backup_header_lba - 32;
+    let entries = disk.read_entry_array(2, 32);
+    let entries_crc = crc32(&entries[..128]);
+
+    disk.set_sector(
+        1,
+        make_gpt_header(
+            1,
+            backup_header_lba,
+            34,
+            backup_entries_lba - 1,
+            2,
+            1,
+            128,
+            entries_crc,
+        ),
+    );
+    disk.set_sector(
+        backup_header_lba,
+        make_gpt_header(
+            backup_header_lba,
+            1,
+            34,
+            backup_entries_lba - 1,
+            backup_entries_lba,
+            1,
+            128,
+            entries_crc,
+        ),
+    );
+
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::DegradedGpt)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
+fn protective_mbr_requires_other_partition_records_to_be_zero() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let mut mbr = disk.sector(0);
+    mbr[446 + 16 + 1] = 0xFE;
+    disk.set_sector(0, mbr);
+
     assert_eq!(
         partition_provision::inspect(&mut disk),
         Err(ProvisionError::DegradedGpt)
