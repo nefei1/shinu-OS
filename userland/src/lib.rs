@@ -92,6 +92,10 @@ pub const MAX_ARGUMENTS: usize = 16;
 pub const MAX_ARGUMENT_LENGTH: usize = 255;
 pub const IPC_MAX_MESSAGE_LENGTH: usize = 64;
 pub const IPC_RECEIVE_NONBLOCK: u64 = 1;
+pub const SHM_MAX_OBJECT_SIZE: usize = 16 * 1024 * 1024;
+pub const SHM_RIGHT_READ: u64 = 1;
+pub const SHM_RIGHT_WRITE: u64 = 2;
+pub const SHM_RIGHT_GRANT: u64 = 4;
 
 #[inline(always)]
 fn syscall4(number: u64, first: u64, second: u64, third: u64, fourth: u64) -> i64 {
@@ -326,6 +330,25 @@ pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) 
         flags,
     )
 }
+
+/// Creates a zero-initialized shared-memory object and returns a local handle.
+pub fn shm_create(size: usize) -> i64 {
+    if size == 0 || size > SHM_MAX_OBJECT_SIZE { return -22; }
+    syscall4(14, size as u64, 0, 0, 0)
+}
+/// Grants a subset of this handle's rights to another live process.
+pub fn shm_grant(target_pid: u64, handle: u64, rights: u64) -> i64 {
+    if rights & !(SHM_RIGHT_READ | SHM_RIGHT_WRITE | SHM_RIGHT_GRANT) != 0
+        || rights & SHM_RIGHT_READ == 0 { return -22; }
+    syscall4(15, target_pid, handle, rights, 0)
+}
+/// Maps a handle at a kernel-selected address and returns its rounded size.
+pub fn shm_map(handle: u64, base: &mut u64, mapped_size: &mut u64) -> i64 {
+    syscall4(16, handle, base as *mut u64 as u64, mapped_size as *mut u64 as u64, 0)
+}
+pub fn shm_unmap(handle: u64) -> i64 { syscall4(17, handle, 0, 0, 0) }
+pub fn shm_close(handle: u64) -> i64 { syscall4(18, handle, 0, 0, 0) }
+pub fn shm_revoke(handle: u64) -> i64 { syscall4(19, handle, 0, 0, 0) }
 
 /// Terminates the current process. The kernel's exit syscall does not return.
 pub fn exit(status: i64) -> ! {

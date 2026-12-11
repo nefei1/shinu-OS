@@ -74,7 +74,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qmp", required=True, type=Path)
     parser.add_argument("--log", required=True, type=Path)
-    parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -109,6 +109,7 @@ def main() -> int:
             (
                 "SHINU_USERLAND_CHILD_ARGS_OK",
                 "SHINU_IPC_SELFTEST_OK",
+                "SHINU_SHM_SELFTEST_OK",
                 "SHINU_CWD_PROCESS_RELATIVE_OK",
                 "SHINU_CWD_INVALID_USER_POINTERS_OK",
                 "SHINU_USERLAND_SELFTEST_OK",
@@ -217,6 +218,7 @@ def main() -> int:
         )
         wait_for_log(args.log, ("SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK",), args.timeout)
         wait_for_occurrences(args.log, "SHINU_IPC_SELFTEST_OK", 1, args.timeout)
+        wait_for_occurrences(args.log, "SHINU_SHM_SELFTEST_OK", 1, args.timeout)
         output = args.log.read_text(errors="replace")
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")

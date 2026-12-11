@@ -49,6 +49,9 @@ jobs:
       - name: Test bounded process IPC mailbox
         run: cargo +nightly-2026-06-07 test --manifest-path tools/ipc-tests/Cargo.toml
 
+      - name: Test shared-memory ABI limits and rights
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
+
       - name: Build and validate freestanding userland
         run: make userland-test
 
