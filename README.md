@@ -102,7 +102,7 @@ Ring-3 processes exchange short messages through PID-addressed kernel mailboxes 
 - Messages carry a kernel-derived sender PID and 1–64 payload bytes.
 - Mailboxes use **default deny**: knowing a target PID is not sufficient to send.
 - A receiver calls `ipc_allow(sender_pid)` to authorize a live process to enqueue messages to its mailbox. Authorization is one-way; it does not grant the reverse direction.
-- A receiver calls `ipc_deny(sender_pid)` to prevent future messages from that sender. Repeated allow/deny operations are idempotent.
+- A receiver calls `ipc_deny(sender_pid)` to prevent future messages from that sender. Repeating `ipc_allow` for an already authorized live sender and repeating `ipc_deny` for an absent valid PID are idempotent.
 - Each receiver stores at most 7 authorized sender PIDs in a fixed-size kernel-owned list; no dynamic allocation is used for permissions.
 - A newly spawned child is automatically authorized to send to its direct parent. The parent is **not** automatically authorized to send to the child; the child must call `ipc_allow(parent_pid)`.
 - `ipc_send` is non-blocking; an authorized sender targeting a full mailbox receives `-EAGAIN` without overwriting queued messages. Authorization is checked before queue capacity.
