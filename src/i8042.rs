@@ -105,7 +105,11 @@ fn controller_data(value: u8) -> Result<(), ControllerError> {
 
 fn read_data() -> Result<(u8, u8), ControllerError> {
     let status = wait_output_full()?;
-    Ok((inb(DATA_PORT), status))
+    let value = inb(DATA_PORT);
+    if status & 0xC0 != 0 {
+        return Err(ControllerError::UnexpectedResponse(value));
+    }
+    Ok((value, status))
 }
 
 /// Initializes the shared i8042 transport. Device IRQs remain disabled until
@@ -183,7 +187,6 @@ pub fn read_irq_byte(auxiliary: bool) -> IrqReadResult {
     }
     IrqReadResult::Byte(inb(DATA_PORT))
 }
-
 
 /// Sends one device command and consumes its ACK/RESEND response under one
 /// serialized transaction. Device IRQs are still masked during initialization.
