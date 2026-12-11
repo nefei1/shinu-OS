@@ -335,18 +335,21 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
     let deadline = clock::ticks().saturating_add(500);
     let mut saw_motion = false;
     let mut saw_button = false;
+    let mut saw_release = false;
     interrupts::enable();
 
-    while clock::ticks() < deadline && !(saw_motion && saw_button) {
+    while clock::ticks() < deadline && !(saw_motion && saw_button && saw_release) {
         while let Some(event) = input::POINTER_EVENTS.pop() {
             if event.delta_x != 0 || event.delta_y != 0 {
                 saw_motion = true;
             }
             if event.buttons & 1 != 0 {
                 saw_button = true;
+            } else if saw_button {
+                saw_release = true;
             }
         }
-        if !(saw_motion && saw_button) {
+        if !(saw_motion && saw_button && saw_release) {
             unsafe {
                 asm!("hlt", options(nomem, nostack));
             }
@@ -358,8 +361,15 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         fail(b"PS/2 mouse movement did not reach the pointer event queue");
     }
     if !saw_button {
-        fail(b"PS/2 mouse button transition did not reach the pointer event queue");
+        fail(b"PS/2 mouse button press did not reach the pointer event queue");
     }
+    if !saw_release || input::pointer_snapshot().buttons & 1 != 0 {
+        fail(b"PS/2 mouse button release did not update pointer state");
+    }
+    if input::POINTER_EVENTS.dropped() != 0 {
+        fail(b"PS/2 mouse event queue overflowed during self-test");
+    }
+    let _keyboard_event_drops = input::KEY_EVENTS.dropped();
     serial_write(b"SHINU_MOUSE_MOTION_READY\r\n");
     serial_write(b"SHINU_MOUSE_BUTTON_READY\r\n");
 }

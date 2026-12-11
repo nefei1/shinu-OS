@@ -202,15 +202,6 @@ pub fn enable_irqs(keyboard: bool, mouse: bool) -> Result<(), ControllerError> {
     Ok(())
 }
 
-pub fn disable_irqs() -> Result<(), ControllerError> {
-    let _transaction = TransactionGuard::acquire();
-    controller_command(0x20)?;
-    let (mut config, _) = read_data()?;
-    config &= !0x03;
-    controller_command(0x60)?;
-    controller_data(config)
-}
-
 pub fn enable_auxiliary_port() -> Result<(), ControllerError> {
     let _transaction = TransactionGuard::acquire();
     if !auxiliary_available() {

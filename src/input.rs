@@ -102,11 +102,6 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         Some(value)
     }
 
-    pub fn is_empty(&self) -> bool {
-        let _critical_section = QueueCriticalSection::new();
-        self.tail.load(Ordering::Relaxed) == self.head.load(Ordering::Acquire)
-    }
-
     pub fn dropped(&self) -> usize {
         self.dropped.load(Ordering::Relaxed)
     }
