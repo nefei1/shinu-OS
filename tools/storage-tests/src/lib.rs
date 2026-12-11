@@ -285,6 +285,22 @@ fn mbr_unused_entry_with_nonzero_bytes_is_rejected_without_writes() {
 }
 
 #[test]
+fn stale_gpt_headers_on_mbr_disks_are_rejected_without_writes() {
+    for lba in [1, 99_999] {
+        let mut disk = MemoryDisk::mbr_with_partition(100_000);
+        let mut stale_header = [0u8; SECTOR_SIZE];
+        stale_header[..8].copy_from_slice(b"EFI PART");
+        disk.set_sector(lba, stale_header);
+
+        assert_eq!(
+            partition_provision::inspect(&mut disk),
+            Err(ProvisionError::DegradedGpt)
+        );
+        assert!(disk.writes.is_empty());
+    }
+}
+
+#[test]
 fn read_only_device_is_never_written() {
     let mut disk = MemoryDisk::mbr_with_partition(100_000);
     disk.read_only = true;

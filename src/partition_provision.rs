@@ -355,6 +355,16 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         });
     }
 
+    for lba in [1, info.capacity_sectors - 1] {
+        let mut possible_stale_gpt = [0u8; SECTOR_SIZE];
+        device
+            .read_sectors(lba, &mut possible_stale_gpt)
+            .map_err(ProvisionError::Block)?;
+        if &possible_stale_gpt[..8] == b"EFI PART" {
+            return Err(ProvisionError::DegradedGpt);
+        }
+    }
+
     let mut occupied = Vec::new();
     let mut free_entry_indices = Vec::new();
     for index in 0..4 {
