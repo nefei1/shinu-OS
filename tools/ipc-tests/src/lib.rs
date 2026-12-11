@@ -82,7 +82,10 @@ mod tests {
         use super::ipc::{SenderPermissionError, SenderPermissions};
 
         let mut permissions = SenderPermissions::<2>::new();
-        assert_eq!(permissions.allow(0), Err(SenderPermissionError::InvalidSender));
+        assert_eq!(
+            permissions.allow(0),
+            Err(SenderPermissionError::InvalidSender)
+        );
         assert!(permissions.is_empty());
         assert!(!permissions.permits(7));
 
@@ -114,7 +117,7 @@ mod tests {
 
     #[test]
     fn authorization_is_checked_before_full_mailbox_capacity() {
-        use super::ipc::{enqueue_authorized, AuthorizedEnqueueError, SenderPermissions};
+        use super::ipc::{AuthorizedEnqueueError, SenderPermissions, enqueue_authorized};
 
         let mut mailbox = Mailbox::new();
         for index in 0..MAILBOX_CAPACITY as u8 {
@@ -144,5 +147,4 @@ mod tests {
             assert_eq!(mailbox.dequeue().unwrap().payload(), &[index]);
         }
     }
-
 }

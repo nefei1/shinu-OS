@@ -99,7 +99,6 @@ impl Mailbox {
     }
 }
 
-
 /// A receiver-owned, fixed-capacity list of process IDs allowed to send to a mailbox.
 #[derive(Clone, Copy)]
 pub struct SenderPermissions<const CAPACITY: usize> {
@@ -194,8 +193,8 @@ pub fn enqueue_authorized<const CAPACITY: usize>(
     if !permissions.permits(sender_pid) {
         return Err(AuthorizedEnqueueError::PermissionDenied);
     }
-    let message = Message::new(sender_pid, payload)
-        .ok_or(AuthorizedEnqueueError::InvalidMessage)?;
+    let message =
+        Message::new(sender_pid, payload).ok_or(AuthorizedEnqueueError::InvalidMessage)?;
     mailbox
         .enqueue(message)
         .map_err(|()| AuthorizedEnqueueError::QueueFull)
