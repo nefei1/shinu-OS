@@ -137,18 +137,23 @@ fn ipc_deny_helper_process(parent_pid: u64, main_pid: u64) -> i64 {
     if helper_pid <= 0 {
         return 163;
     }
-    if shinu_userland::ipc_send(main_pid, b"helper-ready") != 12 {
-        return 164;
-    }
     let mut command = [0u8; 16];
     let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut command, Some(&mut sender), 0) != 5
+        || sender != main_pid
+        || &command[..5] != b"start" {
+        return 164;
+    }
+    if shinu_userland::ipc_send(main_pid, b"helper-ready") != 12 {
+        return 165;
+    }
     if shinu_userland::ipc_receive(&mut command, Some(&mut sender), 0) != 7
         || sender != main_pid
         || &command[..7] != b"release" {
-        return 165;
+        return 166;
     }
     if shinu_userland::ipc_send(parent_pid, b"finish") != 6 {
-        return 166;
+        return 167;
     }
     0
 }
@@ -183,6 +188,10 @@ fn run_ipc_denied_sender_self_test(
     if helper_pid == 0 || sender != denied_pid as u64
         || shinu_userland::ipc_allow(helper_pid) != 0 {
         let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_ID_FAILED\n");
+        return false;
+    }
+    if shinu_userland::ipc_send(helper_pid, b"start") != 5 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_START_FAILED\n");
         return false;
     }
     let mut helper_ready = [0u8; 12];
