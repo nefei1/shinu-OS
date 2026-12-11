@@ -112,8 +112,7 @@ pub fn initialize() -> Result<(), MouseInitError> {
         return Err(MouseInitError::AuxiliaryUnavailable);
     }
     i8042::enable_auxiliary_port().map_err(|_| MouseInitError::Controller)?;
-    command(0xF6)?; // Set defaults.
-    command(0xF4)?; // Enable streaming.
+    command(0xF6)?; // Set defaults without starting asynchronous data delivery.
     unsafe {
         PARSER = MouseParser::default();
     }
@@ -123,6 +122,14 @@ pub fn initialize() -> Result<(), MouseInitError> {
 
 pub fn is_initialized() -> bool {
     INITIALIZED.load(Ordering::Acquire)
+}
+
+/// Starts asynchronous packet delivery only after an IRQ12 route is active.
+pub fn enable_streaming() -> Result<(), MouseInitError> {
+    if !is_initialized() {
+        return Err(MouseInitError::Controller);
+    }
+    command(0xF4)
 }
 
 /// IRQ12 handler body: consume one byte and publish only complete packets.

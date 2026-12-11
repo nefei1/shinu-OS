@@ -323,6 +323,18 @@ fn mouse_disabled_requested() -> bool {
         .unwrap_or(false)
 }
 
+fn mouse_route_disabled_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.mouse-no-route=1")
+        })
+        .unwrap_or(false)
+}
+
 fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
     if !mouse_test_requested() {
         return;
@@ -1070,9 +1082,15 @@ pub extern "C" fn kernel_main() -> ! {
         false
     };
 
+    let mouse_route_disabled = mouse_route_disabled_requested();
     let mut mouse_route_ready = false;
     let apic_ready = match apic_probe {
-        Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready, mouse_ready) {
+        Some((info, probe)) => match apic::initialize(
+            &info,
+            &probe,
+            keyboard_ready,
+            mouse_ready && !mouse_route_disabled,
+        ) {
             Ok(routes) => {
                 serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
                 serial_write_u64(routes.local_timer_initial_count as u64);
@@ -1108,7 +1126,7 @@ pub extern "C" fn kernel_main() -> ! {
         if keyboard_ready {
             pic::enable_keyboard_irq();
         }
-        if mouse_ready {
+        if mouse_ready && !mouse_route_disabled {
             pic::enable_mouse_irq();
             mouse_route_ready = true;
         }
@@ -1116,8 +1134,11 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
     }
 
-    if apic_ready && mouse_ready && !mouse_route_ready {
+    if mouse_ready && !mouse_route_ready {
         serial_write(b"WARNING: PS/2 mouse detected but no safe IRQ12 route was available; pointer input disabled\r\n");
+        if mouse_route_disabled {
+            serial_write(b"SHINU_MOUSE_NO_ROUTE_FALLBACK\r\n");
+        }
     }
 
     if controller_ready
@@ -1129,6 +1150,15 @@ pub extern "C" fn kernel_main() -> ! {
         keyboard_ready = false;
         mouse_ready = false;
         mouse_route_ready = false;
+    }
+
+    if mouse_ready && mouse_route_ready {
+        if mouse::enable_streaming().is_err() {
+            serial_write(b"WARNING: PS/2 mouse streaming could not be enabled; pointer input unavailable\r\n");
+            // Keep the routed IRQ enabled: the device may have accepted the
+            // command even if its acknowledgement was lost, so drain any data.
+            mouse_ready = false;
+        }
     }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {

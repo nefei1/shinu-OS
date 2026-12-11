@@ -352,7 +352,7 @@ jobs:
           grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
-          grep -Fq "SHINU_MOUSE_DISABLED_FALLBACK" build/qemu-keyboard.log
+          grep -Fq "SHINU_MOUSE_NO_ROUTE_FALLBACK" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
