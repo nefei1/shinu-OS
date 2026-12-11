@@ -456,11 +456,20 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             serial_write(b"No mountable FAT32 root volume found. Inspecting partition table without writing.\r\n");
             let info = match vfs::provisioning_info() {
                 Ok(info) => info,
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ExistingFat32Damaged)) => {
+                    serial_write(b"An existing GPT FAT32 volume appears damaged; disk left unchanged.\r\n");
+                    return;
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ReadOnly)) => {
+                    serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
+                    return;
+                }
                 Err(_) => {
                     serial_write(b"Safe FAT32 provisioning is unavailable; disk left unchanged.\r\n");
                     return;
                 }
             };
+            serial_write(b"Storage device: VirtIO block device\r\n");
             serial_write(b"Partition table: ");
             match info.table {
                 crate::partition_provision::PartitionTable::Mbr => serial_write(b"MBR\r\n"),
@@ -526,6 +535,18 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             match vfs::commit_root_provisioning(plan) {
                 Ok(info) => report_mounted_root(info, true),
                 Err(_) => serial_write(b"FAT32 provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
+            }
+        }
+        Err(vfs::VfsError::Fat32(_)) => {
+            serial_write(b"An existing FAT32-typed partition appears damaged or unsupported; disk left unchanged.\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+            }
+        }
+        Err(vfs::VfsError::Partition(_)) => {
+            serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
             }
         }
         Err(_) => {

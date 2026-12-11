@@ -296,6 +296,12 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     assert_eq!(&primary[..128], original_entry.as_slice());
     assert_ne!(&primary[128..144], &[0u8; 16]);
     assert_eq!(disk.flushes, 2);
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::ExistingFat32Damaged)
+    );
+    let volume = fat32::format(&mut disk, partition).unwrap();
+    assert!(volume.info().cluster_count >= 65_525);
     assert!(partition_provision::inspect(&mut disk).is_ok());
 }
 
@@ -340,6 +346,7 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
 
     let mut file = mounted.create(&mut disk, b"/PROVISION.TXT").unwrap();
     assert_eq!(mounted.write(&mut disk, &mut file, b"partition-safe").unwrap(), 14);
+    drop(file);
     let mut reopened = mounted.open(&mut disk, b"/PROVISION.TXT").unwrap();
     let mut contents = [0u8; 14];
     assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents).unwrap(), 14);
