@@ -2417,6 +2417,220 @@ impl Volume {
 
 }
 
+
+fn format_write_sector<B: BlockDevice>(
+    device: &mut B,
+    partition: Partition,
+    lba: u64,
+    sector: &[u8; SECTOR_SIZE],
+) -> Result<(), Fat32Error> {
+    let end = partition.start_lba.checked_add(partition.sector_count)
+        .ok_or(Fat32Error::CorruptVolume)?;
+    if lba < partition.start_lba || lba >= end {
+        return Err(Fat32Error::CorruptVolume);
+    }
+    device.write_sectors(lba, sector).map_err(Fat32Error::Block)
+}
+
+fn format_read_sector<B: BlockDevice>(
+    device: &mut B,
+    partition: Partition,
+    lba: u64,
+) -> Result<[u8; SECTOR_SIZE], Fat32Error> {
+    let end = partition.start_lba.checked_add(partition.sector_count)
+        .ok_or(Fat32Error::CorruptVolume)?;
+    if lba < partition.start_lba || lba >= end {
+        return Err(Fat32Error::CorruptVolume);
+    }
+    let mut sector = [0u8; SECTOR_SIZE];
+    device.read_sectors(lba, &mut sector).map_err(Fat32Error::Block)?;
+    Ok(sector)
+}
+
+fn calculate_fat32_layout(total_sectors: u32) -> Result<(u8, u32, u32), Fat32Error> {
+    for sectors_per_cluster in [1u8, 2, 4, 8, 16, 32, 64, 128] {
+        let mut fat_size = 1u32;
+        let mut converged = false;
+        let mut cluster_count = 0u32;
+        for _ in 0..16 {
+            let fat_area = fat_size.checked_mul(2).ok_or(Fat32Error::CorruptVolume)?;
+            let first_data = 32u32.checked_add(fat_area).ok_or(Fat32Error::CorruptVolume)?;
+            if first_data >= total_sectors {
+                break;
+            }
+            cluster_count = (total_sectors - first_data) / u32::from(sectors_per_cluster);
+            let entries = u64::from(cluster_count)
+                .checked_add(2)
+                .ok_or(Fat32Error::CorruptVolume)?;
+            let fat_bytes = entries.checked_mul(4).ok_or(Fat32Error::CorruptVolume)?;
+            let required = fat_bytes
+                .checked_add(SECTOR_SIZE as u64 - 1)
+                .ok_or(Fat32Error::CorruptVolume)?
+                / SECTOR_SIZE as u64;
+            let required = u32::try_from(required).map_err(|_| Fat32Error::CorruptVolume)?;
+            if required == fat_size {
+                converged = true;
+                break;
+            }
+            fat_size = required;
+        }
+        if converged
+            && (FAT32_MIN_CLUSTER_COUNT..=0x0FFF_FFEE).contains(&cluster_count)
+        {
+            return Ok((sectors_per_cluster, fat_size, cluster_count));
+        }
+    }
+    Err(Fat32Error::UnsupportedFormat)
+}
+
+/// Formats only the supplied, already partitioned FAT32 extent and mounts it.
+/// Every write is range-checked against the partition, never against disk LBA 0.
+pub fn format<B: BlockDevice>(
+    device: &mut B,
+    partition: Partition,
+) -> Result<Volume, Fat32Error> {
+    if !partition.kind.supports_fat32() {
+        return Err(Fat32Error::UnsupportedFormat);
+    }
+    let info = device.info().map_err(Fat32Error::Block)?;
+    if info.device_read_only {
+        return Err(Fat32Error::Block(BlockError::ReadOnly));
+    }
+    let partition_end = partition.start_lba.checked_add(partition.sector_count)
+        .ok_or(Fat32Error::CorruptVolume)?;
+    if partition.start_lba == 0
+        || partition.sector_count == 0
+        || partition_end > info.capacity_sectors
+    {
+        return Err(Fat32Error::CorruptVolume);
+    }
+    let total_sectors = u32::try_from(partition.sector_count.min(u64::from(u32::MAX)))
+        .map_err(|_| Fat32Error::UnsupportedFormat)?;
+    let (sectors_per_cluster, fat_size, cluster_count) =
+        calculate_fat32_layout(total_sectors)?;
+    let fat_start = partition.start_lba.checked_add(32).ok_or(Fat32Error::CorruptVolume)?;
+    let second_fat = fat_start.checked_add(u64::from(fat_size))
+        .ok_or(Fat32Error::CorruptVolume)?;
+    let data_start = second_fat.checked_add(u64::from(fat_size))
+        .ok_or(Fat32Error::CorruptVolume)?;
+    let root_cluster_lba = data_start;
+
+    let mut boot = [0u8; SECTOR_SIZE];
+    boot[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+    boot[3..11].copy_from_slice(b"SHINUOS ");
+    boot[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+    boot[13] = sectors_per_cluster;
+    boot[14..16].copy_from_slice(&32u16.to_le_bytes());
+    boot[16] = 2;
+    boot[21] = 0xF8;
+    boot[24..26].copy_from_slice(&63u16.to_le_bytes());
+    boot[26..28].copy_from_slice(&255u16.to_le_bytes());
+    let hidden = u32::try_from(partition.start_lba).unwrap_or(0);
+    boot[28..32].copy_from_slice(&hidden.to_le_bytes());
+    boot[32..36].copy_from_slice(&total_sectors.to_le_bytes());
+    boot[36..40].copy_from_slice(&fat_size.to_le_bytes());
+    boot[40..42].copy_from_slice(&0u16.to_le_bytes());
+    boot[42..44].copy_from_slice(&0u16.to_le_bytes());
+    boot[44..48].copy_from_slice(&2u32.to_le_bytes());
+    boot[48..50].copy_from_slice(&1u16.to_le_bytes());
+    boot[50..52].copy_from_slice(&6u16.to_le_bytes());
+    boot[64] = 0x80;
+    boot[66] = 0x29;
+    let volume_id = (partition.start_lba as u32)
+        .rotate_left(7)
+        ^ total_sectors
+        ^ 0x5348_494E;
+    boot[67..71].copy_from_slice(&volume_id.to_le_bytes());
+    boot[71..82].copy_from_slice(b"SHINU ROOT ");
+    boot[82..90].copy_from_slice(b"FAT32   ");
+    boot[510] = 0x55;
+    boot[511] = 0xAA;
+
+    let mut fs_info = [0u8; SECTOR_SIZE];
+    fs_info[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+    fs_info[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+    fs_info[488..492].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs_info[492..496].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs_info[508..512].copy_from_slice(&0xAA55_0000u32.to_le_bytes());
+
+    format_write_sector(device, partition, partition.start_lba, &boot)?;
+    format_write_sector(device, partition, partition.start_lba + 6, &boot)?;
+    format_write_sector(device, partition, partition.start_lba + 1, &fs_info)?;
+    format_write_sector(device, partition, partition.start_lba + 7, &fs_info)?;
+
+    let zero = [0u8; SECTOR_SIZE];
+    for fat_index in 0..2u64 {
+        let fat_base = fat_start
+            .checked_add(fat_index.checked_mul(u64::from(fat_size)).ok_or(Fat32Error::CorruptVolume)?)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        for sector_index in 0..u64::from(fat_size) {
+            format_write_sector(
+                device,
+                partition,
+                fat_base.checked_add(sector_index).ok_or(Fat32Error::CorruptVolume)?,
+                &zero,
+            )?;
+        }
+        let mut first_fat_sector = [0u8; SECTOR_SIZE];
+        first_fat_sector[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
+        first_fat_sector[4..8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        first_fat_sector[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        format_write_sector(device, partition, fat_base, &first_fat_sector)?;
+    }
+
+    for sector_index in 0..u64::from(sectors_per_cluster) {
+        format_write_sector(
+            device,
+            partition,
+            root_cluster_lba.checked_add(sector_index).ok_or(Fat32Error::CorruptVolume)?,
+            &zero,
+        )?;
+    }
+
+    if info.flush_supported {
+        device.flush().map_err(Fat32Error::Block)?;
+    }
+
+    for (offset, expected) in [(0u64, &boot), (6u64, &boot), (1u64, &fs_info), (7u64, &fs_info)] {
+        let actual = format_read_sector(
+            device,
+            partition,
+            partition.start_lba.checked_add(offset).ok_or(Fat32Error::CorruptVolume)?,
+        )?;
+        if actual != *expected {
+            return Err(Fat32Error::CorruptVolume);
+        }
+    }
+    for fat_index in 0..2u64 {
+        let fat_lba = fat_start
+            .checked_add(fat_index.checked_mul(u64::from(fat_size)).ok_or(Fat32Error::CorruptVolume)?)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let sector = format_read_sector(device, partition, fat_lba)?;
+        if read_u32(&sector, 0)? != 0x0FFF_FFF8
+            || read_u32(&sector, 4)? != 0x0FFF_FFFF
+            || read_u32(&sector, 8)? != 0x0FFF_FFFF
+        {
+            return Err(Fat32Error::CorruptVolume);
+        }
+    }
+    for sector_index in 0..u64::from(sectors_per_cluster) {
+        let sector = format_read_sector(
+            device,
+            partition,
+            root_cluster_lba.checked_add(sector_index).ok_or(Fat32Error::CorruptVolume)?,
+        )?;
+        if sector.iter().any(|byte| *byte != 0) {
+            return Err(Fat32Error::CorruptVolume);
+        }
+    }
+
+    let volume = Volume::mount(device, partition)?;
+    if volume.info().cluster_count != cluster_count {
+        return Err(Fat32Error::CorruptVolume);
+    }
+    Ok(volume)
+}
+
 fn parse_short_name(component: &[u8]) -> Result<[u8; 11], Fat32Error> {
     if component.is_empty() || component == b"." || component == b".." {
         return Err(Fat32Error::InvalidPath);

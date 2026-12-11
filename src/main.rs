@@ -47,6 +47,7 @@ mod memory;
 mod mouse;
 mod paging;
 mod partition;
+mod partition_provision;
 mod path;
 mod pci;
 mod pic;
