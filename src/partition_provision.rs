@@ -62,6 +62,16 @@ pub enum ProvisionError {
     ArithmeticOverflow,
 }
 
+
+impl From<PartitionError> for ProvisionError {
+    fn from(error: PartitionError) -> Self {
+        match error {
+            PartitionError::Block(error) => Self::Block(error),
+            _ => Self::InvalidTable,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Extent {
     start: u64,
