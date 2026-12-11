@@ -271,7 +271,8 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-keyboard.fd
           qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-keyboard.sock"
-          rm -f build/qemu-keyboard.log "$qmp_socket"
+          serial_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-keyboard.log"
+          rm -f build/qemu-keyboard.log "$qmp_socket" "$serial_log"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -283,23 +284,28 @@ jobs:
             -drive if=pflash,format=raw,file=build/OVMF_VARS-keyboard.fd \
             -cdrom build/shinu-keyboard-test.iso \
             -boot order=d \
-            -serial file:build/qemu-keyboard.log \
+            -serial "file:$serial_log" \
             -monitor none \
             -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown &
           qemu_pid=$!
-          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+          cleanup_keyboard_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            cp "$serial_log" build/qemu-keyboard.log 2>/dev/null || true
+          }
+          trap cleanup_keyboard_qemu EXIT
 
-          SHINU_QMP_SOCKET="$qmp_socket" python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" SHINU_QEMU_SERIAL_LOG="$serial_log" python3 - <<'PY'
           import json
           import os
           import socket
           import time
 
           qmp_path = os.environ["SHINU_QMP_SOCKET"]
-          log_path = "build/qemu-keyboard.log"
+          log_path = os.environ["SHINU_QEMU_SERIAL_LOG"]
 
           def log_contains(marker: bytes) -> bool:
               try:
@@ -360,6 +366,8 @@ jobs:
               time.sleep(0.05)
           PY
 
+          cleanup_keyboard_qemu
+          trap - EXIT
           cat build/qemu-keyboard.log
           grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-keyboard.log
           grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-keyboard.log
@@ -408,14 +416,15 @@ jobs:
 
           for mode in apic pic; do
             vars_file="build/OVMF_VARS-mouse-${mode}.fd"
-            log_file="build/qemu-mouse-${mode}.log"
+            log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-mouse-${mode}.log"
+            artifact_log="build/qemu-mouse-${mode}.log"
             qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-mouse-${mode}.sock"
             iso_file="build/shinu-mouse-test.iso"
             if [ "$mode" = pic ]; then
               iso_file="build/shinu-pic-mouse-test.iso"
             fi
             cp "$ovmf_vars" "$vars_file"
-            rm -f "$log_file" "$qmp_socket"
+            rm -f "$log_file" "$artifact_log" "$qmp_socket"
 
             qemu-system-x86_64 \
               -machine q35 \
@@ -434,7 +443,12 @@ jobs:
               -no-reboot \
               -no-shutdown &
             qemu_pid=$!
-            trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+            cleanup_mouse_qemu() {
+              kill "$qemu_pid" 2>/dev/null || true
+              wait "$qemu_pid" 2>/dev/null || true
+              cp "$log_file" "$artifact_log" 2>/dev/null || true
+            }
+            trap cleanup_mouse_qemu EXIT
 
             python3 scripts/qemu_mouse_test.py --qmp "$qmp_socket" --log "$log_file"
             cat "$log_file"
@@ -447,8 +461,7 @@ jobs:
               grep -Fq "SHINU_PIC_FALLBACK_READY" "$log_file"
             fi
 
-            kill "$qemu_pid" 2>/dev/null || true
-            wait "$qemu_pid" 2>/dev/null || true
+            cleanup_mouse_qemu
             trap - EXIT
           done
 
@@ -465,7 +478,8 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-pic.fd
           qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-pic.sock"
-          rm -f build/qemu-pic.log "$qmp_socket"
+          serial_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-pic.log"
+          rm -f build/qemu-pic.log "$qmp_socket" "$serial_log"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -477,23 +491,28 @@ jobs:
             -drive if=pflash,format=raw,file=build/OVMF_VARS-pic.fd \
             -cdrom build/shinu-pic-keyboard-test.iso \
             -boot order=d \
-            -serial file:build/qemu-pic.log \
+            -serial "file:$serial_log" \
             -monitor none \
             -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown &
           qemu_pid=$!
-          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+          cleanup_pic_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            cp "$serial_log" build/qemu-pic.log 2>/dev/null || true
+          }
+          trap cleanup_pic_qemu EXIT
 
-          SHINU_QMP_SOCKET="$qmp_socket" python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" SHINU_QEMU_SERIAL_LOG="$serial_log" python3 - <<'PY'
           import json
           import os
           import socket
           import time
 
           qmp_path = os.environ["SHINU_QMP_SOCKET"]
-          log_path = "build/qemu-pic.log"
+          log_path = os.environ["SHINU_QEMU_SERIAL_LOG"]
 
           def log_contains(marker: bytes) -> bool:
               try:
@@ -540,6 +559,8 @@ jobs:
               time.sleep(0.05)
           PY
 
+          cleanup_pic_qemu
+          trap - EXIT
           cat build/qemu-pic.log
           grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
           if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
@@ -2222,7 +2243,9 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-shell.fd
           qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell.sock"
-          rm -f build/qemu-shell.log build/qemu-shell-debug.log "$qmp_socket"
+          serial_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell.log"
+          debug_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell-debug.log"
+          rm -f build/qemu-shell.log build/qemu-shell-debug.log "$qmp_socket" "$serial_log" "$debug_log"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -2238,18 +2261,24 @@ jobs:
             -drive if=pflash,format=raw,file=build/OVMF_VARS-shell.fd \
             -cdrom build/shinu-virtio-blk-test.iso \
             -boot order=d \
-            -serial file:build/qemu-shell.log \
+            -serial "file:$serial_log" \
             -monitor none \
             -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown \
             -d int,cpu_reset,guest_errors \
-            -D build/qemu-shell-debug.log &
+            -D "$debug_log" &
           qemu_pid=$!
-          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+          cleanup_shell_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            cp "$serial_log" build/qemu-shell.log 2>/dev/null || true
+            cp "$debug_log" build/qemu-shell-debug.log 2>/dev/null || true
+          }
+          trap cleanup_shell_qemu EXIT
 
-          SHINU_QMP_SOCKET="$qmp_socket" python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" SHINU_QEMU_SERIAL_LOG="$serial_log" SHINU_QEMU_DEBUG_LOG="$debug_log" python3 - <<'PY'
           import json
           import os
           import re
@@ -2258,7 +2287,7 @@ jobs:
           import time
 
           qmp_path = os.environ["SHINU_QMP_SOCKET"]
-          log_path = "build/qemu-shell.log"
+          log_path = os.environ["SHINU_QEMU_SERIAL_LOG"]
 
           def log_contains(marker: bytes) -> bool:
               try:
@@ -2288,7 +2317,7 @@ jobs:
                   except FileNotFoundError:
                       print("QEMU serial log was not created.")
                   try:
-                      with open("build/qemu-shell-debug.log", "r", errors="replace") as stream:
+                      with open(os.environ["SHINU_QEMU_DEBUG_LOG"], "r", errors="replace") as stream:
                           debug_lines = stream.readlines()
                           print("QEMU interrupt/reset trace (last 160 lines):")
                           print("".join(debug_lines[-160:]))
@@ -2841,6 +2870,8 @@ jobs:
                   time.sleep(0.05)
           PY
 
+          cleanup_shell_qemu
+          trap - EXIT
           cat build/qemu-shell.log
           grep -Fq "SHINU_SHELL_COMMAND=help" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_HELP_OK" build/qemu-shell.log
@@ -3181,10 +3212,13 @@ jobs:
 
           for transport in modern transitional; do
             vars_file="build/OVMF_VARS-userland-${transport}.fd"
-            log_file="build/qemu-userland-${transport}.log"
+            log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.log"
+            debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}-debug.log"
+            artifact_log="build/qemu-userland-${transport}.log"
+            artifact_debug="build/qemu-userland-${transport}-debug.log"
             qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.sock"
             cp "$ovmf_vars" "$vars_file"
-            rm -f "$log_file" "$qmp_socket"
+            rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
 
             if [ "$transport" = modern ]; then
               disk_image="build/virtio-userland-modern-disk.img"
@@ -3214,15 +3248,20 @@ jobs:
               -display none \
               -no-reboot \
               -no-shutdown \
-              > "build/qemu-userland-${transport}-debug.log" 2>&1 &
+              > "$debug_file" 2>&1 &
             qemu_pid=$!
-            trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+            cleanup_userland_qemu() {
+              kill "$qemu_pid" 2>/dev/null || true
+              wait "$qemu_pid" 2>/dev/null || true
+              cp "$log_file" "$artifact_log" 2>/dev/null || true
+              cp "$debug_file" "$artifact_debug" 2>/dev/null || true
+            }
+            trap cleanup_userland_qemu EXIT
 
             python3 scripts/qemu_userland_test.py \
               --qmp "$qmp_socket" --log "$log_file" --timeout 90
 
-            kill "$qemu_pid" 2>/dev/null || true
-            wait "$qemu_pid" 2>/dev/null || true
+            cleanup_userland_qemu
             trap - EXIT
           done
 
