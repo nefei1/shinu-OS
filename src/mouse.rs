@@ -94,7 +94,9 @@ static mut PARSER: MouseParser = MouseParser {
 fn command(value: u8) -> Result<(), MouseInitError> {
     i8042::send_device_command(true, value).map_err(|error| match error {
         i8042::ControllerError::DeviceRejected => MouseInitError::DeviceRejected,
-        i8042::ControllerError::UnexpectedResponse(value) => MouseInitError::UnexpectedResponse(value),
+        i8042::ControllerError::UnexpectedResponse(value) => {
+            MouseInitError::UnexpectedResponse(value)
+        }
         _ => MouseInitError::Controller,
     })
 }

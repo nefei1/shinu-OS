@@ -579,11 +579,7 @@ pub fn initialize(
     // must not disable otherwise valid keyboard/timer APIC routing.
     let mouse_route = if mouse_ready {
         match resolve_isa_route(info, &mapped_io_apics, io_apic_count, 12, MOUSE_VECTOR) {
-            Ok(route)
-                if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) =>
-            {
-                None
-            },
+            Ok(route) if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) => None,
             Ok(route) => Some(route),
             Err(_) => None,
         }
@@ -592,8 +588,7 @@ pub fn initialize(
     };
 
     // Create uncached device mappings and keep their guards alive for setup.
-    let mut io_mappings: [Option<MappedRange>; MAX_IO_APICS] =
-        core::array::from_fn(|_| None);
+    let mut io_mappings: [Option<MappedRange>; MAX_IO_APICS] = core::array::from_fn(|_| None);
 
     for index in 0..io_apic_count {
         let firmware = info.io_apics[index].ok_or(ApicError::TooManyIoApics)?;
