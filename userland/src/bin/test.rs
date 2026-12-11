@@ -453,8 +453,8 @@ fn shared_memory_hold_object(parent_pid: u64) -> i64 {
 fn run_shared_memory_self_test() -> bool {
     macro_rules! shm_fail {
         ($stage:literal) => {{
-            let _ = write_all(STDOUT, concat!("SHINU_SHM_FAIL_", $stage, "\\n").as_bytes());
-            shm_fail!("01");
+            let _ = write_all(STDOUT, concat!("SHINU_SHM_FAIL_", $stage, "\n").as_bytes());
+            return false;
         }};
     }
     if shinu_userland::shm_create(0) != -22
