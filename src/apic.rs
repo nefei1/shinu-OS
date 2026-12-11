@@ -1,7 +1,7 @@
 use core::{
     arch::asm,
     mem,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering, compiler_fence},
+    sync::atomic::{compiler_fence, AtomicBool, AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -102,7 +102,6 @@ pub struct ProbeSummary {
 pub struct RouteSummary {
     pub local_timer_initial_count: u32,
     pub keyboard_gsi: Option<u32>,
-    pub mouse_gsi: Option<u32>,
     pub local_nmi_lint_mask: u8,
 }
 
@@ -180,7 +179,9 @@ fn write_io_register(base: *mut u8, register: u8, value: u32) {
 
 fn write_local_register(base: *mut u8, offset: usize, value: u32) {
     unsafe {
-        base.add(offset).cast::<u32>().write_volatile(value);
+        base.add(offset)
+            .cast::<u32>()
+            .write_volatile(value);
     }
 }
 
@@ -446,14 +447,13 @@ fn resolve_local_apic_nmis(
         .iter()
         .take(info.processor_apic_count as usize)
         .flatten()
-        .find(|processor| processor.apic_id == local_apic_id && processor.flags & 0x3 != 0)
+        .find(|processor| {
+            processor.apic_id == local_apic_id && processor.flags & 0x3 != 0
+        })
         .map(|processor| processor.processor_uid);
 
     if current_uid.is_none()
-        && nmis
-            .iter()
-            .flatten()
-            .any(|entry| entry.processor_uid != 0xFF)
+        && nmis.iter().flatten().any(|entry| entry.processor_uid != 0xFF)
     {
         return Err(ApicError::ProcessorIdentityMissing);
     }
@@ -461,8 +461,8 @@ fn resolve_local_apic_nmis(
     let mut lint_config = [None; 2];
 
     for nmi in nmis.iter().flatten() {
-        let applies_to_processor =
-            nmi.processor_uid == 0xFF || current_uid == Some(nmi.processor_uid as u8);
+        let applies_to_processor = nmi.processor_uid == 0xFF
+            || current_uid == Some(nmi.processor_uid as u8);
         if !applies_to_processor {
             continue;
         }
@@ -499,7 +499,6 @@ pub fn initialize(
     info: &AcpiInfo,
     probe: &ProbeSummary,
     keyboard_ready: bool,
-    mouse_ready: bool,
 ) -> Result<RouteSummary, ApicError> {
     if APIC_ACTIVE.load(Ordering::Acquire) {
         return Err(ApicError::AlreadyInitialized);
@@ -574,26 +573,9 @@ pub fn initialize(
         None
     };
 
-    // Mouse support is optional: an absent IRQ12 override or uncovered GSI
-    // must not disable otherwise valid keyboard/timer APIC routing.
-    let mouse_route = if mouse_ready {
-        match resolve_isa_route(
-            info,
-            &mapped_io_apics,
-            io_apic_count,
-            12,
-            interrupts::MOUSE_VECTOR,
-        ) {
-            Ok(route) if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) => None,
-            Ok(route) => Some(route),
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-
     // Create uncached device mappings and keep their guards alive for setup.
-    let mut io_mappings: [Option<MappedRange>; MAX_IO_APICS] = core::array::from_fn(|_| None);
+    let mut io_mappings: [Option<MappedRange>; MAX_IO_APICS] =
+        core::array::from_fn(|_| None);
 
     for index in 0..io_apic_count {
         let firmware = info.io_apics[index].ok_or(ApicError::TooManyIoApics)?;
@@ -662,33 +644,19 @@ pub fn initialize(
             return Err(ApicError::InvalidIoApicVersion);
         }
     }
-    if let Some(route) = mouse_route {
-        let io_apic = mapped_io_apics[route.io_apic_index];
-        let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
-        let high_register = low_register + 1;
-        write_io_register(io_apic.base, high_register, destination);
-        write_io_register(
-            io_apic.base,
-            low_register,
-            route.redirection_low | IO_APIC_MASKED,
-        );
-        if read_io_register(io_apic.base, high_register) != destination
-            || read_io_register(io_apic.base, low_register) & 0x1FFFF
-                != (route.redirection_low | IO_APIC_MASKED) & 0x1FFFF
-        {
-            return Err(ApicError::InvalidIoApicVersion);
-        }
-    }
 
     // Keep the PIT channel-0 input masked in the I/O APIC. Local timer setup is
     // verified while masked; it will be started only after the EOI path exists.
     write_local_register(
         local_base,
         LOCAL_APIC_LVT_TIMER,
-        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32,
+        LOCAL_APIC_LVT_MASKED
+            | LOCAL_APIC_LVT_TIMER_PERIODIC
+            | LOCAL_APIC_TIMER_VECTOR as u32,
     );
-    let expected_timer_lvt =
-        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32;
+    let expected_timer_lvt = LOCAL_APIC_LVT_MASKED
+        | LOCAL_APIC_LVT_TIMER_PERIODIC
+        | LOCAL_APIC_TIMER_VECTOR as u32;
     if read_local_register(local_base, LOCAL_APIC_LVT_TIMER)
         & (0xFF | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_LVT_MASKED)
         != expected_timer_lvt
@@ -713,7 +681,9 @@ pub fn initialize(
             write_local_register(local_base, register, *value);
 
             let observed = read_local_register(local_base, register);
-            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK {
+            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK
+                != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK
+            {
                 return Err(ApicError::InvalidLocalApicVersion);
             }
 
@@ -728,11 +698,7 @@ pub fn initialize(
         write_local_register(local_base, LOCAL_APIC_LVT_THERMAL, LOCAL_APIC_LVT_MASKED);
     }
     if local_max_lvt >= 2 {
-        write_local_register(
-            local_base,
-            LOCAL_APIC_LVT_PERFORMANCE,
-            LOCAL_APIC_LVT_MASKED,
-        );
+        write_local_register(local_base, LOCAL_APIC_LVT_PERFORMANCE, LOCAL_APIC_LVT_MASKED);
     }
     if local_max_lvt >= 5 {
         write_local_register(local_base, LOCAL_APIC_LVT_ERROR, LOCAL_APIC_LVT_MASKED);
@@ -754,11 +720,6 @@ pub fn initialize(
 
     // Interrupts remain disabled until the rest of the bootstrap is complete.
     if let Some(route) = keyboard_route {
-        let io_apic = mapped_io_apics[route.io_apic_index];
-        let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
-        write_io_register(io_apic.base, low_register, route.redirection_low);
-    }
-    if let Some(route) = mouse_route {
         let io_apic = mapped_io_apics[route.io_apic_index];
         let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
         write_io_register(io_apic.base, low_register, route.redirection_low);
@@ -786,7 +747,6 @@ pub fn initialize(
     Ok(RouteSummary {
         local_timer_initial_count,
         keyboard_gsi: keyboard_route.map(|route| route.gsi),
-        mouse_gsi: mouse_route.map(|route| route.gsi),
         local_nmi_lint_mask,
     })
 }

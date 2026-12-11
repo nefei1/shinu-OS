@@ -17,10 +17,16 @@ use core::{
 };
 
 use limine::{
-    BaseRevision, RequestsEndMarker, RequestsStartMarker,
+    BaseRevision,
+    RequestsEndMarker,
+    RequestsStartMarker,
     request::{
-        BootloaderInfoRequest, ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest,
-        MemmapRequest, RsdpRequest,
+        BootloaderInfoRequest,
+        ExecutableCmdlineRequest,
+        FramebufferRequest,
+        HhdmRequest,
+        MemmapRequest,
+        RsdpRequest,
     },
 };
 
@@ -30,30 +36,27 @@ mod block;
 mod clock;
 mod cpu;
 mod elf;
+mod gdt;
+mod fpu;
+mod graphics;
 mod fat32;
 mod fat32_lfn;
-mod fpu;
-mod gdt;
-mod graphics;
 mod heap;
-mod i8042;
-mod input;
-mod interrupts;
 mod keyboard;
+mod interrupts;
 mod memory;
-mod mouse;
 mod paging;
-mod partition;
 mod path;
-mod pci;
 mod pic;
 mod process;
+mod pci;
+mod partition;
 mod scheduler;
 mod shell;
 mod syscall;
+mod user;
 mod terminal;
 mod tty;
-mod user;
 mod vfs;
 mod virtio_blk;
 
@@ -201,6 +204,7 @@ fn serial_write_hex(mut value: u64) {
     serial_write(&buffer);
 }
 
+
 fn print_cpu_features(features: cpu::CpuFeatures) {
     fn emit(name: &[u8], supported: bool) {
         if supported {
@@ -301,94 +305,6 @@ fn keyboard_test_requested() -> bool {
         .unwrap_or(false)
 }
 
-fn mouse_test_requested() -> bool {
-    EXECUTABLE_CMDLINE
-        .response()
-        .map(|response| {
-            response
-                .cmdline()
-                .split_ascii_whitespace()
-                .any(|argument| argument == "shinu.mouse-test=1")
-        })
-        .unwrap_or(false)
-}
-
-fn mouse_disabled_requested() -> bool {
-    EXECUTABLE_CMDLINE
-        .response()
-        .map(|response| {
-            response
-                .cmdline()
-                .split_ascii_whitespace()
-                .any(|argument| argument == "shinu.mouse-disable=1")
-        })
-        .unwrap_or(false)
-}
-
-fn mouse_route_disabled_requested() -> bool {
-    EXECUTABLE_CMDLINE
-        .response()
-        .map(|response| {
-            response
-                .cmdline()
-                .split_ascii_whitespace()
-                .any(|argument| argument == "shinu.mouse-no-route=1")
-        })
-        .unwrap_or(false)
-}
-
-fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
-    if !mouse_test_requested() {
-        return;
-    }
-    if !mouse_ready || !mouse_route_ready {
-        fail(b"PS/2 mouse or IRQ12 route unavailable during mouse self-test");
-    }
-
-    serial_write(b"SHINU_MOUSE_TEST_READY\r\n");
-    let deadline = clock::ticks().saturating_add(500);
-    let mut saw_motion = false;
-    let mut saw_button = false;
-    let mut saw_release = false;
-    interrupts::enable();
-
-    while clock::ticks() < deadline && !(saw_motion && saw_button && saw_release) {
-        while let Some(event) = input::POINTER_EVENTS.pop() {
-            if event.delta_x != 0 || event.delta_y != 0 {
-                saw_motion = true;
-            }
-            if event.buttons & 1 != 0 {
-                saw_button = true;
-            } else if saw_button {
-                saw_release = true;
-            }
-        }
-        if !(saw_motion && saw_button && saw_release) {
-            unsafe {
-                asm!("hlt", options(nomem, nostack));
-            }
-        }
-    }
-
-    interrupts::disable();
-    if !saw_motion {
-        fail(b"PS/2 mouse movement did not reach the pointer event queue");
-    }
-    if !saw_button {
-        fail(b"PS/2 mouse button press did not reach the pointer event queue");
-    }
-    if !saw_release || input::pointer_snapshot().buttons & 1 != 0 {
-        fail(b"PS/2 mouse button release did not update pointer state");
-    }
-    if input::POINTER_EVENTS.dropped() != 0 {
-        fail(b"PS/2 mouse event queue overflowed during self-test");
-    }
-    let _keyboard_event_drops = input::KEY_EVENTS.dropped();
-    let _tty_event_drops = input::TTY_EVENTS.dropped();
-    serial_write(b"SHINU_MOUSE_MOTION_READY\r\n");
-    serial_write(b"SHINU_MOUSE_BUTTON_READY\r\n");
-}
-
 fn block_test_requested() -> bool {
     EXECUTABLE_CMDLINE
         .response()
@@ -465,7 +381,10 @@ fn verify_page_allocator() {
             .write_volatile(0xA7);
 
         if pointer.read_volatile() != 0x53
-            || pointer.add(memory::PAGE_SIZE as usize - 1).read_volatile() != 0xA7
+            || pointer
+                .add(memory::PAGE_SIZE as usize - 1)
+                .read_volatile()
+                != 0xA7
         {
             fail(b"allocated page read/write verification failed");
         }
@@ -505,9 +424,7 @@ fn verify_page_allocator() {
         let page_pointer = unsafe { contiguous_pages.as_ptr().add(page_index * page_size) };
         unsafe {
             page_pointer.write_volatile(0x31 + page_index as u8);
-            page_pointer
-                .add(page_size - 1)
-                .write_volatile(0x71 + page_index as u8);
+            page_pointer.add(page_size - 1).write_volatile(0x71 + page_index as u8);
         }
         let Some(frame) = core::ptr::NonNull::new(page_pointer) else {
             fail(b"contiguous physical page pointer was null");
@@ -554,7 +471,8 @@ struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
 
 #[used]
 #[unsafe(no_mangle)]
-static mut BOOTSTRAP_STACK: BootstrapStack = BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
+static mut BOOTSTRAP_STACK: BootstrapStack =
+    BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
 
 core::arch::global_asm!(
     ".intel_syntax noprefix",
@@ -666,7 +584,7 @@ pub extern "C" fn kernel_main() -> ! {
         fail(b"IDT installation verification failed");
     }
 
-    serial_write(b"CPU exception IDT and IRQ vectors: 50 gates installed, including APIC spurious vector; IST stacks configured\r\n");
+    serial_write(b"CPU exception IDT and IRQ vectors: 49 gates installed, including APIC spurious vector; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
     serial_write(b"SHINU_KERNEL_SYMBOL_ANCHOR=0x");
     serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
@@ -723,16 +641,13 @@ pub extern "C" fn kernel_main() -> ! {
 
     let video_ready = framebuffer_info.and_then(|info| terminal::initialize(info).ok());
     if let Some((width, height)) = video_ready {
-        input::set_display_size(width, height);
         serial_write(b"Framebuffer graphics: ");
         serial_write_u64(width as u64);
         serial_write(b"x");
         serial_write_u64(height as u64);
         serial_write(b"\r\nSHINU_VIDEO_READY\r\n");
     } else {
-        serial_write(
-            b"WARNING: framebuffer graphics unavailable; serial console remains active\r\n",
-        );
+        serial_write(b"WARNING: framebuffer graphics unavailable; serial console remains active\r\n");
     }
     if !syscall::process_permission_mapping_self_test() {
         fail(b"process and user-file permission errors did not map to EACCES");
@@ -1028,81 +943,28 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write_u64(tsc_frequency_hz.unwrap_or(0));
         serial_write(b" Hz\r\nSHINU_CLOCKSOURCE_TSC_READY\r\n");
     } else {
-        serial_write(
-            b"Clocksource: 100 Hz interrupt-tick fallback\r\nSHINU_CLOCKSOURCE_TICK_READY\r\n",
-        );
+        serial_write(b"Clocksource: 100 Hz interrupt-tick fallback\r\nSHINU_CLOCKSOURCE_TICK_READY\r\n");
     }
     serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
 
-    let controller_ready = match i8042::initialize() {
-        Ok(auxiliary) => {
-            if auxiliary {
-                serial_write(b"i8042 controller initialized; auxiliary channel detected\r\n");
-            } else {
-                serial_write(b"i8042 controller initialized; auxiliary channel unavailable\r\n");
-            }
+    let keyboard_ready = match keyboard::initialize() {
+        Ok(()) => {
+            serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
             true
         }
         Err(_) => {
-            serial_write(b"WARNING: i8042 controller unavailable\r\n");
+            serial_write(b"WARNING: PS/2 keyboard unavailable\r\n");
             false
         }
     };
 
-    let mut keyboard_ready = if controller_ready {
-        match keyboard::initialize() {
-            Ok(()) => {
-                serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
-                true
-            }
-            Err(_) => {
-                serial_write(b"WARNING: PS/2 keyboard unavailable\r\n");
-                false
-            }
-        }
-    } else {
-        false
-    };
-
-    let mouse_disabled = mouse_disabled_requested();
-    let mut mouse_ready = if controller_ready && !mouse_disabled {
-        match mouse::initialize() {
-            Ok(()) => {
-                serial_write(b"PS/2 mouse initialized; awaiting interrupt routing\r\n");
-                true
-            }
-            Err(_) => {
-                serial_write(b"WARNING: optional PS/2 mouse unavailable; continuing without pointer input\r\n");
-                false
-            }
-        }
-    } else {
-        if mouse_disabled {
-            serial_write(b"PS/2 mouse disabled for fallback verification\r\n");
-            serial_write(b"SHINU_MOUSE_DISABLED_FALLBACK\r\n");
-        }
-        false
-    };
-
-    let mouse_route_disabled = mouse_route_disabled_requested();
-    let mut mouse_route_ready = false;
     let apic_ready = match apic_probe {
-        Some((info, probe)) => match apic::initialize(
-            &info,
-            &probe,
-            keyboard_ready,
-            mouse_ready && !mouse_route_disabled,
-        ) {
+        Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready) {
             Ok(routes) => {
                 serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
                 serial_write_u64(routes.local_timer_initial_count as u64);
                 if let Some(gsi) = routes.keyboard_gsi {
                     serial_write(b", keyboard GSI ");
-                    serial_write_u64(gsi as u64);
-                }
-                if let Some(gsi) = routes.mouse_gsi {
-                    mouse_route_ready = true;
-                    serial_write(b", mouse GSI ");
                     serial_write_u64(gsi as u64);
                 }
                 if routes.local_nmi_lint_mask != 0 {
@@ -1128,39 +990,8 @@ pub extern "C" fn kernel_main() -> ! {
         if keyboard_ready {
             pic::enable_keyboard_irq();
         }
-        if mouse_ready && !mouse_route_disabled {
-            pic::enable_mouse_irq();
-            mouse_route_ready = true;
-        }
         serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
-    }
-
-    if mouse_ready && !mouse_route_ready {
-        serial_write(b"WARNING: PS/2 mouse detected but no safe IRQ12 route was available; pointer input disabled\r\n");
-        if mouse_route_disabled {
-            serial_write(b"SHINU_MOUSE_NO_ROUTE_FALLBACK\r\n");
-        }
-    }
-
-    if controller_ready
-        && i8042::enable_irqs(keyboard_ready, mouse_ready && mouse_route_ready).is_err()
-    {
-        serial_write(
-            b"WARNING: i8042 device IRQ configuration failed; input devices remain unavailable\r\n",
-        );
-        keyboard_ready = false;
-        mouse_ready = false;
-        mouse_route_ready = false;
-    }
-
-    if mouse_ready && mouse_route_ready {
-        if mouse::enable_streaming().is_err() {
-            serial_write(b"WARNING: PS/2 mouse streaming could not be enabled; pointer input unavailable\r\n");
-            // Keep the routed IRQ enabled: the device may have accepted the
-            // command even if its acknowledgement was lost, so drain any data.
-            mouse_ready = false;
-        }
     }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {
@@ -1171,7 +1002,6 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     run_keyboard_self_test(keyboard_ready);
-    run_mouse_self_test(mouse_ready, mouse_route_ready);
 
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");
@@ -1200,7 +1030,8 @@ pub extern "C" fn kernel_main() -> ! {
         fail(b"waiting for runtime kernel task failed");
     }
 
-    if !scheduler::is_terminated(first_task) || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2
+    if !scheduler::is_terminated(first_task)
+        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2
     {
         fail(b"runtime kernel task did not make progress");
     }
@@ -1221,7 +1052,8 @@ pub extern "C" fn kernel_main() -> ! {
     if scheduler::wait_for(second_task) != Ok(0) {
         fail(b"waiting for reused kernel task failed");
     }
-    if !scheduler::is_terminated(second_task) || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
+    if !scheduler::is_terminated(second_task)
+        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
     {
         fail(b"runtime kernel task wait/exit self-test failed");
     }
