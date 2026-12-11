@@ -306,6 +306,45 @@ fn keyboard_test_requested() -> bool {
         .unwrap_or(false)
 }
 
+fn mouse_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response.cmdline().split_ascii_whitespace()
+                .any(|argument| argument == "shinu.mouse-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
+    if !mouse_test_requested() { return; }
+    if !mouse_ready || !mouse_route_ready {
+        fail(b"PS/2 mouse or IRQ12 route unavailable during mouse self-test");
+    }
+
+    serial_write(b"SHINU_MOUSE_TEST_READY\r\n");
+    let deadline = clock::ticks().saturating_add(500);
+    let mut saw_motion = false;
+    let mut saw_button = false;
+    interrupts::enable();
+
+    while clock::ticks() < deadline && !(saw_motion && saw_button) {
+        while let Some(event) = input::POINTER_EVENTS.pop() {
+            if event.delta_x != 0 || event.delta_y != 0 { saw_motion = true; }
+            if event.buttons & 1 != 0 { saw_button = true; }
+        }
+        if !(saw_motion && saw_button) {
+            unsafe { asm!("hlt", options(nomem, nostack)); }
+        }
+    }
+
+    interrupts::disable();
+    if !saw_motion { fail(b"PS/2 mouse movement did not reach the pointer event queue"); }
+    if !saw_button { fail(b"PS/2 mouse button transition did not reach the pointer event queue"); }
+    serial_write(b"SHINU_MOUSE_MOTION_READY\r\n");
+    serial_write(b"SHINU_MOUSE_BUTTON_READY\r\n");
+}
+
 fn block_test_requested() -> bool {
     EXECUTABLE_CMDLINE
         .response()
@@ -1046,6 +1085,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     run_keyboard_self_test(keyboard_ready);
+    run_mouse_self_test(mouse_ready, mouse_route_ready);
 
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");
