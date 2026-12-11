@@ -434,9 +434,21 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
     }
 }
 
-fn initialize_vfs(vfs_test: bool) {
+fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
     match vfs::initialize() {
         Ok(Some(info)) => report_mounted_root(info, false),
+        Ok(None) if provisioning_test => {
+            serial_write(b"SHINU_VFS_PROVISION_TEST_MODE\r\n");
+            let plan = match vfs::plan_root_custom_gib(1) {
+                Ok(plan) => plan,
+                Err(_) => fail_storage_self_test(b"test provisioning plan could not be created"),
+            };
+            let info = match vfs::commit_root_provisioning(plan) {
+                Ok(info) => info,
+                Err(_) => fail_storage_self_test(b"test provisioning failed"),
+            };
+            report_mounted_root(info, true);
+        }
         Ok(None) if vfs_test => {
             fail_storage_self_test(b"requested FAT32 VFS volume was not found");
         }
@@ -2185,13 +2197,13 @@ fn run_user_shell_if_available() {
 /// Starts the early interactive shell. Input is read through the shared
 /// canonical TTY backed by PS/2 IRQ1; output is mirrored to the framebuffer
 /// and COM1 serial console.
-pub fn run(block_test: bool, vfs_test: bool) -> ! {
+pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];
 
     interrupts::enable();
 
-    initialize_vfs(vfs_test);
+    initialize_vfs(vfs_test, provisioning_test);
 
     if block_test {
         run_block_self_test();

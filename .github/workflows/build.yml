@@ -2115,6 +2115,39 @@ jobs:
           if-no-files-found: error
 
       
+      - name: Build deterministic FAT32 provisioning fixture
+        run: |
+          set -euo pipefail
+
+          make image LIMINE_CONFIG=limine-provision-test.conf ISO_IMAGE=build/shinu-provision-test.iso
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          sector_size = 512
+          capacity_sectors = 2_200_000
+          image = Path("build/provision-disk.img")
+          with image.open("wb") as disk:
+              disk.truncate(capacity_sectors * sector_size)
+
+              mbr = bytearray(sector_size)
+              mbr[446 + 4] = 0x07
+              struct.pack_into("<II", mbr, 446 + 8, 2048, 2048)
+              mbr[510:512] = bytes([0x55, 0xAA])
+              disk.seek(0)
+              disk.write(mbr)
+
+              for lba, marker in (
+                  (2048, b"SHINU-EXISTING-PARTITION-FIRST"),
+                  (3072, b"SHINU-EXISTING-PARTITION-MIDDLE"),
+                  (4095, b"SHINU-EXISTING-PARTITION-LAST"),
+              ):
+                  sector = bytearray(sector_size)
+                  sector[:len(marker)] = marker
+                  disk.seek(lba * sector_size)
+                  disk.write(sector)
+          PY
+
       - name: Upload QEMU test fixtures
         uses: actions/upload-artifact@v4
         with:
@@ -3786,6 +3819,141 @@ jobs:
         with:
           name: shinu-gpt-tests-diagnostics
           path: build/qemu-*.log
+          if-no-files-found: ignore
+
+  partition-provisioning-tests:
+    name: Safe FAT32 partition provisioning in QEMU
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download QEMU provisioning fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
+      - name: Provision and verify a new FAT32 partition without touching existing data
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-provision.fd
+          rm -f build/qemu-provision.log
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 240s qemu-system-x86_64 \
+            -machine q35 \
+            -drive "id=blockdisk,file=build/provision-disk.img,if=none,format=raw" \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+            -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+            -device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" \
+            -drive "if=pflash,format=raw,file=build/OVMF_VARS-provision.fd" \
+            -cdrom build/shinu-provision-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-provision.log \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown
+          qemu_status=$?
+          set -e
+
+          if [ "$qemu_status" -ne 124 ]; then
+            cat build/qemu-provision.log
+            echo "Provisioning QEMU test exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "SHINU_VFS_PROVISION_TEST_MODE" build/qemu-provision.log
+          grep -Fq "SHINU_VFS_PARTITION_ENTRY_VERIFIED" build/qemu-provision.log
+          grep -Fq "SHINU_VFS_FAT32_FORMAT_VERIFIED" build/qemu-provision.log
+          grep -Fq "SHINU_VFS_FAT32_READY" build/qemu-provision.log
+          grep -Fq "SHINU_VFS_FAT32_PROVISIONED" build/qemu-provision.log
+
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          sector_size = 512
+          partition_start = 4096
+          partition_sectors = 2 * 1024 * 1024
+          image = Path("build/provision-disk.img")
+
+          def read_sector(disk, lba):
+              disk.seek(lba * sector_size)
+              data = disk.read(sector_size)
+              assert len(data) == sector_size, f"short sector read at LBA {lba}"
+              return data
+
+          with image.open("rb") as disk:
+              mbr = read_sector(disk, 0)
+              assert mbr[510:512] == bytes([0x55, 0xAA])
+              existing = mbr[446:462]
+              created = mbr[462:478]
+              assert existing[4] == 0x07
+              assert struct.unpack_from("<II", existing, 8) == (2048, 2048)
+              assert created[4] == 0x0C
+              assert struct.unpack_from("<II", created, 8) == (partition_start, partition_sectors)
+              assert not any(mbr[0:446]) and not any(mbr[478:510])
+
+              for lba, marker in (
+                  (2048, b"SHINU-EXISTING-PARTITION-FIRST"),
+                  (3072, b"SHINU-EXISTING-PARTITION-MIDDLE"),
+                  (4095, b"SHINU-EXISTING-PARTITION-LAST"),
+              ):
+                  assert read_sector(disk, lba).startswith(marker), f"existing partition data changed at LBA {lba}"
+
+              boot = read_sector(disk, partition_start)
+              assert boot[510:512] == bytes([0x55, 0xAA])
+              assert boot[82:90] == b"FAT32   "
+              assert struct.unpack_from("<H", boot, 11)[0] == 512
+              assert boot[13] in (1, 2, 4, 8, 16, 32, 64)
+              assert struct.unpack_from("<H", boot, 14)[0] == 32
+              assert boot[16] == 2
+              total_sectors = struct.unpack_from("<I", boot, 32)[0]
+              fat_size = struct.unpack_from("<I", boot, 36)[0]
+              assert total_sectors == partition_sectors and fat_size > 0
+              assert read_sector(disk, partition_start + 6) == boot
+
+              fsinfo = read_sector(disk, partition_start + 1)
+              assert struct.unpack_from("<I", fsinfo, 0)[0] == 0x41615252
+              assert struct.unpack_from("<I", fsinfo, 484)[0] == 0x61417272
+              assert struct.unpack_from("<I", fsinfo, 508)[0] == 0xAA550000
+              assert read_sector(disk, partition_start + 7) == fsinfo
+
+              fat_start = partition_start + 32
+              for fat_index in range(2):
+                  fat = read_sector(disk, fat_start + fat_index * fat_size)
+                  assert struct.unpack_from("<III", fat, 0) == (0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF)
+
+              root_lba = partition_start + 32 + 2 * fat_size
+              assert not any(read_sector(disk, root_lba))
+
+          print("FAT32 partition metadata and existing-partition sentinels verified.")
+          PY
+
+      - name: Upload provisioning diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-provisioning-diagnostics
+          path: build/qemu-provision.log
           if-no-files-found: ignore
 
   userland-integration-tests:

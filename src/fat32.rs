@@ -2418,6 +2418,31 @@ impl Volume {
 }
 
 
+fn format_write_zero_run<B: BlockDevice>(
+    device: &mut B,
+    partition: Partition,
+    first_lba: u64,
+    sector_count: u64,
+) -> Result<(), Fat32Error> {
+    const BATCH_SECTORS: usize = 7;
+    let zeroes = [0u8; SECTOR_SIZE * BATCH_SECTORS];
+    let mut written = 0u64;
+    while written < sector_count {
+        let count = (sector_count - written).min(BATCH_SECTORS as u64) as usize;
+        let lba = first_lba.checked_add(written).ok_or(Fat32Error::CorruptVolume)?;
+        let end = partition.start_lba.checked_add(partition.sector_count)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let batch_end = lba.checked_add(count as u64).ok_or(Fat32Error::CorruptVolume)?;
+        if lba < partition.start_lba || batch_end > end {
+            return Err(Fat32Error::CorruptVolume);
+        }
+        device.write_sectors(lba, &zeroes[..count * SECTOR_SIZE])
+            .map_err(Fat32Error::Block)?;
+        written += count as u64;
+    }
+    Ok(())
+}
+
 fn format_write_sector<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2563,14 +2588,7 @@ pub fn format<B: BlockDevice>(
         let fat_base = fat_start
             .checked_add(fat_index.checked_mul(u64::from(fat_size)).ok_or(Fat32Error::CorruptVolume)?)
             .ok_or(Fat32Error::CorruptVolume)?;
-        for sector_index in 0..u64::from(fat_size) {
-            format_write_sector(
-                device,
-                partition,
-                fat_base.checked_add(sector_index).ok_or(Fat32Error::CorruptVolume)?,
-                &zero,
-            )?;
-        }
+        format_write_zero_run(device, partition, fat_base, u64::from(fat_size))?;
         let mut first_fat_sector = [0u8; SECTOR_SIZE];
         first_fat_sector[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
         first_fat_sector[4..8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());

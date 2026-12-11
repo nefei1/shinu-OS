@@ -403,8 +403,10 @@ pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, Vfs
     let mut device = VirtioBlockDevice;
     let partition = partition_provision::commit(&mut device, plan)
         .map_err(VfsError::Provisioning)?;
+    crate::serial_write(b"SHINU_VFS_PARTITION_ENTRY_VERIFIED\r\n");
     let volume = fat32::format(&mut device, partition)
         .map_err(VfsError::ProvisioningIncomplete)?;
+    crate::serial_write(b"SHINU_VFS_FAT32_FORMAT_VERIFIED\r\n");
     Ok(publish_volume(volume))
 }
 

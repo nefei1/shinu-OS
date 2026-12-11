@@ -417,6 +417,19 @@ fn vfs_test_requested() -> bool {
         .unwrap_or(false)
 }
 
+/// Explicit test-fixture-only policy. Normal boot entries never set this argument.
+fn provisioning_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.vfs-provision-test=1")
+        })
+        .unwrap_or(false)
+}
+
 fn run_keyboard_self_test(keyboard_ready: bool) {
     if !keyboard_test_requested() {
         return;
@@ -1358,7 +1371,7 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"\r\n");
 
     if keyboard_ready {
-        shell::run(block_test_requested(), vfs_test_requested());
+        shell::run(block_test_requested(), vfs_test_requested(), provisioning_test_requested());
     }
 
     serial_write(b"Interactive shell unavailable because keyboard input was not initialized.\r\n");

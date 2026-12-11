@@ -337,6 +337,13 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
     let discovered = partition::find_first_fat32(&mut disk).unwrap().unwrap();
     let mounted = fat32::Volume::mount(&mut disk, discovered).unwrap();
     assert_eq!(mounted.info().partition_start_lba, partition.start_lba);
+
+    let mut file = mounted.create(&mut disk, b"/PROVISION.TXT").unwrap();
+    assert_eq!(mounted.write(&mut disk, &mut file, b"partition-safe").unwrap(), 14);
+    let mut reopened = mounted.open(&mut disk, b"/PROVISION.TXT").unwrap();
+    let mut contents = [0u8; 14];
+    assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents).unwrap(), 14);
+    assert_eq!(&contents, b"partition-safe");
 }
 
 #[test]
