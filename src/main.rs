@@ -1371,7 +1371,11 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"\r\n");
 
     if keyboard_ready {
-        shell::run(block_test_requested(), vfs_test_requested(), provisioning_test_requested());
+        shell::run(
+            block_test_requested(),
+            vfs_test_requested(),
+            provisioning_test_requested(),
+        );
     }
 
     serial_write(b"Interactive shell unavailable because keyboard input was not initialized.\r\n");

@@ -2,14 +2,14 @@ extern crate alloc;
 
 #[path = "../../../src/block.rs"]
 mod block;
+#[path = "../../../src/fat32.rs"]
+mod fat32;
+#[path = "../../../src/fat32_lfn.rs"]
+mod fat32_lfn;
 #[path = "../../../src/partition.rs"]
 mod partition;
 #[path = "../../../src/partition_provision.rs"]
 mod partition_provision;
-#[path = "../../../src/fat32_lfn.rs"]
-mod fat32_lfn;
-#[path = "../../../src/fat32.rs"]
-mod fat32;
 
 use std::collections::BTreeMap;
 
@@ -136,16 +136,15 @@ impl BlockDevice for MemoryDisk {
         })
     }
 
-    fn read_sectors(
-        &mut self,
-        first_sector: u64,
-        output: &mut [u8],
-    ) -> Result<(), BlockError> {
+    fn read_sectors(&mut self, first_sector: u64, output: &mut [u8]) -> Result<(), BlockError> {
         if output.len() % SECTOR_SIZE != 0 {
             return Err(BlockError::InvalidBufferLength);
         }
         let count = (output.len() / SECTOR_SIZE) as u64;
-        if first_sector.checked_add(count).is_none_or(|end| end > self.capacity) {
+        if first_sector
+            .checked_add(count)
+            .is_none_or(|end| end > self.capacity)
+        {
             return Err(BlockError::OutOfRange);
         }
         for (index, target) in output.chunks_exact_mut(SECTOR_SIZE).enumerate() {
@@ -155,11 +154,7 @@ impl BlockDevice for MemoryDisk {
         Ok(())
     }
 
-    fn write_sectors(
-        &mut self,
-        first_sector: u64,
-        input: &[u8],
-    ) -> Result<(), BlockError> {
+    fn write_sectors(&mut self, first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
         if self.read_only {
             return Err(BlockError::ReadOnly);
         }
@@ -167,7 +162,10 @@ impl BlockDevice for MemoryDisk {
             return Err(BlockError::InvalidBufferLength);
         }
         let count = (input.len() / SECTOR_SIZE) as u64;
-        if first_sector.checked_add(count).is_none_or(|end| end > self.capacity) {
+        if first_sector
+            .checked_add(count)
+            .is_none_or(|end| end > self.capacity)
+        {
             return Err(BlockError::OutOfRange);
         }
         for (index, source) in input.chunks_exact(SECTOR_SIZE).enumerate() {
@@ -273,7 +271,10 @@ fn mbr_rejects_overlaps_and_uninitialized_whole_disk() {
 fn read_only_device_is_never_written() {
     let mut disk = MemoryDisk::mbr_with_partition(100_000);
     disk.read_only = true;
-    assert_eq!(partition_provision::inspect(&mut disk), Err(ProvisionError::ReadOnly));
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::ReadOnly)
+    );
     assert!(disk.writes.is_empty());
 }
 
@@ -335,8 +336,8 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
     assert_eq!(disk.sector(2048), first_sentinel);
     assert_eq!(disk.sector(4095), last_sentinel);
     assert!(disk.writes.iter().all(|lba| {
-        *lba == 0 || (*lba >= partition.start_lba
-            && *lba < partition.start_lba + partition.sector_count)
+        *lba == 0
+            || (*lba >= partition.start_lba && *lba < partition.start_lba + partition.sector_count)
     }));
     assert!(disk.flushes >= 2);
 
@@ -345,11 +346,21 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
     assert_eq!(mounted.info().partition_start_lba, partition.start_lba);
 
     let mut file = mounted.create(&mut disk, b"/PROVISION.TXT").unwrap();
-    assert_eq!(mounted.write(&mut disk, &mut file, b"partition-safe").unwrap(), 14);
+    assert_eq!(
+        mounted
+            .write(&mut disk, &mut file, b"partition-safe")
+            .unwrap(),
+        14
+    );
     drop(file);
     let mut reopened = mounted.open(&mut disk, b"/PROVISION.TXT").unwrap();
     let mut contents = [0u8; 14];
-    assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents).unwrap(), 14);
+    assert_eq!(
+        mounted
+            .read(&mut disk, &mut reopened, &mut contents)
+            .unwrap(),
+        14
+    );
     assert_eq!(&contents, b"partition-safe");
 }
 
@@ -372,10 +383,19 @@ fn failed_gpt_backup_write_never_touches_primary_or_data() {
     assert!(partition_provision::commit(&mut disk, plan).is_err());
     assert!(disk.writes.is_empty());
     assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
-    assert_eq!(disk.sector(1), make_gpt_header(
-        1, disk.capacity - 1, 34, backup_entries_lba - 1, 2, 128, 128,
-        crc32(&disk.read_entry_array(2, 32)[..128 * 128]),
-    ));
+    assert_eq!(
+        disk.sector(1),
+        make_gpt_header(
+            1,
+            disk.capacity - 1,
+            34,
+            backup_entries_lba - 1,
+            2,
+            128,
+            128,
+            crc32(&disk.read_entry_array(2, 32)[..128 * 128]),
+        )
+    );
 }
 
 #[test]

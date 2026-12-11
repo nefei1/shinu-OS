@@ -3,12 +3,10 @@ use alloc::vec::Vec;
 use crate::{
     block::{BlockDevice, BlockError, SECTOR_SIZE},
     partition::{
-        self, crc32, read_u16, read_u32, read_u64, GptCopy, Partition, PartitionError,
-        PartitionType, GPT_TYPE_BASIC_DATA, GPT_TYPE_EFI_SYSTEM,
-        MBR_PARTITION_ENTRY_SIZE as MBR_ENTRY_SIZE,
-        MBR_PARTITION_TABLE_OFFSET as MBR_TABLE_OFFSET,
-        MBR_SIGNATURE_OFFSET,
-        MBR_TYPE_PROTECTIVE_GPT as MBR_TYPE_PROTECTIVE,
+        self, GPT_TYPE_BASIC_DATA, GPT_TYPE_EFI_SYSTEM, GptCopy,
+        MBR_PARTITION_ENTRY_SIZE as MBR_ENTRY_SIZE, MBR_PARTITION_TABLE_OFFSET as MBR_TABLE_OFFSET,
+        MBR_SIGNATURE_OFFSET, MBR_TYPE_PROTECTIVE_GPT as MBR_TYPE_PROTECTIVE, Partition,
+        PartitionError, PartitionType, crc32, read_u16, read_u32, read_u64,
     },
 };
 
@@ -62,7 +60,6 @@ pub enum ProvisionError {
     ArithmeticOverflow,
 }
 
-
 impl From<PartitionError> for ProvisionError {
     fn from(error: PartitionError) -> Self {
         match error {
@@ -110,11 +107,12 @@ fn read_provision_gpt_copy<B: BlockDevice>(
     expected_alternate: u64,
     primary: bool,
 ) -> Result<GptCopy, ProvisionError> {
-    partition::read_gpt_copy(device, capacity, header_lba, expected_alternate, primary)
-        .map_err(|error| match error {
+    partition::read_gpt_copy(device, capacity, header_lba, expected_alternate, primary).map_err(
+        |error| match error {
             PartitionError::Block(error) => ProvisionError::Block(error),
             _ => ProvisionError::DegradedGpt,
-        })
+        },
+    )
 }
 
 fn validate_entries(
@@ -128,8 +126,12 @@ fn validate_entries(
     let mut free_slots = Vec::new();
     let mut unique_guids: Vec<[u8; 16]> = Vec::new();
     for index in 0..entry_count as usize {
-        let offset = index.checked_mul(entry_size).ok_or(ProvisionError::ArithmeticOverflow)?;
-        let entry = entries.get(offset..offset + entry_size).ok_or(ProvisionError::InvalidTable)?;
+        let offset = index
+            .checked_mul(entry_size)
+            .ok_or(ProvisionError::ArithmeticOverflow)?;
+        let entry = entries
+            .get(offset..offset + entry_size)
+            .ok_or(ProvisionError::InvalidTable)?;
         if entry[..16].iter().all(|byte| *byte == 0) {
             free_slots.push(index);
             continue;
@@ -146,7 +148,9 @@ fn validate_entries(
         if start < first_usable || last > last_usable || start > last {
             return Err(ProvisionError::InvalidTable);
         }
-        let end = last.checked_add(1).ok_or(ProvisionError::ArithmeticOverflow)?;
+        let end = last
+            .checked_add(1)
+            .ok_or(ProvisionError::ArithmeticOverflow)?;
         occupied.push(Extent { start, end });
     }
     occupied.sort_unstable_by_key(|extent| extent.start);
@@ -163,7 +167,10 @@ fn gaps(start: u64, end: u64, occupied: &[Extent]) -> Vec<Extent> {
     let mut cursor = start;
     for extent in occupied {
         if extent.start > cursor {
-            result.push(Extent { start: cursor, end: extent.start });
+            result.push(Extent {
+                start: cursor,
+                end: extent.start,
+            });
         }
         cursor = cursor.max(extent.end);
     }
@@ -173,7 +180,6 @@ fn gaps(start: u64, end: u64, occupied: &[Extent]) -> Vec<Extent> {
     result
 }
 
-
 fn has_damaged_gpt_fat32_marker<B: BlockDevice>(
     device: &mut B,
     entries: &[u8],
@@ -181,23 +187,30 @@ fn has_damaged_gpt_fat32_marker<B: BlockDevice>(
     entry_size: usize,
 ) -> Result<bool, ProvisionError> {
     const SHINU_NAME: [u8; 22] = [
-        b'S', 0, b'H', 0, b'I', 0, b'N', 0, b'U', 0, b' ', 0,
-        b'F', 0, b'A', 0, b'T', 0, b'3', 0, b'2', 0,
+        b'S', 0, b'H', 0, b'I', 0, b'N', 0, b'U', 0, b' ', 0, b'F', 0, b'A', 0, b'T', 0, b'3', 0,
+        b'2', 0,
     ];
     for index in 0..entry_count as usize {
-        let offset = index.checked_mul(entry_size).ok_or(ProvisionError::ArithmeticOverflow)?;
-        let entry = entries.get(offset..offset + entry_size).ok_or(ProvisionError::InvalidTable)?;
+        let offset = index
+            .checked_mul(entry_size)
+            .ok_or(ProvisionError::ArithmeticOverflow)?;
+        let entry = entries
+            .get(offset..offset + entry_size)
+            .ok_or(ProvisionError::InvalidTable)?;
         if entry[..16] != GPT_TYPE_BASIC_DATA && entry[..16] != GPT_TYPE_EFI_SYSTEM {
             continue;
         }
         let name_matches = entry.get(56..56 + SHINU_NAME.len()) == Some(SHINU_NAME.as_slice());
         let start = read_u64(entry, 32)?;
         let last = read_u64(entry, 40)?;
-        let partition_sectors = last.checked_sub(start)
+        let partition_sectors = last
+            .checked_sub(start)
             .and_then(|length| length.checked_add(1))
             .ok_or(ProvisionError::InvalidTable)?;
         let mut boot = [0u8; SECTOR_SIZE];
-        device.read_sectors(start, &mut boot).map_err(ProvisionError::Block)?;
+        device
+            .read_sectors(start, &mut boot)
+            .map_err(ProvisionError::Block)?;
         let has_fat32_label = &boot[82..90] == b"FAT32   ";
         if !name_matches && !has_fat32_label {
             continue;
@@ -255,8 +268,8 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         return Err(ProvisionError::InvalidTable);
     }
 
-    let mut mbr = partition::read_mbr_sector(device, info.capacity_sectors)
-        .map_err(|error| match error {
+    let mut mbr =
+        partition::read_mbr_sector(device, info.capacity_sectors).map_err(|error| match error {
             PartitionError::Block(error) => ProvisionError::Block(error),
             _ => ProvisionError::InvalidTable,
         })?;
@@ -278,8 +291,14 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         let protective = &mbr[protective_offset..protective_offset + MBR_ENTRY_SIZE];
         let protective_count = u32::try_from(info.capacity_sectors - 1).unwrap_or(u32::MAX);
         if protective[0] != 0
-            || u32::from_le_bytes([protective[8], protective[9], protective[10], protective[11]]) != 1
-            || u32::from_le_bytes([protective[12], protective[13], protective[14], protective[15]]) != protective_count
+            || u32::from_le_bytes([protective[8], protective[9], protective[10], protective[11]])
+                != 1
+            || u32::from_le_bytes([
+                protective[12],
+                protective[13],
+                protective[14],
+                protective[15],
+            ]) != protective_count
             || (0..4).any(|index| {
                 let offset = MBR_TABLE_OFFSET + index * MBR_ENTRY_SIZE;
                 offset != protective_offset
@@ -317,7 +336,10 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         }
         let free = gaps(
             primary.first_usable,
-            primary.last_usable.checked_add(1).ok_or(ProvisionError::ArithmeticOverflow)?,
+            primary
+                .last_usable
+                .checked_add(1)
+                .ok_or(ProvisionError::ArithmeticOverflow)?,
             &occupied,
         );
         return Ok(Layout {
@@ -338,8 +360,12 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         let offset = MBR_TABLE_OFFSET + index * MBR_ENTRY_SIZE;
         let entry = &mbr[offset..offset + MBR_ENTRY_SIZE];
         let kind = entry[4];
-        let start = u64::from(u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]));
-        let count = u64::from(u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]));
+        let start = u64::from(u32::from_le_bytes([
+            entry[8], entry[9], entry[10], entry[11],
+        ]));
+        let count = u64::from(u32::from_le_bytes([
+            entry[12], entry[13], entry[14], entry[15],
+        ]));
         if kind == 0 {
             if start != 0 || count != 0 || entry[0] != 0 {
                 return Err(ProvisionError::InvalidTable);
@@ -347,10 +373,16 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
             free_entry_indices.push(index);
             continue;
         }
-        if kind == MBR_TYPE_PROTECTIVE || (entry[0] != 0 && entry[0] != 0x80) || start == 0 || count == 0 {
+        if kind == MBR_TYPE_PROTECTIVE
+            || (entry[0] != 0 && entry[0] != 0x80)
+            || start == 0
+            || count == 0
+        {
             return Err(ProvisionError::InvalidTable);
         }
-        let end = start.checked_add(count).ok_or(ProvisionError::ArithmeticOverflow)?;
+        let end = start
+            .checked_add(count)
+            .ok_or(ProvisionError::ArithmeticOverflow)?;
         if end > info.capacity_sectors || end > u64::from(u32::MAX) + 1 {
             return Err(ProvisionError::InvalidTable);
         }
@@ -368,7 +400,11 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
     if occupied.is_empty() {
         return Err(ProvisionError::WholeDiskRequiresInitialization);
     }
-    let free = gaps(1, info.capacity_sectors.min(u64::from(u32::MAX) + 1), &occupied);
+    let free = gaps(
+        1,
+        info.capacity_sectors.min(u64::from(u32::MAX) + 1),
+        &occupied,
+    );
     Ok(Layout {
         table: PartitionTable::Mbr,
         occupied,
@@ -382,17 +418,26 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
 }
 
 fn aligned_candidate(extent: Extent) -> Option<Extent> {
-    let aligned_start = extent.start.checked_add(ALIGNMENT_SECTORS - 1)?
-        / ALIGNMENT_SECTORS * ALIGNMENT_SECTORS;
-    (aligned_start < extent.end).then_some(Extent { start: aligned_start, end: extent.end })
+    let aligned_start =
+        extent.start.checked_add(ALIGNMENT_SECTORS - 1)? / ALIGNMENT_SECTORS * ALIGNMENT_SECTORS;
+    (aligned_start < extent.end).then_some(Extent {
+        start: aligned_start,
+        end: extent.end,
+    })
 }
 
 fn choose_plan(
     layout: &Layout,
     requested_sectors: Option<u64>,
 ) -> Result<ProvisioningPlan, ProvisionError> {
-    let entry_index = *layout.free_entry_indices.first().ok_or(ProvisionError::NoFreeEntry)?;
-    let mut candidates: Vec<Extent> = layout.free.iter().filter_map(|gap| aligned_candidate(*gap))
+    let entry_index = *layout
+        .free_entry_indices
+        .first()
+        .ok_or(ProvisionError::NoFreeEntry)?;
+    let mut candidates: Vec<Extent> = layout
+        .free
+        .iter()
+        .filter_map(|gap| aligned_candidate(*gap))
         .filter(|candidate| candidate.len() >= FAT32_MIN_SECTORS)
         .collect();
     if candidates.is_empty() {
@@ -400,7 +445,10 @@ fn choose_plan(
     }
     let (selected, sector_count) = match requested_sectors {
         None => {
-            let selected = *candidates.iter().max_by_key(|candidate| candidate.len().min(u64::from(u32::MAX))).unwrap();
+            let selected = *candidates
+                .iter()
+                .max_by_key(|candidate| candidate.len().min(u64::from(u32::MAX)))
+                .unwrap();
             (selected, selected.len().min(u64::from(u32::MAX)))
         }
         Some(size) => {
@@ -410,7 +458,8 @@ fn choose_plan(
             if size > u64::from(u32::MAX) {
                 return Err(ProvisionError::InvalidSize);
             }
-            let selected = candidates.iter()
+            let selected = candidates
+                .iter()
                 .filter(|candidate| candidate.len() >= size)
                 .min_by_key(|candidate| candidate.len())
                 .copied()
@@ -434,7 +483,10 @@ pub fn inspect<B: BlockDevice>(device: &mut B) -> Result<ProvisioningInfo, Provi
     if layout.free_entry_indices.is_empty() {
         return Err(ProvisionError::NoFreeEntry);
     }
-    let max = layout.free.iter().filter_map(|gap| aligned_candidate(*gap))
+    let max = layout
+        .free
+        .iter()
+        .filter_map(|gap| aligned_candidate(*gap))
         .map(|candidate| candidate.len().min(u64::from(u32::MAX)))
         .filter(|sectors| *sectors >= FAT32_MIN_SECTORS)
         .max()
@@ -458,7 +510,9 @@ pub fn plan_custom_gib<B: BlockDevice>(
     if gib == 0 {
         return Err(ProvisionError::InvalidSize);
     }
-    let sectors = gib.checked_mul(SECTORS_PER_GIB).ok_or(ProvisionError::ArithmeticOverflow)?;
+    let sectors = gib
+        .checked_mul(SECTORS_PER_GIB)
+        .ok_or(ProvisionError::ArithmeticOverflow)?;
     let layout = inspect_layout(device)?;
     choose_plan(&layout, Some(sectors))
 }
@@ -472,21 +526,38 @@ fn write_all_sectors<B: BlockDevice>(
         return Err(ProvisionError::InvalidTable);
     }
     for (index, sector) in bytes.chunks_exact(SECTOR_SIZE).enumerate() {
-        let lba = first_lba.checked_add(index as u64).ok_or(ProvisionError::ArithmeticOverflow)?;
-        device.write_sectors(lba, sector).map_err(ProvisionError::Block)?;
+        let lba = first_lba
+            .checked_add(index as u64)
+            .ok_or(ProvisionError::ArithmeticOverflow)?;
+        device
+            .write_sectors(lba, sector)
+            .map_err(ProvisionError::Block)?;
     }
     Ok(())
 }
 
 fn flush_if_supported<B: BlockDevice>(device: &mut B) -> Result<(), ProvisionError> {
-    if device.info().map_err(ProvisionError::Block)?.flush_supported {
+    if device
+        .info()
+        .map_err(ProvisionError::Block)?
+        .flush_supported
+    {
         device.flush().map_err(ProvisionError::Block)?;
     }
     Ok(())
 }
 
-fn make_unique_guid(layout: &Layout, plan: ProvisioningPlan, entries: &[u8], entry_size: usize) -> [u8; 16] {
-    let disk_guid = layout.primary.as_ref().map(|copy| copy.disk_guid).unwrap_or([0; 16]);
+fn make_unique_guid(
+    layout: &Layout,
+    plan: ProvisioningPlan,
+    entries: &[u8],
+    entry_size: usize,
+) -> [u8; 16] {
+    let disk_guid = layout
+        .primary
+        .as_ref()
+        .map(|copy| copy.disk_guid)
+        .unwrap_or([0; 16]);
     let mut salt = 0u32;
     loop {
         let mut seed = Vec::with_capacity(44);
@@ -526,7 +597,9 @@ fn update_gpt_copy<B: BlockDevice>(
     header[16..20].fill(0);
     let crc = crc32(&header[..copy.header_size]);
     write_u32(&mut header, 16, crc);
-    device.write_sectors(copy.header_lba, &header).map_err(ProvisionError::Block)
+    device
+        .write_sectors(copy.header_lba, &header)
+        .map_err(ProvisionError::Block)
 }
 
 fn commit_gpt<B: BlockDevice>(
@@ -534,16 +607,25 @@ fn commit_gpt<B: BlockDevice>(
     layout: &Layout,
     plan: ProvisioningPlan,
 ) -> Result<Partition, ProvisionError> {
-    let primary = layout.primary.as_ref().ok_or(ProvisionError::InvalidTable)?;
+    let primary = layout
+        .primary
+        .as_ref()
+        .ok_or(ProvisionError::InvalidTable)?;
     let backup = layout.backup.as_ref().ok_or(ProvisionError::DegradedGpt)?;
-    let entry_offset = plan.entry_index.checked_mul(primary.entry_size)
+    let entry_offset = plan
+        .entry_index
+        .checked_mul(primary.entry_size)
         .ok_or(ProvisionError::ArithmeticOverflow)?;
     if entry_offset + primary.entry_size > primary.entries.len()
-        || primary.entries[entry_offset..entry_offset + 16].iter().any(|byte| *byte != 0)
+        || primary.entries[entry_offset..entry_offset + 16]
+            .iter()
+            .any(|byte| *byte != 0)
     {
         return Err(ProvisionError::StalePlan);
     }
-    let end = plan.start_lba.checked_add(plan.sector_count)
+    let end = plan
+        .start_lba
+        .checked_add(plan.sector_count)
         .and_then(|value| value.checked_sub(1))
         .ok_or(ProvisionError::ArithmeticOverflow)?;
     if plan.start_lba < primary.first_usable || end > primary.last_usable {
@@ -574,13 +656,8 @@ fn commit_gpt<B: BlockDevice>(
 
     update_gpt_copy(device, backup, &backup_padded, entries_crc)?;
     flush_if_supported(device)?;
-    let verified_backup = read_provision_gpt_copy(
-        device,
-        layout.capacity,
-        backup.header_lba,
-        1,
-        false,
-    )?;
+    let verified_backup =
+        read_provision_gpt_copy(device, layout.capacity, backup.header_lba, 1, false)?;
     if verified_backup.entries != entries {
         return Err(ProvisionError::VerificationFailed);
     }
@@ -594,13 +671,7 @@ fn commit_gpt<B: BlockDevice>(
         layout.capacity - 1,
         true,
     )?;
-    let verified_backup = read_gpt_copy(
-        device,
-        layout.capacity,
-        backup.header_lba,
-        1,
-        false,
-    )?;
+    let verified_backup = read_gpt_copy(device, layout.capacity, backup.header_lba, 1, false)?;
     if verified_primary.entries != entries || verified_backup.entries != entries {
         return Err(ProvisionError::VerificationFailed);
     }
@@ -611,7 +682,10 @@ fn commit_gpt<B: BlockDevice>(
         verified_primary.first_usable,
         verified_primary.last_usable,
     )?;
-    if !occupied.iter().any(|extent| extent.start == plan.start_lba && extent.end == end + 1) {
+    if !occupied
+        .iter()
+        .any(|extent| extent.start == plan.start_lba && extent.end == end + 1)
+    {
         return Err(ProvisionError::VerificationFailed);
     }
     Ok(Partition {
@@ -627,7 +701,8 @@ fn commit_mbr<B: BlockDevice>(
     plan: ProvisioningPlan,
 ) -> Result<Partition, ProvisionError> {
     let mut sector = layout.mbr_sector.ok_or(ProvisionError::InvalidTable)?;
-    let offset = MBR_TABLE_OFFSET.checked_add(plan.entry_index * MBR_ENTRY_SIZE)
+    let offset = MBR_TABLE_OFFSET
+        .checked_add(plan.entry_index * MBR_ENTRY_SIZE)
         .ok_or(ProvisionError::ArithmeticOverflow)?;
     if offset + MBR_ENTRY_SIZE > MBR_SIGNATURE_OFFSET
         || sector[offset + 4] != 0
@@ -636,7 +711,9 @@ fn commit_mbr<B: BlockDevice>(
     {
         return Err(ProvisionError::StalePlan);
     }
-    let end = plan.start_lba.checked_add(plan.sector_count)
+    let end = plan
+        .start_lba
+        .checked_add(plan.sector_count)
         .ok_or(ProvisionError::ArithmeticOverflow)?;
     if end > layout.capacity {
         return Err(ProvisionError::StalePlan);
@@ -645,11 +722,18 @@ fn commit_mbr<B: BlockDevice>(
     sector[offset + 4] = 0x0C;
     sector[offset + 8..offset + 12].copy_from_slice(&(plan.start_lba as u32).to_le_bytes());
     sector[offset + 12..offset + 16].copy_from_slice(&(plan.sector_count as u32).to_le_bytes());
-    device.write_sectors(0, &sector).map_err(ProvisionError::Block)?;
+    device
+        .write_sectors(0, &sector)
+        .map_err(ProvisionError::Block)?;
     flush_if_supported(device)?;
     let mut readback = [0u8; SECTOR_SIZE];
-    device.read_sectors(0, &mut readback).map_err(ProvisionError::Block)?;
-    if readback != sector || readback[MBR_SIGNATURE_OFFSET] != 0x55 || readback[MBR_SIGNATURE_OFFSET + 1] != 0xAA {
+    device
+        .read_sectors(0, &mut readback)
+        .map_err(ProvisionError::Block)?;
+    if readback != sector
+        || readback[MBR_SIGNATURE_OFFSET] != 0x55
+        || readback[MBR_SIGNATURE_OFFSET + 1] != 0xAA
+    {
         return Err(ProvisionError::VerificationFailed);
     }
     Ok(Partition {
@@ -667,12 +751,13 @@ pub fn commit<B: BlockDevice>(
     if layout.table != plan.table || !layout.free_entry_indices.contains(&plan.entry_index) {
         return Err(ProvisionError::StalePlan);
     }
-    let plan_end = plan.start_lba.checked_add(plan.sector_count)
+    let plan_end = plan
+        .start_lba
+        .checked_add(plan.sector_count)
         .ok_or(ProvisionError::ArithmeticOverflow)?;
     let contained = layout.free.iter().any(|gap| {
-        aligned_candidate(*gap).is_some_and(|candidate| {
-            plan.start_lba >= candidate.start && plan_end <= candidate.end
-        })
+        aligned_candidate(*gap)
+            .is_some_and(|candidate| plan.start_lba >= candidate.start && plan_end <= candidate.end)
     });
     if !contained
         || plan.sector_count < FAT32_MIN_SECTORS
