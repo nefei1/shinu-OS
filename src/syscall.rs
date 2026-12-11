@@ -173,11 +173,15 @@ pub extern "C" fn dispatch(frame: *const u64) {
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_CREATE => {
+            // int 0x80 enters with IF cleared. The scheduler guard prevents
+            // task switches; keep device/timer IRQs responsive during SHM work.
+            interrupts::enable();
             let result = usize::try_from(first_argument).ok().map_or(ERROR_INVALID_ARGUMENT, |size|
                 scheduler::shared_memory_create(size).map_or_else(map_shared_error, |token| token));
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_GRANT => {
+            interrupts::enable();
             let result = scheduler::ProcessId::from_raw(first_argument)
                 .ok_or(scheduler::SharedMemoryError::TargetNotFound)
                 .and_then(|pid| scheduler::shared_memory_grant(pid, second_argument, third_argument))
@@ -185,18 +189,22 @@ pub extern "C" fn dispatch(frame: *const u64) {
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_MAP => {
+            interrupts::enable();
             let result = map_shared_memory(second_argument, third_argument, first_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_UNMAP => {
+            interrupts::enable();
             let result = scheduler::shared_memory_unmap(first_argument).map_or_else(map_shared_error, |_| 0);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_CLOSE => {
+            interrupts::enable();
             let result = scheduler::shared_memory_close(first_argument).map_or_else(map_shared_error, |_| 0);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_REVOKE => {
+            interrupts::enable();
             let result = scheduler::shared_memory_revoke(first_argument)
                 .map_or_else(map_shared_error, |count| count as u64);
             unsafe { frame.add(14).write_volatile(result); }
@@ -231,6 +239,9 @@ fn map_shared_memory(base_output: u64, size_output: u64, handle: u64) -> u64 {
     // Otherwise a GRANT holder could revoke the handle after the PTEs are
     // installed but before this process receives the returned virtual address.
     let _preemption = scheduler::PreemptionGuard::new();
+    // The guard's depth counter prevents context switches, so IRQ delivery can
+    // resume while the mapping and its output pointers are handled atomically.
+    interrupts::enable();
     if !paging::current_user_range_writable(base_output, core::mem::size_of::<u64>())
         || !paging::current_user_range_writable(size_output, core::mem::size_of::<u64>()) {
         return ERROR_BAD_ADDRESS;
