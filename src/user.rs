@@ -36,6 +36,24 @@ shinu_user_program_start:
     cmpq $-1, %rax
     jne shinu_user_program_write_failed
 
+    // Kernel-owned ring-3 tasks cannot send or receive through user IPC.
+    movq $19, %rax
+    movq $1, %rdi
+    leaq shinu_user_message(%rip), %rsi
+    movq $1, %rdx
+    int $0x80
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
+    movq $20, %rax
+    leaq shinu_user_probe_buffer(%rip), %rdi
+    movq $1, %rsi
+    xorq %rdx, %rdx
+    movq $1, %rcx
+    int $0x80
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
     // Kernel-owned ring-3 tasks cannot wait for user-process children.
     movq $7, %rax
     movq $1, %rdi
@@ -76,6 +94,8 @@ shinu_user_probe_path:
 shinu_user_probe_path_end:
 shinu_user_probe_argument:
     .asciz "kernel-test"
+shinu_user_probe_buffer:
+    .byte 0
 shinu_user_program_end:
 "#,
     options(att_syntax)

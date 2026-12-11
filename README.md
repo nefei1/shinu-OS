@@ -92,3 +92,17 @@ The intended language split is:
 - **Assembly** for CPU entry, interrupt stubs, context-switch paths, and architecture-specific instructions.
 
 The kernel architecture (for example, monolithic versus microkernel) remains an explicit design decision rather than an accidental consequence of the first boot milestone.
+
+
+## User-process IPC
+
+Ring-3 processes can exchange short messages through PID-addressed kernel mailboxes:
+
+- Each live user process owns a fixed FIFO mailbox with 16 slots.
+- Messages carry the sender PID and 1–64 payload bytes.
+- `ipc_send` is non-blocking; a full mailbox returns `-EAGAIN` without overwriting queued messages.
+- `ipc_receive` blocks until a message arrives by default. Pass `IPC_RECEIVE_NONBLOCK` to poll and receive `-EAGAIN` when empty.
+- A receive buffer smaller than the oldest message returns `-EMSGSIZE` without consuming it.
+- The syscall boundary validates complete user ranges and copies payloads; the kernel never retains user pointers.
+
+This first version intentionally authorizes any live user process that knows a target PID to send it messages. PIDs are identifiers, not capabilities or secrets. Mailboxes bound kernel memory and copy cost, but this model is not a security boundary between mutually hostile applications. Shared-memory buffers, endpoint capabilities, access-control policy, and large payloads are separate future work.

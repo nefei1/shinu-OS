@@ -2040,6 +2040,8 @@ fn run_user_shell_if_available() {
     }
     drop(file);
 
+    scheduler::reset_input_wait_verification();
+    scheduler::reset_ipc_wait_verification();
     let arguments: [&[u8]; 1] = [b"/BIN/SH.ELF"];
     let task = match scheduler::spawn_elf(&image, &arguments) {
         Ok(task) => task,
@@ -2062,6 +2064,17 @@ fn run_user_shell_if_available() {
         Err(_) => {
             serial_write(b"User shell wait failed; using kernel shell.\r\n");
         }
+    }
+
+    if scheduler::ipc_wait_spurious_resumes() == 0 {
+        serial_write(b"SHINU_IPC_WAIT_WAKEUP_OK\r\n");
+    } else {
+        serial_write(b"SHINU_IPC_WAIT_WAKEUP_FAILED\r\n");
+    }
+    if scheduler::input_wait_spurious_resumes() == 0 {
+        serial_write(b"SHINU_TTY_UNRELATED_WAKE_OK\r\n");
+    } else {
+        serial_write(b"SHINU_TTY_UNRELATED_WAKE_FAILED\r\n");
     }
 }
 
