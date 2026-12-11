@@ -577,7 +577,13 @@ pub fn initialize(
     // Mouse support is optional: an absent IRQ12 override or uncovered GSI
     // must not disable otherwise valid keyboard/timer APIC routing.
     let mouse_route = if mouse_ready {
-        match resolve_isa_route(info, &mapped_io_apics, io_apic_count, 12, interrupts::MOUSE_VECTOR) {
+        match resolve_isa_route(
+            info,
+            &mapped_io_apics,
+            io_apic_count,
+            12,
+            interrupts::MOUSE_VECTOR,
+        ) {
             Ok(route) if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) => None,
             Ok(route) => Some(route),
             Err(_) => None,
