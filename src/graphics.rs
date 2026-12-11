@@ -44,7 +44,7 @@ impl Channel {
 /// A validated copy of the Limine framebuffer fields needed after boot setup.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FramebufferInfo {
-    address: usize,
+    address: *mut u8,
     width: usize,
     height: usize,
     stride: usize,
@@ -123,7 +123,7 @@ impl FramebufferInfo {
         }
 
         Ok(Self {
-            address: address as usize,
+            address,
             width,
             height,
             stride,
@@ -315,7 +315,7 @@ impl Graphics {
     pub(crate) fn new(info: FramebufferInfo) -> Result<Self, VideoError> {
         let surface = Surface::new(info.width, info.height)?;
         let scanout = Scanout {
-            address: info.address as *mut u32,
+            address: info.address.cast::<u32>(),
             stride: info.stride,
         };
         let format = info.pixel_format();
