@@ -2071,7 +2071,7 @@ fn run_user_shell_if_available() {
     } else {
         serial_write(b"SHINU_IPC_WAIT_WAKEUP_FAILED\r\n");
     }
-    if scheduler::input_wait_verification() == Some(true) {
+    if scheduler::input_wait_spurious_resumes() == 0 {
         serial_write(b"SHINU_TTY_UNRELATED_WAKE_OK\r\n");
     } else {
         serial_write(b"SHINU_TTY_UNRELATED_WAKE_FAILED\r\n");

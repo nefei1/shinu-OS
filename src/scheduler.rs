@@ -219,6 +219,7 @@ static WORKER_FX_FAILURES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_TIMER_RESUMES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
@@ -815,11 +816,17 @@ pub fn reset_input_wait_verification() {
     INPUT_WAIT_CALLS.store(0, Ordering::Release);
     INPUT_WAIT_TIMER_RESUMES.store(0, Ordering::Release);
     INPUT_WAIT_PROGRESS_FAILURES.store(0, Ordering::Release);
+    INPUT_WAIT_SPURIOUS_RESUMES.store(0, Ordering::Release);
     if restore_interrupts {
         unsafe {
             asm!("sti", options(nostack));
         }
     }
+}
+
+/// Number of times a TTY waiter was made runnable without input being available.
+pub fn input_wait_spurious_resumes() -> u64 {
+    INPUT_WAIT_SPURIOUS_RESUMES.load(Ordering::Acquire)
 }
 
 /// Returns whether every observed input wait avoided timer-only resumption and
@@ -916,6 +923,7 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
                 if state.current_task == current
                     && state.tasks[current].state == TaskState::Running
                 {
+                    INPUT_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
                     state.tasks[current].state = TaskState::WaitingInput;
                 }
                 false
