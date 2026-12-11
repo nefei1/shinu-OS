@@ -1,6 +1,6 @@
 use core::arch::asm;
 
-use crate::{clock, fpu::FxState, interrupts, keyboard};
+use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
 
 #[repr(C)]
 pub struct IrqReturn {
@@ -73,14 +73,10 @@ fn tsc_frequency_from_pit_sample(elapsed_cycles: u64, pit_divisor: u16) -> Optio
 
 /// Exercises PIT-based TSC calibration math without accessing PIT hardware.
 pub fn clock_calibration_math_self_test() -> bool {
-    let nominal_frequency = tsc_frequency_from_pit_sample(
-        20_000_000,
-        PIT_TSC_CALIBRATION_DIVISOR,
-    );
+    let nominal_frequency = tsc_frequency_from_pit_sample(20_000_000, PIT_TSC_CALIBRATION_DIVISOR);
 
-    nominal_frequency.is_some_and(|frequency| {
-        (1_990_000_000..=2_010_000_000).contains(&frequency)
-    }) && tsc_frequency_from_pit_sample(1, 0).is_none()
+    nominal_frequency.is_some_and(|frequency| (1_990_000_000..=2_010_000_000).contains(&frequency))
+        && tsc_frequency_from_pit_sample(1, 0).is_none()
         && tsc_frequency_from_pit_sample(u64::MAX, 1).is_none()
         && tsc_frequency_from_pit_sample(1, PIT_TSC_CALIBRATION_DIVISOR).is_none()
 }
@@ -138,10 +134,7 @@ fn measure_pit_channel_2(
 /// not provide a complete frequency ratio. Returns None if the PIT times out
 /// or the measured frequency falls outside the supported sanity range.
 pub fn calibrate_tsc_frequency() -> Option<u64> {
-    let (start, end) = measure_pit_channel_2(
-        PIT_TSC_CALIBRATION_DIVISOR,
-        clock::read_tsc,
-    )?;
+    let (start, end) = measure_pit_channel_2(PIT_TSC_CALIBRATION_DIVISOR, clock::read_tsc)?;
     let elapsed_cycles = end.wrapping_sub(start);
     tsc_frequency_from_pit_sample(elapsed_cycles, PIT_TSC_CALIBRATION_DIVISOR)
 }
@@ -203,6 +196,15 @@ pub fn enable_keyboard_irq() {
     outb(PIC1_DATA, current_mask & !(1 << 1));
 }
 
+/// Unmasks the auxiliary PS/2 line and the master cascade only after a mouse
+/// handler and its event queue are ready.
+pub fn enable_mouse_irq() {
+    let slave_mask = inb(PIC2_DATA);
+    outb(PIC2_DATA, slave_mask & !(1 << 4));
+    let master_mask = inb(PIC1_DATA);
+    outb(PIC1_DATA, master_mask & !(1 << 2));
+}
+
 fn acknowledge(vector: u64) {
     if (IRQ_BASE + 8..IRQ_BASE + 16).contains(&vector) {
         outb(PIC2_COMMAND, PIC_EOI);
@@ -222,6 +224,12 @@ fn handle_irq(vector: u64) {
             if keyboard::handle_interrupt() {
                 crate::scheduler::notify_input_ready();
             }
+        }
+        vector if vector == IRQ_BASE + 12 => {
+            mouse::handle_interrupt();
+        }
+        vector if vector == u64::from(interrupts::MOUSE_VECTOR) => {
+            mouse::handle_interrupt();
         }
         vector if vector == u64::from(interrupts::VIRTIO_BLOCK_VECTOR) => {
             crate::virtio_blk::handle_completion_interrupt();
@@ -267,10 +275,7 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     handle_irq(vector);
 
     if matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR) {
-        let switch = crate::scheduler::on_timer_interrupt(
-            frame,
-            unsafe { &*saved_fx_state },
-        );
+        let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
         IrqReturn {
             stack_pointer: switch.stack_pointer,
             fx_state: switch.fx_state,

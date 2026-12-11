@@ -96,9 +96,8 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
         if state.read_offset < state.committed_length {
             let available = state.committed_length - state.read_offset;
             let count = available.min(output.len());
-            output[..count].copy_from_slice(
-                &state.line[state.read_offset..state.read_offset + count],
-            );
+            output[..count]
+                .copy_from_slice(&state.line[state.read_offset..state.read_offset + count]);
             state.read_offset += count;
 
             if state.read_offset == state.committed_length {
@@ -107,9 +106,15 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
             return Ok(count);
         }
 
-        let Some(character) = keyboard::pop_char() else {
-            scheduler::wait_for_input(keyboard::has_pending_char)
+        let Some(event) = keyboard::pop_tty_event() else {
+            scheduler::wait_for_input(keyboard::has_pending_tty_event)
                 .map_err(|_| TtyError::SchedulerUnavailable)?;
+            continue;
+        };
+        if event.state != crate::input::KeyState::Pressed {
+            continue;
+        }
+        let Some(character) = event.character else {
             continue;
         };
 
