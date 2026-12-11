@@ -267,7 +267,7 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         return Err(ProvisionError::InvalidTable);
     }
 
-    let mut mbr =
+    let mbr =
         partition::read_mbr_sector(device, info.capacity_sectors).map_err(|error| match error {
             PartitionError::Block(error) => ProvisionError::Block(error),
             _ => ProvisionError::InvalidTable,
@@ -630,10 +630,10 @@ fn commit_gpt<B: BlockDevice>(
     }
 
     let mut entries = primary.entries.clone();
+    let unique_guid = make_unique_guid(layout, plan, &entries, primary.entry_size);
     let entry = &mut entries[entry_offset..entry_offset + primary.entry_size];
     entry.fill(0);
     entry[..16].copy_from_slice(&GPT_TYPE_BASIC_DATA);
-    let unique_guid = make_unique_guid(layout, plan, &entries, primary.entry_size);
     entry[16..32].copy_from_slice(&unique_guid);
     write_u64(entry, 32, plan.start_lba);
     write_u64(entry, 40, end);
@@ -668,7 +668,8 @@ fn commit_gpt<B: BlockDevice>(
         layout.capacity - 1,
         true,
     )?;
-    let verified_backup = read_provision_gpt_copy(device, layout.capacity, backup.header_lba, 1, false)?;
+    let verified_backup =
+        read_provision_gpt_copy(device, layout.capacity, backup.header_lba, 1, false)?;
     if verified_primary.entries != entries || verified_backup.entries != entries {
         return Err(ProvisionError::VerificationFailed);
     }
