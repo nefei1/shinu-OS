@@ -24,6 +24,7 @@ pub enum PacketResult {
     Pending,
     Invalid,
     Complete(MousePacket),
+    NoChange,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,13 +52,11 @@ impl MouseParser {
         let x = if overflow { 0 } else { signed_delta(self.bytes[1], first & 0x10 != 0) };
         let raw_y = if overflow { 0 } else { signed_delta(self.bytes[2], first & 0x20 != 0) };
         let buttons = first & 0x07;
-        let _changed = buttons != self.previous_buttons;
+        let changed = buttons != self.previous_buttons;
         self.previous_buttons = buttons;
-        PacketResult::Complete(MousePacket {
-            delta_x: x,
-            delta_y: raw_y.saturating_neg(),
-            buttons,
-        })
+        let delta_y = raw_y.saturating_neg();
+        if x == 0 && delta_y == 0 && !changed { return PacketResult::NoChange; }
+        PacketResult::Complete(MousePacket { delta_x: x, delta_y, buttons })
     }
 }
 
@@ -95,7 +94,8 @@ pub fn is_initialized() -> bool { INITIALIZED.load(Ordering::Acquire) }
 
 /// IRQ12 handler body: consume one byte and publish only complete packets.
 pub fn handle_interrupt() {
-    let byte = unsafe { core::arch::asm!("in al, dx", in("dx") 0x60u16, out("al") _ , options(nomem, nostack, preserves_flags)); };
+    let byte: u8;
+    unsafe { core::arch::asm!("in al, dx", in("dx") 0x60u16, out("al") byte, options(nomem, nostack, preserves_flags)); }
     if !is_initialized() { return; }
     let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
     if let PacketResult::Complete(packet) = result {
