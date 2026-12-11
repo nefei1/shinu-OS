@@ -564,9 +564,11 @@ fn failed_gpt_primary_write_leaves_degraded_table_without_formatting() {
         assert!(disk.writes.iter().any(|lba| *lba == backup_entries_lba));
         assert!(disk.writes.iter().any(|lba| *lba == disk.capacity - 1));
         assert!(!disk.writes.contains(&1));
-        assert!(disk.writes.iter().all(|lba| {
-            *lba >= backup_entries_lba || (2..34).contains(lba)
-        }));
+        assert!(
+            disk.writes
+                .iter()
+                .all(|lba| { *lba >= backup_entries_lba || (2..34).contains(lba) })
+        );
         assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
         assert_eq!(
             partition_provision::inspect(&mut disk),
