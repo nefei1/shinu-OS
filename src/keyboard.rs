@@ -539,7 +539,7 @@ pub fn handle_interrupt() -> bool {
     if !is_initialized() {
         return false;
     }
-    match i8042::read_irq_byte(false) {
+    match i8042::read_irq_byte() {
         i8042::IrqReadResult::Byte(byte) => handle_scancode(byte),
         i8042::IrqReadResult::Corrupt => {
             unsafe {
@@ -547,7 +547,7 @@ pub fn handle_interrupt() -> bool {
             }
             false
         }
-        i8042::IrqReadResult::Empty | i8042::IrqReadResult::WrongPort => false,
+        i8042::IrqReadResult::Empty => false,
     }
 }
 

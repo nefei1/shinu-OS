@@ -130,14 +130,14 @@ pub fn handle_interrupt() {
     if !is_initialized() {
         return;
     }
-    match i8042::read_irq_byte(true) {
+    match i8042::read_irq_byte() {
         i8042::IrqReadResult::Byte(byte) => {
             let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
             if let PacketResult::Complete(packet) = result {
                 crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
             }
         }
-        i8042::IrqReadResult::Corrupt | i8042::IrqReadResult::WrongPort => unsafe {
+        i8042::IrqReadResult::Corrupt => unsafe {
             (&mut *core::ptr::addr_of_mut!(PARSER)).reset();
         },
         i8042::IrqReadResult::Empty => {}

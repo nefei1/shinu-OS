@@ -167,12 +167,11 @@ pub enum IrqReadResult {
     Byte(u8),
     Empty,
     Corrupt,
-    WrongPort,
 }
 
 /// Reads one byte without waiting. The status byte is checked first so IRQ1
 /// cannot consume auxiliary data and IRQ12 cannot consume keyboard data.
-pub fn read_irq_byte(auxiliary: bool) -> IrqReadResult {
+pub fn read_irq_byte() -> IrqReadResult {
     let status = inb(STATUS_PORT);
     if status & 0x01 == 0 {
         return IrqReadResult::Empty;
@@ -181,10 +180,8 @@ pub fn read_irq_byte(auxiliary: bool) -> IrqReadResult {
         let _ = inb(DATA_PORT);
         return IrqReadResult::Corrupt;
     }
-    let from_auxiliary = status & (1 << 5) != 0;
-    if from_auxiliary != auxiliary {
-        return IrqReadResult::WrongPort;
-    }
+    // The IRQ vector identifies the source port. Do not rely on status bit 5:
+    // some compatible controllers do not implement it consistently.
     IrqReadResult::Byte(inb(DATA_PORT))
 }
 
