@@ -32,10 +32,13 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs tools/path-tests/src/lib.rs
+            src/path.rs src/graphics.rs src/terminal.rs src/main.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
+
+      - name: Test framebuffer graphics primitives
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/graphics-tests/Cargo.toml
 
       - name: Build and validate freestanding userland
         run: make userland-test

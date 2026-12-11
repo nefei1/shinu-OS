@@ -1,0 +1,568 @@
+use alloc::vec::Vec;
+use core::mem::size_of;
+
+const FRAMEBUFFER_RGB: u8 = 1;
+const BYTES_PER_PIXEL: usize = size_of::<u32>();
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VideoError {
+    UnsupportedPixelFormat,
+    InvalidDimensions,
+    InvalidPitch,
+    InvalidColorMasks,
+    NullFramebuffer,
+    AllocationFailed,
+    AlreadyInitialized,
+}
+
+#[derive(Clone, Copy)]
+struct Channel {
+    maximum: u32,
+    shift: u8,
+    mask: u32,
+}
+
+impl Channel {
+    fn new(size: u8, shift: u8) -> Result<Self, VideoError> {
+        if size == 0 || size > 8 || shift as u16 + size as u16 > 32 {
+            return Err(VideoError::InvalidColorMasks);
+        }
+
+        let maximum = (1u32 << size) - 1;
+        Ok(Self {
+            maximum,
+            shift,
+            mask: maximum << shift,
+        })
+    }
+
+    fn pack(self, value: u8) -> u32 {
+        (((value as u32 * self.maximum) + 127) / 255) << self.shift
+    }
+}
+
+/// A validated copy of the Limine framebuffer fields needed after boot setup.
+#[derive(Clone, Copy)]
+pub(crate) struct FramebufferInfo {
+    address: usize,
+    width: usize,
+    height: usize,
+    pitch: usize,
+    stride: usize,
+    red: Channel,
+    green: Channel,
+    blue: Channel,
+}
+
+impl FramebufferInfo {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        address: *mut u8,
+        width: u64,
+        height: u64,
+        pitch: u64,
+        bits_per_pixel: u16,
+        memory_model: u8,
+        red_size: u8,
+        red_shift: u8,
+        green_size: u8,
+        green_shift: u8,
+        blue_size: u8,
+        blue_shift: u8,
+    ) -> Result<Self, VideoError> {
+        if memory_model != FRAMEBUFFER_RGB || bits_per_pixel != 32 {
+            return Err(VideoError::UnsupportedPixelFormat);
+        }
+
+        if address.is_null() || (address as usize) % core::mem::align_of::<u32>() != 0 {
+            return Err(VideoError::NullFramebuffer);
+        }
+
+        let width = usize::try_from(width).map_err(|_| VideoError::InvalidDimensions)?;
+        let height = usize::try_from(height).map_err(|_| VideoError::InvalidDimensions)?;
+        let pitch = usize::try_from(pitch).map_err(|_| VideoError::InvalidPitch)?;
+
+        if width == 0 || height == 0 {
+            return Err(VideoError::InvalidDimensions);
+        }
+
+        let minimum_pitch = width
+            .checked_mul(BYTES_PER_PIXEL)
+            .ok_or(VideoError::InvalidPitch)?;
+        if pitch < minimum_pitch || pitch % BYTES_PER_PIXEL != 0 {
+            return Err(VideoError::InvalidPitch);
+        }
+
+        let stride = pitch / BYTES_PER_PIXEL;
+        let scanout_pixels = stride
+            .checked_mul(height)
+            .ok_or(VideoError::InvalidDimensions)?;
+        let scanout_bytes = pitch
+            .checked_mul(height)
+            .ok_or(VideoError::InvalidDimensions)?;
+        let surface_pixels = width
+            .checked_mul(height)
+            .ok_or(VideoError::InvalidDimensions)?;
+        let surface_bytes = surface_pixels
+            .checked_mul(BYTES_PER_PIXEL)
+            .ok_or(VideoError::InvalidDimensions)?;
+
+        if scanout_pixels > isize::MAX as usize
+            || scanout_bytes > isize::MAX as usize
+            || surface_bytes > isize::MAX as usize
+            || (address as usize).checked_add(scanout_bytes).is_none()
+        {
+            return Err(VideoError::InvalidDimensions);
+        }
+
+        let red = Channel::new(red_size, red_shift)?;
+        let green = Channel::new(green_size, green_shift)?;
+        let blue = Channel::new(blue_size, blue_shift)?;
+
+        if red.mask & green.mask != 0
+            || red.mask & blue.mask != 0
+            || green.mask & blue.mask != 0
+        {
+            return Err(VideoError::InvalidColorMasks);
+        }
+
+        Ok(Self {
+            address: address as usize,
+            width,
+            height,
+            pitch,
+            stride,
+            red,
+            green,
+            blue,
+        })
+    }
+
+    fn pack_color(self, color: (u8, u8, u8)) -> u32 {
+        self.red.pack(color.0) | self.green.pack(color.1) | self.blue.pack(color.2)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Rect {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+#[derive(Default)]
+struct Damage {
+    bounds: Option<Rect>,
+}
+
+impl Damage {
+    fn mark(&mut self, rect: Rect) {
+        self.bounds = Some(match self.bounds {
+            Some(current) => Rect {
+                left: current.left.min(rect.left),
+                top: current.top.min(rect.top),
+                right: current.right.max(rect.right),
+                bottom: current.bottom.max(rect.bottom),
+            },
+            None => rect,
+        });
+    }
+
+    fn clear(&mut self) {
+        self.bounds = None;
+    }
+}
+
+struct Surface {
+    width: usize,
+    height: usize,
+    pixels: Vec<u32>,
+    damage: Damage,
+}
+
+impl Surface {
+    fn new(width: usize, height: usize) -> Result<Self, VideoError> {
+        let pixel_count = width
+            .checked_mul(height)
+            .ok_or(VideoError::InvalidDimensions)?;
+        let byte_count = pixel_count
+            .checked_mul(BYTES_PER_PIXEL)
+            .ok_or(VideoError::InvalidDimensions)?;
+        if byte_count > isize::MAX as usize {
+            return Err(VideoError::InvalidDimensions);
+        }
+
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(pixel_count)
+            .map_err(|_| VideoError::AllocationFailed)?;
+        pixels.resize(pixel_count, 0);
+
+        Ok(Self {
+            width,
+            height,
+            pixels,
+            damage: Damage::default(),
+        })
+    }
+
+    fn clip_rect(&self, x: usize, y: usize, width: usize, height: usize) -> Option<Rect> {
+        if width == 0 || height == 0 || x >= self.width || y >= self.height {
+            return None;
+        }
+
+        // Subtraction before addition prevents x + width / y + height overflow.
+        let right = x + width.min(self.width - x);
+        let bottom = y + height.min(self.height - y);
+        Some(Rect {
+            left: x,
+            top: y,
+            right,
+            bottom,
+        })
+    }
+
+    fn put_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+
+        let index = y * self.width + x;
+        self.pixels[index] = pixel;
+        self.damage.mark(Rect {
+            left: x,
+            top: y,
+            right: x + 1,
+            bottom: y + 1,
+        });
+    }
+
+    fn fill_rect(&mut self, x: usize, y: usize, width: usize, height: usize, pixel: u32) {
+        let Some(rect) = self.clip_rect(x, y, width, height) else {
+            return;
+        };
+
+        for row in rect.top..rect.bottom {
+            let start = row * self.width + rect.left;
+            let end = row * self.width + rect.right;
+            self.pixels[start..end].fill(pixel);
+        }
+
+        self.damage.mark(rect);
+    }
+
+    fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
+        if source_y >= self.height || destination_y >= self.height || row_count == 0 {
+            return;
+        }
+
+        let rows = row_count
+            .min(self.height - source_y)
+            .min(self.height - destination_y);
+        let Some(pixel_count) = self.width.checked_mul(rows) else {
+            return;
+        };
+        let Some(source_start) = source_y.checked_mul(self.width) else {
+            return;
+        };
+        let Some(source_end) = source_start.checked_add(pixel_count) else {
+            return;
+        };
+        let Some(destination_start) = destination_y.checked_mul(self.width) else {
+            return;
+        };
+        if source_end > self.pixels.len()
+            || destination_start.checked_add(pixel_count).is_none_or(|end| end > self.pixels.len())
+        {
+            return;
+        }
+
+        self.pixels
+            .copy_within(source_start..source_end, destination_start);
+        self.damage.mark(Rect {
+            left: 0,
+            top: destination_y,
+            right: self.width,
+            bottom: destination_y + rows,
+        });
+    }
+}
+
+/// Owns the off-screen surface and delegates all physical framebuffer writes
+/// to the private scanout backend. Drawing methods do not allocate.
+pub(crate) struct Graphics {
+    info: FramebufferInfo,
+    surface: Surface,
+    scanout: Scanout,
+}
+
+impl Graphics {
+    pub(crate) fn new(info: FramebufferInfo) -> Result<Self, VideoError> {
+        let surface = Surface::new(info.width, info.height)?;
+        let scanout = Scanout {
+            address: info.address as *mut u32,
+            stride: info.stride,
+        };
+
+        Ok(Self {
+            info,
+            surface,
+            scanout,
+        })
+    }
+
+    pub(crate) fn width(&self) -> usize {
+        self.surface.width
+    }
+
+    pub(crate) fn height(&self) -> usize {
+        self.surface.height
+    }
+
+    pub(crate) fn put_pixel(&mut self, x: usize, y: usize, color: (u8, u8, u8)) {
+        self.surface.put_pixel(x, y, self.info.pack_color(color));
+    }
+
+    pub(crate) fn fill_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        color: (u8, u8, u8),
+    ) {
+        self.surface
+            .fill_rect(x, y, width, height, self.info.pack_color(color));
+    }
+
+    /// Copies rows within the off-screen surface using memmove semantics.
+    pub(crate) fn copy_rows(
+        &mut self,
+        destination_y: usize,
+        source_y: usize,
+        row_count: usize,
+    ) {
+        self.surface
+            .copy_rows(destination_y, source_y, row_count);
+    }
+
+    /// Presents the accumulated bounding rectangle, then clears the damage.
+    /// The scanout operation is synchronous and best-effort; it does not
+    /// provide VSync or tear-free guarantees.
+    pub(crate) fn present(&mut self) {
+        if let Some(damage) = self.surface.damage.bounds {
+            self.scanout.present(&self.surface, damage);
+            self.surface.damage.clear();
+        }
+    }
+}
+
+struct Scanout {
+    address: *mut u32,
+    stride: usize,
+}
+
+impl Scanout {
+    fn present(&mut self, surface: &Surface, damage: Rect) {
+        let row_width = damage.right - damage.left;
+
+        for row in damage.top..damage.bottom {
+            let source_start = row * surface.width + damage.left;
+            let destination_start = row * self.stride + damage.left;
+
+            for column in 0..row_width {
+                let pixel = surface.pixels[source_start + column];
+                // The framebuffer range, stride, and all offsets were checked
+                // when FramebufferInfo was captured. This is the only module
+                // that performs volatile writes to the physical scanout.
+                unsafe {
+                    self.address
+                        .add(destination_start + column)
+                        .write_volatile(pixel);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SENTINEL: u32 = 0xA5A5_5A5A;
+
+    fn info(
+        scanout: &mut [u32],
+        width: u64,
+        height: u64,
+        pitch: u64,
+        masks: [(u8, u8); 3],
+    ) -> FramebufferInfo {
+        FramebufferInfo::new(
+            scanout.as_mut_ptr().cast::<u8>(),
+            width,
+            height,
+            pitch,
+            32,
+            FRAMEBUFFER_RGB,
+            masks[0].0,
+            masks[0].1,
+            masks[1].0,
+            masks[1].1,
+            masks[2].0,
+            masks[2].1,
+        )
+        .unwrap()
+    }
+
+    fn rgb_info(scanout: &mut [u32], width: u64, height: u64, pitch: u64) -> FramebufferInfo {
+        info(scanout, width, height, pitch, [(8, 16), (8, 8), (8, 0)])
+    }
+
+    #[test]
+    fn packs_rgb_channels_and_leaves_reserved_bits_zero() {
+        let mut scanout = [SENTINEL; 4];
+        let info = rgb_info(&mut scanout, 1, 1, 4);
+        assert_eq!(info.pack_color((255, 128, 0)), 0x00FF_8000);
+
+        let mut reversed_scanout = [SENTINEL; 4];
+        let reversed = info(
+            &mut reversed_scanout,
+            1,
+            1,
+            4,
+            [(8, 0), (8, 8), (8, 16)],
+        );
+        assert_eq!(reversed.pack_color((255, 128, 0)), 0x00FF_8000 | 0x0080_0000);
+    }
+
+    #[test]
+    fn validates_pixel_format_dimensions_pitch_and_masks() {
+        let mut scanout = [SENTINEL; 16];
+        let pointer = scanout.as_mut_ptr().cast::<u8>();
+
+        assert_eq!(
+            FramebufferInfo::new(pointer, 1, 1, 4, 24, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::UnsupportedPixelFormat
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 1, 1, 4, 32, 0, 8, 16, 8, 8, 8, 0).unwrap_err(),
+            VideoError::UnsupportedPixelFormat
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 0, 1, 4, 32, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::InvalidDimensions
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 2, 1, 7, 32, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::InvalidPitch
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 2, 1, 4, 32, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::InvalidPitch
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 1, 1, 4, 32, FRAMEBUFFER_RGB, 8, 0, 8, 0, 8, 16)
+                .unwrap_err(),
+            VideoError::InvalidColorMasks
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 1, 1, 4, 32, FRAMEBUFFER_RGB, 8, 26, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::InvalidColorMasks
+        );
+        assert_eq!(
+            FramebufferInfo::new(pointer, 1, 1, 4, 32, FRAMEBUFFER_RGB, 0, 16, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::InvalidColorMasks
+        );
+        assert_eq!(
+            FramebufferInfo::new(core::ptr::null_mut(), 1, 1, 4, 32, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
+                .unwrap_err(),
+            VideoError::NullFramebuffer
+        );
+    }
+
+    #[test]
+    fn clips_rectangles_and_ignores_out_of_bounds_pixels_without_overflow() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(usize::MAX - 1, 0, usize::MAX, 1, (255, 0, 0));
+        graphics.put_pixel(4, 0, (255, 0, 0));
+        graphics.fill_rect(2, 2, usize::MAX, usize::MAX, (0, 0, 255));
+
+        assert_eq!(graphics.surface.pixels[10], 0x0000_00FF);
+        assert_eq!(graphics.surface.pixels[11], 0x0000_00FF);
+        assert_eq!(graphics.surface.pixels[14], 0x0000_00FF);
+        assert_eq!(graphics.surface.pixels[15], 0x0000_00FF);
+        assert!(graphics.surface.pixels[..10].iter().all(|pixel| *pixel == 0));
+        assert_eq!(graphics.surface.damage.bounds, Some(Rect {
+            left: 2,
+            top: 2,
+            right: 4,
+            bottom: 4,
+        }));
+    }
+
+    #[test]
+    fn dirty_region_union_is_bounded_and_cleared_after_presentation() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.put_pixel(1, 1, (255, 0, 0));
+        graphics.fill_rect(3, 3, usize::MAX, usize::MAX, (0, 255, 0));
+        assert_eq!(graphics.surface.damage.bounds, Some(Rect {
+            left: 1,
+            top: 1,
+            right: 4,
+            bottom: 4,
+        }));
+
+        graphics.present();
+        assert_eq!(graphics.surface.damage.bounds, None);
+    }
+
+    #[test]
+    fn presentation_respects_pitch_and_preserves_padding_and_untouched_pixels() {
+        // A 3-pixel visible row with 2 padding pixels uses a 5-u32 scanout stride.
+        let mut scanout = [SENTINEL; 10];
+        let info = rgb_info(&mut scanout, 3, 2, 20);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(1, 0, 1, 2, (255, 0, 0));
+        graphics.present();
+
+        assert_eq!(scanout[1], 0x00FF_0000);
+        assert_eq!(scanout[6], 0x00FF_0000);
+        for index in [0, 2, 3, 4, 5, 7, 8, 9] {
+            assert_eq!(scanout[index], SENTINEL, "scanout index {index}");
+        }
+    }
+
+    #[test]
+    fn row_copy_uses_surface_stride_and_marks_destination_damage() {
+        let mut scanout = [SENTINEL; 9];
+        let info = rgb_info(&mut scanout, 3, 3, 12);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 0, 3, 1, (255, 0, 0));
+        graphics.fill_rect(0, 1, 3, 1, (0, 255, 0));
+        graphics.fill_rect(0, 2, 3, 1, (0, 0, 255));
+        graphics.present();
+
+        graphics.copy_rows(0, 1, 2);
+        graphics.present();
+
+        assert_eq!(&scanout[0..3], &[0x0000_FF00; 3]);
+        assert_eq!(&scanout[3..6], &[0x0000_00FF; 3]);
+        assert_eq!(&scanout[6..9], &[0x0000_00FF; 3]);
+    }
+}

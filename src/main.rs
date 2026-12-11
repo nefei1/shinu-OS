@@ -36,6 +36,7 @@ mod cpu;
 mod elf;
 mod gdt;
 mod fpu;
+mod graphics;
 mod fat32;
 mod fat32_lfn;
 mod heap;
@@ -563,19 +564,12 @@ pub extern "C" fn kernel_main() -> ! {
 
     serial_write(b"Limine base revision 3: supported\r\n");
 
-    let video_ready = FRAMEBUFFER
+    // Capture only copied framebuffer metadata now; the backbuffer allocation
+    // must wait until the physical allocator and kernel heap are initialized.
+    let framebuffer_info = FRAMEBUFFER
         .response()
-        .and_then(|response| response.framebuffers().first().and_then(|framebuffer| terminal::initialize(framebuffer).ok()));
-
-    if let Some((width, height)) = video_ready {
-        serial_write(b"Framebuffer console: ");
-        serial_write_u64(width as u64);
-        serial_write(b"x");
-        serial_write_u64(height as u64);
-        serial_write(b"\r\nSHINU_VIDEO_READY\r\n");
-    } else {
-        serial_write(b"WARNING: framebuffer unavailable; serial console remains active\r\n");
-    }
+        .and_then(|response| response.framebuffers().first())
+        .and_then(|framebuffer| terminal::capture(framebuffer).ok());
 
     if !gdt::initialize() {
         fail(b"GDT/TSS installation verification failed");
@@ -642,6 +636,17 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b" free bytes; Vec capacity ");
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
+
+    let video_ready = framebuffer_info.and_then(|info| terminal::initialize(info).ok());
+    if let Some((width, height)) = video_ready {
+        serial_write(b"Framebuffer graphics: ");
+        serial_write_u64(width as u64);
+        serial_write(b"x");
+        serial_write_u64(height as u64);
+        serial_write(b"\\r\\nSHINU_VIDEO_READY\\r\\n");
+    } else {
+        serial_write(b"WARNING: framebuffer graphics unavailable; serial console remains active\\r\\n");
+    }
     if !syscall::process_permission_mapping_self_test() {
         fail(b"process and user-file permission errors did not map to EACCES");
     }

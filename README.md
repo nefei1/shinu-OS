@@ -11,7 +11,7 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 - **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
 - **Image:** hybrid BIOS/UEFI bootable ISO.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
-- **Framebuffer console:** 32-bit RGB console with a minimal built-in bitmap font, line wrapping, scrolling, and serial mirroring.
+- **Framebuffer graphics:** kernel-owned off-screen 32-bit RGB surface with bounded pixel/rectangle drawing, dirty-region presentation using the bootloader-reported pitch, and a text console rendered as its first client. The backbuffer is allocated after heap initialization; serial output remains available when video is unsupported or unavailable. This is a kernel rendering foundation, not a desktop, window system, compositor, or userland graphics API.
 - **Interactive shell:** canonical TTY-driven command prompt with `help`, `clear`, `info`, `memory`, `pci`, `block`, `cat <path>`, `exec <path>`, `touch <path>`, `write <path> <text>`, `append <path> <text>`, `truncate <path> <size>`, `mv <source> <destination>`, `cp <source> <destination>`, `mkdir`, `rm`, `rmdir`, `uptime`, `sleep <ms>`, `tasks`, and `version`.
 - **CPU discovery:** CPUID vendor/model, physical/linear address widths, and feature flags including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
 - **PCIe discovery:** validates ACPI MCFG ECAM ranges, enumerates PCI functions through configured bridges, decodes BAR resources, and inventories conventional plus extended PCI capabilities (AER, DSN, ACS, ARI, ATS, SR-IOV, ReBAR, LTR) without changing device configuration.

@@ -1,6 +1,8 @@
-use core::{cell::UnsafeCell, ptr};
+use core::cell::UnsafeCell;
 
-use limine::framebuffer::{Framebuffer, FRAMEBUFFER_RGB};
+use limine::framebuffer::Framebuffer;
+
+use crate::graphics::{FramebufferInfo, Graphics, VideoError};
 
 const CELL_WIDTH: usize = 8;
 const CELL_HEIGHT: usize = 12;
@@ -12,161 +14,42 @@ const FOREGROUND: (u8, u8, u8) = (230, 237, 247);
 const MUTED: (u8, u8, u8) = (145, 164, 189);
 const ACCENT: (u8, u8, u8) = (77, 208, 225);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VideoError {
-    UnsupportedPixelFormat,
-    InvalidDimensions,
-    InvalidPitch,
-    InvalidColorMasks,
-    NullFramebuffer,
-}
-
 struct Terminal {
-    pixels: *mut u32,
-    width: usize,
-    height: usize,
-    stride: usize,
-    red_size: u8,
-    red_shift: u8,
-    green_size: u8,
-    green_shift: u8,
-    blue_size: u8,
-    blue_shift: u8,
+    graphics: Graphics,
     cursor_x: usize,
     cursor_y: usize,
 }
 
 struct TerminalSlot(UnsafeCell<Option<Terminal>>);
 
-// The early console is single-CPU and is only written by the kernel's main
-// execution context. Interrupt handlers enqueue input but never draw.
+// Console rendering is serialized by the existing single-CPU preemption
+// discipline. IRQ, NMI, and exception handlers never draw or allocate.
 unsafe impl Sync for TerminalSlot {}
 
 static TERMINAL: TerminalSlot = TerminalSlot(UnsafeCell::new(None));
 
 impl Terminal {
-    fn new(framebuffer: &Framebuffer) -> Result<Self, VideoError> {
-        if framebuffer.memory_model != FRAMEBUFFER_RGB || framebuffer.bpp != 32 {
-            return Err(VideoError::UnsupportedPixelFormat);
-        }
-
-        let width = usize::try_from(framebuffer.width)
-            .map_err(|_| VideoError::InvalidDimensions)?;
-        let height = usize::try_from(framebuffer.height)
-            .map_err(|_| VideoError::InvalidDimensions)?;
-        let pitch = usize::try_from(framebuffer.pitch)
-            .map_err(|_| VideoError::InvalidPitch)?;
-
-        if width == 0 || height == 0 {
-            return Err(VideoError::InvalidDimensions);
-        }
-
-        let minimum_pitch = width
-            .checked_mul(core::mem::size_of::<u32>())
-            .ok_or(VideoError::InvalidPitch)?;
-
-        if pitch < minimum_pitch || pitch % core::mem::size_of::<u32>() != 0 {
-            return Err(VideoError::InvalidPitch);
-        }
-
-        let stride = pitch / core::mem::size_of::<u32>();
-        stride.checked_mul(height).ok_or(VideoError::InvalidDimensions)?;
-
-        let pixels = framebuffer.address().cast::<u32>();
-        if pixels.is_null() || (pixels as usize) % core::mem::align_of::<u32>() != 0 {
-            return Err(VideoError::NullFramebuffer);
-        }
-
-        let masks = [
-            (framebuffer.red_mask_size, framebuffer.red_mask_shift),
-            (framebuffer.green_mask_size, framebuffer.green_mask_shift),
-            (framebuffer.blue_mask_size, framebuffer.blue_mask_shift),
-        ];
-
-        for (size, shift) in masks {
-            if size == 0 || size > 8 || shift as u16 + size as u16 > 32 {
-                return Err(VideoError::InvalidColorMasks);
-            }
-        }
-
-        let channel_mask = |size: u8, shift: u8| ((1u32 << size) - 1) << shift;
-        let red_mask = channel_mask(framebuffer.red_mask_size, framebuffer.red_mask_shift);
-        let green_mask = channel_mask(framebuffer.green_mask_size, framebuffer.green_mask_shift);
-        let blue_mask = channel_mask(framebuffer.blue_mask_size, framebuffer.blue_mask_shift);
-
-        if red_mask & green_mask != 0
-            || red_mask & blue_mask != 0
-            || green_mask & blue_mask != 0
-        {
-            return Err(VideoError::InvalidColorMasks);
-        }
-
+    fn new(framebuffer: FramebufferInfo) -> Result<Self, VideoError> {
         Ok(Self {
-            pixels,
-            width,
-            height,
-            stride,
-            red_size: framebuffer.red_mask_size,
-            red_shift: framebuffer.red_mask_shift,
-            green_size: framebuffer.green_mask_size,
-            green_shift: framebuffer.green_mask_shift,
-            blue_size: framebuffer.blue_mask_size,
-            blue_shift: framebuffer.blue_mask_shift,
+            graphics: Graphics::new(framebuffer)?,
             cursor_x: 16,
             cursor_y: CONTENT_TOP + 8,
         })
     }
 
-    fn channel(value: u8, size: u8, shift: u8) -> u32 {
-        let mask = (1u32 << size) - 1;
-        (((value as u32 * mask) + 127) / 255) << shift
-    }
-
-    fn color(&self, color: (u8, u8, u8)) -> u32 {
-        Self::channel(color.0, self.red_size, self.red_shift)
-            | Self::channel(color.1, self.green_size, self.green_shift)
-            | Self::channel(color.2, self.blue_size, self.blue_shift)
-    }
-
-    #[inline]
-    fn put_pixel(&self, x: usize, y: usize, color: u32) {
-        if x >= self.width || y >= self.height {
-            return;
-        }
-
-        unsafe {
-            self.pixels
-                .add(y * self.stride + x)
-                .write_volatile(color);
-        }
-    }
-
     fn fill_rect(
-        &self,
+        &mut self,
         x: usize,
         y: usize,
         width: usize,
         height: usize,
         color: (u8, u8, u8),
     ) {
-        let x_end = x.saturating_add(width).min(self.width);
-        let y_end = y.saturating_add(height).min(self.height);
-        let pixel = self.color(color);
-
-        for row in y.min(self.height)..y_end {
-            let start = row * self.stride + x.min(self.width);
-            for column in x.min(self.width)..x_end {
-                unsafe {
-                    self.pixels
-                        .add(start + column - x.min(self.width))
-                        .write_volatile(pixel);
-                }
-            }
-        }
+        self.graphics.fill_rect(x, y, width, height, color);
     }
 
     fn draw_glyph(
-        &self,
+        &mut self,
         x: usize,
         y: usize,
         character: u8,
@@ -176,19 +59,18 @@ impl Terminal {
         self.fill_rect(x, y, CELL_WIDTH, CELL_HEIGHT, background);
 
         let rows = glyph(character.to_ascii_uppercase());
-        let foreground = self.color(foreground);
-
         for (row, bits) in rows.iter().enumerate() {
             for column in 0..5 {
                 if *bits & (1 << (4 - column)) != 0 {
-                    self.put_pixel(x + column + 1, y + row + 2, foreground);
+                    self.graphics
+                        .put_pixel(x + column + 1, y + row + 2, foreground);
                 }
             }
         }
     }
 
     fn draw_text_at(
-        &self,
+        &mut self,
         x: usize,
         y: usize,
         text: &[u8],
@@ -200,64 +82,70 @@ impl Terminal {
         for &character in text {
             self.draw_glyph(cursor_x, y, character, foreground, background);
             cursor_x = cursor_x.saturating_add(CELL_WIDTH);
-            if cursor_x >= self.width {
+            if cursor_x >= self.graphics.width() {
                 break;
             }
         }
     }
 
-    fn draw_header(&self) {
-        self.fill_rect(0, 0, self.width, CONTENT_TOP - 6, PANEL);
-        self.fill_rect(0, CONTENT_TOP - 6, self.width, 2, ACCENT);
+    fn draw_header(&mut self) {
+        self.fill_rect(0, 0, self.graphics.width(), CONTENT_TOP - 6, PANEL);
+        self.fill_rect(0, CONTENT_TOP - 6, self.graphics.width(), 2, ACCENT);
         self.draw_text_at(16, 12, b"SHINU OS", FOREGROUND, PANEL);
         self.draw_text_at(104, 12, b"SYSTEM CONSOLE", MUTED, PANEL);
     }
 
     fn clear_screen(&mut self) {
-        self.fill_rect(0, 0, self.width, self.height, BACKGROUND);
+        self.fill_rect(
+            0,
+            0,
+            self.graphics.width(),
+            self.graphics.height(),
+            BACKGROUND,
+        );
         self.draw_header();
         self.cursor_x = 16;
         self.cursor_y = CONTENT_TOP + 8;
+        self.graphics.present();
     }
 
     fn scroll(&mut self) {
-        if self.height <= CONTENT_TOP + CELL_HEIGHT {
-            self.fill_rect(0, CONTENT_TOP, self.width, self.height, BACKGROUND);
+        if self.graphics.height() <= CONTENT_TOP + CELL_HEIGHT {
+            self.fill_rect(
+                0,
+                CONTENT_TOP,
+                self.graphics.width(),
+                self.graphics.height().saturating_sub(CONTENT_TOP),
+                BACKGROUND,
+            );
             self.cursor_y = CONTENT_TOP;
             return;
         }
 
-        let rows_to_keep = self.height - CONTENT_TOP - CELL_HEIGHT;
-        let copy_count = rows_to_keep * self.stride;
-        let destination = unsafe { self.pixels.add(CONTENT_TOP * self.stride) };
-        let source = unsafe { self.pixels.add((CONTENT_TOP + CELL_HEIGHT) * self.stride) };
-
-        unsafe {
-            // ptr::copy has memmove semantics, so overlapping rows are valid.
-            ptr::copy(source, destination, copy_count);
-        }
-
+        let rows_to_keep = self.graphics.height() - CONTENT_TOP - CELL_HEIGHT;
+        self.graphics
+            .copy_rows(CONTENT_TOP, CONTENT_TOP + CELL_HEIGHT, rows_to_keep);
         self.fill_rect(
             0,
-            self.height - CELL_HEIGHT,
-            self.width,
+            self.graphics.height() - CELL_HEIGHT,
+            self.graphics.width(),
             CELL_HEIGHT,
             BACKGROUND,
         );
-        self.cursor_y = self.height - CELL_HEIGHT;
+        self.cursor_y = self.graphics.height() - CELL_HEIGHT;
     }
 
     fn new_line(&mut self) {
         self.cursor_x = 16;
         self.cursor_y = self.cursor_y.saturating_add(CELL_HEIGHT);
 
-        if self.cursor_y + CELL_HEIGHT > self.height {
+        if self.cursor_y.saturating_add(CELL_HEIGHT) > self.graphics.height() {
             self.scroll();
         }
     }
 
     fn put_character(&mut self, character: u8) {
-        if self.cursor_x + CELL_WIDTH > self.width {
+        if self.cursor_x.saturating_add(CELL_WIDTH) > self.graphics.width() {
             self.new_line();
         }
 
@@ -268,7 +156,7 @@ impl Terminal {
             FOREGROUND,
             BACKGROUND,
         );
-        self.cursor_x += CELL_WIDTH;
+        self.cursor_x = self.cursor_x.saturating_add(CELL_WIDTH);
     }
 
     fn backspace(&mut self) {
@@ -299,25 +187,51 @@ impl Terminal {
                 _ => {}
             }
         }
+
+        // Echo and serial logging can send one character at a time. Flush once
+        // per public write operation, not once per glyph or pixel.
+        self.graphics.present();
     }
 }
 
-/// Initializes a basic 32-bit RGB framebuffer console and renders the Shinu header.
-pub fn initialize(framebuffer: &Framebuffer) -> Result<(usize, usize), VideoError> {
-    let mut terminal = Terminal::new(framebuffer)?;
-    terminal.clear_screen();
+/// Copies and validates Limine framebuffer metadata while its response is live.
+pub(crate) fn capture(framebuffer: &Framebuffer) -> Result<FramebufferInfo, VideoError> {
+    FramebufferInfo::new(
+        framebuffer.address().as_ptr(),
+        framebuffer.width,
+        framebuffer.height,
+        framebuffer.pitch,
+        framebuffer.bpp,
+        framebuffer.memory_model,
+        framebuffer.red_mask_size,
+        framebuffer.red_mask_shift,
+        framebuffer.green_mask_size,
+        framebuffer.green_mask_shift,
+        framebuffer.blue_mask_size,
+        framebuffer.blue_mask_shift,
+    )
+}
 
-    let resolution = (terminal.width, terminal.height);
-
+/// Initializes the terminal after the kernel heap is available.
+pub(crate) fn initialize(
+    framebuffer: FramebufferInfo,
+) -> Result<(usize, usize), VideoError> {
     unsafe {
-        *TERMINAL.0.get() = Some(terminal);
-    }
+        let slot = &mut *TERMINAL.0.get();
+        if slot.is_some() {
+            return Err(VideoError::AlreadyInitialized);
+        }
 
-    Ok(resolution)
+        let mut terminal = Terminal::new(framebuffer)?;
+        let resolution = (terminal.graphics.width(), terminal.graphics.height());
+        terminal.clear_screen();
+        *slot = Some(terminal);
+        Ok(resolution)
+    }
 }
 
 /// Mirrors kernel text output to the framebuffer when video is available.
-pub fn write_bytes(bytes: &[u8]) {
+pub(crate) fn write_bytes(bytes: &[u8]) {
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.write_bytes(bytes);
@@ -326,7 +240,7 @@ pub fn write_bytes(bytes: &[u8]) {
 }
 
 /// Clears the visible console and redraws its header.
-pub fn clear() -> bool {
+pub(crate) fn clear() -> bool {
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.clear_screen();
