@@ -270,7 +270,8 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-keyboard.fd
-          rm -f build/qemu-keyboard.log build/qmp.sock
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-keyboard.sock"
+          rm -f build/qemu-keyboard.log "$qmp_socket"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -284,20 +285,20 @@ jobs:
             -boot order=d \
             -serial file:build/qemu-keyboard.log \
             -monitor none \
-            -qmp unix:build/qmp.sock,server=on,wait=off \
+            -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown &
           qemu_pid=$!
           trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
 
-          python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" python3 - <<'PY'
           import json
           import os
           import socket
           import time
 
-          qmp_path = "build/qmp.sock"
+          qmp_path = os.environ["SHINU_QMP_SOCKET"]
           log_path = "build/qemu-keyboard.log"
 
           def log_contains(marker: bytes) -> bool:
@@ -408,7 +409,7 @@ jobs:
           for mode in apic pic; do
             vars_file="build/OVMF_VARS-mouse-${mode}.fd"
             log_file="build/qemu-mouse-${mode}.log"
-            qmp_socket="build/qmp-mouse-${mode}.sock"
+            qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-mouse-${mode}.sock"
             iso_file="build/shinu-mouse-test.iso"
             if [ "$mode" = pic ]; then
               iso_file="build/shinu-pic-mouse-test.iso"
@@ -463,7 +464,8 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-pic.fd
-          rm -f build/qemu-pic.log build/qmp-pic.sock
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-pic.sock"
+          rm -f build/qemu-pic.log "$qmp_socket"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -477,20 +479,20 @@ jobs:
             -boot order=d \
             -serial file:build/qemu-pic.log \
             -monitor none \
-            -qmp unix:build/qmp-pic.sock,server=on,wait=off \
+            -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown &
           qemu_pid=$!
           trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
 
-          python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" python3 - <<'PY'
           import json
           import os
           import socket
           import time
 
-          qmp_path = "build/qmp-pic.sock"
+          qmp_path = os.environ["SHINU_QMP_SOCKET"]
           log_path = "build/qemu-pic.log"
 
           def log_contains(marker: bytes) -> bool:
@@ -2219,7 +2221,8 @@ jobs:
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" build/OVMF_VARS-shell.fd
-          rm -f build/qemu-shell.log build/qemu-shell-debug.log build/qmp-shell.sock
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-shell.sock"
+          rm -f build/qemu-shell.log build/qemu-shell-debug.log "$qmp_socket"
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -2237,7 +2240,7 @@ jobs:
             -boot order=d \
             -serial file:build/qemu-shell.log \
             -monitor none \
-            -qmp unix:build/qmp-shell.sock,server=on,wait=off \
+            -qmp "unix:$qmp_socket,server=on,wait=off" \
             -display none \
             -no-reboot \
             -no-shutdown \
@@ -2246,7 +2249,7 @@ jobs:
           qemu_pid=$!
           trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
 
-          python3 - <<'PY'
+          SHINU_QMP_SOCKET="$qmp_socket" python3 - <<'PY'
           import json
           import os
           import re
@@ -2254,7 +2257,7 @@ jobs:
           import subprocess
           import time
 
-          qmp_path = "build/qmp-shell.sock"
+          qmp_path = os.environ["SHINU_QMP_SOCKET"]
           log_path = "build/qemu-shell.log"
 
           def log_contains(marker: bytes) -> bool:
@@ -3179,7 +3182,7 @@ jobs:
           for transport in modern transitional; do
             vars_file="build/OVMF_VARS-userland-${transport}.fd"
             log_file="build/qemu-userland-${transport}.log"
-            qmp_socket="build/qmp-userland-${transport}.sock"
+            qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.sock"
             cp "$ovmf_vars" "$vars_file"
             rm -f "$log_file" "$qmp_socket"
 
