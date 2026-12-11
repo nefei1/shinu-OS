@@ -168,8 +168,10 @@ fn run_ipc_denied_sender_self_test(
     ];
     let denied_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
     if denied_pid <= 0 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_TARGET_SPAWN_FAILED\n");
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_TARGET_SPAWNED\n");
 
     let mut helper_pid_bytes = [0u8; 8];
     let mut sender = 0u64;
@@ -178,19 +180,37 @@ fn run_ipc_denied_sender_self_test(
         Some(&mut sender),
         0,
     ) != 8 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_RECEIVE_FAILED\n");
         return false;
     }
     let helper_pid = u64::from_le_bytes(helper_pid_bytes);
-    if helper_pid == 0
-        || sender != helper_pid
-        || shinu_userland::ipc_send(denied_pid as u64, b"blocked") != -13
-        || shinu_userland::ipc_send(helper_pid, b"release") != 7 {
+    if helper_pid == 0 || sender != helper_pid {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_ID_FAILED\n");
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_READY\n");
+    if shinu_userland::ipc_send(denied_pid as u64, b"blocked") != -13 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_SEND_FAILED\n");
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_SEND_OK\n");
+    if shinu_userland::ipc_send(helper_pid, b"release") != 7 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_RELEASE_FAILED\n");
         return false;
     }
 
     let mut denied_status = -1i64;
-    shinu_userland::wait(denied_pid as u64, &mut denied_status) == 0
-        && denied_status == 0
+    let waited = shinu_userland::wait(denied_pid as u64, &mut denied_status) == 0
+        && denied_status == 0;
+    let _ = write_all(
+        STDOUT,
+        if waited {
+            b"SHINU_IPC_DENIED_TARGET_EXITED_OK\n"
+        } else {
+            b"SHINU_IPC_DENIED_TARGET_EXITED_FAILED\n"
+        },
+    );
+    waited
 }
 
 fn ipc_sender_process(parent_pid: u64) -> i64 {
@@ -295,30 +315,50 @@ fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
     ];
     let owner_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &owner_arguments);
     if owner_pid <= 0 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_OWNER_SPAWN_FAILED\n");
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_OWNER_SPAWNED\n");
     let mut ready = [0u8; 10];
     let mut sender = 0u64;
     if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 10
         || &ready != b"slot-ready"
         || sender != owner_pid as u64 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_OWNER_READY_FAILED\n");
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_OWNER_READY\n");
     let mut status = -1i64;
     if shinu_userland::wait(owner_pid as u64, &mut status) != 0 || status != 0 {
+        let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_OWNER_WAIT_FAILED\n");
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_OWNER_WAIT_OK\n");
 
     // The next child should reuse the released task slot, but must not inherit
     // the previous receiver's permission to accept messages from this parent.
-    run_ipc_denied_sender_self_test(main_argument, b"ipc-deny-parent\0")
+    let passed = run_ipc_denied_sender_self_test(main_argument, b"ipc-deny-parent\0");
+    let _ = write_all(
+        STDOUT,
+        if passed {
+            b"SHINU_IPC_SLOT_REUSE_OK\n"
+        } else {
+            b"SHINU_IPC_SLOT_REUSE_FAILED\n"
+        },
+    );
+    passed
 }
 
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
-    if !run_ipc_slot_reuse_self_test(parent_argument)
-        || !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
+    if !run_ipc_slot_reuse_self_test(parent_argument) {
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_IPC_SLOT_REUSE_COMPLETE\n");
+    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
+        let _ = write_all(STDOUT, b"SHINU_IPC_REVOKE_TEST_FAILED\n");
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_IPC_REVOKE_TEST_OK\n");
     let server_arguments = [
         b"test.elf\0".as_ptr(),
         b"ipc-server\0".as_ptr(),
