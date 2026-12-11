@@ -1283,18 +1283,21 @@ fn enqueue_user_task(
 
                                     // Grant child-to-parent messaging before interrupts
                                     // are restored and the new Ready task can be scheduled.
-                                    if let (Some(parent_id), Some(child_pid)) = (parent, process_id) {
-                                        if state.tasks[parent_id.slot]
+                                    let grant_result = match (parent, process_id) {
+                                        (Some(parent_id), Some(child_pid)) => state.tasks[parent_id.slot]
                                             .ipc_senders
                                             .allow(child_pid.as_raw())
-                                            .is_err()
-                                        {
+                                            .map_err(|_| SchedulerError::IpcPermissionCapacity),
+                                        _ => Ok(()),
+                                    };
+                                    match grant_result {
+                                        Ok(()) => Ok((task_id, process_id)),
+                                        Err(error) => {
                                             release_user_resources(state, slot);
                                             state.tasks[slot].state = TaskState::Empty;
-                                            return Err(SchedulerError::IpcPermissionCapacity);
+                                            Err(error)
                                         }
                                     }
-                                    Ok((task_id, process_id))
                                 } else {
                                     Err(SchedulerError::InvalidTaskStack)
                                 }
