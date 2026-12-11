@@ -76,4 +76,67 @@ mod tests {
         mailbox.enqueue(message(44, b'S')).unwrap();
         assert_eq!(mailbox.dequeue().unwrap().payload(), b"S");
     }
+
+    #[test]
+    fn sender_permissions_are_receiver_owned_and_idempotent() {
+        use super::ipc::{SenderPermissionError, SenderPermissions};
+
+        let mut permissions = SenderPermissions::<2>::new();
+        assert_eq!(permissions.allow(0), Err(SenderPermissionError::InvalidSender));
+        assert!(permissions.is_empty());
+        assert!(!permissions.permits(7));
+
+        permissions.allow(7).unwrap();
+        permissions.allow(7).unwrap();
+        assert_eq!(permissions.len(), 1);
+        assert!(permissions.permits(7));
+        assert!(!permissions.permits(8));
+
+        permissions.allow(8).unwrap();
+        assert_eq!(permissions.len(), 2);
+        assert_eq!(permissions.allow(9), Err(SenderPermissionError::Full));
+
+        assert!(permissions.remove(7));
+        assert!(!permissions.remove(7));
+        assert!(!permissions.permits(7));
+        permissions.allow(9).unwrap();
+        assert!(permissions.permits(8));
+        assert!(permissions.permits(9));
+
+        permissions.deny(8);
+        permissions.deny(1234);
+        assert!(!permissions.permits(8));
+        assert!(permissions.permits(9));
+        permissions.clear();
+        assert!(permissions.is_empty());
+        assert!(!permissions.permits(9));
+    }
+
+    #[test]
+    fn authorization_is_checked_before_full_mailbox_capacity() {
+        use super::ipc::{enqueue_authorized, AuthorizedEnqueueError, SenderPermissions};
+
+        let mut mailbox = Mailbox::new();
+        for index in 0..MAILBOX_CAPACITY as u8 {
+            mailbox.enqueue(message(7, index)).unwrap();
+        }
+        let mut permissions = SenderPermissions::<1>::new();
+
+        assert_eq!(
+            enqueue_authorized(&mut mailbox, &permissions, message(8, 99)),
+            Err(AuthorizedEnqueueError::PermissionDenied)
+        );
+        assert_eq!(mailbox.len(), MAILBOX_CAPACITY);
+
+        permissions.allow(8).unwrap();
+        assert_eq!(
+            enqueue_authorized(&mut mailbox, &permissions, message(8, 99)),
+            Err(AuthorizedEnqueueError::QueueFull)
+        );
+        assert_eq!(mailbox.len(), MAILBOX_CAPACITY);
+        for index in 0..MAILBOX_CAPACITY as u8 {
+            assert_eq!(mailbox.dequeue().unwrap().payload(), &[index]);
+        }
+    }
+
 }

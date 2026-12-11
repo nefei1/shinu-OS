@@ -98,3 +98,101 @@ impl Mailbox {
         message
     }
 }
+
+
+/// A receiver-owned, fixed-capacity list of process IDs allowed to send to a mailbox.
+#[derive(Clone, Copy)]
+pub struct SenderPermissions<const CAPACITY: usize> {
+    process_ids: [u64; CAPACITY],
+    length: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SenderPermissionError {
+    InvalidSender,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthorizedEnqueueError {
+    PermissionDenied,
+    QueueFull,
+}
+
+impl<const CAPACITY: usize> SenderPermissions<CAPACITY> {
+    pub const fn new() -> Self {
+        Self {
+            process_ids: [0; CAPACITY],
+            length: 0,
+        }
+    }
+
+    /// Adds a sender. Repeated grants are idempotent and do not consume capacity.
+    pub fn allow(&mut self, process_id: u64) -> Result<(), SenderPermissionError> {
+        if process_id == 0 {
+            return Err(SenderPermissionError::InvalidSender);
+        }
+        if self.permits(process_id) {
+            return Ok(());
+        }
+        if self.length == CAPACITY {
+            return Err(SenderPermissionError::Full);
+        }
+        self.process_ids[self.length] = process_id;
+        self.length += 1;
+        Ok(())
+    }
+
+    /// Revokes a sender. An absent (including stale) PID is a successful no-op.
+    pub fn deny(&mut self, process_id: u64) {
+        self.remove(process_id);
+    }
+
+    /// Removes a sender during process teardown. Returns whether an entry existed.
+    pub fn remove(&mut self, process_id: u64) -> bool {
+        let Some(index) = self.process_ids[..self.length]
+            .iter()
+            .position(|candidate| *candidate == process_id)
+        else {
+            return false;
+        };
+        self.length -= 1;
+        self.process_ids[index] = self.process_ids[self.length];
+        self.process_ids[self.length] = 0;
+        true
+    }
+
+    pub fn permits(&self, process_id: u64) -> bool {
+        process_id != 0
+            && self.process_ids[..self.length]
+                .iter()
+                .any(|candidate| *candidate == process_id)
+    }
+
+    pub fn clear(&mut self) {
+        self.process_ids = [0; CAPACITY];
+        self.length = 0;
+    }
+
+    pub const fn len(&self) -> usize {
+        self.length
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+}
+
+/// Checks receiver authorization before inspecting or mutating mailbox capacity.
+pub fn enqueue_authorized<const CAPACITY: usize>(
+    mailbox: &mut Mailbox,
+    permissions: &SenderPermissions<CAPACITY>,
+    message: Message,
+) -> Result<(), AuthorizedEnqueueError> {
+    if !permissions.permits(message.sender_pid) {
+        return Err(AuthorizedEnqueueError::PermissionDenied);
+    }
+    mailbox
+        .enqueue(message)
+        .map_err(|()| AuthorizedEnqueueError::QueueFull)
+}
