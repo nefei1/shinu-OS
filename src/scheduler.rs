@@ -1,4 +1,4 @@
-use crate::{clock, elf, fpu::FxState, gdt, memory, paging, path, vfs};
+use crate::{clock, elf, fpu::FxState, gdt, ipc::{Mailbox, Message}, memory, paging, path, vfs};
 
 use core::{
     arch::asm,
@@ -54,6 +54,7 @@ enum TaskState {
     Sleeping,
     Waiting,
     WaitingInput,
+    WaitingIpc,
     Terminated,
 }
 
@@ -141,6 +142,7 @@ struct Task {
     user_files: [Option<UserDescriptor>; MAX_USER_FILES],
     cwd: [u8; MAX_CWD_LENGTH + 1],
     cwd_length: usize,
+    mailbox: Mailbox,
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
@@ -163,6 +165,7 @@ impl Task {
             user_files: [const { None }; MAX_USER_FILES],
             cwd: root_cwd(),
             cwd_length: 1,
+            mailbox: Mailbox::new(),
             user_mode: false,
             exit_code: None,
             state: TaskState::Empty,
@@ -321,6 +324,21 @@ pub enum InputWaitError {
     InvalidCurrentTask,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IpcError {
+    NotUserTask,
+    TargetNotFound,
+    QueueFull,
+    InvalidMessage,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IpcWaitError {
+    SchedulerInactive,
+    InvalidCurrentTask,
+    NotUserTask,
+}
+
 #[inline]
 fn interrupts_are_disabled() -> bool {
     let flags: u64;
@@ -385,6 +403,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.waiting_for = None;
     task.parent = None;
     task.process_id = 0;
+    task.mailbox.clear();
     task.completion_consumed = true;
     task.user_mode = false;
     task.exit_code = None;
@@ -555,6 +574,7 @@ fn prepare_user_task(
     task.waiting_for = None;
     task.parent = None;
     task.process_id = 0;
+    task.mailbox.clear();
     task.completion_consumed = true;
     task.user_mode = true;
     task.exit_code = None;
@@ -578,6 +598,7 @@ fn release_user_resources(task: &mut Task) {
     task.user_mode = false;
     task.cwd = root_cwd();
     task.cwd_length = 1;
+    task.mailbox.clear();
     task.process_id = 0;
     task.parent = None;
     task.completion_consumed = true;
@@ -1632,6 +1653,157 @@ pub fn current_process_id() -> Option<ProcessId> {
     result
 }
 
+
+pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
+    if payload.is_empty() || payload.len() > crate::ipc::MAX_MESSAGE_LENGTH {
+        return Err(IpcError::InvalidMessage);
+    }
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if current >= state.task_count
+            || !state.tasks[current].user_mode
+            || state.tasks[current].process_id == 0
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(IpcError::NotUserTask)
+        } else {
+            let sender_pid = state.tasks[current].process_id;
+            match Message::new(sender_pid, payload) {
+                None => Err(IpcError::InvalidMessage),
+                Some(message) => {
+                    let target_slot = (0..state.task_count).find(|&slot| {
+                        let task = &state.tasks[slot];
+                        task.user_mode
+                            && task.process_id == target_pid.as_raw()
+                            && task.state != TaskState::Empty
+                            && task.state != TaskState::Terminated
+                    });
+                    match target_slot {
+                        None => Err(IpcError::TargetNotFound),
+                        Some(slot) => {
+                            let target = &mut state.tasks[slot];
+                            match target.mailbox.enqueue(message) {
+                                Err(()) => Err(IpcError::QueueFull),
+                                Ok(()) => {
+                                    if target.state == TaskState::WaitingIpc {
+                                        target.state = TaskState::Ready;
+                                    }
+                                    Ok(())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    result
+}
+
+pub fn peek_current_ipc() -> Result<Option<Message>, IpcError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    let result = if current >= state.task_count
+        || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0
+    {
+        Err(IpcError::NotUserTask)
+    } else {
+        Ok(state.tasks[current].mailbox.peek())
+    };
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    result
+}
+
+pub fn consume_current_ipc() -> Result<Option<Message>, IpcError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    let result = if current >= state.task_count
+        || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0
+    {
+        Err(IpcError::NotUserTask)
+    } else {
+        Ok(state.tasks[current].mailbox.dequeue())
+    };
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    result
+}
+
+/// Atomically checks the mailbox and parks the current process when it is empty.
+pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let setup = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if !state.active {
+            Err(IpcWaitError::SchedulerInactive)
+        } else if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+            Err(IpcWaitError::InvalidCurrentTask)
+        } else if !state.tasks[current].user_mode || state.tasks[current].process_id == 0 {
+            Err(IpcWaitError::NotUserTask)
+        } else if !state.tasks[current].mailbox.is_empty() {
+            Ok(None)
+        } else {
+            state.tasks[current].state = TaskState::WaitingIpc;
+            Ok(Some(current))
+        }
+    };
+
+    let current = match setup {
+        Err(error) => {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Err(error);
+        }
+        Ok(None) => {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Ok(());
+        }
+        Ok(Some(current)) => current,
+    };
+
+    loop {
+        unsafe { asm!("sti", "hlt", options(nostack)); }
+        unsafe { asm!("cli", options(nostack)); }
+
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let message_ready = state.current_task == current
+            && state.tasks[current].state == TaskState::Running
+            && !state.tasks[current].mailbox.is_empty();
+        if message_ready {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Ok(());
+        }
+        if state.current_task == current && state.tasks[current].state == TaskState::Running {
+            state.tasks[current].state = TaskState::WaitingIpc;
+        }
+    }
+}
+
 /// Blocks until the caller's direct child exits, then consumes its completion once.
 pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
     if interrupts_are_disabled() {
@@ -1926,7 +2098,8 @@ pub fn task_counts() -> (usize, usize, usize) {
             | TaskState::Running
             | TaskState::Sleeping
             | TaskState::Waiting
-            | TaskState::WaitingInput => {
+            | TaskState::WaitingInput
+            | TaskState::WaitingIpc => {
                 active += 1;
             }
         }

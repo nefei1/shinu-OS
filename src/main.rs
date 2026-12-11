@@ -36,6 +36,7 @@ mod graphics;
 mod heap;
 mod i8042;
 mod input;
+mod ipc;
 mod interrupts;
 mod keyboard;
 mod memory;

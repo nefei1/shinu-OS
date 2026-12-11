@@ -104,6 +104,7 @@ def main() -> int:
             args.log,
             (
                 "SHINU_USERLAND_CHILD_ARGS_OK",
+                "SHINU_IPC_SELFTEST_OK",
                 "SHINU_CWD_PROCESS_RELATIVE_OK",
                 "SHINU_CWD_INVALID_USER_POINTERS_OK",
                 "SHINU_USERLAND_SELFTEST_OK",
@@ -167,6 +168,7 @@ def main() -> int:
         type_text(stream, "./test.elf 'hello world' 42")
         press_key(stream, "ret")
         wait_for_log(args.log, ("exit status: 23",), args.timeout)
+        wait_for_occurrences(args.log, "SHINU_IPC_SELFTEST_OK", 2, args.timeout)
 
         type_text(stream, "cd /")
         press_key(stream, "ret")
@@ -210,6 +212,7 @@ def main() -> int:
             args.timeout,
         )
         wait_for_log(args.log, ("SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK",), args.timeout)
+        wait_for_occurrences(args.log, "SHINU_IPC_SELFTEST_OK", 3, args.timeout)
         output = args.log.read_text(errors="replace")
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")

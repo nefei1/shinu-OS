@@ -15,11 +15,15 @@ const SYSCALL_GETPID: u64 = 8;
 const SYSCALL_GETDENTS: u64 = 9;
 const SYSCALL_CHDIR: u64 = 10;
 const SYSCALL_GETCWD: u64 = 11;
+const SYSCALL_IPC_SEND: u64 = 12;
+const SYSCALL_IPC_RECEIVE: u64 = 13;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
 const MAX_FILE_WRITE_LENGTH: u64 = 256;
 const MAX_GETDENTS_LENGTH: u64 = crate::directory_abi::MAX_BUFFER_SIZE as u64;
+const MAX_IPC_MESSAGE_LENGTH: usize = crate::ipc::MAX_MESSAGE_LENGTH;
+const IPC_RECEIVE_NONBLOCK: u64 = 1;
 const MAX_PROCESS_PATH_LENGTH: usize = 255;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
@@ -43,6 +47,9 @@ const ERROR_NOT_DIRECTORY: u64 = (-20i64) as u64;
 const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
 const ERROR_RANGE: u64 = (-34i64) as u64;
 const ERROR_NAME_TOO_LONG: u64 = (-36i64) as u64;
+const ERROR_NO_SUCH_PROCESS: u64 = (-3i64) as u64;
+const ERROR_TRY_AGAIN: u64 = (-11i64) as u64;
+const ERROR_MESSAGE_TOO_LARGE: u64 = (-90i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -151,9 +158,140 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 frame.add(14).write_volatile(result);
             }
         }
+        SYSCALL_IPC_SEND => {
+            let result = send_ipc_message(first_argument, second_argument, third_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_IPC_RECEIVE => {
+            let result = receive_ipc_message(
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
+    }
+}
+
+
+fn map_ipc_error(error: scheduler::IpcError) -> u64 {
+    match error {
+        scheduler::IpcError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::IpcError::TargetNotFound => ERROR_NO_SUCH_PROCESS,
+        scheduler::IpcError::QueueFull => ERROR_TRY_AGAIN,
+        scheduler::IpcError::InvalidMessage => ERROR_INVALID_ARGUMENT,
+    }
+}
+
+fn send_ipc_message(raw_target_pid: u64, address: u64, raw_length: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let Some(target_pid) = scheduler::ProcessId::from_raw(raw_target_pid) else {
+        return ERROR_NO_SUCH_PROCESS;
+    };
+    let Ok(length) = usize::try_from(raw_length) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if length == 0 || length > MAX_IPC_MESSAGE_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_accessible(address, length) {
+        return ERROR_BAD_ADDRESS;
+    }
+
+    let mut payload = [0u8; MAX_IPC_MESSAGE_LENGTH];
+    unsafe {
+        core::ptr::copy_nonoverlapping(address as *const u8, payload.as_mut_ptr(), length);
+    }
+    scheduler::send_ipc(target_pid, &payload[..length])
+        .map_or_else(map_ipc_error, |_| length as u64)
+}
+
+fn map_ipc_wait_error(error: scheduler::IpcWaitError) -> u64 {
+    match error {
+        scheduler::IpcWaitError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::IpcWaitError::SchedulerInactive
+        | scheduler::IpcWaitError::InvalidCurrentTask => ERROR_IO,
+    }
+}
+
+fn receive_ipc_message(
+    address: u64,
+    raw_capacity: u64,
+    sender_pid_address: u64,
+    flags: u64,
+) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    if flags & !IPC_RECEIVE_NONBLOCK != 0 {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let Ok(capacity) = usize::try_from(raw_capacity) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if capacity == 0 || capacity > MAX_IPC_MESSAGE_LENGTH {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(address, capacity) {
+        return ERROR_BAD_ADDRESS;
+    }
+    if sender_pid_address != 0 {
+        if !paging::current_user_range_writable(
+            sender_pid_address,
+            core::mem::size_of::<u64>(),
+        ) {
+            return ERROR_BAD_ADDRESS;
+        }
+        let Some(output_end) = address.checked_add(capacity as u64) else {
+            return ERROR_BAD_ADDRESS;
+        };
+        let Some(sender_end) =
+            sender_pid_address.checked_add(core::mem::size_of::<u64>() as u64)
+        else {
+            return ERROR_BAD_ADDRESS;
+        };
+        if address < sender_end && sender_pid_address < output_end {
+            return ERROR_INVALID_ARGUMENT;
+        }
+    }
+
+    loop {
+        let message = match scheduler::peek_current_ipc() {
+            Ok(Some(message)) => message,
+            Ok(None) if flags & IPC_RECEIVE_NONBLOCK != 0 => return ERROR_TRY_AGAIN,
+            Ok(None) => match scheduler::wait_for_ipc() {
+                Ok(()) => continue,
+                Err(error) => return map_ipc_wait_error(error),
+            },
+            Err(error) => return map_ipc_error(error),
+        };
+
+        if capacity < message.len() {
+            return ERROR_MESSAGE_TOO_LARGE;
+        }
+
+        let consumed = match scheduler::consume_current_ipc() {
+            Ok(Some(consumed)) => consumed,
+            Ok(None) => return ERROR_TRY_AGAIN,
+            Err(error) => return map_ipc_error(error),
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                consumed.payload().as_ptr(),
+                address as *mut u8,
+                consumed.len(),
+            );
+            if sender_pid_address != 0 {
+                core::ptr::write_unaligned(sender_pid_address as *mut u64, consumed.sender_pid);
+            }
+        }
+        return consumed.len() as u64;
     }
 }
 

@@ -90,6 +90,8 @@ pub const MAX_SYSCALL_IO: usize = 256;
 pub const MAX_PATH_LENGTH: usize = 255;
 pub const MAX_ARGUMENTS: usize = 16;
 pub const MAX_ARGUMENT_LENGTH: usize = 255;
+pub const IPC_MAX_MESSAGE_LENGTH: usize = 64;
+pub const IPC_RECEIVE_NONBLOCK: u64 = 1;
 
 #[inline(always)]
 fn syscall4(number: u64, first: u64, second: u64, third: u64, fourth: u64) -> i64 {
@@ -295,6 +297,34 @@ pub fn wait(process_id: u64, status: &mut i64) -> i64 {
 /// Returns the current process ID, or a negative errno value.
 pub fn getpid() -> i64 {
     syscall4(8, 0, 0, 0, 0)
+}
+
+
+/// Sends a copied, bounded message to a live user process.
+pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {
+    if target_pid == 0 || payload.is_empty() || payload.len() > IPC_MAX_MESSAGE_LENGTH {
+        return -22;
+    }
+    syscall4(12, target_pid, payload.as_ptr() as u64, payload.len() as u64, 0)
+}
+
+/// Receives one message. A zero sender pointer omits sender identity output.
+/// Flags may be zero or IPC_RECEIVE_NONBLOCK.
+pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) -> i64 {
+    if output.is_empty()
+        || output.len() > IPC_MAX_MESSAGE_LENGTH
+        || flags & !IPC_RECEIVE_NONBLOCK != 0
+    {
+        return -22;
+    }
+    let sender_address = sender_pid.map_or(0, |sender| sender as *mut u64 as u64);
+    syscall4(
+        13,
+        output.as_mut_ptr() as u64,
+        output.len() as u64,
+        sender_address,
+        flags,
+    )
 }
 
 /// Terminates the current process. The kernel's exit syscall does not return.
