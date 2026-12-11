@@ -197,7 +197,7 @@ impl Terminal {
 /// Copies and validates Limine framebuffer metadata while its response is live.
 pub(crate) fn capture(framebuffer: &Framebuffer) -> Result<FramebufferInfo, VideoError> {
     FramebufferInfo::new(
-        framebuffer.address().as_ptr(),
+        framebuffer.address().cast::<u8>(),
         framebuffer.width,
         framebuffer.height,
         framebuffer.pitch,
