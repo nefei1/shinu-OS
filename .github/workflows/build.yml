@@ -14,8 +14,7 @@ permissions:
 jobs:
   kernel-image:
     name: Build and boot Shinu
-    runs-on: ubuntu-latest
-
+    runs-on: self-hosted
     steps:
       - name: Check out source
         uses: actions/checkout@v4
