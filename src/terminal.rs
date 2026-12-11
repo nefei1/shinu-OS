@@ -232,10 +232,9 @@ pub(crate) fn initialize(
 
 /// Mirrors kernel text output to the framebuffer when video is available.
 pub(crate) fn write_bytes(bytes: &[u8]) {
-    // Exception and IRQ paths may still use serial_write for diagnostics.
-    // IF remains cleared in those contexts, so never touch the UnsafeCell
-    // terminal state or perform rendering there.
-    if crate::scheduler::interrupts_are_disabled() {
+    // Serial output is also used by exception/IRQ diagnostics. Keep the COM1
+    // path intact but never touch terminal state from an interrupt dispatcher.
+    if crate::interrupts::in_interrupt_context() {
         return;
     }
 
@@ -248,6 +247,10 @@ pub(crate) fn write_bytes(bytes: &[u8]) {
 
 /// Clears the visible console and redraws its header.
 pub(crate) fn clear() -> bool {
+    if crate::interrupts::in_interrupt_context() {
+        return false;
+    }
+
     let _preemption = crate::scheduler::PreemptionGuard::new();
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {

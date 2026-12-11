@@ -245,7 +245,7 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     let vector = unsafe { frame.add(15).read_volatile() };
     let saved_fx_state = interrupts::irq_fx_scratch_ptr();
 
-    // Software syscalls are not hardware IRQs and must not receive an EOI.
+    // Software syscalls are process context, not hardware IRQ dispatch.
     if vector == u64::from(interrupts::SYSCALL_VECTOR) {
         crate::syscall::dispatch(frame);
         return IrqReturn {
@@ -253,6 +253,8 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
             fx_state: saved_fx_state,
         };
     }
+
+    let _interrupt_context = interrupts::InterruptContextGuard::new();
 
     // The APIC spurious vector is acknowledged by hardware and must not issue EOI.
     if vector == 255 {

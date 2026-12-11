@@ -322,7 +322,7 @@ pub enum InputWaitError {
 }
 
 #[inline]
-pub(crate) fn interrupts_are_disabled() -> bool {
+fn interrupts_are_disabled() -> bool {
     let flags: u64;
     unsafe {
         asm!(
