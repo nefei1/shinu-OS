@@ -701,17 +701,7 @@ fn run_descriptor_table_probe(marker: &[u8]) -> bool {
     let overflow = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
     let valid = directory >= 3 && file >= 3 && extra_one >= 3 && extra_two >= 3 && overflow == -24;
     if !valid {
-        let _ = write_all(STDERR, b"SHINU_DESCRIPTOR_PROBE_VALUES directory=");
-        write_signed(directory);
-        let _ = write_all(STDERR, b" file=");
-        write_signed(file);
-        let _ = write_all(STDERR, b" extra-one=");
-        write_signed(extra_one);
-        let _ = write_all(STDERR, b" extra-two=");
-        write_signed(extra_two);
-        let _ = write_all(STDERR, b" overflow=");
-        write_signed(overflow);
-        let _ = write_all(STDERR, b"\n");
+        let _ = write_all(STDERR, b"SHINU_DESCRIPTOR_PROBE_FAILED\\n");
     }
     let mut close_ok = true;
     for descriptor in [directory, file, extra_one, extra_two, overflow] {
@@ -721,7 +711,7 @@ fn run_descriptor_table_probe(marker: &[u8]) -> bool {
     }
     if valid && close_ok {
         let _ = write_all(STDOUT, marker);
-        let _ = write_all(STDOUT, b"\n");
+        let _ = write_all(STDOUT, b"\\n");
         true
     } else {
         false
