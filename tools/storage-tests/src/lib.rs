@@ -1,0 +1,378 @@
+extern crate alloc;
+
+#[path = "../../../src/block.rs"]
+mod block;
+#[path = "../../../src/partition.rs"]
+mod partition;
+#[path = "../../../src/partition_provision.rs"]
+mod partition_provision;
+#[path = "../../../src/fat32_lfn.rs"]
+mod fat32_lfn;
+#[path = "../../../src/fat32.rs"]
+mod fat32;
+
+use std::collections::BTreeMap;
+
+use block::{BlockDevice, BlockDeviceInfo, BlockError, SECTOR_SIZE};
+use partition_provision::{PartitionTable, ProvisionError};
+
+struct MemoryDisk {
+    capacity: u64,
+    sectors: BTreeMap<u64, [u8; SECTOR_SIZE]>,
+    writes: Vec<u64>,
+    flushes: usize,
+    read_only: bool,
+    fail_write_lba: Option<u64>,
+}
+
+impl MemoryDisk {
+    fn new(capacity: u64) -> Self {
+        Self {
+            capacity,
+            sectors: BTreeMap::new(),
+            writes: Vec::new(),
+            flushes: 0,
+            read_only: false,
+            fail_write_lba: None,
+        }
+    }
+
+    fn set_sector(&mut self, lba: u64, sector: [u8; SECTOR_SIZE]) {
+        self.sectors.insert(lba, sector);
+    }
+
+    fn sector(&self, lba: u64) -> [u8; SECTOR_SIZE] {
+        self.sectors.get(&lba).copied().unwrap_or([0; SECTOR_SIZE])
+    }
+
+    fn mbr_with_partition(capacity: u64) -> Self {
+        let mut disk = Self::new(capacity);
+        let mut mbr = [0u8; SECTOR_SIZE];
+        let offset = 446;
+        mbr[offset + 4] = 0x07;
+        mbr[offset + 8..offset + 12].copy_from_slice(&2048u32.to_le_bytes());
+        mbr[offset + 12..offset + 16].copy_from_slice(&2048u32.to_le_bytes());
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        disk.set_sector(0, mbr);
+        disk
+    }
+
+    fn gpt_with_partition(capacity: u64) -> Self {
+        let mut disk = Self::new(capacity);
+        let mut protective_mbr = [0u8; SECTOR_SIZE];
+        protective_mbr[446 + 4] = 0xEE;
+        protective_mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        protective_mbr[446 + 12..446 + 16]
+            .copy_from_slice(&u32::try_from(capacity - 1).unwrap().to_le_bytes());
+        protective_mbr[510] = 0x55;
+        protective_mbr[511] = 0xAA;
+        disk.set_sector(0, protective_mbr);
+
+        let entry_count = 128u32;
+        let entry_size = 128usize;
+        let entries_sectors = 32u64;
+        let primary_entries_lba = 2u64;
+        let backup_header_lba = capacity - 1;
+        let backup_entries_lba = backup_header_lba - entries_sectors;
+        let first_usable = 34u64;
+        let last_usable = backup_entries_lba - 1;
+
+        let mut entries = vec![0u8; entry_count as usize * entry_size];
+        entries[0..16].copy_from_slice(&[0xA5; 16]);
+        entries[16..32].copy_from_slice(&[0x5A; 16]);
+        entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
+        entries[40..48].copy_from_slice(&4095u64.to_le_bytes());
+        let entries_crc = crc32(&entries);
+
+        for (index, lba) in (primary_entries_lba..primary_entries_lba + entries_sectors)
+            .chain(backup_entries_lba..backup_entries_lba + entries_sectors)
+            .enumerate()
+        {
+            let source_offset = (index % entries_sectors as usize) * SECTOR_SIZE;
+            let mut sector = [0u8; SECTOR_SIZE];
+            sector.copy_from_slice(&entries[source_offset..source_offset + SECTOR_SIZE]);
+            disk.set_sector(lba, sector);
+        }
+
+        let primary = make_gpt_header(
+            1,
+            backup_header_lba,
+            first_usable,
+            last_usable,
+            primary_entries_lba,
+            entry_count,
+            entry_size as u32,
+            entries_crc,
+        );
+        let backup = make_gpt_header(
+            backup_header_lba,
+            1,
+            first_usable,
+            last_usable,
+            backup_entries_lba,
+            entry_count,
+            entry_size as u32,
+            entries_crc,
+        );
+        disk.set_sector(1, primary);
+        disk.set_sector(backup_header_lba, backup);
+        disk
+    }
+
+    fn read_entry_array(&mut self, first_lba: u64, sectors: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; sectors * SECTOR_SIZE];
+        self.read_sectors(first_lba, &mut bytes).unwrap();
+        bytes
+    }
+}
+
+impl BlockDevice for MemoryDisk {
+    fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
+        Ok(BlockDeviceInfo {
+            capacity_sectors: self.capacity,
+            device_read_only: self.read_only,
+            flush_supported: true,
+        })
+    }
+
+    fn read_sectors(
+        &mut self,
+        first_sector: u64,
+        output: &mut [u8],
+    ) -> Result<(), BlockError> {
+        if output.len() % SECTOR_SIZE != 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        let count = (output.len() / SECTOR_SIZE) as u64;
+        if first_sector.checked_add(count).is_none_or(|end| end > self.capacity) {
+            return Err(BlockError::OutOfRange);
+        }
+        for (index, target) in output.chunks_exact_mut(SECTOR_SIZE).enumerate() {
+            let lba = first_sector + index as u64;
+            target.copy_from_slice(&self.sector(lba));
+        }
+        Ok(())
+    }
+
+    fn write_sectors(
+        &mut self,
+        first_sector: u64,
+        input: &[u8],
+    ) -> Result<(), BlockError> {
+        if self.read_only {
+            return Err(BlockError::ReadOnly);
+        }
+        if input.len() % SECTOR_SIZE != 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        let count = (input.len() / SECTOR_SIZE) as u64;
+        if first_sector.checked_add(count).is_none_or(|end| end > self.capacity) {
+            return Err(BlockError::OutOfRange);
+        }
+        for (index, source) in input.chunks_exact(SECTOR_SIZE).enumerate() {
+            let lba = first_sector + index as u64;
+            if self.fail_write_lba == Some(lba) {
+                return Err(BlockError::DeviceError);
+            }
+            let mut sector = [0u8; SECTOR_SIZE];
+            sector.copy_from_slice(source);
+            self.sectors.insert(lba, sector);
+            self.writes.push(lba);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.flushes += 1;
+        Ok(())
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_gpt_header(
+    current: u64,
+    alternate: u64,
+    first_usable: u64,
+    last_usable: u64,
+    entries_lba: u64,
+    entry_count: u32,
+    entry_size: u32,
+    entries_crc: u32,
+) -> [u8; SECTOR_SIZE] {
+    let mut header = [0u8; SECTOR_SIZE];
+    header[..8].copy_from_slice(b"EFI PART");
+    header[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    header[12..16].copy_from_slice(&92u32.to_le_bytes());
+    header[24..32].copy_from_slice(&current.to_le_bytes());
+    header[32..40].copy_from_slice(&alternate.to_le_bytes());
+    header[40..48].copy_from_slice(&first_usable.to_le_bytes());
+    header[48..56].copy_from_slice(&last_usable.to_le_bytes());
+    header[56..72].copy_from_slice(&[0x11; 16]);
+    header[72..80].copy_from_slice(&entries_lba.to_le_bytes());
+    header[80..84].copy_from_slice(&entry_count.to_le_bytes());
+    header[84..88].copy_from_slice(&entry_size.to_le_bytes());
+    header[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+    let crc = crc32(&header[..92]);
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    header
+}
+
+#[test]
+fn mbr_inventory_aligns_free_extent_and_custom_size() {
+    let mut disk = MemoryDisk::mbr_with_partition(3_000_000);
+    let info = partition_provision::inspect(&mut disk).unwrap();
+    assert_eq!(info.table, PartitionTable::Mbr);
+    assert!(info.maximum_sectors > 2_097_152);
+
+    let plan = partition_provision::plan_custom_gib(&mut disk, 1).unwrap();
+    assert_eq!(plan.start_lba % 2048, 0);
+    assert_eq!(plan.sector_count, 2_097_152);
+    assert_eq!(plan.start_lba, 4096);
+}
+
+#[test]
+fn mbr_rejects_overlaps_and_uninitialized_whole_disk() {
+    let mut overlapping = MemoryDisk::mbr_with_partition(100_000);
+    let mut mbr = overlapping.sector(0);
+    let second = 446 + 16;
+    mbr[second + 4] = 0x83;
+    mbr[second + 8..second + 12].copy_from_slice(&3000u32.to_le_bytes());
+    mbr[second + 12..second + 16].copy_from_slice(&2048u32.to_le_bytes());
+    overlapping.set_sector(0, mbr);
+    assert_eq!(
+        partition_provision::inspect(&mut overlapping),
+        Err(ProvisionError::InvalidTable)
+    );
+
+    let mut blank = MemoryDisk::new(100_000);
+    let mut mbr = [0u8; SECTOR_SIZE];
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    blank.set_sector(0, mbr);
+    assert_eq!(
+        partition_provision::inspect(&mut blank),
+        Err(ProvisionError::WholeDiskRequiresInitialization)
+    );
+    assert!(blank.writes.is_empty());
+}
+
+#[test]
+fn read_only_device_is_never_written() {
+    let mut disk = MemoryDisk::mbr_with_partition(100_000);
+    disk.read_only = true;
+    assert_eq!(partition_provision::inspect(&mut disk), Err(ProvisionError::ReadOnly));
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
+fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let original_primary = disk.read_entry_array(2, 32);
+    let original_entry = original_primary[..128].to_vec();
+
+    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    assert_eq!(plan.table, PartitionTable::Gpt);
+    assert_eq!(plan.start_lba % 2048, 0);
+    let partition = partition_provision::commit(&mut disk, plan).unwrap();
+    assert_eq!(partition.start_lba, plan.start_lba);
+
+    let backup_entries_lba = disk.capacity - 1 - 32;
+    let primary = disk.read_entry_array(2, 32);
+    let backup = disk.read_entry_array(backup_entries_lba, 32);
+    assert_eq!(primary, backup);
+    assert_eq!(&primary[..128], original_entry.as_slice());
+    assert_ne!(&primary[128..144], &[0u8; 16]);
+    assert_eq!(disk.flushes, 2);
+    assert!(partition_provision::inspect(&mut disk).is_ok());
+}
+
+#[test]
+fn degraded_gpt_is_rejected_without_writes() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let mut backup = disk.sector(disk.capacity - 1);
+    backup[16] ^= 0xFF;
+    disk.set_sector(disk.capacity - 1, backup);
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::DegradedGpt)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
+fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
+    let mut disk = MemoryDisk::mbr_with_partition(80_000);
+    let mut first_sentinel = [0u8; SECTOR_SIZE];
+    first_sentinel.fill(0xA5);
+    let mut last_sentinel = [0u8; SECTOR_SIZE];
+    last_sentinel.fill(0x5A);
+    disk.set_sector(2048, first_sentinel);
+    disk.set_sector(4095, last_sentinel);
+
+    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    let partition = partition_provision::commit(&mut disk, plan).unwrap();
+    let volume = fat32::format(&mut disk, partition).unwrap();
+    assert!(volume.info().cluster_count >= 65_525);
+    assert_eq!(disk.sector(2048), first_sentinel);
+    assert_eq!(disk.sector(4095), last_sentinel);
+    assert!(disk.writes.iter().all(|lba| {
+        *lba == 0 || (*lba >= partition.start_lba
+            && *lba < partition.start_lba + partition.sector_count)
+    }));
+    assert!(disk.flushes >= 2);
+
+    let discovered = partition::find_first_fat32(&mut disk).unwrap().unwrap();
+    let mounted = fat32::Volume::mount(&mut disk, discovered).unwrap();
+    assert_eq!(mounted.info().partition_start_lba, partition.start_lba);
+}
+
+#[test]
+fn failed_partition_metadata_write_does_not_format_data_extent() {
+    let mut disk = MemoryDisk::mbr_with_partition(80_000);
+    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    disk.fail_write_lba = Some(0);
+    assert!(partition_provision::commit(&mut disk, plan).is_err());
+    assert!(disk.writes.is_empty());
+    assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
+}
+
+#[test]
+fn failed_gpt_backup_write_never_touches_primary_or_data() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    let backup_entries_lba = disk.capacity - 1 - 32;
+    disk.fail_write_lba = Some(backup_entries_lba);
+    assert!(partition_provision::commit(&mut disk, plan).is_err());
+    assert!(disk.writes.is_empty());
+    assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
+    assert_eq!(disk.sector(1), make_gpt_header(
+        1, disk.capacity - 1, 34, backup_entries_lba - 1, 2, 128, 128,
+        crc32(&disk.read_entry_array(2, 32)[..128 * 128]),
+    ));
+}
+
+#[test]
+fn existing_fat32_mount_does_not_write_to_disk() {
+    let mut disk = MemoryDisk::mbr_with_partition(80_000);
+    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    let new_partition = partition_provision::commit(&mut disk, plan).unwrap();
+    let _volume = fat32::format(&mut disk, new_partition).unwrap();
+    disk.writes.clear();
+
+    let discovered = partition::find_first_fat32(&mut disk).unwrap().unwrap();
+    let _mounted = fat32::Volume::mount(&mut disk, discovered).unwrap();
+    assert!(disk.writes.is_empty());
+}

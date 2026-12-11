@@ -254,6 +254,7 @@ fn validate_entries(
 ) -> Result<(Vec<Extent>, Vec<usize>), ProvisionError> {
     let mut occupied = Vec::new();
     let mut free_slots = Vec::new();
+    let mut unique_guids: Vec<[u8; 16]> = Vec::new();
     for index in 0..entry_count as usize {
         let offset = index.checked_mul(entry_size).ok_or(ProvisionError::ArithmeticOverflow)?;
         let entry = entries.get(offset..offset + entry_size).ok_or(ProvisionError::InvalidTable)?;
@@ -261,9 +262,13 @@ fn validate_entries(
             free_slots.push(index);
             continue;
         }
-        if entry[16..32].iter().all(|byte| *byte == 0) {
+        let unique_guid: [u8; 16] = entry[16..32]
+            .try_into()
+            .map_err(|_| ProvisionError::InvalidTable)?;
+        if unique_guid.iter().all(|byte| *byte == 0) || unique_guids.contains(&unique_guid) {
             return Err(ProvisionError::InvalidTable);
         }
+        unique_guids.push(unique_guid);
         let start = read_u64(entry, 32)?;
         let last = read_u64(entry, 40)?;
         if start < first_usable || last > last_usable || start > last {
@@ -321,11 +326,28 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         let last_lba = info.capacity_sectors - 1;
         let primary = read_gpt_copy(device, info.capacity_sectors, 1, last_lba, true)?;
         let backup = read_gpt_copy(device, info.capacity_sectors, last_lba, 1, false)?;
-        if primary.first_usable != backup.first_usable
+        let protective_offset = (0..4)
+            .map(|index| MBR_TABLE_OFFSET + index * MBR_ENTRY_SIZE)
+            .find(|offset| mbr[*offset + 4] == MBR_TYPE_PROTECTIVE)
+            .ok_or(ProvisionError::DegradedGpt)?;
+        let protective = &mbr[protective_offset..protective_offset + MBR_ENTRY_SIZE];
+        let protective_count = u32::try_from(info.capacity_sectors - 1).unwrap_or(u32::MAX);
+        if protective[0] != 0
+            || u32::from_le_bytes([protective[8], protective[9], protective[10], protective[11]]) != 1
+            || u32::from_le_bytes([protective[12], protective[13], protective[14], protective[15]]) != protective_count
+            || (0..4).any(|index| {
+                let offset = MBR_TABLE_OFFSET + index * MBR_ENTRY_SIZE;
+                offset != protective_offset
+                    && (mbr[offset + 4] != 0
+                        || mbr[offset] != 0
+                        || mbr[offset + 8..offset + 16].iter().any(|byte| *byte != 0))
+            })
+            || primary.first_usable != backup.first_usable
             || primary.last_usable != backup.last_usable
             || primary.disk_guid != backup.disk_guid
             || primary.entry_count != backup.entry_count
             || primary.entry_size != backup.entry_size
+            || primary.header_size != backup.header_size
             || primary.entries != backup.entries
         {
             return Err(ProvisionError::DegradedGpt);
@@ -425,12 +447,15 @@ fn choose_plan(
     }
     let (selected, sector_count) = match requested_sectors {
         None => {
-            let selected = *candidates.iter().max_by_key(|candidate| candidate.len()).unwrap();
-            (selected, selected.len())
+            let selected = *candidates.iter().max_by_key(|candidate| candidate.len().min(u64::from(u32::MAX))).unwrap();
+            (selected, selected.len().min(u64::from(u32::MAX)))
         }
         Some(size) => {
             if size < FAT32_MIN_SECTORS {
                 return Err(ProvisionError::TooSmall);
+            }
+            if size > u64::from(u32::MAX) {
+                return Err(ProvisionError::InvalidSize);
             }
             let selected = candidates.iter()
                 .filter(|candidate| candidate.len() >= size)
@@ -457,7 +482,7 @@ pub fn inspect<B: BlockDevice>(device: &mut B) -> Result<ProvisioningInfo, Provi
         return Err(ProvisionError::NoFreeEntry);
     }
     let max = layout.free.iter().filter_map(|gap| aligned_candidate(*gap))
-        .map(|candidate| candidate.len())
+        .map(|candidate| candidate.len().min(u64::from(u32::MAX)))
         .filter(|sectors| *sectors >= FAT32_MIN_SECTORS)
         .max()
         .ok_or(ProvisionError::NoFreeExtent)?;
@@ -588,11 +613,13 @@ fn commit_gpt<B: BlockDevice>(
         }
     }
 
-    let mut padded = primary.padded_entries.clone();
-    padded[..entries.len()].copy_from_slice(&entries);
+    let mut primary_padded = primary.padded_entries.clone();
+    primary_padded[..entries.len()].copy_from_slice(&entries);
+    let mut backup_padded = backup.padded_entries.clone();
+    backup_padded[..entries.len()].copy_from_slice(&entries);
     let entries_crc = crc32(&entries);
 
-    update_gpt_copy(device, backup, &padded, entries_crc)?;
+    update_gpt_copy(device, backup, &backup_padded, entries_crc)?;
     flush_if_supported(device)?;
     let verified_backup = read_gpt_copy(
         device,
@@ -605,7 +632,7 @@ fn commit_gpt<B: BlockDevice>(
         return Err(ProvisionError::VerificationFailed);
     }
 
-    update_gpt_copy(device, primary, &padded, entries_crc)?;
+    update_gpt_copy(device, primary, &primary_padded, entries_crc)?;
     flush_if_supported(device)?;
     let verified_primary = read_gpt_copy(
         device,

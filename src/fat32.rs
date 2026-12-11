@@ -2448,7 +2448,7 @@ fn format_read_sector<B: BlockDevice>(
 }
 
 fn calculate_fat32_layout(total_sectors: u32) -> Result<(u8, u32, u32), Fat32Error> {
-    for sectors_per_cluster in [1u8, 2, 4, 8, 16, 32, 64, 128] {
+    for sectors_per_cluster in [1u8, 2, 4, 8, 16, 32, 64] {
         let mut fat_size = 1u32;
         let mut converged = false;
         let mut cluster_count = 0u32;
