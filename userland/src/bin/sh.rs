@@ -761,6 +761,9 @@ fn run_directory_syscall_self_test() {
 }
 
 #[cfg(feature = "qemu-self-test")]
+// Keep this large fixture out of shinu_main's stack frame. Ring-3 tasks
+// currently receive a single mapped stack page.
+#[inline(never)]
 fn run_filesystem_mutation_self_test() {
     let root = b"/bin/.shinu-fs-selftest";
     let source = b"/bin/.shinu-fs-selftest/source.txt";
