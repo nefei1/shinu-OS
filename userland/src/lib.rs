@@ -267,7 +267,7 @@ pub fn directory_entries(bytes: &[u8]) -> DirectoryEntries<'_> {
     DirectoryEntries { bytes, offset: 0, failed: false }
 }
 
-/// Closes a process-owned descriptor (3–10).
+/// Closes a process-owned descriptor (3–6).
 pub fn close(descriptor: u64) -> i64 {
     syscall4(4, descriptor, 0, 0, 0)
 }
