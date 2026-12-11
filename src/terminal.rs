@@ -232,6 +232,13 @@ pub(crate) fn initialize(
 
 /// Mirrors kernel text output to the framebuffer when video is available.
 pub(crate) fn write_bytes(bytes: &[u8]) {
+    // Exception and IRQ paths may still use serial_write for diagnostics.
+    // IF remains cleared in those contexts, so never touch the UnsafeCell
+    // terminal state or perform rendering there.
+    if crate::scheduler::interrupts_are_disabled() {
+        return;
+    }
+
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.write_bytes(bytes);
