@@ -227,6 +227,10 @@ fn map_shared_error(error: scheduler::SharedMemoryError) -> u64 {
 
 fn map_shared_memory(base_output: u64, size_output: u64, handle: u64) -> u64 {
     if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    // Keep mapping publication and copy-out in one non-preemptible operation.
+    // Otherwise a GRANT holder could revoke the handle after the PTEs are
+    // installed but before this process receives the returned virtual address.
+    let _preemption = scheduler::PreemptionGuard::new();
     if !paging::current_user_range_writable(base_output, core::mem::size_of::<u64>())
         || !paging::current_user_range_writable(size_output, core::mem::size_of::<u64>()) {
         return ERROR_BAD_ADDRESS;
