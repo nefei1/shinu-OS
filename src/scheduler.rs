@@ -8,6 +8,14 @@ use crate::{
     paging, path, vfs,
 };
 
+use core::{
+    arch::asm,
+    cell::UnsafeCell,
+    mem::size_of,
+    ptr::NonNull,
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+};
+
 const MAX_TASKS: usize = 8;
 const MAX_SHARED_OBJECTS: usize = 8;
 const MAX_SHARED_HANDLES: usize = 8;
@@ -1885,7 +1893,7 @@ pub fn getdents_user_directory(
     let UserDescriptor::Directory(directory) = descriptor else {
         return Err(UserFileError::NotDirectory);
     };
-    vfs::read_directory_batch(directory, output).map_err(|error| {
+    vfs::read_directory_batch(&mut directory, output).map_err(|error| {
         if error == vfs::VfsError::DirectoryBufferTooSmall {
             UserFileError::DirectoryBufferTooSmall
         } else {
