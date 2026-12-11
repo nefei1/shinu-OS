@@ -459,15 +459,11 @@ fn translate_scancode(scan: u8, extended: bool, modifiers: Modifiers) -> Option<
 
 pub fn initialize() -> Result<(), InitError> {
     INITIALIZED.store(false, Ordering::Release);
-    i8042::send_device_byte(false, 0xF4).map_err(|_| InitError::ControllerTimeout)?;
-    let response = i8042::read_device_byte(false).map_err(|_| InitError::ControllerTimeout)?;
-    if response != 0xFA {
-        return Err(if response == 0xFE {
-            InitError::DeviceRejected
-        } else {
-            InitError::UnexpectedResponse(response)
-        });
-    }
+    i8042::send_device_command(false, 0xF4).map_err(|error| match error {
+        i8042::ControllerError::DeviceRejected => InitError::DeviceRejected,
+        i8042::ControllerError::UnexpectedResponse(value) => InitError::UnexpectedResponse(value),
+        _ => InitError::ControllerTimeout,
+    })?;
     unsafe {
         *PARSER.0.get() = KeyboardParser::new();
     }

@@ -373,43 +373,64 @@ jobs:
           grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
 
 
-      - name: Build PS/2 mouse self-test image
+      - name: Build PS/2 mouse self-test images
         run: |
           make image LIMINE_CONFIG=limine-mouse-test.conf ISO_IMAGE=build/shinu-mouse-test.iso
+          make image LIMINE_CONFIG=limine-pic-mouse-test.conf ISO_IMAGE=build/shinu-pic-mouse-test.iso
 
-      - name: Test PS/2 mouse input through QMP
+      - name: Test PS/2 mouse input through APIC and PIC
         run: |
           set -euo pipefail
 
           ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
-          cp "$ovmf_vars" build/OVMF_VARS-mouse.fd
-          rm -f build/qemu-mouse.log build/qmp-mouse.sock
 
-          qemu-system-x86_64 \
-            -machine q35 \
-            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-            -netdev user,id=net-rp1 \
-            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
-            -m 512M \
-            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
-            -drive if=pflash,format=raw,file=build/OVMF_VARS-mouse.fd \
-            -cdrom build/shinu-mouse-test.iso \
-            -boot order=d \
-            -serial file:build/qemu-mouse.log \
-            -monitor none \
-            -qmp unix:build/qmp-mouse.sock,server=on,wait=off \
-            -display none \
-            -no-reboot \
-            -no-shutdown &
-          qemu_pid=$!
-          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+          for mode in apic pic; do
+            vars_file="build/OVMF_VARS-mouse-${mode}.fd"
+            log_file="build/qemu-mouse-${mode}.log"
+            qmp_socket="build/qmp-mouse-${mode}.sock"
+            iso_file="build/shinu-mouse-test.iso"
+            if [ "$mode" = pic ]; then
+              iso_file="build/shinu-pic-mouse-test.iso"
+            fi
+            cp "$ovmf_vars" "$vars_file"
+            rm -f "$log_file" "$qmp_socket"
 
-          python3 scripts/qemu_mouse_test.py
-          cat build/qemu-mouse.log
-          grep -Fq "SHINU_MOUSE_MOTION_READY" build/qemu-mouse.log
-          grep -Fq "SHINU_MOUSE_BUTTON_READY" build/qemu-mouse.log
+            qemu-system-x86_64 \
+              -machine q35 \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -netdev user,id=net-rp1 \
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -m 512M \
+              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+              -drive if=pflash,format=raw,file="$vars_file" \
+              -cdrom "$iso_file" \
+              -boot order=d \
+              -serial "file:$log_file" \
+              -monitor none \
+              -qmp "unix:$qmp_socket,server=on,wait=off" \
+              -display none \
+              -no-reboot \
+              -no-shutdown &
+            qemu_pid=$!
+            trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+
+            python3 scripts/qemu_mouse_test.py --qmp "$qmp_socket" --log "$log_file"
+            cat "$log_file"
+            grep -Fq "SHINU_MOUSE_MOTION_READY" "$log_file"
+            grep -Fq "SHINU_MOUSE_BUTTON_READY" "$log_file"
+            if [ "$mode" = apic ]; then
+              grep -Fq "SHINU_APIC_READY" "$log_file"
+              grep -Fq "mouse GSI" "$log_file"
+            else
+              grep -Fq "SHINU_PIC_FALLBACK_READY" "$log_file"
+            fi
+
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            trap - EXIT
+          done
 
       - name: Build PIC fallback keyboard self-test image
         run: |

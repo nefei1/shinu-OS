@@ -4,6 +4,45 @@ use core::{
     sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering},
 };
 
+#[cfg(target_os = "none")]
+struct QueueCriticalSection {
+    restore_interrupts: bool,
+}
+
+#[cfg(target_os = "none")]
+impl QueueCriticalSection {
+    fn new() -> Self {
+        let flags: u64;
+        unsafe {
+            core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+        }
+        Self {
+            restore_interrupts: flags & (1 << 9) != 0,
+        }
+    }
+}
+
+#[cfg(target_os = "none")]
+impl Drop for QueueCriticalSection {
+    fn drop(&mut self) {
+        if self.restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+struct QueueCriticalSection;
+
+#[cfg(not(target_os = "none"))]
+impl QueueCriticalSection {
+    fn new() -> Self {
+        Self
+    }
+}
+
 /// A fixed-capacity SPSC queue. The interrupt handler is the sole producer;
 /// normal kernel context is the sole consumer. Publication uses release/acquire
 /// ordering, and a full queue drops the newest item without changing indices.
@@ -27,6 +66,7 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
     }
 
     pub fn push(&self, value: T) -> bool {
+        let _critical_section = QueueCriticalSection::new();
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= N {
@@ -48,6 +88,7 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
     }
 
     pub fn pop(&self) -> Option<T> {
+        let _critical_section = QueueCriticalSection::new();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
         if tail == head {
@@ -62,6 +103,7 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
     }
 
     pub fn is_empty(&self) -> bool {
+        let _critical_section = QueueCriticalSection::new();
         self.tail.load(Ordering::Relaxed) == self.head.load(Ordering::Acquire)
     }
 

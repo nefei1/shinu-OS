@@ -2,8 +2,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::i8042;
 
-const WAIT_ACK_RETRIES: usize = 2;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MouseInitError {
     AuxiliaryUnavailable,
@@ -94,15 +92,11 @@ static mut PARSER: MouseParser = MouseParser {
 };
 
 fn command(value: u8) -> Result<(), MouseInitError> {
-    for _ in 0..WAIT_ACK_RETRIES {
-        i8042::send_device_byte(true, value).map_err(|_| MouseInitError::Controller)?;
-        match i8042::read_device_byte(true).map_err(|_| MouseInitError::Controller)? {
-            0xFA => return Ok(()),
-            0xFE => continue,
-            other => return Err(MouseInitError::UnexpectedResponse(other)),
-        }
-    }
-    Err(MouseInitError::DeviceRejected)
+    i8042::send_device_command(true, value).map_err(|error| match error {
+        i8042::ControllerError::DeviceRejected => MouseInitError::DeviceRejected,
+        i8042::ControllerError::UnexpectedResponse(value) => MouseInitError::UnexpectedResponse(value),
+        _ => MouseInitError::Controller,
+    })
 }
 
 pub fn initialize() -> Result<(), MouseInitError> {

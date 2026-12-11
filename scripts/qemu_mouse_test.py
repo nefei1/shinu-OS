@@ -1,10 +1,15 @@
+import argparse
 import json
 import os
 import socket
 import time
 
-QMP_PATH = "build/qmp-mouse.sock"
-LOG_PATH = "build/qemu-mouse.log"
+parser = argparse.ArgumentParser()
+parser.add_argument("--qmp", default="build/qmp-mouse.sock")
+parser.add_argument("--log", default="build/qemu-mouse.log")
+args = parser.parse_args()
+QMP_PATH = args.qmp
+LOG_PATH = args.log
 
 
 def log_contains(marker: bytes) -> bool:

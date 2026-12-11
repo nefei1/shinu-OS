@@ -1,4 +1,7 @@
-use core::arch::asm;
+use core::{
+    arch::asm,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 const DATA_PORT: u16 = 0x60;
 const STATUS_PORT: u16 = 0x64;
@@ -10,9 +13,46 @@ pub enum ControllerError {
     Timeout,
     AuxiliaryPortUnavailable,
     UnexpectedResponse(u8),
+    DeviceRejected,
 }
 
-static mut AUXILIARY_AVAILABLE: bool = false;
+static AUXILIARY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static TRANSACTION_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// Serializes complete controller/device transactions and preserves the
+/// caller's IF state. The kernel is single-CPU; IRQ handlers never acquire it.
+struct TransactionGuard {
+    restore_interrupts: bool,
+}
+
+impl TransactionGuard {
+    fn acquire() -> Self {
+        let flags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+        }
+        while TRANSACTION_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self {
+            restore_interrupts: flags & (1 << 9) != 0,
+        }
+    }
+}
+
+impl Drop for TransactionGuard {
+    fn drop(&mut self) {
+        TRANSACTION_LOCK.store(false, Ordering::Release);
+        if self.restore_interrupts {
+            unsafe {
+                asm!("sti", options(nomem, nostack));
+            }
+        }
+    }
+}
 
 #[inline]
 fn inb(port: u16) -> u8 {
@@ -71,6 +111,7 @@ fn read_data() -> Result<(u8, u8), ControllerError> {
 /// Initializes the shared i8042 transport. Device IRQs remain disabled until
 /// the caller has installed the matching PIC or I/O APIC routes.
 pub fn initialize() -> Result<bool, ControllerError> {
+    let _transaction = TransactionGuard::acquire();
     controller_command(0xAD)?; // Disable first port.
     controller_command(0xA7)?; // Disable auxiliary port.
     for _ in 0..DRAIN_LIMIT {
@@ -110,37 +151,40 @@ pub fn initialize() -> Result<bool, ControllerError> {
     controller_command(0x60)?;
     controller_data(config)?;
 
-    unsafe {
-        AUXILIARY_AVAILABLE = auxiliary_available;
-    }
+    AUXILIARY_AVAILABLE.store(auxiliary_available, Ordering::Release);
     Ok(auxiliary_available)
 }
 
 pub fn auxiliary_available() -> bool {
-    unsafe { AUXILIARY_AVAILABLE }
+    AUXILIARY_AVAILABLE.load(Ordering::Acquire)
 }
 
-/// Sends one byte to the selected device. For the auxiliary channel the
-/// controller's 0xD4 prefix selects the second PS/2 port.
-pub fn send_device_byte(auxiliary: bool, value: u8) -> Result<(), ControllerError> {
-    if auxiliary {
-        controller_command(0xD4)?;
+/// Sends one device command and consumes its ACK/RESEND response under one
+/// serialized transaction. Device IRQs are still masked during initialization.
+pub fn send_device_command(auxiliary: bool, value: u8) -> Result<(), ControllerError> {
+    let _transaction = TransactionGuard::acquire();
+    for _ in 0..2 {
+        if auxiliary {
+            controller_command(0xD4)?;
+        }
+        controller_data(value)?;
+        let (response, status) = read_data()?;
+        let from_auxiliary = status & (1 << 5) != 0;
+        if from_auxiliary != auxiliary {
+            return Err(ControllerError::UnexpectedResponse(response));
+        }
+        match response {
+            0xFA => return Ok(()),
+            0xFE => continue,
+            other => return Err(ControllerError::UnexpectedResponse(other)),
+        }
     }
-    controller_data(value)
-}
-
-/// Reads a response and verifies that it originated from the requested port.
-pub fn read_device_byte(auxiliary: bool) -> Result<u8, ControllerError> {
-    let (value, status) = read_data()?;
-    let from_auxiliary = status & (1 << 5) != 0;
-    if from_auxiliary != auxiliary {
-        return Err(ControllerError::UnexpectedResponse(value));
-    }
-    Ok(value)
+    Err(ControllerError::DeviceRejected)
 }
 
 /// Enables controller-side IRQ generation only after interrupt routes exist.
 pub fn enable_irqs(keyboard: bool, mouse: bool) -> Result<(), ControllerError> {
+    let _transaction = TransactionGuard::acquire();
     controller_command(0x20)?;
     let (mut config, _) = read_data()?;
     if keyboard {
@@ -159,6 +203,7 @@ pub fn enable_irqs(keyboard: bool, mouse: bool) -> Result<(), ControllerError> {
 }
 
 pub fn disable_irqs() -> Result<(), ControllerError> {
+    let _transaction = TransactionGuard::acquire();
     controller_command(0x20)?;
     let (mut config, _) = read_data()?;
     config &= !0x03;
@@ -167,6 +212,7 @@ pub fn disable_irqs() -> Result<(), ControllerError> {
 }
 
 pub fn enable_auxiliary_port() -> Result<(), ControllerError> {
+    let _transaction = TransactionGuard::acquire();
     if !auxiliary_available() {
         return Err(ControllerError::AuxiliaryPortUnavailable);
     }
