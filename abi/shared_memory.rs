@@ -12,7 +12,9 @@ pub fn round_size(requested: usize) -> Option<usize> {
     if requested == 0 || requested > MAX_OBJECT_SIZE {
         return None;
     }
-    requested.checked_add(PAGE_SIZE - 1).map(|size| size & !(PAGE_SIZE - 1))
+    requested
+        .checked_add(PAGE_SIZE - 1)
+        .map(|size| size & !(PAGE_SIZE - 1))
 }
 
 pub const fn quota_allows(current_pages: usize, requested_pages: usize) -> bool {
@@ -29,7 +31,6 @@ pub const fn rights_valid(requested: u64) -> bool {
 pub const fn rights_subset(requested: u64, granted: u64) -> bool {
     rights_valid(requested) && requested & !granted == 0
 }
-
 
 pub const fn next_generation(current: u64) -> Option<u64> {
     current.checked_add(1)
@@ -50,7 +51,11 @@ pub const fn retain_reference(current: usize) -> Option<usize> {
 }
 
 pub const fn release_reference(current: usize) -> Option<usize> {
-    if current == 0 { None } else { Some(current - 1) }
+    if current == 0 {
+        None
+    } else {
+        Some(current - 1)
+    }
 }
 
 pub const fn allocation_rollback(

@@ -37,11 +37,15 @@ mod tests {
     #[test]
     fn delegated_rights_cannot_exceed_the_grantor() {
         assert!(rights_subset(RIGHT_READ, ALL_RIGHTS));
-        assert!(rights_subset(RIGHT_READ | RIGHT_WRITE, RIGHT_READ | RIGHT_WRITE));
+        assert!(rights_subset(
+            RIGHT_READ | RIGHT_WRITE,
+            RIGHT_READ | RIGHT_WRITE
+        ));
         assert!(!rights_subset(RIGHT_READ | RIGHT_WRITE, RIGHT_READ));
         assert!(!rights_subset(RIGHT_READ | RIGHT_GRANT, RIGHT_READ));
         assert!(!rights_subset(0, ALL_RIGHTS));
     }
+
     #[test]
     fn generations_and_handle_tokens_never_wrap_or_reuse() {
         assert_eq!(next_generation(0), Some(1));
@@ -51,7 +55,10 @@ mod tests {
         assert!(!generation_matches(false, 7, 7));
         assert!(!generation_matches(true, 8, 7));
         assert_eq!(next_token(1), Some((1, 2)));
-        assert_eq!(next_token(i64::MAX as u64), Some((i64::MAX as u64, i64::MAX as u64 + 1)));
+        assert_eq!(
+            next_token(i64::MAX as u64),
+            Some((i64::MAX as u64, i64::MAX as u64 + 1))
+        );
         assert_eq!(next_token(i64::MAX as u64 + 1), None);
         assert_eq!(next_token(0), None);
     }
@@ -76,5 +83,4 @@ mod tests {
         assert_eq!(allocation_rollback(10, 11, 0), None);
         assert_eq!(allocation_rollback(10, 7, 8), None);
     }
-
 }
