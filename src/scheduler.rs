@@ -1890,7 +1890,7 @@ pub fn getdents_user_directory(
     let descriptor = state.tasks[current].user_files[descriptor]
         .as_mut()
         .ok_or(UserFileError::InvalidDescriptor)?;
-    let UserDescriptor::Directory(directory) = descriptor else {
+    let UserDescriptor::Directory(mut directory) = descriptor else {
         return Err(UserFileError::NotDirectory);
     };
     vfs::read_directory_batch(&mut directory, output).map_err(|error| {
