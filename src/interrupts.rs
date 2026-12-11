@@ -693,10 +693,8 @@ pub fn initialize() -> bool {
         gates.add(255).write_volatile(spurious_gate);
     }
 
-    let syscall_gate = IdtEntry::user_interrupt_gate(
-        shinu_irq_syscall as *const () as usize as u64,
-        code_segment,
-    );
+    let syscall_gate =
+        IdtEntry::user_interrupt_gate(shinu_irq_syscall as *const () as usize as u64, code_segment);
     unsafe {
         gates
             .add(SYSCALL_VECTOR as usize)
@@ -710,10 +708,7 @@ pub fn initialize() -> bool {
         base: expected_base,
     };
 
-    let mut observed = Idtr {
-        limit: 0,
-        base: 0,
-    };
+    let mut observed = Idtr { limit: 0, base: 0 };
 
     unsafe {
         // Keep external interrupts disabled until the interrupt controllers are initialized.
@@ -782,7 +777,11 @@ fn exception_raw_byte(byte: u8) {
 fn exception_raw_hex(value: u64) {
     for shift in (0..16).rev() {
         let digit = ((value >> (shift * 4)) & 0x0F) as u8;
-        let ascii = if digit < 10 { b'0' + digit } else { b'a' + digit - 10 };
+        let ascii = if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' + digit - 10
+        };
         exception_raw_byte(ascii);
     }
 }
@@ -809,7 +808,9 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
     exception_raw_byte(b'P');
     exception_raw_byte(b'F');
     exception_raw_byte(b' ');
-    exception_raw_label(b'R', b'I', b'P', b'=', unsafe { frame.add(17).read_volatile() });
+    exception_raw_label(b'R', b'I', b'P', b'=', unsafe {
+        frame.add(17).read_volatile()
+    });
     exception_raw_label(b'C', b'R', b'2', b'=', fault_address);
     exception_raw_label(b'C', b'R', b'3', b'=', root_physical);
 
@@ -818,8 +819,12 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
     exception_raw_label(b'P', b'3', b'E', b'=', entries[1]);
     exception_raw_label(b'P', b'2', b'E', b'=', entries[2]);
     exception_raw_label(b'P', b'1', b'E', b'=', entries[3]);
-    exception_raw_label(b'R', b'D', b'I', b'=', unsafe { frame.add(9).read_volatile() });
-    exception_raw_label(b'R', b'S', b'I', b'=', unsafe { frame.add(10).read_volatile() });
+    exception_raw_label(b'R', b'D', b'I', b'=', unsafe {
+        frame.add(9).read_volatile()
+    });
+    exception_raw_label(b'R', b'S', b'I', b'=', unsafe {
+        frame.add(10).read_volatile()
+    });
 
     let base_pointer = unsafe { frame.add(8).read_volatile() };
     exception_raw_label(b'R', b'B', b'P', b'=', base_pointer);

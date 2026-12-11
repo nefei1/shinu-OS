@@ -76,7 +76,6 @@ impl MouseParser {
             buttons,
         })
     }
-
 }
 
 fn signed_delta(value: u8, negative: bool) -> i16 {

@@ -15,16 +15,10 @@ use core::{
 };
 
 use limine::{
-    BaseRevision,
-    RequestsEndMarker,
-    RequestsStartMarker,
+    BaseRevision, RequestsEndMarker, RequestsStartMarker,
     request::{
-        BootloaderInfoRequest,
-        ExecutableCmdlineRequest,
-        FramebufferRequest,
-        HhdmRequest,
-        MemmapRequest,
-        RsdpRequest,
+        BootloaderInfoRequest, ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest,
+        MemmapRequest, RsdpRequest,
     },
 };
 
@@ -34,30 +28,30 @@ mod block;
 mod clock;
 mod cpu;
 mod elf;
-mod gdt;
-mod fpu;
-mod graphics;
 mod fat32;
 mod fat32_lfn;
+mod fpu;
+mod gdt;
+mod graphics;
 mod heap;
 mod i8042;
 mod input;
-mod keyboard;
-mod mouse;
 mod interrupts;
+mod keyboard;
 mod memory;
+mod mouse;
 mod paging;
+mod partition;
 mod path;
+mod pci;
 mod pic;
 mod process;
-mod pci;
-mod partition;
 mod scheduler;
 mod shell;
 mod syscall;
-mod user;
 mod terminal;
 mod tty;
+mod user;
 mod vfs;
 mod virtio_blk;
 
@@ -205,7 +199,6 @@ fn serial_write_hex(mut value: u64) {
     serial_write(&buffer);
 }
 
-
 fn print_cpu_features(features: cpu::CpuFeatures) {
     fn emit(name: &[u8], supported: bool) {
         if supported {
@@ -331,7 +324,9 @@ fn mouse_disabled_requested() -> bool {
 }
 
 fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
-    if !mouse_test_requested() { return; }
+    if !mouse_test_requested() {
+        return;
+    }
     if !mouse_ready || !mouse_route_ready {
         fail(b"PS/2 mouse or IRQ12 route unavailable during mouse self-test");
     }
@@ -344,17 +339,27 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
 
     while clock::ticks() < deadline && !(saw_motion && saw_button) {
         while let Some(event) = input::POINTER_EVENTS.pop() {
-            if event.delta_x != 0 || event.delta_y != 0 { saw_motion = true; }
-            if event.buttons & 1 != 0 { saw_button = true; }
+            if event.delta_x != 0 || event.delta_y != 0 {
+                saw_motion = true;
+            }
+            if event.buttons & 1 != 0 {
+                saw_button = true;
+            }
         }
         if !(saw_motion && saw_button) {
-            unsafe { asm!("hlt", options(nomem, nostack)); }
+            unsafe {
+                asm!("hlt", options(nomem, nostack));
+            }
         }
     }
 
     interrupts::disable();
-    if !saw_motion { fail(b"PS/2 mouse movement did not reach the pointer event queue"); }
-    if !saw_button { fail(b"PS/2 mouse button transition did not reach the pointer event queue"); }
+    if !saw_motion {
+        fail(b"PS/2 mouse movement did not reach the pointer event queue");
+    }
+    if !saw_button {
+        fail(b"PS/2 mouse button transition did not reach the pointer event queue");
+    }
     serial_write(b"SHINU_MOUSE_MOTION_READY\r\n");
     serial_write(b"SHINU_MOUSE_BUTTON_READY\r\n");
 }
@@ -435,10 +440,7 @@ fn verify_page_allocator() {
             .write_volatile(0xA7);
 
         if pointer.read_volatile() != 0x53
-            || pointer
-                .add(memory::PAGE_SIZE as usize - 1)
-                .read_volatile()
-                != 0xA7
+            || pointer.add(memory::PAGE_SIZE as usize - 1).read_volatile() != 0xA7
         {
             fail(b"allocated page read/write verification failed");
         }
@@ -478,7 +480,9 @@ fn verify_page_allocator() {
         let page_pointer = unsafe { contiguous_pages.as_ptr().add(page_index * page_size) };
         unsafe {
             page_pointer.write_volatile(0x31 + page_index as u8);
-            page_pointer.add(page_size - 1).write_volatile(0x71 + page_index as u8);
+            page_pointer
+                .add(page_size - 1)
+                .write_volatile(0x71 + page_index as u8);
         }
         let Some(frame) = core::ptr::NonNull::new(page_pointer) else {
             fail(b"contiguous physical page pointer was null");
@@ -525,8 +529,7 @@ struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
 
 #[used]
 #[unsafe(no_mangle)]
-static mut BOOTSTRAP_STACK: BootstrapStack =
-    BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
+static mut BOOTSTRAP_STACK: BootstrapStack = BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
 
 core::arch::global_asm!(
     ".intel_syntax noprefix",
@@ -702,7 +705,9 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write_u64(height as u64);
         serial_write(b"\r\nSHINU_VIDEO_READY\r\n");
     } else {
-        serial_write(b"WARNING: framebuffer graphics unavailable; serial console remains active\r\n");
+        serial_write(
+            b"WARNING: framebuffer graphics unavailable; serial console remains active\r\n",
+        );
     }
     if !syscall::process_permission_mapping_self_test() {
         fail(b"process and user-file permission errors did not map to EACCES");
@@ -998,7 +1003,9 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write_u64(tsc_frequency_hz.unwrap_or(0));
         serial_write(b" Hz\r\nSHINU_CLOCKSOURCE_TSC_READY\r\n");
     } else {
-        serial_write(b"Clocksource: 100 Hz interrupt-tick fallback\r\nSHINU_CLOCKSOURCE_TICK_READY\r\n");
+        serial_write(
+            b"Clocksource: 100 Hz interrupt-tick fallback\r\nSHINU_CLOCKSOURCE_TICK_READY\r\n",
+        );
     }
     serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
 
@@ -1028,7 +1035,9 @@ pub extern "C" fn kernel_main() -> ! {
                 false
             }
         }
-    } else { false };
+    } else {
+        false
+    };
 
     let mouse_disabled = mouse_disabled_requested();
     let mouse_ready = if controller_ready && !mouse_disabled {
@@ -1085,7 +1094,9 @@ pub extern "C" fn kernel_main() -> ! {
                 serial_write(b"WARNING: MADT I/O APIC NMI sources are not yet supported; leaving their routes untouched\r\n");
             }
         }
-        if keyboard_ready { pic::enable_keyboard_irq(); }
+        if keyboard_ready {
+            pic::enable_keyboard_irq();
+        }
         if mouse_ready {
             pic::enable_mouse_irq();
             mouse_route_ready = true;
@@ -1101,7 +1112,9 @@ pub extern "C" fn kernel_main() -> ! {
     if controller_ready
         && i8042::enable_irqs(keyboard_ready, mouse_ready && mouse_route_ready).is_err()
     {
-        serial_write(b"WARNING: i8042 device IRQ configuration failed; input devices remain unavailable\r\n");
+        serial_write(
+            b"WARNING: i8042 device IRQ configuration failed; input devices remain unavailable\r\n",
+        );
     }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {
@@ -1141,8 +1154,7 @@ pub extern "C" fn kernel_main() -> ! {
         fail(b"waiting for runtime kernel task failed");
     }
 
-    if !scheduler::is_terminated(first_task)
-        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2
+    if !scheduler::is_terminated(first_task) || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 2
     {
         fail(b"runtime kernel task did not make progress");
     }
@@ -1163,8 +1175,7 @@ pub extern "C" fn kernel_main() -> ! {
     if scheduler::wait_for(second_task) != Ok(0) {
         fail(b"waiting for reused kernel task failed");
     }
-    if !scheduler::is_terminated(second_task)
-        || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
+    if !scheduler::is_terminated(second_task) || TASK_LIFECYCLE_PROGRESS.load(Ordering::Acquire) < 4
     {
         fail(b"runtime kernel task wait/exit self-test failed");
     }

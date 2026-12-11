@@ -1,7 +1,7 @@
 use core::{
     arch::asm,
     mem,
-    sync::atomic::{compiler_fence, AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering, compiler_fence},
 };
 
 use crate::{
@@ -181,9 +181,7 @@ fn write_io_register(base: *mut u8, register: u8, value: u32) {
 
 fn write_local_register(base: *mut u8, offset: usize, value: u32) {
     unsafe {
-        base.add(offset)
-            .cast::<u32>()
-            .write_volatile(value);
+        base.add(offset).cast::<u32>().write_volatile(value);
     }
 }
 
@@ -449,13 +447,14 @@ fn resolve_local_apic_nmis(
         .iter()
         .take(info.processor_apic_count as usize)
         .flatten()
-        .find(|processor| {
-            processor.apic_id == local_apic_id && processor.flags & 0x3 != 0
-        })
+        .find(|processor| processor.apic_id == local_apic_id && processor.flags & 0x3 != 0)
         .map(|processor| processor.processor_uid);
 
     if current_uid.is_none()
-        && nmis.iter().flatten().any(|entry| entry.processor_uid != 0xFF)
+        && nmis
+            .iter()
+            .flatten()
+            .any(|entry| entry.processor_uid != 0xFF)
     {
         return Err(ApicError::ProcessorIdentityMissing);
     }
@@ -463,8 +462,8 @@ fn resolve_local_apic_nmis(
     let mut lint_config = [None; 2];
 
     for nmi in nmis.iter().flatten() {
-        let applies_to_processor = nmi.processor_uid == 0xFF
-            || current_uid == Some(nmi.processor_uid as u8);
+        let applies_to_processor =
+            nmi.processor_uid == 0xFF || current_uid == Some(nmi.processor_uid as u8);
         if !applies_to_processor {
             continue;
         }
@@ -565,14 +564,26 @@ pub fn initialize(
     }
 
     let keyboard_route = if keyboard_ready {
-        Some(resolve_isa_route(info, &mapped_io_apics, io_apic_count, 1, KEYBOARD_VECTOR)?)
-    } else { None };
+        Some(resolve_isa_route(
+            info,
+            &mapped_io_apics,
+            io_apic_count,
+            1,
+            KEYBOARD_VECTOR,
+        )?)
+    } else {
+        None
+    };
 
     // Mouse support is optional: an absent IRQ12 override or uncovered GSI
     // must not disable otherwise valid keyboard/timer APIC routing.
     let mouse_route = if mouse_ready {
         match resolve_isa_route(info, &mapped_io_apics, io_apic_count, 12, MOUSE_VECTOR) {
-            Ok(route) if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) => None,
+            Ok(route)
+                if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) =>
+            {
+                None
+            },
             Ok(route) => Some(route),
             Err(_) => None,
         }
@@ -656,7 +667,11 @@ pub fn initialize(
         let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);
         let high_register = low_register + 1;
         write_io_register(io_apic.base, high_register, destination);
-        write_io_register(io_apic.base, low_register, route.redirection_low | IO_APIC_MASKED);
+        write_io_register(
+            io_apic.base,
+            low_register,
+            route.redirection_low | IO_APIC_MASKED,
+        );
         if read_io_register(io_apic.base, high_register) != destination
             || read_io_register(io_apic.base, low_register) & 0x1FFFF
                 != (route.redirection_low | IO_APIC_MASKED) & 0x1FFFF
@@ -670,13 +685,10 @@ pub fn initialize(
     write_local_register(
         local_base,
         LOCAL_APIC_LVT_TIMER,
-        LOCAL_APIC_LVT_MASKED
-            | LOCAL_APIC_LVT_TIMER_PERIODIC
-            | LOCAL_APIC_TIMER_VECTOR as u32,
+        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32,
     );
-    let expected_timer_lvt = LOCAL_APIC_LVT_MASKED
-        | LOCAL_APIC_LVT_TIMER_PERIODIC
-        | LOCAL_APIC_TIMER_VECTOR as u32;
+    let expected_timer_lvt =
+        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32;
     if read_local_register(local_base, LOCAL_APIC_LVT_TIMER)
         & (0xFF | LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_LVT_MASKED)
         != expected_timer_lvt
@@ -701,9 +713,7 @@ pub fn initialize(
             write_local_register(local_base, register, *value);
 
             let observed = read_local_register(local_base, register);
-            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK
-                != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK
-            {
+            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK {
                 return Err(ApicError::InvalidLocalApicVersion);
             }
 
@@ -718,7 +728,11 @@ pub fn initialize(
         write_local_register(local_base, LOCAL_APIC_LVT_THERMAL, LOCAL_APIC_LVT_MASKED);
     }
     if local_max_lvt >= 2 {
-        write_local_register(local_base, LOCAL_APIC_LVT_PERFORMANCE, LOCAL_APIC_LVT_MASKED);
+        write_local_register(
+            local_base,
+            LOCAL_APIC_LVT_PERFORMANCE,
+            LOCAL_APIC_LVT_MASKED,
+        );
     }
     if local_max_lvt >= 5 {
         write_local_register(local_base, LOCAL_APIC_LVT_ERROR, LOCAL_APIC_LVT_MASKED);
