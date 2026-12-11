@@ -267,7 +267,6 @@ pub fn handle_scancode(byte: u8) -> bool {
 
 /// IRQ1 handler body. It reads one byte and publishes a normalized key event.
 pub fn handle_interrupt() -> bool {
-    if !is_initialized() { let _ = i8042::read_device_byte(false); return false; }
     let byte = unsafe {
         let value: u8;
         core::arch::asm!("in al, dx", in("dx") 0x60u16, out("al") value, options(nomem, nostack, preserves_flags));
