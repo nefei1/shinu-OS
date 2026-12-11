@@ -553,6 +553,29 @@ fn failed_gpt_backup_write_never_touches_primary_or_data() {
 }
 
 #[test]
+fn failed_gpt_primary_write_leaves_degraded_table_without_formatting() {
+    for fail_lba in [2, 1] {
+        let mut disk = MemoryDisk::gpt_with_partition(100_000);
+        let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+        let backup_entries_lba = disk.capacity - 1 - 32;
+        disk.fail_write_lba = Some(fail_lba);
+
+        assert!(partition_provision::commit(&mut disk, plan).is_err());
+        assert!(disk.writes.iter().any(|lba| *lba == backup_entries_lba));
+        assert!(disk.writes.iter().any(|lba| *lba == disk.capacity - 1));
+        assert!(!disk.writes.contains(&1));
+        assert!(disk.writes.iter().all(|lba| {
+            *lba >= backup_entries_lba || (2..34).contains(lba)
+        }));
+        assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
+        assert_eq!(
+            partition_provision::inspect(&mut disk),
+            Err(ProvisionError::DegradedGpt)
+        );
+    }
+}
+
+#[test]
 fn existing_fat32_mount_does_not_write_to_disk() {
     let mut disk = MemoryDisk::mbr_with_partition(80_000);
     let plan = partition_provision::plan_maximum(&mut disk).unwrap();
