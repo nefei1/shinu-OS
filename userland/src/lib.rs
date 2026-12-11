@@ -2,13 +2,6 @@
 
 #[path = "../../abi/directory.rs"]
 mod directory_abi;
-#[path = "../../abi/open_handles.rs"]
-mod open_handle_abi;
-
-pub use open_handle_abi::{
-    OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
-    KIND_CWD, KIND_DIRECTORY, KIND_FILE, MAX_RECORDS as MAX_OPEN_HANDLE_RESULTS,
-};
 
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
@@ -89,9 +82,6 @@ pub const STDIN: u64 = 0;
 pub const STDOUT: u64 = 1;
 pub const STDERR: u64 = 2;
 pub const OPEN_READ: u64 = 1;
-pub const OPEN_WRITE: u64 = 1 << 1;
-pub const OPEN_CREATE: u64 = 1 << 2;
-pub const OPEN_APPEND: u64 = 1 << 3;
 pub const OPEN_DIRECTORY: u64 = 1 << 4;
 pub const MAX_GETDENTS_BUFFER: usize = directory_abi::MAX_BUFFER_SIZE;
 pub const DIRECTORY_ENTRY_TYPE_REGULAR: u8 = directory_abi::TYPE_REGULAR;
@@ -274,90 +264,6 @@ pub fn directory_entries(bytes: &[u8]) -> DirectoryEntries<'_> {
 /// Closes a process-owned descriptor (3–6).
 pub fn close(descriptor: u64) -> i64 {
     syscall4(4, descriptor, 0, 0, 0)
-}
-
-/// Creates a single directory. Negative results are returned unchanged.
-pub fn mkdir(path: &[u8]) -> i64 {
-    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
-        return -22;
-    }
-    syscall4(12, path.as_ptr() as u64, path.len() as u64, 0, 0)
-}
-
-/// Removes a regular file; directories are rejected.
-pub fn unlink(path: &[u8]) -> i64 {
-    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
-        return -22;
-    }
-    syscall4(13, path.as_ptr() as u64, path.len() as u64, 0, 0)
-}
-
-/// Removes one empty directory.
-pub fn rmdir(path: &[u8]) -> i64 {
-    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
-        return -22;
-    }
-    syscall4(14, path.as_ptr() as u64, path.len() as u64, 0, 0)
-}
-
-/// Renames or moves a file or directory. Both paths are validated before entry.
-pub fn rename(source: &[u8], destination: &[u8]) -> i64 {
-    if source.is_empty()
-        || source.len() > MAX_PATH_LENGTH
-        || source.contains(&0)
-        || destination.is_empty()
-        || destination.len() > MAX_PATH_LENGTH
-        || destination.contains(&0)
-    {
-        return -22;
-    }
-    syscall4(
-        15,
-        source.as_ptr() as u64,
-        source.len() as u64,
-        destination.as_ptr() as u64,
-        destination.len() as u64,
-    )
-}
-
-/// Copies a regular file; returns the number of bytes copied on success.
-pub fn copy(source: &[u8], destination: &[u8]) -> i64 {
-    if source.is_empty()
-        || source.len() > MAX_PATH_LENGTH
-        || source.contains(&0)
-        || destination.is_empty()
-        || destination.len() > MAX_PATH_LENGTH
-        || destination.contains(&0)
-    {
-        return -22;
-    }
-    syscall4(
-        16,
-        source.as_ptr() as u64,
-        source.len() as u64,
-        destination.as_ptr() as u64,
-        destination.len() as u64,
-    )
-}
-
-/// Sets the length of a process-owned writable regular-file descriptor.
-pub fn ftruncate(descriptor: u64, length: u64) -> i64 {
-    syscall4(17, descriptor, length, 0, 0)
-}
-
-/// Queries exact-object open handles and live process CWD users into a fixed
-/// bounded result. The result header reports written, required and truncated.
-pub fn lsof(path: &[u8], output: &mut OpenHandleList) -> i64 {
-    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
-        return -22;
-    }
-    syscall4(
-        18,
-        path.as_ptr() as u64,
-        path.len() as u64,
-        output as *mut OpenHandleList as u64,
-        core::mem::size_of::<OpenHandleList>() as u64,
-    )
 }
 
 /// Starts a direct child. Every argv pointer must refer to a readable,
