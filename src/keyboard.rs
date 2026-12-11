@@ -85,6 +85,18 @@ impl KeyboardParser {
         )
     }
 
+    fn reset_after_transport_error(&mut self) {
+        self.extended = false;
+        self.pause_remaining = 0;
+        self.held = [0; 2];
+        self.left_shift = false;
+        self.right_shift = false;
+        self.left_control = false;
+        self.right_control = false;
+        self.left_alt = false;
+        self.right_alt = false;
+    }
+
     fn feed(&mut self, byte: u8) -> Option<KeyEvent> {
         if self.pause_remaining != 0 {
             self.pause_remaining -= 1;
@@ -524,12 +536,19 @@ pub fn handle_scancode(byte: u8) -> bool {
 
 /// IRQ1 handler body. It reads one byte and publishes a normalized key event.
 pub fn handle_interrupt() -> bool {
-    let byte = unsafe {
-        let value: u8;
-        core::arch::asm!("in al, dx", in("dx") 0x60u16, out("al") value, options(nomem, nostack, preserves_flags));
-        value
-    };
-    handle_scancode(byte)
+    if !is_initialized() {
+        return false;
+    }
+    match i8042::read_irq_byte(false) {
+        i8042::IrqReadResult::Byte(byte) => handle_scancode(byte),
+        i8042::IrqReadResult::Corrupt => {
+            unsafe {
+                (&mut *PARSER.0.get()).reset_after_transport_error();
+            }
+            false
+        }
+        i8042::IrqReadResult::Empty | i8042::IrqReadResult::WrongPort => false,
+    }
 }
 
 #[cfg(test)]
@@ -573,6 +592,16 @@ mod tests {
         let caps_repeat = parser.feed(0x3A).unwrap();
         assert!(caps_repeat.repeat);
         assert!(caps_repeat.modifiers.contains(Modifiers::CAPS_LOCK));
+    }
+
+    #[test]
+    fn transport_error_clears_partial_extended_sequence() {
+        let mut parser = KeyboardParser::new();
+        parser.feed(0xE0);
+        parser.reset_after_transport_error();
+        let event = parser.feed(0x48).unwrap();
+        assert_eq!(event.code, KeyCode::Keypad8);
+        assert_eq!(event.character, None);
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub struct MouseParser {
 }
 
 impl MouseParser {
+    pub fn reset(&mut self) {
+        self.index = 0;
+    }
+
     pub fn feed(&mut self, byte: u8) -> PacketResult {
         if self.index == 0 {
             if byte & 0x08 == 0 {
@@ -123,16 +127,20 @@ pub fn is_initialized() -> bool {
 
 /// IRQ12 handler body: consume one byte and publish only complete packets.
 pub fn handle_interrupt() {
-    let byte: u8;
-    unsafe {
-        core::arch::asm!("in al, dx", in("dx") 0x60u16, out("al") byte, options(nomem, nostack, preserves_flags));
-    }
     if !is_initialized() {
         return;
     }
-    let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
-    if let PacketResult::Complete(packet) = result {
-        crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
+    match i8042::read_irq_byte(true) {
+        i8042::IrqReadResult::Byte(byte) => {
+            let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
+            if let PacketResult::Complete(packet) = result {
+                crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
+            }
+        }
+        i8042::IrqReadResult::Corrupt | i8042::IrqReadResult::WrongPort => unsafe {
+            (&mut *core::ptr::addr_of_mut!(PARSER)).reset();
+        },
+        i8042::IrqReadResult::Empty => {}
     }
 }
 
@@ -174,6 +182,25 @@ mod tests {
             PacketResult::Complete(MousePacket {
                 delta_x: 0,
                 delta_y: -5,
+                buttons: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn reset_discards_a_partial_packet_before_resynchronizing() {
+        let mut parser = MouseParser::default();
+        assert_eq!(parser.feed(0x08), PacketResult::Pending);
+        assert_eq!(parser.feed(0x01), PacketResult::Pending);
+        parser.reset();
+        assert_eq!(parser.feed(0x00), PacketResult::Invalid);
+        assert_eq!(parser.feed(0x08), PacketResult::Pending);
+        assert_eq!(parser.feed(0x02), PacketResult::Pending);
+        assert_eq!(
+            parser.feed(0x03),
+            PacketResult::Complete(MousePacket {
+                delta_x: 2,
+                delta_y: -3,
                 buttons: 0,
             })
         );

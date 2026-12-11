@@ -159,6 +159,32 @@ pub fn auxiliary_available() -> bool {
     AUXILIARY_AVAILABLE.load(Ordering::Acquire)
 }
 
+pub enum IrqReadResult {
+    Byte(u8),
+    Empty,
+    Corrupt,
+    WrongPort,
+}
+
+/// Reads one byte without waiting. The status byte is checked first so IRQ1
+/// cannot consume auxiliary data and IRQ12 cannot consume keyboard data.
+pub fn read_irq_byte(auxiliary: bool) -> IrqReadResult {
+    let status = inb(STATUS_PORT);
+    if status & 0x01 == 0 {
+        return IrqReadResult::Empty;
+    }
+    if status & 0xC0 != 0 {
+        let _ = inb(DATA_PORT);
+        return IrqReadResult::Corrupt;
+    }
+    let from_auxiliary = status & (1 << 5) != 0;
+    if from_auxiliary != auxiliary {
+        return IrqReadResult::WrongPort;
+    }
+    IrqReadResult::Byte(inb(DATA_PORT))
+}
+
+
 /// Sends one device command and consumes its ACK/RESEND response under one
 /// serialized transaction. Device IRQs are still masked during initialization.
 pub fn send_device_command(auxiliary: bool, value: u8) -> Result<(), ControllerError> {
