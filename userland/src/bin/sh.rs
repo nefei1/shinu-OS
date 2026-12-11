@@ -172,7 +172,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], exit\nExternal programs: /BIN/<name>.ELF\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /BIN/<name>.ELF\n",
     );
 }
 
@@ -324,6 +324,244 @@ fn execute_ls(path: &[u8]) {
         write_error(b"ls: close failed (errno ");
         write_signed_to(STDERR, close_result);
         write_error(b")\n");
+    }
+}
+
+fn write_unsigned_to(descriptor: u64, mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+    loop {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 { break; }
+    }
+    let _ = runtime::write_all(descriptor, &buffer[cursor..]);
+}
+
+fn write_fs_error(command: &[u8], error: i64, path: &[u8]) {
+    write_error(command);
+    write_error(b": operation failed for ");
+    write_error(path);
+    write_error(b" (errno ");
+    write_signed_to(STDERR, error);
+    write_error(b")\n");
+    if error == -16 {
+        print_busy_details(path);
+    }
+}
+
+fn print_busy_details(path: &[u8]) {
+    let mut handles = runtime::OpenHandleList::empty();
+    let result = runtime::lsof(path, &mut handles);
+    if result < 0 {
+        write_error(b"lsof: unable to inspect blockers (errno ");
+        write_signed_to(STDERR, result);
+        write_error(b")\n");
+        return;
+    }
+    if handles.written == 0 {
+        write_error(b"lsof: no matching handles in the current snapshot\n");
+        return;
+    }
+    write_error(b"Blocking references:\n");
+    for record in handles.records.iter().take(handles.written as usize) {
+        write_error(b"  PID ");
+        write_signed_to(STDERR, record.process_id as i64);
+        write_error(b": ");
+        match record.kind {
+            runtime::KIND_FILE => write_error(b"open file"),
+            runtime::KIND_DIRECTORY => write_error(b"open directory"),
+            runtime::KIND_CWD => write_error(b"process CWD"),
+            _ => write_error(b"unknown handle"),
+        }
+        if record.kind != runtime::KIND_CWD {
+            write_error(b" [");
+            let mut separator = false;
+            if record.access & runtime::ACCESS_READ != 0 {
+                write_error(b"read");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_WRITE != 0 {
+                if separator { write_error(b","); }
+                write_error(b"write");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_APPEND != 0 {
+                if separator { write_error(b","); }
+                write_error(b"append");
+            }
+            write_error(b"]");
+        }
+        write_error(b"\n");
+    }
+    if handles.truncated != 0 {
+        write_error(b"lsof: results truncated; run lsof again for a fresh snapshot\n");
+    }
+}
+
+fn execute_lsof(path: &[u8]) {
+    let mut handles = runtime::OpenHandleList::empty();
+    let result = runtime::lsof(path, &mut handles);
+    if result < 0 {
+        write_fs_error(b"lsof", result, path);
+        return;
+    }
+    if handles.written == 0 {
+        let _ = runtime::write_all(STDOUT, b"No open handles or CWD users.\n");
+        return;
+    }
+    for record in handles.records.iter().take(handles.written as usize) {
+        let _ = runtime::write_all(STDOUT, b"PID ");
+        write_unsigned_to(STDOUT, record.process_id);
+        let description: &[u8] = match record.kind {
+            runtime::KIND_FILE => b" open file",
+            runtime::KIND_DIRECTORY => b" open directory",
+            runtime::KIND_CWD => b" process CWD",
+            _ => b" unknown handle",
+        };
+        let _ = runtime::write_all(STDOUT, description);
+        if record.kind != runtime::KIND_CWD {
+            let _ = runtime::write_all(STDOUT, b" [");
+            let mut separator = false;
+            if record.access & runtime::ACCESS_READ != 0 {
+                let _ = runtime::write_all(STDOUT, b"read");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_WRITE != 0 {
+                if separator { let _ = runtime::write_all(STDOUT, b","); }
+                let _ = runtime::write_all(STDOUT, b"write");
+                separator = true;
+            }
+            if record.access & runtime::ACCESS_APPEND != 0 {
+                if separator { let _ = runtime::write_all(STDOUT, b","); }
+                let _ = runtime::write_all(STDOUT, b"append");
+            }
+            let _ = runtime::write_all(STDOUT, b"]");
+        }
+        let _ = runtime::write_all(STDOUT, b"\n");
+    }
+    if handles.truncated != 0 {
+        let _ = runtime::write_all(STDOUT, b"lsof: results truncated; run lsof again for a fresh snapshot\n");
+    }
+}
+
+fn execute_touch(path: &[u8]) {
+    let existing = runtime::open(path, OPEN_READ);
+    if existing >= 0 {
+        let _ = runtime::close(existing as u64);
+        return;
+    }
+    if existing != -2 {
+        write_fs_error(b"touch", existing, path);
+        return;
+    }
+    let created = runtime::open(path, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
+    if created < 0 {
+        write_fs_error(b"touch", created, path);
+        return;
+    }
+    let close_result = runtime::close(created as u64);
+    if close_result < 0 {
+        write_fs_error(b"touch: close", close_result, path);
+    }
+}
+
+fn open_writable_file(path: &[u8], append: bool) -> i64 {
+    let flags = runtime::OPEN_WRITE | if append { runtime::OPEN_APPEND } else { 0 };
+    let descriptor = runtime::open(path, flags);
+    if descriptor != -2 {
+        return descriptor;
+    }
+    runtime::open(path, flags | runtime::OPEN_CREATE)
+}
+
+fn execute_write(path: &[u8], content: &[u8], append: bool) {
+    let descriptor = open_writable_file(path, append);
+    if descriptor < 0 {
+        write_fs_error(if append { b"append" } else { b"write" }, descriptor, path);
+        return;
+    }
+    if !append {
+        let truncate_result = runtime::ftruncate(descriptor as u64, 0);
+        if truncate_result < 0 {
+            let _ = runtime::close(descriptor as u64);
+            write_fs_error(b"write: truncate", truncate_result, path);
+            return;
+        }
+    }
+    let write_result = runtime::write_all(descriptor as u64, content);
+    let close_result = runtime::close(descriptor as u64);
+    if write_result < 0 {
+        write_fs_error(if append { b"append" } else { b"write" }, write_result, path);
+    } else if close_result < 0 {
+        write_fs_error(b"write: close", close_result, path);
+    }
+}
+
+fn parse_file_length(input: &[u8]) -> Option<u64> {
+    if input.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for byte in input {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+    }
+    Some(value)
+}
+
+fn execute_truncate(path: &[u8], raw_length: &[u8]) {
+    let Some(length) = parse_file_length(raw_length) else {
+        write_error(b"truncate: size must be a non-negative integer\n");
+        return;
+    };
+    let descriptor = runtime::open(path, runtime::OPEN_WRITE);
+    if descriptor < 0 {
+        write_fs_error(b"truncate", descriptor, path);
+        return;
+    }
+    let result = runtime::ftruncate(descriptor as u64, length);
+    let close_result = runtime::close(descriptor as u64);
+    if result < 0 {
+        write_fs_error(b"truncate", result, path);
+    } else if close_result < 0 {
+        write_fs_error(b"truncate: close", close_result, path);
+    }
+}
+
+fn execute_mkdir(path: &[u8]) {
+    let result = runtime::mkdir(path);
+    if result < 0 { write_fs_error(b"mkdir", result, path); }
+}
+
+fn execute_unlink(path: &[u8]) {
+    let result = runtime::unlink(path);
+    if result < 0 { write_fs_error(b"rm", result, path); }
+}
+
+fn execute_rmdir(path: &[u8]) {
+    let result = runtime::rmdir(path);
+    if result < 0 { write_fs_error(b"rmdir", result, path); }
+}
+
+fn execute_rename(source: &[u8], destination: &[u8]) {
+    let result = runtime::rename(source, destination);
+    if result < 0 {
+        write_fs_error(b"mv", result, source);
+    }
+}
+
+fn execute_copy(source: &[u8], destination: &[u8]) {
+    let result = runtime::copy(source, destination);
+    if result < 0 {
+        write_fs_error(b"cp", result, source);
+    } else {
+        let _ = runtime::write_all(STDOUT, b"copied ");
+        write_unsigned_to(STDOUT, result as u64);
+        let _ = runtime::write_all(STDOUT, b" bytes\n");
     }
 }
 
@@ -522,12 +760,301 @@ fn run_directory_syscall_self_test() {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_file_handle_self_test(process_id: u64) -> bool {
+    let source = b"/bin/.shinu-fs-selftest/source.txt";
+    let copied = b"/bin/.shinu-fs-selftest/copied.txt";
+    let renamed = b"/bin/.shinu-fs-selftest/renamed.txt";
+
+    let file = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
+    if file < 3 || runtime::write_all(file as u64, b"alpha") != 5
+        || runtime::ftruncate(file as u64, 3) != 0
+        || runtime::close(file as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED create-write-truncate\n");
+        if file >= 3 { let _ = runtime::close(file as u64); }
+        return false;
+    }
+
+    let append = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_APPEND);
+    if append < 3 || runtime::write_all(append as u64, b"ha") != 2
+        || runtime::close(append as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED append\n");
+        if append >= 3 { let _ = runtime::close(append as u64); }
+        return false;
+    }
+    if runtime::copy(source, copied) != 5 || runtime::copy(source, copied) != -17 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED copy-collision\n");
+        return false;
+    }
+
+    let read_only = runtime::open(source, runtime::OPEN_READ);
+    if read_only < 3 || runtime::ftruncate(read_only as u64, 1) != -13 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED truncate-permission\n");
+        if read_only >= 3 { let _ = runtime::close(read_only as u64); }
+        return false;
+    }
+    let mut handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(source, &mut handles) != 1
+        || handles.written != 1
+        || handles.required != 1
+        || handles.truncated != 0
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_FILE
+        || handles.records[0].access != runtime::ACCESS_READ
+        || runtime::unlink(source) != -16
+        || runtime::rename(source, renamed) != -16
+    {
+        write_error(b"SHINU_OPEN_HANDLE_SELFTEST_FAILED file-owner-or-busy\n");
+        let _ = runtime::close(read_only as u64);
+        return false;
+    }
+    if runtime::close(read_only as u64) != 0 || runtime::rename(source, renamed) != 0 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED close-rename\n");
+        return false;
+    }
+
+    let writable = runtime::open(renamed, runtime::OPEN_WRITE);
+    if writable < 3 || runtime::ftruncate(writable as u64, 2) != 0
+        || runtime::ftruncate(writable as u64, 5) != 0
+        || runtime::close(writable as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED truncate-extend\n");
+        if writable >= 3 { let _ = runtime::close(writable as u64); }
+        return false;
+    }
+    let verify = runtime::open(renamed, runtime::OPEN_READ);
+    let mut contents = [0xA5u8; 8];
+    if verify < 3 || runtime::read(verify as u64, &mut contents) != 5
+        || contents[..5] != [b'a', b'l', 0, 0, 0]
+        || runtime::close(verify as u64) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED zero-fill\n");
+        if verify >= 3 { let _ = runtime::close(verify as u64); }
+        return false;
+    }
+    if runtime::unlink(copied) != 0 || runtime::unlink(renamed) != 0 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED unlink\n");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_directory_handle_self_test() -> bool {
+    let empty = b"/bin/.shinu-fs-selftest/empty";
+    let empty_moved = b"/bin/.shinu-fs-selftest/empty-moved";
+    if runtime::mkdir(empty) != 0 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir-empty\n");
+        return false;
+    }
+
+    let directory = runtime::open(empty, runtime::OPEN_READ | runtime::OPEN_DIRECTORY);
+    let mut handles = runtime::OpenHandleList::empty();
+    if directory < 3 || runtime::lsof(empty, &mut handles) != 1
+        || handles.written != 1
+        || handles.records[0].process_id != runtime::getpid() as u64
+        || handles.records[0].kind != runtime::KIND_DIRECTORY
+        || runtime::rmdir(empty) != -16
+        || runtime::rename(empty, empty_moved) != -16
+    {
+        write_error(b"SHINU_OPEN_HANDLE_SELFTEST_FAILED directory-owner-or-busy\n");
+        if directory >= 3 { let _ = runtime::close(directory as u64); }
+        return false;
+    }
+    if runtime::close(directory as u64) != 0
+        || runtime::rename(empty, empty_moved) != 0
+        || runtime::rmdir(empty_moved) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED directory-release\n");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_cwd_component_guard_self_test() -> bool {
+    let root = b"/bin/.shinu-fs-selftest";
+    let child = b"/bin/.shinu-fs-selftest/child";
+    let moved = b"/bin/.shinu-fs-selftest/moved";
+    let root_moved = b"/bin/.shinu-fs-selftest-moved";
+    let sibling = b"/bin/.shinu-fs-selftest-sibling";
+    let sibling_moved = b"/bin/.shinu-fs-selftest-sibling-moved";
+
+    if runtime::mkdir(child) != 0 || runtime::chdir(child) != 0
+        || runtime::rename(child, moved) != -16
+        || runtime::rename(root, root_moved) != -16
+        || runtime::rmdir(child) != -16
+    {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED exact-or-ancestor-guard\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    // A sibling sharing the source byte prefix is not an ancestor of this CWD.
+    if runtime::mkdir(sibling) != 0
+        || runtime::rename(sibling, sibling_moved) != 0
+        || runtime::rmdir(sibling_moved) != 0
+    {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED component-boundary\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_cwd_identity_alias_self_test(process_id: u64) -> bool {
+    // FAT32 path identity must be independent of long-name spelling and
+    // must also work when either side uses the generated 8.3 alias.
+    let identity_root = b"/bin/ZzCwdIdentityFixture";
+    let identity_root_case = b"/BIN/ZZCWDIDENTITYFIXTURE";
+    let identity_root_short = b"/bin/ZZCWDI~1";
+    let identity_child = b"/bin/ZzCwdIdentityFixture/Child";
+    let identity_child_case = b"/BIN/ZZCWDIDENTITYFIXTURE/CHILD";
+    let identity_child_short = b"/bin/ZZCWDI~1/CHILD";
+    let identity_moved = b"/bin/ZzCwdIdentityFixtureMoved";
+
+    if runtime::mkdir(identity_root) != 0
+        || runtime::mkdir(identity_child) != 0
+        || runtime::chdir(identity_child) != 0
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED setup\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    if runtime::rmdir(identity_child_case) != -16
+        || runtime::rmdir(identity_child_short) != -16
+        || runtime::rename(identity_root_case, identity_moved) != -16
+        || runtime::rename(identity_root_short, identity_moved) != -16
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED case-or-alias-guard\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+
+    let mut handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_case, &mut handles) != 1
+        || handles.written != 1
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_CWD
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED case-lsof\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_short, &mut handles) != 1
+        || handles.written != 1
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_CWD
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-lsof\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+
+    // Store the CWD using its 8.3 spelling too; a long-name query must still
+    // find it by the same FAT32 directory identities.
+    if runtime::chdir(identity_child_short) != 0 {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-chdir\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_case, &mut handles) != 1
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_CWD
+        || runtime::rename(identity_root_case, identity_moved) != -16
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-cwd-long-query\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+
+    if runtime::chdir(b"/") != 0
+        || runtime::rmdir(identity_child) != 0
+        || runtime::rmdir(identity_root) != 0
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED cleanup\n");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_cwd_ancestor_lsof_self_test(process_id: u64) -> bool {
+    let root = b"/bin/.shinu-fs-selftest";
+    let child = b"/bin/.shinu-fs-selftest/child";
+    let moved = b"/bin/.shinu-fs-selftest/moved";
+
+    // The alias fixture above leaves this process at /. Restore the original
+    // nested CWD before checking the pre-existing lsof ancestry regression.
+    if runtime::chdir(child) != 0 {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED restore-cwd\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    let mut handles = runtime::OpenHandleList::empty();
+    let result = runtime::lsof(root, &mut handles);
+    let mut found_cwd = false;
+    for record in handles.records.iter().take(handles.written as usize) {
+        if record.process_id == process_id && record.kind == runtime::KIND_CWD {
+            found_cwd = true;
+        }
+    }
+    if result < 0 || !found_cwd {
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED lsof\n");
+        let _ = runtime::chdir(b"/");
+        return false;
+    }
+    if runtime::chdir(b"/") != 0 || runtime::rename(child, moved) != 0
+        || runtime::rmdir(moved) != 0
+        || runtime::unlink(root) != -21
+        || runtime::rmdir(b"/") != -22
+        || runtime::rmdir(root) != 0
+    {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED cleanup-or-errors\n");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_filesystem_mutation_self_test() {
+    let root = b"/bin/.shinu-fs-selftest";
+    if runtime::mkdir(root) != 0 || runtime::mkdir(root) != -17 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir\n");
+        return;
+    }
+
+    let process_id = runtime::getpid() as u64;
+    if !run_file_handle_self_test(process_id)
+        || !run_directory_handle_self_test()
+        || !run_cwd_component_guard_self_test()
+        || !run_cwd_identity_alias_self_test(process_id)
+        || !run_cwd_ancestor_lsof_self_test(process_id)
+    {
+        return;
+    }
+
+    let _ = runtime::write_all(STDOUT, b"SHINU_OPEN_HANDLE_SELFTEST_OK\n");
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILESYSTEM_MUTATION_SELFTEST_OK\n");
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     {
         run_qemu_self_test();
         run_directory_syscall_self_test();
+        run_filesystem_mutation_self_test();
     }
 
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
@@ -602,6 +1129,37 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             } else {
                 execute_ls(command_argument(&arguments, 1));
             }
+        } else if argument_equals(arguments[0], b"touch") {
+            if count != 2 { write_error(b"Usage: touch <path>\n"); }
+            else { execute_touch(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"write") {
+            if count != 3 { write_error(b"Usage: write <path> <text>\n"); }
+            else { execute_write(command_argument(&arguments, 1), command_argument(&arguments, 2), false); }
+        } else if argument_equals(arguments[0], b"append") {
+            if count != 3 { write_error(b"Usage: append <path> <text>\n"); }
+            else { execute_write(command_argument(&arguments, 1), command_argument(&arguments, 2), true); }
+        } else if argument_equals(arguments[0], b"truncate") {
+            if count != 3 { write_error(b"Usage: truncate <path> <size>\n"); }
+            else { execute_truncate(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+        } else if argument_equals(arguments[0], b"mkdir") {
+            if count != 2 { write_error(b"Usage: mkdir <path>\n"); }
+            else { execute_mkdir(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"rm") {
+            if count != 2 { write_error(b"Usage: rm <path>\n"); }
+            else { execute_unlink(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"rmdir") {
+            if count != 2 { write_error(b"Usage: rmdir <path>\n"); }
+            else { execute_rmdir(command_argument(&arguments, 1)); }
+        } else if argument_equals(arguments[0], b"mv") {
+            if count != 3 { write_error(b"Usage: mv <source> <destination>\n"); }
+            else { execute_rename(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+        } else if argument_equals(arguments[0], b"cp") {
+            if count != 3 { write_error(b"Usage: cp <source> <destination>\n"); }
+            else { execute_copy(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+        } else if argument_equals(arguments[0], b"lsof") {
+            if count > 2 { write_error(b"Usage: lsof [path]\n"); }
+            else if count == 1 { execute_lsof(b"."); }
+            else { execute_lsof(command_argument(&arguments, 1)); }
         } else {
             execute_external(&arguments, count, &mut path);
         }
