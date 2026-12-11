@@ -50,13 +50,14 @@ impl MouseParser {
         self.index = 0;
 
         let first = self.bytes[0];
-        let overflow = first & 0xC0 != 0;
-        let x = if overflow {
+        let x_overflow = first & 0x40 != 0;
+        let y_overflow = first & 0x80 != 0;
+        let x = if x_overflow {
             0
         } else {
             signed_delta(self.bytes[1], first & 0x10 != 0)
         };
-        let raw_y = if overflow {
+        let raw_y = if y_overflow {
             0
         } else {
             signed_delta(self.bytes[2], first & 0x20 != 0)
@@ -161,6 +162,21 @@ mod tests {
         parser.feed(0xC8);
         parser.feed(0x7F);
         assert_eq!(parser.feed(0x7F), PacketResult::NoChange);
+    }
+
+    #[test]
+    fn one_axis_overflow_does_not_discard_the_other_axis() {
+        let mut parser = MouseParser::default();
+        assert_eq!(parser.feed(0x48), PacketResult::Pending);
+        assert_eq!(parser.feed(0x7F), PacketResult::Pending);
+        assert_eq!(
+            parser.feed(0x05),
+            PacketResult::Complete(MousePacket {
+                delta_x: 0,
+                delta_y: -5,
+                buttons: 0,
+            })
+        );
     }
 
     #[test]

@@ -44,7 +44,6 @@ const LOCAL_APIC_LVT_NMI_CONFIG_MASK: u32 =
 const SPURIOUS_VECTOR: u32 = 0xFF;
 const LOCAL_APIC_TIMER_VECTOR: u8 = 34;
 const KEYBOARD_VECTOR: u8 = 33;
-const MOUSE_VECTOR: u8 = 49;
 const PIT_CHANNEL_2: u16 = 0x42;
 const PIT_COMMAND: u16 = 0x43;
 const PIT_SPEAKER_CONTROL: u16 = 0x61;
@@ -578,7 +577,7 @@ pub fn initialize(
     // Mouse support is optional: an absent IRQ12 override or uncovered GSI
     // must not disable otherwise valid keyboard/timer APIC routing.
     let mouse_route = if mouse_ready {
-        match resolve_isa_route(info, &mapped_io_apics, io_apic_count, 12, MOUSE_VECTOR) {
+        match resolve_isa_route(info, &mapped_io_apics, io_apic_count, 12, interrupts::MOUSE_VECTOR) {
             Ok(route) if keyboard_route.is_some_and(|keyboard| keyboard.gsi == route.gsi) => None,
             Ok(route) => Some(route),
             Err(_) => None,
