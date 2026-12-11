@@ -65,8 +65,7 @@ fn parse_pid_argument(pointer: *const u8) -> Option<u64> {
 }
 
 fn ipc_hold_process(parent_pid: u64, main_pid: u64) -> i64 {
-    if shinu_userland::ipc_allow(parent_pid) != 0
-        || shinu_userland::ipc_allow(main_pid) != 0
+    if shinu_userland::ipc_allow(main_pid) != 0
         || shinu_userland::ipc_send(parent_pid, b"hold-ready") != 10 {
         return 109;
     }
@@ -111,14 +110,10 @@ fn ipc_deny_parent_process(main_pid: u64, revoke_first: bool) -> i64 {
     if helper_pid <= 0 {
         return 158;
     }
-
-    let mut message = [0u8; 8];
-    let mut sender = 0u64;
-    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 8
-        || sender != helper_pid as u64
-        || u64::from_le_bytes(message) != helper_pid as u64 {
+    if shinu_userland::ipc_send(main_pid, &(helper_pid as u64).to_le_bytes()) != 8 {
         return 159;
     }
+
     let mut finished = [0u8; 8];
     if shinu_userland::ipc_receive(&mut finished, Some(&mut sender), 0) != 6
         || &finished[..6] != b"finish"
@@ -141,7 +136,7 @@ fn ipc_deny_helper_process(parent_pid: u64, main_pid: u64) -> i64 {
     if helper_pid <= 0 {
         return 163;
     }
-    if shinu_userland::ipc_send(main_pid, &(helper_pid as u64).to_le_bytes()) != 8 {
+    if shinu_userland::ipc_send(main_pid, b"helper-ready") != 12 {
         return 164;
     }
     let mut command = [0u8; 16];
@@ -184,8 +179,16 @@ fn run_ipc_denied_sender_self_test(
         return false;
     }
     let helper_pid = u64::from_le_bytes(helper_pid_bytes);
-    if helper_pid == 0 || sender != helper_pid {
+    if helper_pid == 0 || sender != denied_pid as u64
+        || shinu_userland::ipc_allow(helper_pid) != 0 {
         let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_ID_FAILED\n");
+        return false;
+    }
+    let mut helper_ready = [0u8; 12];
+    if shinu_userland::ipc_receive(&mut helper_ready, Some(&mut sender), 0) != 12
+        || &helper_ready != b"helper-ready"
+        || sender != helper_pid {
+        let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_READY_FAILED\n");
         return false;
     }
     let _ = write_all(STDOUT, b"SHINU_IPC_DENIED_HELPER_READY\n");
