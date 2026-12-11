@@ -44,10 +44,34 @@ jobs:
       - name: Test shared-memory ABI limits and rights
         run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
 
+  userland-build:
+    name: Build and validate freestanding userland
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install nightly-2026-06-07 --profile minimal --component rust-src --target x86_64-unknown-none
+
       - name: Build and validate freestanding userland
         run: make userland-test
+
+      - name: Upload freestanding userland binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-userland-binaries
+          path: |
+            target/x86_64-unknown-none/release/sh
+            target/x86_64-unknown-none/release/test
+            target/x86_64-unknown-none/release/capacity
+            target/x86_64-unknown-none/release/fault
+          if-no-files-found: error
+
   kernel-image:
     name: Build and boot Shinu
+    needs: userland-build
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -66,6 +90,12 @@ jobs:
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
+
+      - name: Download freestanding userland binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-userland-binaries
+          path: target/x86_64-unknown-none/release
 
       - name: Upload kernel ELF for fault diagnostics
         uses: actions/upload-artifact@v4
