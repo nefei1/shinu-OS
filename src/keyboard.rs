@@ -3,7 +3,10 @@ use core::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use crate::{i8042, input::{self, KeyCode, KeyEvent, KeyState, Modifiers}};
+use crate::{
+    i8042,
+    input::{self, KeyCode, KeyEvent, KeyState, Modifiers},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InitError {
@@ -53,16 +56,32 @@ impl KeyboardParser {
     fn set_held(&mut self, code: KeyCode, held: bool) {
         let index = code as usize;
         let mask = 1u64 << (index % 64);
-        if held { self.held[index / 64] |= mask; }
-        else { self.held[index / 64] &= !mask; }
+        if held {
+            self.held[index / 64] |= mask;
+        } else {
+            self.held[index / 64] &= !mask;
+        }
     }
 
     fn modifiers(&self) -> Modifiers {
         Modifiers(
-            (if self.left_shift || self.right_shift { Modifiers::SHIFT } else { 0 })
-                | (if self.left_control || self.right_control { Modifiers::CONTROL } else { 0 })
-                | (if self.left_alt || self.right_alt { Modifiers::ALT } else { 0 })
-                | (if self.caps_lock { Modifiers::CAPS_LOCK } else { 0 }),
+            (if self.left_shift || self.right_shift {
+                Modifiers::SHIFT
+            } else {
+                0
+            }) | (if self.left_control || self.right_control {
+                Modifiers::CONTROL
+            } else {
+                0
+            }) | (if self.left_alt || self.right_alt {
+                Modifiers::ALT
+            } else {
+                0
+            }) | (if self.caps_lock {
+                Modifiers::CAPS_LOCK
+            } else {
+                0
+            }),
         )
     }
 
@@ -104,11 +123,17 @@ impl KeyboardParser {
         let modifiers = self.modifiers();
         let character = if pressed {
             translate_scancode(scan, extended, modifiers)
-        } else { None };
+        } else {
+            None
+        };
 
         Some(KeyEvent {
             code,
-            state: if pressed { KeyState::Pressed } else { KeyState::Released },
+            state: if pressed {
+                KeyState::Pressed
+            } else {
+                KeyState::Released
+            },
             modifiers,
             character,
             repeat: pressed && was_held,
@@ -143,32 +168,89 @@ fn map_key(scan: u8, extended: bool) -> KeyCode {
 
     match scan {
         0x01 => KeyCode::Escape,
-        0x02 => KeyCode::Digit1, 0x03 => KeyCode::Digit2, 0x04 => KeyCode::Digit3,
-        0x05 => KeyCode::Digit4, 0x06 => KeyCode::Digit5, 0x07 => KeyCode::Digit6,
-        0x08 => KeyCode::Digit7, 0x09 => KeyCode::Digit8, 0x0A => KeyCode::Digit9,
-        0x0B => KeyCode::Digit0, 0x0C => KeyCode::Minus, 0x0D => KeyCode::Equal,
-        0x0E => KeyCode::Backspace, 0x0F => KeyCode::Tab,
-        0x10 => KeyCode::Q, 0x11 => KeyCode::W, 0x12 => KeyCode::E, 0x13 => KeyCode::R,
-        0x14 => KeyCode::T, 0x15 => KeyCode::Y, 0x16 => KeyCode::U, 0x17 => KeyCode::I,
-        0x18 => KeyCode::O, 0x19 => KeyCode::P, 0x1A => KeyCode::LeftBracket,
-        0x1B => KeyCode::RightBracket, 0x1C => KeyCode::Enter, 0x1D => KeyCode::LeftControl,
-        0x1E => KeyCode::A, 0x1F => KeyCode::S, 0x20 => KeyCode::D, 0x21 => KeyCode::F,
-        0x22 => KeyCode::G, 0x23 => KeyCode::H, 0x24 => KeyCode::J, 0x25 => KeyCode::K,
-        0x26 => KeyCode::L, 0x27 => KeyCode::Semicolon, 0x28 => KeyCode::Apostrophe,
-        0x29 => KeyCode::Grave, 0x2A => KeyCode::LeftShift, 0x2B => KeyCode::Backslash,
-        0x2C => KeyCode::Z, 0x2D => KeyCode::X, 0x2E => KeyCode::C, 0x2F => KeyCode::V,
-        0x30 => KeyCode::B, 0x31 => KeyCode::N, 0x32 => KeyCode::M, 0x33 => KeyCode::Comma,
-        0x34 => KeyCode::Period, 0x35 => KeyCode::Slash, 0x36 => KeyCode::RightShift,
-        0x37 => KeyCode::KeypadMultiply, 0x38 => KeyCode::LeftAlt, 0x39 => KeyCode::Space,
-        0x3A => KeyCode::CapsLock, 0x3B => KeyCode::F1, 0x3C => KeyCode::F2,
-        0x3D => KeyCode::F3, 0x3E => KeyCode::F4, 0x3F => KeyCode::F5,
-        0x40 => KeyCode::F6, 0x41 => KeyCode::F7, 0x42 => KeyCode::F8,
-        0x43 => KeyCode::F9, 0x44 => KeyCode::F10, 0x45 => KeyCode::NumLock,
-        0x46 => KeyCode::ScrollLock, 0x47 => KeyCode::Keypad7, 0x48 => KeyCode::Keypad8,
-        0x49 => KeyCode::Keypad9, 0x4A => KeyCode::KeypadMinus, 0x4B => KeyCode::Keypad4,
-        0x4C => KeyCode::Keypad5, 0x4D => KeyCode::Keypad6, 0x4E => KeyCode::KeypadPlus,
-        0x4F => KeyCode::Keypad1, 0x50 => KeyCode::Keypad2, 0x51 => KeyCode::Keypad3,
-        0x52 => KeyCode::Keypad0, 0x53 => KeyCode::KeypadPeriod, 0x57 => KeyCode::F11,
+        0x02 => KeyCode::Digit1,
+        0x03 => KeyCode::Digit2,
+        0x04 => KeyCode::Digit3,
+        0x05 => KeyCode::Digit4,
+        0x06 => KeyCode::Digit5,
+        0x07 => KeyCode::Digit6,
+        0x08 => KeyCode::Digit7,
+        0x09 => KeyCode::Digit8,
+        0x0A => KeyCode::Digit9,
+        0x0B => KeyCode::Digit0,
+        0x0C => KeyCode::Minus,
+        0x0D => KeyCode::Equal,
+        0x0E => KeyCode::Backspace,
+        0x0F => KeyCode::Tab,
+        0x10 => KeyCode::Q,
+        0x11 => KeyCode::W,
+        0x12 => KeyCode::E,
+        0x13 => KeyCode::R,
+        0x14 => KeyCode::T,
+        0x15 => KeyCode::Y,
+        0x16 => KeyCode::U,
+        0x17 => KeyCode::I,
+        0x18 => KeyCode::O,
+        0x19 => KeyCode::P,
+        0x1A => KeyCode::LeftBracket,
+        0x1B => KeyCode::RightBracket,
+        0x1C => KeyCode::Enter,
+        0x1D => KeyCode::LeftControl,
+        0x1E => KeyCode::A,
+        0x1F => KeyCode::S,
+        0x20 => KeyCode::D,
+        0x21 => KeyCode::F,
+        0x22 => KeyCode::G,
+        0x23 => KeyCode::H,
+        0x24 => KeyCode::J,
+        0x25 => KeyCode::K,
+        0x26 => KeyCode::L,
+        0x27 => KeyCode::Semicolon,
+        0x28 => KeyCode::Apostrophe,
+        0x29 => KeyCode::Grave,
+        0x2A => KeyCode::LeftShift,
+        0x2B => KeyCode::Backslash,
+        0x2C => KeyCode::Z,
+        0x2D => KeyCode::X,
+        0x2E => KeyCode::C,
+        0x2F => KeyCode::V,
+        0x30 => KeyCode::B,
+        0x31 => KeyCode::N,
+        0x32 => KeyCode::M,
+        0x33 => KeyCode::Comma,
+        0x34 => KeyCode::Period,
+        0x35 => KeyCode::Slash,
+        0x36 => KeyCode::RightShift,
+        0x37 => KeyCode::KeypadMultiply,
+        0x38 => KeyCode::LeftAlt,
+        0x39 => KeyCode::Space,
+        0x3A => KeyCode::CapsLock,
+        0x3B => KeyCode::F1,
+        0x3C => KeyCode::F2,
+        0x3D => KeyCode::F3,
+        0x3E => KeyCode::F4,
+        0x3F => KeyCode::F5,
+        0x40 => KeyCode::F6,
+        0x41 => KeyCode::F7,
+        0x42 => KeyCode::F8,
+        0x43 => KeyCode::F9,
+        0x44 => KeyCode::F10,
+        0x45 => KeyCode::NumLock,
+        0x46 => KeyCode::ScrollLock,
+        0x47 => KeyCode::Keypad7,
+        0x48 => KeyCode::Keypad8,
+        0x49 => KeyCode::Keypad9,
+        0x4A => KeyCode::KeypadMinus,
+        0x4B => KeyCode::Keypad4,
+        0x4C => KeyCode::Keypad5,
+        0x4D => KeyCode::Keypad6,
+        0x4E => KeyCode::KeypadPlus,
+        0x4F => KeyCode::Keypad1,
+        0x50 => KeyCode::Keypad2,
+        0x51 => KeyCode::Keypad3,
+        0x52 => KeyCode::Keypad0,
+        0x53 => KeyCode::KeypadPeriod,
+        0x57 => KeyCode::F11,
         0x58 => KeyCode::F12,
         _ => KeyCode::Unknown,
     }
@@ -176,45 +258,200 @@ fn map_key(scan: u8, extended: bool) -> KeyCode {
 
 fn translate_scancode(scan: u8, extended: bool, modifiers: Modifiers) -> Option<u8> {
     if extended {
-        return match scan { 0x1C => Some(b'\n'), _ => None };
+        return match scan {
+            0x1C => Some(b'\n'),
+            _ => None,
+        };
     }
     let shift = modifiers.contains(Modifiers::SHIFT);
     let caps = modifiers.contains(Modifiers::CAPS_LOCK);
     let letter = match scan {
-        0x10 => Some(b'q'), 0x11 => Some(b'w'), 0x12 => Some(b'e'), 0x13 => Some(b'r'),
-        0x14 => Some(b't'), 0x15 => Some(b'y'), 0x16 => Some(b'u'), 0x17 => Some(b'i'),
-        0x18 => Some(b'o'), 0x19 => Some(b'p'), 0x1E => Some(b'a'), 0x1F => Some(b's'),
-        0x20 => Some(b'd'), 0x21 => Some(b'f'), 0x22 => Some(b'g'), 0x23 => Some(b'h'),
-        0x24 => Some(b'j'), 0x25 => Some(b'k'), 0x26 => Some(b'l'), 0x2C => Some(b'z'),
-        0x2D => Some(b'x'), 0x2E => Some(b'c'), 0x2F => Some(b'v'), 0x30 => Some(b'b'),
-        0x31 => Some(b'n'), 0x32 => Some(b'm'), _ => None,
+        0x10 => Some(b'q'),
+        0x11 => Some(b'w'),
+        0x12 => Some(b'e'),
+        0x13 => Some(b'r'),
+        0x14 => Some(b't'),
+        0x15 => Some(b'y'),
+        0x16 => Some(b'u'),
+        0x17 => Some(b'i'),
+        0x18 => Some(b'o'),
+        0x19 => Some(b'p'),
+        0x1E => Some(b'a'),
+        0x1F => Some(b's'),
+        0x20 => Some(b'd'),
+        0x21 => Some(b'f'),
+        0x22 => Some(b'g'),
+        0x23 => Some(b'h'),
+        0x24 => Some(b'j'),
+        0x25 => Some(b'k'),
+        0x26 => Some(b'l'),
+        0x2C => Some(b'z'),
+        0x2D => Some(b'x'),
+        0x2E => Some(b'c'),
+        0x2F => Some(b'v'),
+        0x30 => Some(b'b'),
+        0x31 => Some(b'n'),
+        0x32 => Some(b'm'),
+        _ => None,
     };
     if let Some(letter) = letter {
-        return Some(if shift ^ caps { letter.to_ascii_uppercase() } else { letter });
+        return Some(if shift ^ caps {
+            letter.to_ascii_uppercase()
+        } else {
+            letter
+        });
     }
     Some(match scan {
-        0x02 => if shift { b'!' } else { b'1' },
-        0x03 => if shift { b'@' } else { b'2' },
-        0x04 => if shift { b'#' } else { b'3' },
-        0x05 => if shift { b'$' } else { b'4' },
-        0x06 => if shift { b'%' } else { b'5' },
-        0x07 => if shift { b'^' } else { b'6' },
-        0x08 => if shift { b'&' } else { b'7' },
-        0x09 => if shift { b'*' } else { b'8' },
-        0x0A => if shift { b'(' } else { b'9' },
-        0x0B => if shift { b')' } else { b'0' },
-        0x0C => if shift { b'_' } else { b'-' },
-        0x0D => if shift { b'+' } else { b'=' },
-        0x0E => 0x08, 0x0F => b'\t',
-        0x1A => if shift { b'{' } else { b'[' },
-        0x1B => if shift { b'}' } else { b']' },
-        0x1C => b'\n', 0x27 => if shift { b':' } else { b';' },
-        0x28 => if shift { b'"' } else { b'\'' },
-        0x29 => if shift { b'~' } else { b'`' },
-        0x2B => if shift { b'|' } else { b'\\' },
-        0x33 => if shift { b'<' } else { b',' },
-        0x34 => if shift { b'>' } else { b'.' },
-        0x35 => if shift { b'?' } else { b'/' },
+        0x02 => {
+            if shift {
+                b'!'
+            } else {
+                b'1'
+            }
+        }
+        0x03 => {
+            if shift {
+                b'@'
+            } else {
+                b'2'
+            }
+        }
+        0x04 => {
+            if shift {
+                b'#'
+            } else {
+                b'3'
+            }
+        }
+        0x05 => {
+            if shift {
+                b'$'
+            } else {
+                b'4'
+            }
+        }
+        0x06 => {
+            if shift {
+                b'%'
+            } else {
+                b'5'
+            }
+        }
+        0x07 => {
+            if shift {
+                b'^'
+            } else {
+                b'6'
+            }
+        }
+        0x08 => {
+            if shift {
+                b'&'
+            } else {
+                b'7'
+            }
+        }
+        0x09 => {
+            if shift {
+                b'*'
+            } else {
+                b'8'
+            }
+        }
+        0x0A => {
+            if shift {
+                b'('
+            } else {
+                b'9'
+            }
+        }
+        0x0B => {
+            if shift {
+                b')'
+            } else {
+                b'0'
+            }
+        }
+        0x0C => {
+            if shift {
+                b'_'
+            } else {
+                b'-'
+            }
+        }
+        0x0D => {
+            if shift {
+                b'+'
+            } else {
+                b'='
+            }
+        }
+        0x0E => 0x08,
+        0x0F => b'\t',
+        0x1A => {
+            if shift {
+                b'{'
+            } else {
+                b'['
+            }
+        }
+        0x1B => {
+            if shift {
+                b'}'
+            } else {
+                b']'
+            }
+        }
+        0x1C => b'\n',
+        0x27 => {
+            if shift {
+                b':'
+            } else {
+                b';'
+            }
+        }
+        0x28 => {
+            if shift {
+                b'"'
+            } else {
+                b'\''
+            }
+        }
+        0x29 => {
+            if shift {
+                b'~'
+            } else {
+                b'`'
+            }
+        }
+        0x2B => {
+            if shift {
+                b'|'
+            } else {
+                b'\\'
+            }
+        }
+        0x33 => {
+            if shift {
+                b'<'
+            } else {
+                b','
+            }
+        }
+        0x34 => {
+            if shift {
+                b'>'
+            } else {
+                b'.'
+            }
+        }
+        0x35 => {
+            if shift {
+                b'?'
+            } else {
+                b'/'
+            }
+        }
         0x39 => b' ',
         _ => return None,
     })
@@ -225,30 +462,44 @@ pub fn initialize() -> Result<(), InitError> {
     i8042::send_device_byte(false, 0xF4).map_err(|_| InitError::ControllerTimeout)?;
     let response = i8042::read_device_byte(false).map_err(|_| InitError::ControllerTimeout)?;
     if response != 0xFA {
-        return Err(if response == 0xFE { InitError::DeviceRejected } else { InitError::UnexpectedResponse(response) });
+        return Err(if response == 0xFE {
+            InitError::DeviceRejected
+        } else {
+            InitError::UnexpectedResponse(response)
+        });
     }
-    unsafe { *PARSER.0.get() = KeyboardParser::new(); }
+    unsafe {
+        *PARSER.0.get() = KeyboardParser::new();
+    }
     INITIALIZED.store(true, Ordering::Release);
     Ok(())
 }
 
-pub fn is_initialized() -> bool { INITIALIZED.load(Ordering::Acquire) }
+pub fn is_initialized() -> bool {
+    INITIALIZED.load(Ordering::Acquire)
+}
 
 pub fn pop_event() -> Option<KeyEvent> {
     let event = input::KEY_EVENTS.pop()?;
     if event.state == KeyState::Pressed && event.character.is_some() {
-        let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
+        let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            Some(v.saturating_sub(1))
+        });
     }
     Some(event)
 }
 
-pub fn has_pending_tty_event() -> bool { TTY_PENDING.load(Ordering::Acquire) != 0 }
+pub fn has_pending_tty_event() -> bool {
+    TTY_PENDING.load(Ordering::Acquire) != 0
+}
 
 pub fn pop_char() -> Option<u8> {
     loop {
         let event = pop_event()?;
         if event.state == KeyState::Pressed {
-            if let Some(character) = event.character { return Some(character); }
+            if let Some(character) = event.character {
+                return Some(character);
+            }
         }
     }
 }
@@ -256,12 +507,18 @@ pub fn pop_char() -> Option<u8> {
 /// Feeds one translated set-1 byte. Kept public for deterministic host tests.
 pub fn handle_scancode(byte: u8) -> bool {
     let event = unsafe { (&mut *PARSER.0.get()).feed(byte) };
-    let Some(event) = event else { return false; };
-    if !input::KEY_EVENTS.push(event) { return false; }
+    let Some(event) = event else {
+        return false;
+    };
+    if !input::KEY_EVENTS.push(event) {
+        return false;
+    }
     if event.state == KeyState::Pressed && event.character.is_some() {
         TTY_PENDING.fetch_add(1, Ordering::Release);
         true
-    } else { false }
+    } else {
+        false
+    }
 }
 
 /// IRQ1 handler body. It reads one byte and publishes a normalized key event.
@@ -311,7 +568,9 @@ mod tests {
     fn pause_sequence_is_ignored_and_parser_recovers() {
         let mut parser = KeyboardParser::new();
         parser.feed(0xE1);
-        for byte in [0x1D, 0x45, 0xE1, 0x9D, 0xC5] { assert_eq!(parser.feed(byte), None); }
+        for byte in [0x1D, 0x45, 0xE1, 0x9D, 0xC5] {
+            assert_eq!(parser.feed(byte), None);
+        }
         assert_eq!(parser.feed(0x1E).unwrap().character, Some(b'a'));
     }
 }

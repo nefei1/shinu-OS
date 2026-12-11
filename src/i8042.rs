@@ -17,18 +17,24 @@ static mut AUXILIARY_AVAILABLE: bool = false;
 #[inline]
 fn inb(port: u16) -> u8 {
     let value: u8;
-    unsafe { asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags)); }
+    unsafe {
+        asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags));
+    }
     value
 }
 
 #[inline]
 fn outb(port: u16, value: u8) {
-    unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags)); }
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags));
+    }
 }
 
 fn wait_input_empty() -> Result<(), ControllerError> {
     for _ in 0..WAIT_LIMIT {
-        if inb(STATUS_PORT) & 0x02 == 0 { return Ok(()); }
+        if inb(STATUS_PORT) & 0x02 == 0 {
+            return Ok(());
+        }
         core::hint::spin_loop();
     }
     Err(ControllerError::Timeout)
@@ -37,7 +43,9 @@ fn wait_input_empty() -> Result<(), ControllerError> {
 fn wait_output_full() -> Result<u8, ControllerError> {
     for _ in 0..WAIT_LIMIT {
         let status = inb(STATUS_PORT);
-        if status & 0x01 != 0 { return Ok(status); }
+        if status & 0x01 != 0 {
+            return Ok(status);
+        }
         core::hint::spin_loop();
     }
     Err(ControllerError::Timeout)
@@ -66,7 +74,9 @@ pub fn initialize() -> Result<bool, ControllerError> {
     controller_command(0xAD)?; // Disable first port.
     controller_command(0xA7)?; // Disable auxiliary port.
     for _ in 0..DRAIN_LIMIT {
-        if inb(STATUS_PORT) & 1 == 0 { break; }
+        if inb(STATUS_PORT) & 1 == 0 {
+            break;
+        }
         let _ = inb(DATA_PORT);
     }
 
@@ -82,14 +92,15 @@ pub fn initialize() -> Result<bool, ControllerError> {
     controller_command(0xAE)?; // Enable keyboard port.
 
     // Probe the auxiliary channel using the standard controller test command.
-    let auxiliary_available = if controller_command(0xA8).is_ok()
-        && controller_command(0xA9).is_ok()
-    {
-        match read_data() {
-            Ok((0, _)) => true,
-            _ => false,
-        }
-    } else { false };
+    let auxiliary_available =
+        if controller_command(0xA8).is_ok() && controller_command(0xA9).is_ok() {
+            match read_data() {
+                Ok((0, _)) => true,
+                _ => false,
+            }
+        } else {
+            false
+        };
 
     // Leave the auxiliary clock disabled until the mouse driver starts its
     // own bounded device-command transaction, whether or not the probe passed.
@@ -99,7 +110,9 @@ pub fn initialize() -> Result<bool, ControllerError> {
     controller_command(0x60)?;
     controller_data(config)?;
 
-    unsafe { AUXILIARY_AVAILABLE = auxiliary_available; }
+    unsafe {
+        AUXILIARY_AVAILABLE = auxiliary_available;
+    }
     Ok(auxiliary_available)
 }
 
@@ -110,7 +123,9 @@ pub fn auxiliary_available() -> bool {
 /// Sends one byte to the selected device. For the auxiliary channel the
 /// controller's 0xD4 prefix selects the second PS/2 port.
 pub fn send_device_byte(auxiliary: bool, value: u8) -> Result<(), ControllerError> {
-    if auxiliary { controller_command(0xD4)?; }
+    if auxiliary {
+        controller_command(0xD4)?;
+    }
     controller_data(value)
 }
 
@@ -128,8 +143,16 @@ pub fn read_device_byte(auxiliary: bool) -> Result<u8, ControllerError> {
 pub fn enable_irqs(keyboard: bool, mouse: bool) -> Result<(), ControllerError> {
     controller_command(0x20)?;
     let (mut config, _) = read_data()?;
-    if keyboard { config |= 1; } else { config &= !1; }
-    if mouse && auxiliary_available() { config |= 1 << 1; } else { config &= !(1 << 1); }
+    if keyboard {
+        config |= 1;
+    } else {
+        config &= !1;
+    }
+    if mouse && auxiliary_available() {
+        config |= 1 << 1;
+    } else {
+        config &= !(1 << 1);
+    }
     controller_command(0x60)?;
     controller_data(config)?;
     Ok(())
@@ -144,7 +167,9 @@ pub fn disable_irqs() -> Result<(), ControllerError> {
 }
 
 pub fn enable_auxiliary_port() -> Result<(), ControllerError> {
-    if !auxiliary_available() { return Err(ControllerError::AuxiliaryPortUnavailable); }
+    if !auxiliary_available() {
+        return Err(ControllerError::AuxiliaryPortUnavailable);
+    }
     controller_command(0xA8)?;
     Ok(())
 }

@@ -310,8 +310,22 @@ fn mouse_test_requested() -> bool {
     EXECUTABLE_CMDLINE
         .response()
         .map(|response| {
-            response.cmdline().split_ascii_whitespace()
+            response
+                .cmdline()
+                .split_ascii_whitespace()
                 .any(|argument| argument == "shinu.mouse-test=1")
+        })
+        .unwrap_or(false)
+}
+
+fn mouse_disabled_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.mouse-disable=1")
         })
         .unwrap_or(false)
 }
@@ -1016,7 +1030,8 @@ pub extern "C" fn kernel_main() -> ! {
         }
     } else { false };
 
-    let mouse_ready = if controller_ready {
+    let mouse_disabled = mouse_disabled_requested();
+    let mouse_ready = if controller_ready && !mouse_disabled {
         match mouse::initialize() {
             Ok(()) => {
                 serial_write(b"PS/2 mouse initialized; awaiting interrupt routing\r\n");
@@ -1027,7 +1042,13 @@ pub extern "C" fn kernel_main() -> ! {
                 false
             }
         }
-    } else { false };
+    } else {
+        if mouse_disabled {
+            serial_write(b"PS/2 mouse disabled for fallback verification\r\n");
+            serial_write(b"SHINU_MOUSE_OPTIONAL_FALLBACK_READY\r\n");
+        }
+        false
+    };
 
     let mut mouse_route_ready = false;
     let apic_ready = match apic_probe {
@@ -1073,7 +1094,9 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
     }
 
-    if i8042::enable_irqs(keyboard_ready, mouse_ready && mouse_route_ready).is_err() {
+    if controller_ready
+        && i8042::enable_irqs(keyboard_ready, mouse_ready && mouse_route_ready).is_err()
+    {
         serial_write(b"WARNING: i8042 device IRQ configuration failed; input devices remain unavailable\r\n");
     }
 

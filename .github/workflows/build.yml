@@ -32,7 +32,8 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs \\
+            src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+            src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs
 
       - name: Test bounded path normalization
@@ -507,6 +508,7 @@ jobs:
           grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MOUSE_OPTIONAL_FALLBACK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-pic.log

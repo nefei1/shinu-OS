@@ -30,9 +30,11 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= N {
-            let _ = self.dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_add(1))
-            });
+            let _ = self
+                .dropped
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    Some(v.saturating_add(1))
+                });
             return false;
         }
 
@@ -72,22 +74,112 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
 #[repr(u8)]
 pub enum KeyCode {
     Unknown = 0,
-    Escape, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0,
-    Minus, Equal, Backspace, Tab,
-    Q, W, E, R, T, Y, U, I, O, P, LeftBracket, RightBracket, Enter,
-    LeftControl, A, S, D, F, G, H, J, K, L, Semicolon, Apostrophe, Grave,
-    LeftShift, Backslash, Z, X, C, V, B, N, M, Comma, Period, Slash, RightShift,
-    KeypadMultiply, LeftAlt, Space, CapsLock,
-    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-    NumLock, ScrollLock,
-    Keypad7, Keypad8, Keypad9, KeypadMinus, Keypad4, Keypad5, Keypad6, KeypadPlus,
-    Keypad1, Keypad2, Keypad3, Keypad0, KeypadPeriod,
-    RightControl, RightAlt, KeypadEnter, KeypadSlash,
-    Home, Up, PageUp, Left, Right, End, Down, PageDown, Insert, Delete,
+    Escape,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Digit0,
+    Minus,
+    Equal,
+    Backspace,
+    Tab,
+    Q,
+    W,
+    E,
+    R,
+    T,
+    Y,
+    U,
+    I,
+    O,
+    P,
+    LeftBracket,
+    RightBracket,
+    Enter,
+    LeftControl,
+    A,
+    S,
+    D,
+    F,
+    G,
+    H,
+    J,
+    K,
+    L,
+    Semicolon,
+    Apostrophe,
+    Grave,
+    LeftShift,
+    Backslash,
+    Z,
+    X,
+    C,
+    V,
+    B,
+    N,
+    M,
+    Comma,
+    Period,
+    Slash,
+    RightShift,
+    KeypadMultiply,
+    LeftAlt,
+    Space,
+    CapsLock,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    NumLock,
+    ScrollLock,
+    Keypad7,
+    Keypad8,
+    Keypad9,
+    KeypadMinus,
+    Keypad4,
+    Keypad5,
+    Keypad6,
+    KeypadPlus,
+    Keypad1,
+    Keypad2,
+    Keypad3,
+    Keypad0,
+    KeypadPeriod,
+    RightControl,
+    RightAlt,
+    KeypadEnter,
+    KeypadSlash,
+    Home,
+    Up,
+    PageUp,
+    Left,
+    Right,
+    End,
+    Down,
+    PageDown,
+    Insert,
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyState { Pressed, Released }
+pub enum KeyState {
+    Pressed,
+    Released,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Modifiers(pub u8);
@@ -98,7 +190,9 @@ impl Modifiers {
     pub const ALT: u8 = 1 << 2;
     pub const CAPS_LOCK: u8 = 1 << 3;
 
-    pub const fn contains(self, flag: u8) -> bool { self.0 & flag != 0 }
+    pub const fn contains(self, flag: u8) -> bool {
+        self.0 & flag != 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,11 +231,16 @@ static DISPLAY_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 static POINTER_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_display_size(width: usize, height: usize) {
-    if width == 0 || height == 0 { return; }
+    if width == 0 || height == 0 {
+        return;
+    }
     DISPLAY_WIDTH.store(width, Ordering::Release);
     DISPLAY_HEIGHT.store(height, Ordering::Release);
     POINTER_X.store((width / 2).min(i32::MAX as usize) as i32, Ordering::Release);
-    POINTER_Y.store((height / 2).min(i32::MAX as usize) as i32, Ordering::Release);
+    POINTER_Y.store(
+        (height / 2).min(i32::MAX as usize) as i32,
+        Ordering::Release,
+    );
 }
 
 pub fn pointer_snapshot() -> PointerSnapshot {
@@ -157,18 +256,30 @@ pub fn pointer_snapshot() -> PointerSnapshot {
 pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) {
     let width = DISPLAY_WIDTH.load(Ordering::Acquire);
     let height = DISPLAY_HEIGHT.load(Ordering::Acquire);
-    let mut x = POINTER_X.load(Ordering::Relaxed).saturating_add(i32::from(delta_x));
-    let mut y = POINTER_Y.load(Ordering::Relaxed).saturating_add(i32::from(delta_y));
+    let mut x = POINTER_X
+        .load(Ordering::Relaxed)
+        .saturating_add(i32::from(delta_x));
+    let mut y = POINTER_Y
+        .load(Ordering::Relaxed)
+        .saturating_add(i32::from(delta_y));
 
-    if width != 0 { x = x.clamp(0, width.saturating_sub(1).min(i32::MAX as usize) as i32); }
-    if height != 0 { y = y.clamp(0, height.saturating_sub(1).min(i32::MAX as usize) as i32); }
+    if width != 0 {
+        x = x.clamp(0, width.saturating_sub(1).min(i32::MAX as usize) as i32);
+    }
+    if height != 0 {
+        y = y.clamp(0, height.saturating_sub(1).min(i32::MAX as usize) as i32);
+    }
 
     POINTER_X.store(x, Ordering::Release);
     POINTER_Y.store(y, Ordering::Release);
     POINTER_BUTTONS.store(buttons & 0x07, Ordering::Release);
 
     POINTER_EVENTS.push(PointerEvent {
-        delta_x, delta_y, x, y, buttons: buttons & 0x07,
+        delta_x,
+        delta_y,
+        x,
+        y,
+        buttons: buttons & 0x07,
     });
 }
 
