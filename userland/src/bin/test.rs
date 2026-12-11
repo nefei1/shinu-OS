@@ -531,14 +531,14 @@ fn run_shared_memory_self_test() -> bool {
 
     // Invalid output pointers must not publish a mapping.
     let valid_output = 0x0000_7FFF_FFFF_E000;
-    if raw_syscall4(16, handle as u64, 0x1000, valid_output, 0) != -14
-        || raw_syscall4(16, handle as u64, 0, valid_output, 0) != -14
-        || raw_syscall4(16, handle as u64, 0xFFFF_8000_0000_0000, valid_output, 0) != -14
-        || raw_syscall4(16, handle as u64, u64::MAX - 3, valid_output, 0) != -14
-        || raw_syscall4(16, handle as u64, valid_output, 0, 0) != -14
-        || raw_syscall4(16, handle as u64, valid_output, 0xFFFF_8000_0000_0000, 0) != -14
-        || raw_syscall4(16, handle as u64, valid_output, u64::MAX - 3, 0) != -14
-        || raw_syscall4(16, handle as u64, valid_output, valid_output + 4, 0) != -14 {
+    if raw_syscall4(23, handle as u64, 0x1000, valid_output, 0) != -14
+        || raw_syscall4(23, handle as u64, 0, valid_output, 0) != -14
+        || raw_syscall4(23, handle as u64, 0xFFFF_8000_0000_0000, valid_output, 0) != -14
+        || raw_syscall4(23, handle as u64, u64::MAX - 3, valid_output, 0) != -14
+        || raw_syscall4(23, handle as u64, valid_output, 0, 0) != -14
+        || raw_syscall4(23, handle as u64, valid_output, 0xFFFF_8000_0000_0000, 0) != -14
+        || raw_syscall4(23, handle as u64, valid_output, u64::MAX - 3, 0) != -14
+        || raw_syscall4(23, handle as u64, valid_output, valid_output + 4, 0) != -14 {
         shm_fail!("13");
     }
 
