@@ -1,6 +1,6 @@
 use core::arch::asm;
 
-use crate::{clock, fpu::FxState, interrupts, keyboard};
+use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
 
 #[repr(C)]
 pub struct IrqReturn {
@@ -203,6 +203,15 @@ pub fn enable_keyboard_irq() {
     outb(PIC1_DATA, current_mask & !(1 << 1));
 }
 
+/// Unmasks the auxiliary PS/2 line and the master cascade only after a mouse
+/// handler and its event queue are ready.
+pub fn enable_mouse_irq() {
+    let slave_mask = inb(PIC2_DATA);
+    outb(PIC2_DATA, slave_mask & !(1 << 4));
+    let master_mask = inb(PIC1_DATA);
+    outb(PIC1_DATA, master_mask & !(1 << 2));
+}
+
 fn acknowledge(vector: u64) {
     if (IRQ_BASE + 8..IRQ_BASE + 16).contains(&vector) {
         outb(PIC2_COMMAND, PIC_EOI);
@@ -222,6 +231,12 @@ fn handle_irq(vector: u64) {
             if keyboard::handle_interrupt() {
                 crate::scheduler::notify_input_ready();
             }
+        }
+        vector if vector == IRQ_BASE + 12 => {
+            mouse::handle_interrupt();
+        }
+        vector if vector == u64::from(interrupts::MOUSE_VECTOR) => {
+            mouse::handle_interrupt();
         }
         vector if vector == u64::from(interrupts::VIRTIO_BLOCK_VECTOR) => {
             crate::virtio_blk::handle_completion_interrupt();
