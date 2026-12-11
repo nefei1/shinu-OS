@@ -40,7 +40,10 @@ mod graphics;
 mod fat32;
 mod fat32_lfn;
 mod heap;
+mod i8042;
+mod input;
 mod keyboard;
+mod mouse;
 mod interrupts;
 mod memory;
 mod paging;
@@ -639,6 +642,7 @@ pub extern "C" fn kernel_main() -> ! {
 
     let video_ready = framebuffer_info.and_then(|info| terminal::initialize(info).ok());
     if let Some((width, height)) = video_ready {
+        input::set_display_size(width, height);
         serial_write(b"Framebuffer graphics: ");
         serial_write_u64(width as u64);
         serial_write(b"x");
@@ -945,24 +949,60 @@ pub extern "C" fn kernel_main() -> ! {
     }
     serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
 
-    let keyboard_ready = match keyboard::initialize() {
-        Ok(()) => {
-            serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
+    let controller_ready = match i8042::initialize() {
+        Ok(auxiliary) => {
+            serial_write(if auxiliary {
+                b"i8042 controller initialized; auxiliary channel detected\r\n"
+            } else {
+                b"i8042 controller initialized; auxiliary channel unavailable\r\n"
+            });
             true
         }
         Err(_) => {
-            serial_write(b"WARNING: PS/2 keyboard unavailable\r\n");
+            serial_write(b"WARNING: i8042 controller unavailable\r\n");
             false
         }
     };
 
+    let keyboard_ready = if controller_ready {
+        match keyboard::initialize() {
+            Ok(()) => {
+                serial_write(b"PS/2 keyboard initialized; awaiting interrupt routing\r\n");
+                true
+            }
+            Err(_) => {
+                serial_write(b"WARNING: PS/2 keyboard unavailable\r\n");
+                false
+            }
+        }
+    } else { false };
+
+    let mouse_ready = if controller_ready {
+        match mouse::initialize() {
+            Ok(()) => {
+                serial_write(b"PS/2 mouse initialized; awaiting interrupt routing\r\n");
+                true
+            }
+            Err(_) => {
+                serial_write(b"WARNING: optional PS/2 mouse unavailable; continuing without pointer input\r\n");
+                false
+            }
+        }
+    } else { false };
+
+    let mut mouse_route_ready = false;
     let apic_ready = match apic_probe {
-        Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready) {
+        Some((info, probe)) => match apic::initialize(&info, &probe, keyboard_ready, mouse_ready) {
             Ok(routes) => {
                 serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
                 serial_write_u64(routes.local_timer_initial_count as u64);
                 if let Some(gsi) = routes.keyboard_gsi {
                     serial_write(b", keyboard GSI ");
+                    serial_write_u64(gsi as u64);
+                }
+                if let Some(gsi) = routes.mouse_gsi {
+                    mouse_route_ready = true;
+                    serial_write(b", mouse GSI ");
                     serial_write_u64(gsi as u64);
                 }
                 if routes.local_nmi_lint_mask != 0 {
@@ -985,11 +1025,17 @@ pub extern "C" fn kernel_main() -> ! {
                 serial_write(b"WARNING: MADT I/O APIC NMI sources are not yet supported; leaving their routes untouched\r\n");
             }
         }
-        if keyboard_ready {
-            pic::enable_keyboard_irq();
+        if keyboard_ready { pic::enable_keyboard_irq(); }
+        if mouse_ready {
+            pic::enable_mouse_irq();
+            mouse_route_ready = true;
         }
         serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
+    }
+
+    if i8042::enable_irqs(keyboard_ready, mouse_ready && mouse_route_ready).is_err() {
+        serial_write(b"WARNING: i8042 device IRQ configuration failed; input devices remain unavailable\r\n");
     }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {
