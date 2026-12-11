@@ -45,21 +45,37 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 return response
 
     command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+    mice_response = command({"execute": "query-mice", "id": "query-mice"}, "query-mice")
+    mice = mice_response.get("return", [])
+    ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
+    if not ps2_mice:
+        raise SystemExit(f"QEMU did not expose a PS/2 mouse: {mice!r}")
+
+    selected_mouse = next((mouse for mouse in ps2_mice if mouse.get("current")), ps2_mice[0])
     command({
-        "execute": "input-send-event",
-        "arguments": {
-            "events": [
-                {"type": "rel", "data": {"axis": "x", "value": 45}},
-                {"type": "rel", "data": {"axis": "y", "value": -25}},
-                {"type": "btn", "data": {"button": "left", "down": True}},
-                {"type": "btn", "data": {"button": "left", "down": False}},
-            ]
-        },
-        "id": "send-mouse",
-    }, "send-mouse")
+        "execute": "human-monitor-command",
+        "arguments": {"command-line": f"mouse_set {selected_mouse['index']}"},
+        "id": "select-ps2-mouse",
+    }, "select-ps2-mouse")
+
+    for command_id, command_line in [
+        ("move-mouse", "mouse_move 45 -25"),
+        ("press-left", "mouse_button 1"),
+        ("release-left", "mouse_button 0"),
+    ]:
+        command({
+            "execute": "human-monitor-command",
+            "arguments": {"command-line": command_line},
+            "id": command_id,
+        }, command_id)
 
 deadline = time.monotonic() + 8
 while not (log_contains(b"SHINU_MOUSE_MOTION_READY") and log_contains(b"SHINU_MOUSE_BUTTON_READY")):
     if time.monotonic() > deadline:
+        try:
+            with open(LOG_PATH, "r", encoding="utf-8", errors="replace") as stream:
+                print(stream.read())
+        except FileNotFoundError:
+            pass
         raise SystemExit("PS/2 mouse IRQ path did not publish movement and button events.")
     time.sleep(0.05)
