@@ -107,11 +107,13 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
             return Ok(count);
         }
 
-        let Some(character) = keyboard::pop_char() else {
-            scheduler::wait_for_input(keyboard::has_pending_char)
+        let Some(event) = keyboard::pop_event() else {
+            scheduler::wait_for_input(keyboard::has_pending_tty_event)
                 .map_err(|_| TtyError::SchedulerUnavailable)?;
             continue;
         };
+        if event.state != crate::input::KeyState::Pressed { continue; }
+        let Some(character) = event.character else { continue; };
 
         match character {
             b'\n' => {
