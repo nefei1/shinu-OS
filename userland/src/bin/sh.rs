@@ -542,7 +542,7 @@ fn run_directory_syscall_self_test() {
     }
     let file_close = runtime::close(file as u64);
     let mut extra_closes_succeeded = true;
-    for descriptor in extra_descriptors.iter().copied() {
+    for descriptor in extra_descriptors.iter().take(extra_count).copied() {
         extra_closes_succeeded &= runtime::close(descriptor as u64) == 0;
     }
     let reused_close = runtime::close(reused as u64);
