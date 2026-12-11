@@ -340,6 +340,20 @@ fn degraded_gpt_is_rejected_without_writes() {
 }
 
 #[test]
+fn gpt_header_reserved_padding_must_be_zero() {
+    let mut disk = MemoryDisk::gpt_with_partition(100_000);
+    let mut primary = disk.sector(1);
+    primary[92] = 0xA5;
+    disk.set_sector(1, primary);
+
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::DegradedGpt)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
 fn gpt_unused_entry_with_nonzero_tail_is_rejected_without_writes() {
     let mut disk = MemoryDisk::gpt_with_partition(100_000);
     let backup_header_lba = disk.capacity - 1;
@@ -477,7 +491,6 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
             .unwrap(),
         14
     );
-    drop(file);
     let mut reopened = mounted.open(&mut disk, b"/PROVISION.TXT").unwrap();
     let mut contents = [0u8; 14];
     assert_eq!(

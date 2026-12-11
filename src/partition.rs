@@ -281,6 +281,7 @@ pub(crate) fn read_gpt_copy<B: BlockDevice>(
     if revision != GPT_REVISION_1_0
         || !(GPT_HEADER_MIN_SIZE..=SECTOR_SIZE).contains(&header_size)
         || reserved != 0
+        || header_sector[header_size..].iter().any(|byte| *byte != 0)
         || current_lba != header_lba
         || alternate_lba != expected_alternate_lba
         || first_usable_lba < 2
