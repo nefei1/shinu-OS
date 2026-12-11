@@ -844,6 +844,20 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     if code_segment & 0x3 == 0x3 {
         serial_write(b"SHINU_USER_EXCEPTION_VECTOR=");
         serial_write_u64(vector);
+        if vector == 14 {
+            let fault_address: u64;
+            unsafe {
+                asm!(
+                    "mov {}, cr2",
+                    out(reg) fault_address,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
+            serial_write(b"\r\nSHINU_USER_EXCEPTION_CR2=0x");
+            serial_write_hex(fault_address);
+            serial_write(b"\r\nSHINU_USER_EXCEPTION_ERROR=");
+            serial_write_u64(error_code);
+        }
         serial_write(b"\r\nSHINU_USER_EXCEPTION_RIP=0x");
         serial_write_hex(instruction_pointer);
         serial_write(b"\r\n");
