@@ -1065,7 +1065,7 @@ pub extern "C" fn kernel_main() -> ! {
     } else {
         if mouse_disabled {
             serial_write(b"PS/2 mouse disabled for fallback verification\r\n");
-            serial_write(b"SHINU_MOUSE_OPTIONAL_FALLBACK_READY\r\n");
+            serial_write(b"SHINU_MOUSE_DISABLED_FALLBACK\r\n");
         }
         false
     };
