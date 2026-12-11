@@ -951,11 +951,11 @@ pub extern "C" fn kernel_main() -> ! {
 
     let controller_ready = match i8042::initialize() {
         Ok(auxiliary) => {
-            serial_write(if auxiliary {
-                b"i8042 controller initialized; auxiliary channel detected\r\n"
+            if auxiliary {
+                serial_write(b"i8042 controller initialized; auxiliary channel detected\r\n");
             } else {
-                b"i8042 controller initialized; auxiliary channel unavailable\r\n"
-            });
+                serial_write(b"i8042 controller initialized; auxiliary channel unavailable\r\n");
+            }
             true
         }
         Err(_) => {
