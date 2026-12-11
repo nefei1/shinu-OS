@@ -750,7 +750,7 @@ fn run_descriptor_table_probe(marker: &[u8]) -> bool {
             }
             write_signed(*result);
         }
-        let _ = write_all(STDERR, b"\\n");
+        let _ = write_all(STDERR, b"\n");
     }
     if valid && close_ok {
         let _ = write_all(STDOUT, marker);
