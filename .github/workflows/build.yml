@@ -10,6 +10,42 @@ permissions:
   contents: read
 
 jobs:
+  host-tests:
+    name: Formatting and host-side tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install nightly-2026-06-07 --profile minimal --component rust-src --component rustfmt --target x86_64-unknown-none
+
+            - name: Check formatting of new Rust modules
+              run: |
+                rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
+                  src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+                  src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
+                  tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
+                  tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs
+
+            - name: Test bounded path normalization
+              run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
+
+            - name: Test framebuffer graphics primitives
+              run: cargo +nightly-2026-06-07 test --manifest-path tools/graphics-tests/Cargo.toml
+
+            - name: Test normalized input subsystem
+              run: cargo +nightly-2026-06-07 test --manifest-path tools/input-tests/Cargo.toml
+
+            - name: Test bounded process IPC mailbox
+              run: cargo +nightly-2026-06-07 test --manifest-path tools/ipc-tests/Cargo.toml
+
+            - name: Test shared-memory ABI limits and rights
+              run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
+
+            - name: Build and validate freestanding userland
+              run: make userland-test
   kernel-image:
     name: Build and boot Shinu
     runs-on: ubuntu-latest
@@ -25,32 +61,6 @@ jobs:
       - name: Install Rust toolchain
         run: |
           rustup toolchain install nightly-2026-06-07 --profile minimal --component rust-src --component rustfmt --target x86_64-unknown-none
-
-      - name: Check formatting of new Rust modules
-        run: |
-          rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
-            src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
-            tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
-            tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs
-
-      - name: Test bounded path normalization
-        run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
-
-      - name: Test framebuffer graphics primitives
-        run: cargo +nightly-2026-06-07 test --manifest-path tools/graphics-tests/Cargo.toml
-
-      - name: Test normalized input subsystem
-        run: cargo +nightly-2026-06-07 test --manifest-path tools/input-tests/Cargo.toml
-
-      - name: Test bounded process IPC mailbox
-        run: cargo +nightly-2026-06-07 test --manifest-path tools/ipc-tests/Cargo.toml
-
-      - name: Test shared-memory ABI limits and rights
-        run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
-
-      - name: Build and validate freestanding userland
-        run: make userland-test
 
       - name: Build bootable normal image
         run: |
