@@ -1680,14 +1680,15 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
-    let descriptor = state.tasks[current].user_files[descriptor]
+    let descriptor_slot = descriptor;
+    let descriptor = state.tasks[current].user_files[descriptor_slot]
         .take()
         .ok_or(UserFileError::InvalidDescriptor)?;
     drop(descriptor);
     crate::serial_write(b"SHINU_FD_CLOSE task=");
     crate::serial_write(&[b'0' + current as u8]);
     crate::serial_write(b" slot=");
-    crate::serial_write(&[b'0' + descriptor as u8]);
+    crate::serial_write(&[b'0' + descriptor_slot as u8]);
     crate::serial_write(b"\\r\\n");
     Ok(())
 }
