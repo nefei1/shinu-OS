@@ -15,7 +15,6 @@ pub(crate) enum VideoError {
     AlreadyInitialized,
 }
 
-#[derive(Clone, Copy)]
 #[derive(Clone, Copy, Debug)]
 struct Channel {
     maximum: u32,
@@ -48,7 +47,6 @@ pub(crate) struct FramebufferInfo {
     address: usize,
     width: usize,
     height: usize,
-    pitch: usize,
     stride: usize,
     red: Channel,
     green: Channel,
@@ -131,7 +129,6 @@ impl FramebufferInfo {
             address: address as usize,
             width,
             height,
-            pitch,
             stride,
             red,
             green,
@@ -290,10 +287,23 @@ impl Surface {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PixelFormat {
+    red: Channel,
+    green: Channel,
+    blue: Channel,
+}
+
+impl PixelFormat {
+    fn pack(self, color: (u8, u8, u8)) -> u32 {
+        self.red.pack(color.0) | self.green.pack(color.1) | self.blue.pack(color.2)
+    }
+}
+
 /// Owns the off-screen surface and delegates all physical framebuffer writes
 /// to the private scanout backend. Drawing methods do not allocate.
 pub(crate) struct Graphics {
-    info: FramebufferInfo,
+    format: PixelFormat,
     surface: Surface,
     scanout: Scanout,
 }
@@ -305,9 +315,14 @@ impl Graphics {
             address: info.address as *mut u32,
             stride: info.stride,
         };
+        let format = PixelFormat {
+            red: info.red,
+            green: info.green,
+            blue: info.blue,
+        };
 
         Ok(Self {
-            info,
+            format,
             surface,
             scanout,
         })
@@ -322,7 +337,7 @@ impl Graphics {
     }
 
     pub(crate) fn put_pixel(&mut self, x: usize, y: usize, color: (u8, u8, u8)) {
-        self.surface.put_pixel(x, y, self.info.pack_color(color));
+        self.surface.put_pixel(x, y, self.format.pack(color));
     }
 
     pub(crate) fn fill_rect(
