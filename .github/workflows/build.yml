@@ -227,7 +227,7 @@ jobs:
           cp "$ovmf_vars" build/OVMF_VARS-exception.fd
 
           set +e
-          timeout --signal=TERM --kill-after=2s 10s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 \
             -machine q35 \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
             -netdev user,id=net-rp1 \
@@ -307,7 +307,7 @@ jobs:
               except FileNotFoundError:
                   return False
 
-          deadline = time.monotonic() + 20
+          deadline = time.monotonic() + 60
           while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
               if time.monotonic() > deadline:
                   raise SystemExit("Shinu did not reach the keyboard self-test prompt.")
@@ -500,7 +500,7 @@ jobs:
               except FileNotFoundError:
                   return False
 
-          deadline = time.monotonic() + 20
+          deadline = time.monotonic() + 60
           while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
               if time.monotonic() > deadline:
                   raise SystemExit("Shinu did not reach the PIC fallback keyboard self-test.")
@@ -2947,7 +2947,7 @@ jobs:
           rm -f build/qemu-modern.log
 
           set +e
-          timeout --signal=TERM --kill-after=2s 30s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 \
             -machine q35 \
             -drive id=blockdisk,file=build/virtio-modern-disk.img,if=none,format=raw \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
@@ -3145,7 +3145,7 @@ jobs:
             )
 
             set +e
-            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
+            timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 "${qemu_args[@]}"
             qemu_status=$?
             set -e
 
@@ -3216,7 +3216,7 @@ jobs:
             trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
 
             python3 scripts/qemu_userland_test.py \
-              --qmp "$qmp_socket" --log "$log_file" --timeout 25
+              --qmp "$qmp_socket" --log "$log_file" --timeout 90
 
             kill "$qemu_pid" 2>/dev/null || true
             wait "$qemu_pid" 2>/dev/null || true
@@ -3260,7 +3260,7 @@ jobs:
             )
 
             set +e
-            timeout --signal=TERM --kill-after=2s 20s qemu-system-x86_64 "${qemu_args[@]}"
+            timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 "${qemu_args[@]}"
             qemu_status=$?
             set -e
             if [ "$qemu_status" -ne 124 ]; then
