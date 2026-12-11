@@ -499,7 +499,7 @@ fn run_directory_syscall_self_test() {
             write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-capacity\n");
             let _ = runtime::close(file as u64);
             let _ = runtime::close(directory as u64);
-            for opened in extra_descriptors {
+            for opened in extra_descriptors.iter().copied() {
                 if opened >= 0 { let _ = runtime::close(opened as u64); }
             }
             return;
@@ -510,7 +510,7 @@ fn run_directory_syscall_self_test() {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-overflow\n");
         let _ = runtime::close(file as u64);
         let _ = runtime::close(directory as u64);
-        for opened in extra_descriptors {
+        for opened in extra_descriptors.iter().copied() {
             if opened >= 0 { let _ = runtime::close(opened as u64); }
         }
         if overflow >= 0 { let _ = runtime::close(overflow as u64); }
@@ -519,7 +519,7 @@ fn run_directory_syscall_self_test() {
     if runtime::close(directory as u64) != 0 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-close\n");
         let _ = runtime::close(file as u64);
-        for opened in extra_descriptors {
+        for opened in extra_descriptors.iter().copied() {
             let _ = runtime::close(opened as u64);
         }
         return;
@@ -528,7 +528,7 @@ fn run_directory_syscall_self_test() {
     if reused != directory {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-reuse\n");
         let _ = runtime::close(file as u64);
-        for opened in extra_descriptors {
+        for opened in extra_descriptors.iter().copied() {
             let _ = runtime::close(opened as u64);
         }
         if reused >= 0 { let _ = runtime::close(reused as u64); }
@@ -536,7 +536,7 @@ fn run_directory_syscall_self_test() {
     }
     let file_close = runtime::close(file as u64);
     let mut extra_closes_succeeded = true;
-    for opened in extra_descriptors {
+    for opened in extra_descriptors.iter().copied() {
         extra_closes_succeeded &= runtime::close(opened as u64) == 0;
     }
     let reused_close = runtime::close(reused as u64);
