@@ -64,11 +64,16 @@ fn parse_pid_argument(pointer: *const u8) -> Option<u64> {
     None
 }
 
-fn ipc_hold_process(parent_pid: u64) -> i64 {
+fn ipc_hold_process(parent_pid: u64, main_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || shinu_userland::ipc_allow(main_pid) != 0
+        || shinu_userland::ipc_send(parent_pid, b"hold-ready") != 10 {
+        return 109;
+    }
     let mut message = [0u8; 16];
     let mut sender = 0u64;
     let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-    if length != 7 || sender != parent_pid || &message[..7] != b"release" {
+    if length != 7 || sender != main_pid || &message[..7] != b"release" {
         return 110;
     }
     0
@@ -91,6 +96,9 @@ fn ipc_sender_process(parent_pid: u64) -> i64 {
 }
 
 fn ipc_server_process(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 126;
+    }
     let mut scratch = [0u8; 8];
     if shinu_userland::ipc_receive(
         &mut scratch,
@@ -103,14 +111,29 @@ fn ipc_server_process(parent_pid: u64) -> i64 {
 
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid, &mut parent_argument);
+    let server_pid = shinu_userland::getpid();
+    if server_pid <= 0 {
+        return 127;
+    }
+    let mut server_argument = [0u8; 21];
+    write_pid_argument(server_pid as u64, &mut server_argument);
     let hold_arguments = [
         b"test.elf\0".as_ptr(),
         b"ipc-hold\0".as_ptr(),
+        server_argument.as_ptr(),
         parent_argument.as_ptr(),
     ];
     let hold_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &hold_arguments);
     if hold_pid <= 0 {
         return 112;
+    }
+
+    let mut hold_ready = [0u8; 10];
+    let mut hold_sender = 0u64;
+    if shinu_userland::ipc_receive(&mut hold_ready, Some(&mut hold_sender), 0) != 10
+        || &hold_ready != b"hold-ready"
+        || hold_sender != hold_pid as u64 {
+        return 128;
     }
 
     let ready = (hold_pid as u64).to_le_bytes();
@@ -160,6 +183,17 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     if server_pid <= 0 {
         return false;
     }
+    if shinu_userland::ipc_allow(0) != -22
+        || shinu_userland::ipc_allow(parent_pid) != -22
+        || shinu_userland::ipc_allow(u64::MAX) != -22
+        || shinu_userland::ipc_allow(i64::MAX as u64) != -3
+        || shinu_userland::ipc_deny(0) != -22
+        || shinu_userland::ipc_deny(parent_pid) != -22
+        || shinu_userland::ipc_deny(u64::MAX) != -22
+        || shinu_userland::ipc_deny(i64::MAX as u64) != 0
+        || shinu_userland::ipc_send(server_pid as u64, b"unauthorized") != -13 {
+        return false;
+    }
 
     let mut ready = [0u8; 8];
     let mut sender = 0u64;
@@ -188,7 +222,8 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         return false;
     }
     let hold_pid = u64::from_le_bytes(ready);
-    if hold_pid == 0 || hold_pid == server_pid as u64 {
+    if hold_pid == 0 || hold_pid == server_pid as u64
+        || shinu_userland::ipc_allow(server_pid as u64) != 0 {
         return false;
     }
     if shinu_userland::ipc_receive(
@@ -244,7 +279,9 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     if shinu_userland::wait(server_pid as u64, &mut server_status) != 0 || server_status != 0 {
         return false;
     }
-    if shinu_userland::ipc_send(server_pid as u64, b"x") != -3
+    if shinu_userland::ipc_deny(server_pid as u64) != 0
+        || shinu_userland::ipc_deny(server_pid as u64) != 0
+        || shinu_userland::ipc_send(server_pid as u64, b"x") != -3
         || shinu_userland::ipc_send(hold_pid, b"x") != -3
     {
         return false;
@@ -313,6 +350,10 @@ const SHM_TEST_SIZE: usize = 2 * 1024 * 1024 + 1;
 const SHM_TEST_MAPPED_SIZE: u64 = 2 * 1024 * 1024 + 4096;
 
 fn shared_memory_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || shinu_userland::ipc_send(parent_pid, b"shm-ready") != 9 {
+        return 127;
+    }
     let mut message = [0u8; 24];
     let mut sender = 0u64;
     if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 24 || sender != parent_pid {
@@ -383,6 +424,10 @@ fn shared_memory_child(parent_pid: u64) -> i64 {
 }
 
 fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || shinu_userland::ipc_send(parent_pid, b"revoke-ready") != 12 {
+        return 147;
+    }
     let mut message = [0u8; 16];
     let mut sender = 0u64;
     if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 16 || sender != parent_pid {
@@ -421,6 +466,9 @@ fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
 }
 
 fn shared_memory_hold_object(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 156;
+    }
     let creator_handle = shinu_userland::shm_create(4096);
     if creator_handle <= 0 {
         return 150;
@@ -480,6 +528,12 @@ fn run_shared_memory_self_test() -> bool {
     ];
     let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &child_arguments);
     if child_pid <= 0 { return false; }
+    let mut shm_ready = [0u8; 9];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut shm_ready, Some(&mut sender), 0) != 9
+        || &shm_ready != b"shm-ready" || sender != child_pid as u64 {
+        return false;
+    }
 
     let mut child_handles = [0u64; 8];
     child_handles[0] = shinu_userland::shm_grant(
@@ -570,6 +624,11 @@ fn run_shared_memory_self_test() -> bool {
     ];
     let revoke_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &revoke_arguments);
     if revoke_pid <= 0 { return false; }
+    let mut revoke_ready = [0u8; 12];
+    if shinu_userland::ipc_receive(&mut revoke_ready, Some(&mut sender), 0) != 12
+        || &revoke_ready != b"revoke-ready" || sender != revoke_pid as u64 {
+        return false;
+    }
     let mut revoke_handles = [0u64; 8];
     for slot in 0..revoke_handles.len() {
         let rights = if slot == 0 {
@@ -727,8 +786,14 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if argc == 3 && argument_equals(arguments[1], b"ipc-server") {
         return parse_pid_argument(arguments[2]).map_or(117, ipc_server_process);
     }
-    if argc == 3 && argument_equals(arguments[1], b"ipc-hold") {
-        return parse_pid_argument(arguments[2]).map_or(118, ipc_hold_process);
+    if argc == 4 && argument_equals(arguments[1], b"ipc-hold") {
+        let Some(server_pid) = parse_pid_argument(arguments[2]) else {
+            return 118;
+        };
+        let Some(main_pid) = parse_pid_argument(arguments[3]) else {
+            return 118;
+        };
+        return ipc_hold_process(server_pid, main_pid);
     }
     if argc == 3 && argument_equals(arguments[1], b"ipc-sender") {
         return parse_pid_argument(arguments[2]).map_or(122, ipc_sender_process);
