@@ -149,3 +149,7 @@ Shared-memory syscall errors use the kernel's negative errno convention:
 | `-24` | Global object table or target process handle table is full. |
 
 `shm_revoke` returns the number of other process-local handles revoked; it does not close or unmap the caller's own handle.
+
+## First-run storage provisioning
+
+When no mountable FAT32 root volume is found, the kernel can offer to create one inside a validated MBR or GPT partition table's unallocated space. The user chooses a whole-GiB size or explicitly selects the largest eligible contiguous extent, reviews the exact LBA range, and confirms before any partition-table or filesystem write. Only the newly allocated partition is formatted. Existing partitions are treated as occupied regardless of filesystem type; malformed or degraded tables, read-only devices, disks without an existing partition layout, and layouts without a safe free extent are left unchanged. This is a bounded first-run setup flow, not a general partition editor or disk-initialization utility.

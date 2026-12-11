@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -96,7 +97,8 @@ jobs:
             src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
-            tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs
+            tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
+            src/partition_provision.rs tools/storage-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
@@ -112,6 +114,9 @@ jobs:
 
       - name: Test shared-memory ABI limits and rights
         run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
+
+      - name: Test safe partition provisioning and FAT32 formatting
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/storage-tests/Cargo.toml
 
   userland-build:
     name: Build and validate freestanding userland
@@ -2111,6 +2116,46 @@ jobs:
           if-no-files-found: error
 
       
+      - name: Build deterministic MBR and GPT provisioning fixtures
+        run: |
+          set -euo pipefail
+          make image LIMINE_CONFIG=limine-provision-test.conf ISO_IMAGE=build/shinu-provision-test.iso
+          python3 - <<'PY'
+          import struct, zlib
+          from pathlib import Path
+          S, N = 512, 2_200_000
+          def write(disk, lba, data):
+              disk.seek(lba * S); disk.write(data)
+          def sentinels(disk):
+              for lba, marker in ((2048,b"SHINU-EXISTING-FIRST"),(3072,b"SHINU-EXISTING-MIDDLE"),(4095,b"SHINU-EXISTING-LAST")):
+                  sector=bytearray(S); sector[:len(marker)]=marker; write(disk,lba,sector)
+          with Path("build/provision-mbr-disk.img").open("wb") as disk:
+              disk.truncate(N*S)
+              mbr=bytearray(S); mbr[450]=7; struct.pack_into("<II",mbr,454,2048,2048); mbr[510:512]=bytes([85,170])
+              write(disk,0,mbr); sentinels(disk)
+          with Path("build/provision-gpt-disk.img").open("wb") as disk:
+              disk.truncate(N*S)
+              mbr=bytearray(S); mbr[450]=0xEE; struct.pack_into("<II",mbr,454,1,N-1); mbr[510:512]=bytes([85,170]); write(disk,0,mbr)
+              count,size=128,128; arr=bytearray(count*size)
+              e=memoryview(arr)[:size]
+              e[:16]=bytes.fromhex("A2A0D0EBE5B9334487C068B6B72699C7")
+              e[16:32]=bytes(range(1,17)); struct.pack_into("<QQQ",e,32,2048,4095,0)
+              e[56:82]="EXISTING DATA".encode("utf-16le")
+              crc=zlib.crc32(arr)&0xffffffff; backup=N-33; last=backup-1
+              def entries(lba):
+                  padded=arr+bytes(32*S-len(arr))
+                  for i in range(32): write(disk,lba+i,padded[i*S:(i+1)*S])
+              def header(cur,alt,lba):
+                  h=bytearray(S); h[:8]=b"EFI PART"
+                  struct.pack_into("<IIII",h,8,0x10000,92,0,0)
+                  struct.pack_into("<QQQQ",h,24,cur,alt,34,last)
+                  h[56:72]=bytes.fromhex("102030405060708090A0B0C0D0E0F000")
+                  struct.pack_into("<QIII",h,72,lba,count,size,crc)
+                  struct.pack_into("<I",h,16,zlib.crc32(h[:92])&0xffffffff)
+                  return h
+              entries(2); entries(backup); write(disk,1,header(1,N-1,2)); write(disk,N-1,header(N-1,1,backup)); sentinels(disk)
+          PY
+
       - name: Upload QEMU test fixtures
         uses: actions/upload-artifact@v4
         with:
@@ -3783,6 +3828,79 @@ jobs:
           name: shinu-gpt-tests-diagnostics
           path: build/qemu-*.log
           if-no-files-found: ignore
+
+  partition-provisioning-tests:
+    name: Safe FAT32 provisioning in QEMU (MBR and GPT)
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+      - name: Boot both fixtures and verify partition preservation
+        run: |
+          set -euo pipefail
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          suffix="${code##*/OVMF_CODE}"
+          vars="/usr/share/OVMF/OVMF_VARS${suffix}"
+          for kind in mbr gpt; do
+            cp "$vars" "build/vars-$kind.fd"
+            set +e
+            timeout --signal=TERM --kill-after=2s 240s qemu-system-x86_64 \
+              -machine q35 \
+              -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+              -device virtio-blk-pci,drive=disk,bus=pci.1,addr=0x0,disable-legacy=on \
+              -netdev user,id=net1 -device e1000e,netdev=net1,bus=rp1,addr=0x0 \
+              -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
+              -drive "if=pflash,format=raw,file=build/vars-$kind.fd" \
+              -cdrom build/shinu-provision-test.iso -boot order=d \
+              -serial "file:build/provision-$kind.log" -monitor none -display none -no-reboot -no-shutdown
+            status=$?
+            set -e
+            test "$status" -eq 124
+            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_FAT32_FORMAT_VERIFIED SHINU_VFS_FAT32_READY SHINU_VFS_FAT32_PROVISIONED; do
+              grep -Fq "$marker" "build/provision-$kind.log"
+            done
+            PROVISION_KIND="$kind" python3 - <<'PY'
+          import os, struct
+          kind=os.environ["PROVISION_KIND"]; path=f"build/provision-{kind}-disk.img"
+          def sector(f,lba):
+              f.seek(lba*512); return f.read(512)
+          with open(path,"rb") as f:
+              m=sector(f,0)
+              if kind=="mbr":
+                  assert m[450]==0x07 and m[466]==0x0C
+                  assert struct.unpack_from("<II",m,470)==(4096,2097152)
+              else:
+                  p=sector(f,1); b=sector(f,2199999)
+                  assert p[:8]==b[:8]==b"EFI PART"
+                  plba=struct.unpack_from("<Q",p,72)[0]; blba=struct.unpack_from("<Q",b,72)[0]
+                  a=b"".join(sector(f,plba+i) for i in range(32))[:16384]
+                  z=b"".join(sector(f,blba+i) for i in range(32))[:16384]
+                  assert a==z
+                  e=a[128:256]
+                  assert struct.unpack_from("<QQ",e,32)==(4096,4096+2097152-1)
+              for lba,mark in ((2048,b"SHINU-EXISTING-FIRST"),(3072,b"SHINU-EXISTING-MIDDLE"),(4095,b"SHINU-EXISTING-LAST")):
+                  assert sector(f,lba).startswith(mark)
+              boot=sector(f,4096)
+              assert boot[510:512]==bytes([85,170]) and boot[82:90]==b"FAT32   "
+              assert sector(f,4102)==boot
+              fs=sector(f,4097)
+              assert struct.unpack_from("<I",fs,0)[0]==0x41615252
+              assert sector(f,4103)==fs
+          PY
+          done
 
   userland-integration-tests:
     name: Ring-3 userland integration tests

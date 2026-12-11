@@ -395,25 +395,162 @@ fn run_block_self_test() {
     serial_write(b"SHINU_VIRTIO_BLK_WRITE_OK\r\n");
 }
 
-fn initialize_vfs(vfs_test: bool) {
+fn read_provisioning_line(prompt: &[u8], input: &mut [u8]) -> Option<usize> {
+    serial_write(prompt);
+    match tty::read(input) {
+        Ok(length) => Some(length.saturating_sub(1)),
+        Err(_) => None,
+    }
+}
+
+fn parse_provisioning_gib(input: &[u8]) -> Option<u64> {
+    if input.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for byte in input {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+    }
+    (value > 0).then_some(value)
+}
+
+fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
+    if provisioned {
+        serial_write(b"New FAT32 partition formatted and mounted at /: LBA ");
+    } else {
+        serial_write(b"FAT32 root mounted at /: partition LBA ");
+    }
+    serial_write_u64(info.partition_start_lba);
+    serial_write(b", ");
+    serial_write_u64(info.total_sectors as u64);
+    serial_write(b" sectors, ");
+    serial_write_u64(info.cluster_count as u64);
+    serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
+    if provisioned {
+        serial_write(b"SHINU_VFS_FAT32_PROVISIONED\r\n");
+    }
+}
+
+fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
     match vfs::initialize() {
-        Ok(Some(info)) => {
-            serial_write(b"FAT32 root mounted at /: partition LBA ");
-            serial_write_u64(info.partition_start_lba);
-            serial_write(b", ");
-            serial_write_u64(info.total_sectors as u64);
-            serial_write(b" sectors, ");
-            serial_write_u64(info.cluster_count as u64);
-            serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
+        Ok(Some(info)) => report_mounted_root(info, false),
+        Ok(None) if provisioning_test => {
+            serial_write(b"SHINU_VFS_PROVISION_TEST_MODE\r\n");
+            let plan = match vfs::plan_root_custom_gib(1) {
+                Ok(plan) => plan,
+                Err(_) => fail_storage_self_test(b"test provisioning plan could not be created"),
+            };
+            let info = match vfs::commit_root_provisioning(plan) {
+                Ok(info) => info,
+                Err(_) => fail_storage_self_test(b"test provisioning failed"),
+            };
+            report_mounted_root(info, true);
+        }
+        Ok(None) if vfs_test => {
+            fail_storage_self_test(b"requested FAT32 VFS volume was not found");
         }
         Ok(None) => {
-            serial_write(b"No supported FAT32 partition found\r\n");
+            serial_write(b"No mountable FAT32 root volume found. Inspecting partition table without writing.\r\n");
+            let info = match vfs::provisioning_info() {
+                Ok(info) => info,
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ExistingFat32Damaged)) => {
+                    serial_write(b"An existing GPT FAT32 volume appears damaged; disk left unchanged.\r\n");
+                    return;
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ReadOnly)) => {
+                    serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
+                    return;
+                }
+                Err(_) => {
+                    serial_write(b"Safe FAT32 provisioning is unavailable; disk left unchanged.\r\n");
+                    return;
+                }
+            };
+            serial_write(b"Storage device: VirtIO block device\r\n");
+            serial_write(b"Partition table: ");
+            match info.table {
+                crate::partition_provision::PartitionTable::Mbr => serial_write(b"MBR\r\n"),
+                crate::partition_provision::PartitionTable::Gpt => serial_write(b"GPT\r\n"),
+            }
+            serial_write(b"Largest eligible contiguous free extent: ");
+            serial_write_u64(info.maximum_gib_hundredths / 100);
+            serial_write(b".");
+            if info.maximum_gib_hundredths % 100 < 10 {
+                serial_write(b"0");
+            }
+            serial_write_u64(info.maximum_gib_hundredths % 100);
+            serial_write(b" GiB (");
+            serial_write_u64(info.maximum_sectors / 2048);
+            serial_write(b" MiB).\r\n");
+
+            let mut input = [0u8; tty::LINE_CAPACITY];
+            let Some(length) = read_provisioning_line(
+                b"Enter size in whole GiB, 'max' for the largest extent, or 'cancel': ",
+                &mut input,
+            ) else {
+                serial_write(b"Interactive input unavailable; disk left unchanged.\r\n");
+                return;
+            };
+            let choice = &input[..length];
+            let plan = if choice.eq_ignore_ascii_case(b"cancel") {
+                serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
+                return;
+            } else if choice.eq_ignore_ascii_case(b"max") {
+                vfs::plan_root_maximum()
+            } else if let Some(gib) = parse_provisioning_gib(choice) {
+                vfs::plan_root_custom_gib(gib)
+            } else {
+                serial_write(b"Invalid size selection; disk left unchanged.\r\n");
+                return;
+            };
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(_) => {
+                    serial_write(b"Requested size is unavailable or invalid; disk left unchanged.\r\n");
+                    return;
+                }
+            };
+
+            serial_write(b"Proposed FAT32 partition: LBA ");
+            serial_write_u64(plan.start_lba);
+            serial_write(b" through ");
+            serial_write_u64(plan.end_lba_inclusive());
+            serial_write(b" (");
+            serial_write_u64(plan.sector_count);
+            serial_write(b" sectors).\r\nOnly this new partition will be formatted; existing partitions and their data will not be modified.\r\n");
+            let Some(confirm_length) = read_provisioning_line(
+                b"Type 'yes' to commit partition metadata and format, or anything else to cancel: ",
+                &mut input,
+            ) else {
+                serial_write(b"Interactive confirmation unavailable; disk left unchanged.\r\n");
+                return;
+            };
+            if !input[..confirm_length].eq_ignore_ascii_case(b"yes") {
+                serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
+                return;
+            }
+            match vfs::commit_root_provisioning(plan) {
+                Ok(info) => report_mounted_root(info, true),
+                Err(_) => serial_write(b"FAT32 provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
+            }
+        }
+        Err(vfs::VfsError::Fat32(_)) => {
+            serial_write(b"An existing FAT32-typed partition appears damaged or unsupported; disk left unchanged.\r\n");
             if vfs_test {
-                fail_storage_self_test(b"requested FAT32 VFS volume was not found");
+                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+            }
+        }
+        Err(vfs::VfsError::Partition(_)) => {
+            serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
+            if vfs_test {
+                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
             }
         }
         Err(_) => {
-            serial_write(b"WARNING: FAT32 VFS initialization failed\r\n");
+            serial_write(b"WARNING: FAT32 VFS initialization failed; disk left unchanged.\r\n");
             if vfs_test {
                 fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
             }
@@ -2081,13 +2218,13 @@ fn run_user_shell_if_available() {
 /// Starts the early interactive shell. Input is read through the shared
 /// canonical TTY backed by PS/2 IRQ1; output is mirrored to the framebuffer
 /// and COM1 serial console.
-pub fn run(block_test: bool, vfs_test: bool) -> ! {
+pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];
 
     interrupts::enable();
 
-    initialize_vfs(vfs_test);
+    initialize_vfs(vfs_test, provisioning_test);
 
     if block_test {
         run_block_self_test();

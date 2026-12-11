@@ -10,6 +10,7 @@ use crate::{
     block::{BlockError, BlockDevice},
     fat32::{self, Fat32Error},
     partition::{self, PartitionError},
+    partition_provision::{self, ProvisionError, ProvisioningInfo, ProvisioningPlan},
     virtio_blk::VirtioBlockDevice,
 };
 
@@ -224,6 +225,8 @@ pub enum VfsError {
     Block(BlockError),
     Partition(PartitionError),
     Fat32(Fat32Error),
+    Provisioning(ProvisionError),
+    ProvisioningIncomplete(Fat32Error),
     NotMounted,
     PermissionDenied,
     Busy,
@@ -338,8 +341,7 @@ impl File {
     }
 }
 
-/// Discovers the first supported MBR or GPT FAT32 partition and mounts it as the root
-/// filesystem. The mounted volume is immutable; file position lives in handles.
+/// Discovers and mounts an existing FAT32 root volume without modifying disk metadata.
 pub fn initialize() -> Result<Option<MountInfo>, VfsError> {
     if MOUNTED.load(Ordering::Acquire) {
         return mounted_info().map(Some).ok_or(VfsError::NotMounted);
@@ -359,18 +361,53 @@ pub fn initialize() -> Result<Option<MountInfo>, VfsError> {
     };
 
     let volume = fat32::Volume::mount(&mut device, partition).map_err(VfsError::Fat32)?;
+    Ok(Some(publish_volume(volume)))
+}
+
+fn publish_volume(volume: fat32::Volume) -> MountInfo {
     let info = volume.info();
     unsafe {
         *MOUNT.0.get() = Some(volume);
     }
     MOUNTED.store(true, Ordering::Release);
-
-    Ok(Some(MountInfo {
+    MountInfo {
         partition_start_lba: info.partition_start_lba,
         total_sectors: info.total_sectors,
         cluster_count: info.cluster_count,
         sectors_per_cluster: info.sectors_per_cluster,
-    }))
+    }
+}
+
+/// Read-only capacity discovery for the interactive first-run setup.
+pub fn provisioning_info() -> Result<ProvisioningInfo, VfsError> {
+    let mut device = VirtioBlockDevice;
+    partition_provision::inspect(&mut device).map_err(VfsError::Provisioning)
+}
+
+pub fn plan_root_maximum() -> Result<ProvisioningPlan, VfsError> {
+    let mut device = VirtioBlockDevice;
+    partition_provision::plan_maximum(&mut device).map_err(VfsError::Provisioning)
+}
+
+pub fn plan_root_custom_gib(gib: u64) -> Result<ProvisioningPlan, VfsError> {
+    let mut device = VirtioBlockDevice;
+    partition_provision::plan_custom_gib(&mut device, gib).map_err(VfsError::Provisioning)
+}
+
+/// Commits the selected partition entry, formats only that extent, validates it,
+/// and publishes the VFS mount only after Volume::mount succeeds.
+pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, VfsError> {
+    if MOUNTED.load(Ordering::Acquire) {
+        return mounted_info().ok_or(VfsError::NotMounted);
+    }
+    let mut device = VirtioBlockDevice;
+    let partition = partition_provision::commit(&mut device, plan)
+        .map_err(VfsError::Provisioning)?;
+    crate::serial_write(b"SHINU_VFS_PARTITION_ENTRY_VERIFIED\r\n");
+    let volume = fat32::format(&mut device, partition)
+        .map_err(VfsError::ProvisioningIncomplete)?;
+    crate::serial_write(b"SHINU_VFS_FAT32_FORMAT_VERIFIED\r\n");
+    Ok(publish_volume(volume))
 }
 
 pub fn mounted_info() -> Option<MountInfo> {
