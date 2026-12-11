@@ -104,8 +104,8 @@ fn ipc_server_process(parent_pid: u64) -> i64 {
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid, &mut parent_argument);
     let hold_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"ipc-hold\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"ipc-hold\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let hold_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &hold_arguments);
