@@ -142,6 +142,54 @@ jobs:
           grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
 
+      - name: Smoke-test serial-only boot without a framebuffer
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars"
+          cp "$ovmf_vars" build/OVMF_VARS-no-framebuffer.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
+            -machine q35 \
+            -vga none \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-no-framebuffer.fd \
+            -cdrom build/shinu-normal.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            > build/qemu-no-framebuffer.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-no-framebuffer.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU serial-only boot exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "WARNING: framebuffer graphics unavailable; serial console remains active" build/qemu-no-framebuffer.log
+          if grep -Fq "SHINU_VIDEO_READY" build/qemu-no-framebuffer.log; then
+            echo "Video-ready marker was emitted without a framebuffer." >&2
+            exit 1
+          fi
+          grep -Fq "SHINU_SHELL_READY" build/qemu-no-framebuffer.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-no-framebuffer.log
+
       - name: Build exception self-test image
         run: |
           make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
