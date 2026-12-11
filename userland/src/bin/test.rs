@@ -690,6 +690,44 @@ fn run_shared_memory_self_test() -> bool {
 }
 
 
+fn run_descriptor_table_probe(marker: &[u8]) -> bool {
+    let directory = shinu_userland::open(
+        b"/BIN",
+        shinu_userland::OPEN_READ | shinu_userland::OPEN_DIRECTORY,
+    );
+    let file = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+    let extra_one = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+    let extra_two = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+    let overflow = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+    let valid = directory >= 3 && file >= 3 && extra_one >= 3 && extra_two >= 3 && overflow == -24;
+    if !valid {
+        let _ = write_all(STDERR, b"SHINU_DESCRIPTOR_PROBE_VALUES directory=");
+        write_signed(directory);
+        let _ = write_all(STDERR, b" file=");
+        write_signed(file);
+        let _ = write_all(STDERR, b" extra-one=");
+        write_signed(extra_one);
+        let _ = write_all(STDERR, b" extra-two=");
+        write_signed(extra_two);
+        let _ = write_all(STDERR, b" overflow=");
+        write_signed(overflow);
+        let _ = write_all(STDERR, b"\n");
+    }
+    let mut close_ok = true;
+    for descriptor in [directory, file, extra_one, extra_two, overflow] {
+        if descriptor >= 0 && shinu_userland::close(descriptor as u64) != 0 {
+            close_ok = false;
+        }
+    }
+    if valid && close_ok {
+        let _ = write_all(STDOUT, marker);
+        let _ = write_all(STDOUT, b"\n");
+        true
+    } else {
+        false
+    }
+}
+
 fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
     if pointer.is_null() {
         return false;
@@ -882,11 +920,19 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 119;
         }
         let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
+        if !run_descriptor_table_probe(b"SHINU_IPC_DESCRIPTOR_TABLE_OK") {
+            let _ = write_all(STDERR, b"SHINU_IPC_DESCRIPTOR_TABLE_FAILED\n");
+            return 125;
+        }
         if !run_shared_memory_self_test() {
             let _ = write_all(STDERR, b"SHINU_SHM_SELFTEST_FAILED\n");
             return 126;
         }
         let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
+        if !run_descriptor_table_probe(b"SHINU_SHM_DESCRIPTOR_TABLE_OK") {
+            let _ = write_all(STDERR, b"SHINU_SHM_DESCRIPTOR_TABLE_FAILED\n");
+            return 127;
+        }
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
