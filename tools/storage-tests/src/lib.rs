@@ -306,7 +306,10 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     );
     let volume = fat32::format(&mut disk, partition).unwrap();
     assert!(volume.info().cluster_count >= 65_525);
-    assert!(partition_provision::inspect(&mut disk).is_ok());
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::NoFreeExtent)
+    );
 }
 
 #[test]
