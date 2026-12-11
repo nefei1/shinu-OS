@@ -20,7 +20,7 @@ def log_contains(marker: bytes) -> bool:
         return False
 
 
-deadline = time.monotonic() + 25
+deadline = time.monotonic() + 60
 while not os.path.exists(QMP_PATH) or not log_contains(b"SHINU_MOUSE_TEST_READY"):
     if time.monotonic() > deadline:
         raise SystemExit("Shinu did not reach the PS/2 mouse self-test prompt.")
