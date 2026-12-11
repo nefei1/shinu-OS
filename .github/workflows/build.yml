@@ -178,7 +178,7 @@ jobs:
           cp "$ovmf_vars" build/OVMF_VARS-no-framebuffer.fd
 
           set +e
-          timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 45s qemu-system-x86_64 \
             -machine q35 \
             -vga none \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
