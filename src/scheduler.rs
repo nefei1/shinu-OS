@@ -1434,17 +1434,6 @@ fn is_live_user_process(task: &Task) -> bool {
         && !matches!(task.state, TaskState::Empty | TaskState::Terminated)
 }
 
-/// Component-aware canonical path ancestry. Root is an ancestor of every
-/// absolute path; /work is not an ancestor of /workspace.
-fn path_is_ancestor_or_equal(parent: &[u8], candidate: &[u8]) -> bool {
-    if parent == candidate || parent == b"/" {
-        return true;
-    }
-    candidate.len() > parent.len()
-        && candidate.starts_with(parent)
-        && candidate[parent.len()] == b'/'
-}
-
 /// Creates exactly one directory relative to the caller's CWD.
 pub fn mkdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
     let _preemption = PreemptionGuard::new();
@@ -1485,10 +1474,15 @@ pub fn rmdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
     if target == b"/" {
         return Err(UserFileError::InvalidPath);
     }
-    if state.tasks.iter().take(state.task_count).any(|task| {
-        is_live_user_process(task) && &task.cwd[..task.cwd_length] == target
-    }) {
-        return Err(UserFileError::Vfs(vfs::VfsError::Busy));
+    for task in state.tasks.iter().take(state.task_count) {
+        if is_live_user_process(task)
+            && vfs::directory_is_ancestor_or_equal(
+                target,
+                &task.cwd[..task.cwd_length],
+            ).map_err(UserFileError::Vfs)?
+        {
+            return Err(UserFileError::Vfs(vfs::VfsError::Busy));
+        }
     }
     vfs::remove_directory(target).map_err(UserFileError::Vfs)
 }
@@ -1525,11 +1519,17 @@ pub fn rename_user_path(source: &[u8], destination: &[u8]) -> Result<(), UserFil
         Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => false,
         Err(error) => return Err(UserFileError::Vfs(error)),
     };
-    if is_directory && state.tasks.iter().take(state.task_count).any(|task| {
-        is_live_user_process(task)
-            && path_is_ancestor_or_equal(from, &task.cwd[..task.cwd_length])
-    }) {
-        return Err(UserFileError::Vfs(vfs::VfsError::Busy));
+    if is_directory {
+        for task in state.tasks.iter().take(state.task_count) {
+            if is_live_user_process(task)
+                && vfs::directory_is_ancestor_or_equal(
+                    from,
+                    &task.cwd[..task.cwd_length],
+                ).map_err(UserFileError::Vfs)?
+            {
+                return Err(UserFileError::Vfs(vfs::VfsError::Busy));
+            }
+        }
     }
     vfs::rename(from, to).map_err(UserFileError::Vfs)
 }
@@ -1614,7 +1614,10 @@ pub fn list_user_open_handles(
     if is_directory {
         for task in state.tasks.iter().take(state.task_count) {
             if is_live_user_process(task)
-                && path_is_ancestor_or_equal(target, &task.cwd[..task.cwd_length])
+                && vfs::directory_is_ancestor_or_equal(
+                    target,
+                    &task.cwd[..task.cwd_length],
+                ).map_err(UserFileError::Vfs)?
             {
                 if written < open_handle_abi::MAX_RECORDS {
                     output.records[written] = OpenHandleRecord {

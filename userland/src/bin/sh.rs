@@ -889,6 +889,77 @@ fn run_filesystem_mutation_self_test() {
         let _ = runtime::chdir(b"/");
         return;
     }
+    // FAT32 path identity must be independent of long-name spelling and
+    // must also work when either side uses the generated 8.3 alias.
+    let identity_root = b"/bin/ZzCwdIdentityFixture";
+    let identity_root_case = b"/BIN/ZZCWDIDENTITYFIXTURE";
+    let identity_root_short = b"/bin/ZZCWDI~1";
+    let identity_child = b"/bin/ZzCwdIdentityFixture/Child";
+    let identity_child_case = b"/BIN/ZZCWDIDENTITYFIXTURE/CHILD";
+    let identity_child_short = b"/bin/ZZCWDI~1/CHILD";
+    let identity_moved = b"/bin/ZzCwdIdentityFixtureMoved";
+    if runtime::mkdir(identity_root) != 0
+        || runtime::mkdir(identity_child) != 0
+        || runtime::chdir(identity_child) != 0
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED setup\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    if runtime::rmdir(identity_child_case) != -16
+        || runtime::rmdir(identity_child_short) != -16
+        || runtime::rename(identity_root_case, identity_moved) != -16
+        || runtime::rename(identity_root_short, identity_moved) != -16
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED case-or-alias-guard\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    let mut identity_handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_case, &mut identity_handles) != 1
+        || identity_handles.written != 1
+        || identity_handles.records[0].process_id != process_id as u64
+        || identity_handles.records[0].kind != runtime::KIND_CWD
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED case-lsof\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    identity_handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_short, &mut identity_handles) != 1
+        || identity_handles.written != 1
+        || identity_handles.records[0].process_id != process_id as u64
+        || identity_handles.records[0].kind != runtime::KIND_CWD
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-lsof\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    // Store the CWD using its 8.3 spelling too; a long-name query must still
+    // find it by the same FAT32 directory identities.
+    if runtime::chdir(identity_child_short) != 0 {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-chdir\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    identity_handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_case, &mut identity_handles) != 1
+        || identity_handles.records[0].process_id != process_id as u64
+        || identity_handles.records[0].kind != runtime::KIND_CWD
+        || runtime::rename(identity_root_case, identity_moved) != -16
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-cwd-long-query\n");
+        let _ = runtime::chdir(b"/");
+        return;
+    }
+    if runtime::chdir(b"/") != 0
+        || runtime::rmdir(identity_child) != 0
+        || runtime::rmdir(identity_root) != 0
+    {
+        write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED cleanup\n");
+        return;
+    }
+
     let mut cwd_handles = runtime::OpenHandleList::empty();
     let cwd_query = runtime::lsof(root, &mut cwd_handles);
     let mut found_cwd = false;

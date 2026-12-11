@@ -734,7 +734,7 @@ pub fn list_open_handles(
     Ok((required, directory_cluster.is_some()))
 }
 
-/// Resolves a canonical directory path to its stable FAT32 cluster identity.
+/// Resolves a directory path to its stable FAT32 cluster identity.
 pub fn directory_identity(path: &[u8]) -> Result<u32, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
@@ -746,6 +746,26 @@ pub fn directory_identity(path: &[u8]) -> Result<u32, VfsError> {
     let mut device = VirtioBlockDevice;
     volume
         .directory_identity(&mut device, path)
+        .map_err(VfsError::Fat32)
+}
+
+/// Returns whether ancestor_path names the same directory as, or a parent
+/// directory of, candidate_path. FAT32 resolves each component, including
+/// case-insensitive long names and 8.3 aliases, to directory-cluster identity.
+pub fn directory_is_ancestor_or_equal(
+    ancestor_path: &[u8],
+    candidate_path: &[u8],
+) -> Result<bool, VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+    let volume = unsafe { &*MOUNT.0.get() }
+        .as_ref()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    volume
+        .directory_is_ancestor_or_equal(&mut device, ancestor_path, candidate_path)
         .map_err(VfsError::Fat32)
 }
 
