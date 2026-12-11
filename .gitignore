@@ -18,3 +18,7 @@ Thumbs.db
 *.swp
 *.swo
 *.log
+
+# Local Cargo credentials and cache
+.cargo/credentials.toml
+.cargo/.global-cache/
