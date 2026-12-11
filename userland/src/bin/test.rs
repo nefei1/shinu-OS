@@ -79,6 +79,14 @@ fn ipc_hold_process(parent_pid: u64, main_pid: u64) -> i64 {
     0
 }
 
+fn ipc_slot_owner_process(main_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(main_pid) != 0
+        || shinu_userland::ipc_send(main_pid, b"slot-ready") != 10 {
+        return 169;
+    }
+    0
+}
+
 fn ipc_deny_parent_process(main_pid: u64, revoke_first: bool) -> i64 {
     if revoke_first
         && (shinu_userland::ipc_allow(main_pid) != 0
@@ -279,8 +287,35 @@ fn ipc_tty_waiter_process(parent_pid: u64) -> i64 {
     0
 }
 
+fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
+    let owner_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"ipc-slot-owner\0".as_ptr(),
+        main_argument.as_ptr(),
+    ];
+    let owner_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &owner_arguments);
+    if owner_pid <= 0 {
+        return false;
+    }
+    let mut ready = [0u8; 10];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 10
+        || &ready != b"slot-ready"
+        || sender != owner_pid as u64 {
+        return false;
+    }
+    let mut status = -1i64;
+    if shinu_userland::wait(owner_pid as u64, &mut status) != 0 || status != 0 {
+        return false;
+    }
+
+    // The next child should reuse the released task slot, but must not inherit
+    // the previous receiver's permission to accept messages from this parent.
+    run_ipc_denied_sender_self_test(main_argument, b"ipc-deny-parent\0")
+}
+
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
-    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-deny-parent\0")
+    if !run_ipc_slot_reuse_self_test(parent_argument)
         || !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
         return false;
     }
@@ -898,6 +933,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 3 && argument_equals(arguments[1], b"ipc-server") {
         return parse_pid_argument(arguments[2]).map_or(117, ipc_server_process);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"ipc-slot-owner") {
+        return parse_pid_argument(arguments[2]).map_or(169, ipc_slot_owner_process);
     }
     if argc == 3 && argument_equals(arguments[1], b"ipc-deny-parent") {
         return parse_pid_argument(arguments[2]).map_or(157, |pid| ipc_deny_parent_process(pid, false));
