@@ -761,78 +761,69 @@ fn run_directory_syscall_self_test() {
 }
 
 #[cfg(feature = "qemu-self-test")]
-// Keep this large fixture out of shinu_main's stack frame. Ring-3 tasks
-// currently receive a single mapped stack page.
 #[inline(never)]
-fn run_filesystem_mutation_self_test() {
-    let root = b"/bin/.shinu-fs-selftest";
+fn run_file_handle_self_test(process_id: u64) -> bool {
     let source = b"/bin/.shinu-fs-selftest/source.txt";
     let copied = b"/bin/.shinu-fs-selftest/copied.txt";
     let renamed = b"/bin/.shinu-fs-selftest/renamed.txt";
-    let child = b"/bin/.shinu-fs-selftest/child";
-    let moved = b"/bin/.shinu-fs-selftest/moved";
-    let root_moved = b"/bin/.shinu-fs-selftest-moved";
-    let sibling = b"/bin/.shinu-fs-selftest-sibling";
-    let sibling_moved = b"/bin/.shinu-fs-selftest-sibling-moved";
-    let empty = b"/bin/.shinu-fs-selftest/empty";
-    let empty_moved = b"/bin/.shinu-fs-selftest/empty-moved";
 
-    if runtime::mkdir(root) != 0 || runtime::mkdir(root) != -17 {
-        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir\n");
-        return;
-    }
     let file = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
     if file < 3 || runtime::write_all(file as u64, b"alpha") != 5
         || runtime::ftruncate(file as u64, 3) != 0
         || runtime::close(file as u64) != 0
     {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED create-write-truncate\n");
-        return;
+        if file >= 3 { let _ = runtime::close(file as u64); }
+        return false;
     }
+
     let append = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_APPEND);
     if append < 3 || runtime::write_all(append as u64, b"ha") != 2
         || runtime::close(append as u64) != 0
     {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED append\n");
-        return;
+        if append >= 3 { let _ = runtime::close(append as u64); }
+        return false;
     }
     if runtime::copy(source, copied) != 5 || runtime::copy(source, copied) != -17 {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED copy-collision\n");
-        return;
+        return false;
     }
+
     let read_only = runtime::open(source, runtime::OPEN_READ);
     if read_only < 3 || runtime::ftruncate(read_only as u64, 1) != -13 {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED truncate-permission\n");
         if read_only >= 3 { let _ = runtime::close(read_only as u64); }
-        return;
+        return false;
     }
-    let process_id = runtime::getpid();
-    let mut file_handles = runtime::OpenHandleList::empty();
-    if runtime::lsof(source, &mut file_handles) != 1
-        || file_handles.written != 1
-        || file_handles.required != 1
-        || file_handles.truncated != 0
-        || file_handles.records[0].process_id != process_id as u64
-        || file_handles.records[0].kind != runtime::KIND_FILE
-        || file_handles.records[0].access != runtime::ACCESS_READ
+    let mut handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(source, &mut handles) != 1
+        || handles.written != 1
+        || handles.required != 1
+        || handles.truncated != 0
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_FILE
+        || handles.records[0].access != runtime::ACCESS_READ
         || runtime::unlink(source) != -16
         || runtime::rename(source, renamed) != -16
     {
         write_error(b"SHINU_OPEN_HANDLE_SELFTEST_FAILED file-owner-or-busy\n");
         let _ = runtime::close(read_only as u64);
-        return;
+        return false;
     }
     if runtime::close(read_only as u64) != 0 || runtime::rename(source, renamed) != 0 {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED close-rename\n");
-        return;
+        return false;
     }
+
     let writable = runtime::open(renamed, runtime::OPEN_WRITE);
     if writable < 3 || runtime::ftruncate(writable as u64, 2) != 0
         || runtime::ftruncate(writable as u64, 5) != 0
         || runtime::close(writable as u64) != 0
     {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED truncate-extend\n");
-        return;
+        if writable >= 3 { let _ = runtime::close(writable as u64); }
+        return false;
     }
     let verify = runtime::open(renamed, runtime::OPEN_READ);
     let mut contents = [0xA5u8; 8];
@@ -842,37 +833,57 @@ fn run_filesystem_mutation_self_test() {
     {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED zero-fill\n");
         if verify >= 3 { let _ = runtime::close(verify as u64); }
-        return;
+        return false;
     }
     if runtime::unlink(copied) != 0 || runtime::unlink(renamed) != 0 {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED unlink\n");
-        return;
+        return false;
     }
+    true
+}
 
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_directory_handle_self_test() -> bool {
+    let empty = b"/bin/.shinu-fs-selftest/empty";
+    let empty_moved = b"/bin/.shinu-fs-selftest/empty-moved";
     if runtime::mkdir(empty) != 0 {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir-empty\n");
-        return;
+        return false;
     }
+
     let directory = runtime::open(empty, runtime::OPEN_READ | runtime::OPEN_DIRECTORY);
-    let mut directory_handles = runtime::OpenHandleList::empty();
-    if directory < 3 || runtime::lsof(empty, &mut directory_handles) != 1
-        || directory_handles.written != 1
-        || directory_handles.records[0].process_id != process_id as u64
-        || directory_handles.records[0].kind != runtime::KIND_DIRECTORY
+    let mut handles = runtime::OpenHandleList::empty();
+    if directory < 3 || runtime::lsof(empty, &mut handles) != 1
+        || handles.written != 1
+        || handles.records[0].process_id != runtime::getpid() as u64
+        || handles.records[0].kind != runtime::KIND_DIRECTORY
         || runtime::rmdir(empty) != -16
         || runtime::rename(empty, empty_moved) != -16
     {
         write_error(b"SHINU_OPEN_HANDLE_SELFTEST_FAILED directory-owner-or-busy\n");
         if directory >= 3 { let _ = runtime::close(directory as u64); }
-        return;
+        return false;
     }
     if runtime::close(directory as u64) != 0
         || runtime::rename(empty, empty_moved) != 0
         || runtime::rmdir(empty_moved) != 0
     {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED directory-release\n");
-        return;
+        return false;
     }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_cwd_component_guard_self_test() -> bool {
+    let root = b"/bin/.shinu-fs-selftest";
+    let child = b"/bin/.shinu-fs-selftest/child";
+    let moved = b"/bin/.shinu-fs-selftest/moved";
+    let root_moved = b"/bin/.shinu-fs-selftest-moved";
+    let sibling = b"/bin/.shinu-fs-selftest-sibling";
+    let sibling_moved = b"/bin/.shinu-fs-selftest-sibling-moved";
 
     if runtime::mkdir(child) != 0 || runtime::chdir(child) != 0
         || runtime::rename(child, moved) != -16
@@ -881,7 +892,7 @@ fn run_filesystem_mutation_self_test() {
     {
         write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED exact-or-ancestor-guard\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
     // A sibling sharing the source byte prefix is not an ancestor of this CWD.
     if runtime::mkdir(sibling) != 0
@@ -890,8 +901,14 @@ fn run_filesystem_mutation_self_test() {
     {
         write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED component-boundary\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_cwd_identity_alias_self_test(process_id: u64) -> bool {
     // FAT32 path identity must be independent of long-name spelling and
     // must also work when either side uses the generated 8.3 alias.
     let identity_root = b"/bin/ZzCwdIdentityFixture";
@@ -901,13 +918,14 @@ fn run_filesystem_mutation_self_test() {
     let identity_child_case = b"/BIN/ZZCWDIDENTITYFIXTURE/CHILD";
     let identity_child_short = b"/bin/ZZCWDI~1/CHILD";
     let identity_moved = b"/bin/ZzCwdIdentityFixtureMoved";
+
     if runtime::mkdir(identity_root) != 0
         || runtime::mkdir(identity_child) != 0
         || runtime::chdir(identity_child) != 0
     {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED setup\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
     if runtime::rmdir(identity_child_case) != -16
         || runtime::rmdir(identity_child_short) != -16
@@ -916,72 +934,84 @@ fn run_filesystem_mutation_self_test() {
     {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED case-or-alias-guard\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
-    let mut identity_handles = runtime::OpenHandleList::empty();
-    if runtime::lsof(identity_root_case, &mut identity_handles) != 1
-        || identity_handles.written != 1
-        || identity_handles.records[0].process_id != process_id as u64
-        || identity_handles.records[0].kind != runtime::KIND_CWD
+
+    let mut handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_case, &mut handles) != 1
+        || handles.written != 1
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_CWD
     {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED case-lsof\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
-    identity_handles = runtime::OpenHandleList::empty();
-    if runtime::lsof(identity_root_short, &mut identity_handles) != 1
-        || identity_handles.written != 1
-        || identity_handles.records[0].process_id != process_id as u64
-        || identity_handles.records[0].kind != runtime::KIND_CWD
+    handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_short, &mut handles) != 1
+        || handles.written != 1
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_CWD
     {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-lsof\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
+
     // Store the CWD using its 8.3 spelling too; a long-name query must still
     // find it by the same FAT32 directory identities.
     if runtime::chdir(identity_child_short) != 0 {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-chdir\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
-    identity_handles = runtime::OpenHandleList::empty();
-    if runtime::lsof(identity_root_case, &mut identity_handles) != 1
-        || identity_handles.records[0].process_id != process_id as u64
-        || identity_handles.records[0].kind != runtime::KIND_CWD
+    handles = runtime::OpenHandleList::empty();
+    if runtime::lsof(identity_root_case, &mut handles) != 1
+        || handles.records[0].process_id != process_id
+        || handles.records[0].kind != runtime::KIND_CWD
         || runtime::rename(identity_root_case, identity_moved) != -16
     {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED alias-cwd-long-query\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
+
     if runtime::chdir(b"/") != 0
         || runtime::rmdir(identity_child) != 0
         || runtime::rmdir(identity_root) != 0
     {
         write_error(b"SHINU_CWD_IDENTITY_SELFTEST_FAILED cleanup\n");
-        return;
+        return false;
     }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_cwd_ancestor_lsof_self_test(process_id: u64) -> bool {
+    let root = b"/bin/.shinu-fs-selftest";
+    let child = b"/bin/.shinu-fs-selftest/child";
+    let moved = b"/bin/.shinu-fs-selftest/moved";
 
     // The alias fixture above leaves this process at /. Restore the original
     // nested CWD before checking the pre-existing lsof ancestry regression.
     if runtime::chdir(child) != 0 {
-        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED restore-cwd\\n");
+        write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED restore-cwd\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
-    let mut cwd_handles = runtime::OpenHandleList::empty();
-    let cwd_query = runtime::lsof(root, &mut cwd_handles);
+    let mut handles = runtime::OpenHandleList::empty();
+    let result = runtime::lsof(root, &mut handles);
     let mut found_cwd = false;
-    for record in cwd_handles.records.iter().take(cwd_handles.written as usize) {
-        if record.process_id == process_id as u64 && record.kind == runtime::KIND_CWD {
+    for record in handles.records.iter().take(handles.written as usize) {
+        if record.process_id == process_id && record.kind == runtime::KIND_CWD {
             found_cwd = true;
         }
     }
-    if cwd_query < 0 || !found_cwd {
+    if result < 0 || !found_cwd {
         write_error(b"SHINU_CWD_FILESYSTEM_SELFTEST_FAILED lsof\n");
         let _ = runtime::chdir(b"/");
-        return;
+        return false;
     }
     if runtime::chdir(b"/") != 0 || runtime::rename(child, moved) != 0
         || runtime::rmdir(moved) != 0
@@ -990,8 +1020,30 @@ fn run_filesystem_mutation_self_test() {
         || runtime::rmdir(root) != 0
     {
         write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED cleanup-or-errors\n");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "qemu-self-test")]
+#[inline(never)]
+fn run_filesystem_mutation_self_test() {
+    let root = b"/bin/.shinu-fs-selftest";
+    if runtime::mkdir(root) != 0 || runtime::mkdir(root) != -17 {
+        write_error(b"SHINU_FILESYSTEM_SELFTEST_FAILED mkdir\n");
         return;
     }
+
+    let process_id = runtime::getpid() as u64;
+    if !run_file_handle_self_test(process_id)
+        || !run_directory_handle_self_test()
+        || !run_cwd_component_guard_self_test()
+        || !run_cwd_identity_alias_self_test(process_id)
+        || !run_cwd_ancestor_lsof_self_test(process_id)
+    {
+        return;
+    }
+
     let _ = runtime::write_all(STDOUT, b"SHINU_OPEN_HANDLE_SELFTEST_OK\n");
     let _ = runtime::write_all(STDOUT, b"SHINU_FILESYSTEM_MUTATION_SELFTEST_OK\n");
 }
