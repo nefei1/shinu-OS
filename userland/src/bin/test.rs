@@ -305,6 +305,8 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || &exited_sender_message != b"sender-exited"
         || sender != sender_pid as u64
         || shinu_userland::ipc_send(sender_pid as u64, b"x") != -3
+        || shinu_userland::ipc_allow(sender_pid as u64) != -3
+        || shinu_userland::ipc_deny(sender_pid as u64) != 0
     {
         return false;
     }
