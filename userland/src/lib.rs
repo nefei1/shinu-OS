@@ -2,6 +2,13 @@
 
 #[path = "../../abi/directory.rs"]
 mod directory_abi;
+#[path = "../../abi/open_handles.rs"]
+mod open_handle_abi;
+
+pub use open_handle_abi::{
+    OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
+    KIND_CWD, KIND_DIRECTORY, KIND_FILE, MAX_RECORDS as MAX_OPEN_HANDLE_RESULTS,
+};
 
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
@@ -82,6 +89,9 @@ pub const STDIN: u64 = 0;
 pub const STDOUT: u64 = 1;
 pub const STDERR: u64 = 2;
 pub const OPEN_READ: u64 = 1;
+pub const OPEN_WRITE: u64 = 1 << 1;
+pub const OPEN_CREATE: u64 = 1 << 2;
+pub const OPEN_APPEND: u64 = 1 << 3;
 pub const OPEN_DIRECTORY: u64 = 1 << 4;
 pub const MAX_GETDENTS_BUFFER: usize = directory_abi::MAX_BUFFER_SIZE;
 pub const DIRECTORY_ENTRY_TYPE_REGULAR: u8 = directory_abi::TYPE_REGULAR;
@@ -272,6 +282,90 @@ pub fn close(descriptor: u64) -> i64 {
     syscall4(4, descriptor, 0, 0, 0)
 }
 
+/// Creates a single directory. Negative results are returned unchanged.
+pub fn mkdir(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(12, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
+/// Removes a regular file; directories are rejected.
+pub fn unlink(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(13, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
+/// Removes one empty directory.
+pub fn rmdir(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(14, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
+/// Renames or moves a file or directory. Both paths are validated before entry.
+pub fn rename(source: &[u8], destination: &[u8]) -> i64 {
+    if source.is_empty()
+        || source.len() > MAX_PATH_LENGTH
+        || source.contains(&0)
+        || destination.is_empty()
+        || destination.len() > MAX_PATH_LENGTH
+        || destination.contains(&0)
+    {
+        return -22;
+    }
+    syscall4(
+        15,
+        source.as_ptr() as u64,
+        source.len() as u64,
+        destination.as_ptr() as u64,
+        destination.len() as u64,
+    )
+}
+
+/// Copies a regular file; returns the number of bytes copied on success.
+pub fn copy(source: &[u8], destination: &[u8]) -> i64 {
+    if source.is_empty()
+        || source.len() > MAX_PATH_LENGTH
+        || source.contains(&0)
+        || destination.is_empty()
+        || destination.len() > MAX_PATH_LENGTH
+        || destination.contains(&0)
+    {
+        return -22;
+    }
+    syscall4(
+        16,
+        source.as_ptr() as u64,
+        source.len() as u64,
+        destination.as_ptr() as u64,
+        destination.len() as u64,
+    )
+}
+
+/// Sets the length of a process-owned writable regular-file descriptor.
+pub fn ftruncate(descriptor: u64, length: u64) -> i64 {
+    syscall4(17, descriptor, length, 0, 0)
+}
+
+/// Queries exact-object open handles and live process CWD users into a fixed
+/// bounded result. The result header reports written, required and truncated.
+pub fn lsof(path: &[u8], output: &mut OpenHandleList) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(
+        18,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        output as *mut OpenHandleList as u64,
+        core::mem::size_of::<OpenHandleList>() as u64,
+    )
+}
+
 /// Starts a direct child. Every argv pointer must refer to a readable,
 /// NUL-terminated string that remains valid for the duration of this call.
 pub fn spawn(path: &[u8], argv: &[*const u8]) -> i64 {
@@ -309,7 +403,7 @@ pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {
     if target_pid == 0 || payload.is_empty() || payload.len() > IPC_MAX_MESSAGE_LENGTH {
         return -22;
     }
-    syscall4(12, target_pid, payload.as_ptr() as u64, payload.len() as u64, 0)
+    syscall4(19, target_pid, payload.as_ptr() as u64, payload.len() as u64, 0)
 }
 
 /// Receives one message. A zero sender pointer omits sender identity output.
@@ -323,7 +417,7 @@ pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) 
     }
     let sender_address = sender_pid.map_or(0, |sender| sender as *mut u64 as u64);
     syscall4(
-        13,
+        20,
         output.as_mut_ptr() as u64,
         output.len() as u64,
         sender_address,
@@ -334,21 +428,21 @@ pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) 
 /// Creates a zero-initialized shared-memory object and returns a local handle.
 pub fn shm_create(size: usize) -> i64 {
     if size == 0 || size > SHM_MAX_OBJECT_SIZE { return -22; }
-    syscall4(14, size as u64, 0, 0, 0)
+    syscall4(21, size as u64, 0, 0, 0)
 }
 /// Grants a subset of this handle's rights to another live process.
 pub fn shm_grant(target_pid: u64, handle: u64, rights: u64) -> i64 {
     if rights & !(SHM_RIGHT_READ | SHM_RIGHT_WRITE | SHM_RIGHT_GRANT) != 0
         || rights & SHM_RIGHT_READ == 0 { return -22; }
-    syscall4(15, target_pid, handle, rights, 0)
+    syscall4(22, target_pid, handle, rights, 0)
 }
 /// Maps a handle at a kernel-selected address and returns its rounded size.
 pub fn shm_map(handle: u64, base: &mut u64, mapped_size: &mut u64) -> i64 {
-    syscall4(16, handle, base as *mut u64 as u64, mapped_size as *mut u64 as u64, 0)
+    syscall4(23, handle, base as *mut u64 as u64, mapped_size as *mut u64 as u64, 0)
 }
-pub fn shm_unmap(handle: u64) -> i64 { syscall4(17, handle, 0, 0, 0) }
-pub fn shm_close(handle: u64) -> i64 { syscall4(18, handle, 0, 0, 0) }
-pub fn shm_revoke(handle: u64) -> i64 { syscall4(19, handle, 0, 0, 0) }
+pub fn shm_unmap(handle: u64) -> i64 { syscall4(24, handle, 0, 0, 0) }
+pub fn shm_close(handle: u64) -> i64 { syscall4(25, handle, 0, 0, 0) }
+pub fn shm_revoke(handle: u64) -> i64 { syscall4(26, handle, 0, 0, 0) }
 
 /// Terminates the current process. The kernel's exit syscall does not return.
 pub fn exit(status: i64) -> ! {

@@ -168,6 +168,54 @@ jobs:
           path: target/x86_64-unknown-none/release
 
 
+      - name: Smoke-test serial-only boot without a framebuffer
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars"
+          cp "$ovmf_vars" build/OVMF_VARS-no-framebuffer.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
+            -machine q35 \
+            -vga none \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-no-framebuffer.fd \
+            -cdrom build/shinu-normal.iso \
+            -boot order=d \
+            -serial stdio \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            > build/qemu-no-framebuffer.log 2>&1
+          qemu_status=$?
+          set -e
+
+          cat build/qemu-no-framebuffer.log
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU serial-only boot exited unexpectedly (status: $qemu_status)." >&2
+            exit 1
+          fi
+
+          grep -Fq "WARNING: framebuffer graphics unavailable; serial console remains active" build/qemu-no-framebuffer.log
+          if grep -Fq "SHINU_VIDEO_READY" build/qemu-no-framebuffer.log; then
+            echo "Video-ready marker was emitted without a framebuffer." >&2
+            exit 1
+          fi
+          grep -Fq "SHINU_SHELL_READY" build/qemu-no-framebuffer.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-no-framebuffer.log
+
       - name: Build exception self-test image
         run: |
           make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
@@ -188,6 +236,294 @@ jobs:
         run: |
           make image LIMINE_CONFIG=limine-pic-keyboard-test.conf ISO_IMAGE=build/shinu-pic-keyboard-test.iso
 
+
+      - name: Prepare VirtIO block self-test image and disk
+        run: |
+          set -euo pipefail
+
+          make image LIMINE_CONFIG=limine-virtio-blk-test.conf ISO_IMAGE=build/shinu-virtio-blk-test.iso
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          sector_size = 512
+          partition_start = 2048
+          volume_sectors = 131072
+          image_sectors = partition_start + volume_sectors
+          image_path = Path("build/virtio-disk.img")
+
+          with image_path.open("wb") as disk:
+              disk.truncate(image_sectors * sector_size)
+
+              def write_sector(lba: int, data: bytes) -> None:
+                  if len(data) != sector_size:
+                      raise ValueError("sector payload must be exactly 512 bytes")
+                  disk.seek(lba * sector_size)
+                  disk.write(data)
+
+              # Sector 0: a primary MBR FAT32 LBA partition.
+              mbr = bytearray(sector_size)
+              entry_offset = 446
+              mbr[entry_offset + 4] = 0x0C
+              struct.pack_into("<II", mbr, entry_offset + 8, partition_start, volume_sectors)
+              mbr[510:512] = b"\x55\xAA"
+              write_sector(0, mbr)
+
+              # Sector 1 remains a raw block-driver sentinel outside the partition.
+              block_marker = b"SHINU-VIRTIO-BLOCK-TEST"
+              raw_test_sector = bytearray(sector_size)
+              raw_test_sector[:len(block_marker)] = block_marker
+              write_sector(1, raw_test_sector)
+
+              def command(payload, expected_id):
+                  stream.write((json.dumps(payload) + "\r\n").encode())
+                  while True:
+                      response = json.loads(stream.readline())
+                      if response.get("id") == expected_id:
+                          if "error" in response:
+                              raise SystemExit(f"QMP command failed: {response['error']}")
+                          return response
+
+              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey a"},
+                  "id": "send-key"
+              }, "send-key")
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_KEYBOARD_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The keyboard IRQ path did not deliver the injected key.")
+              time.sleep(0.05)
+
+          deadline = time.monotonic() + 5
+          while not log_contains(b"SHINU_SCHEDULER_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The timer did not preempt and schedule both kernel workers.")
+              time.sleep(0.05)
+
+          # The boot sequence now verifies ring-3 syscalls and process-local exceptions
+          # after the scheduler marker, so keep QEMU alive through the full kernel self-test.
+          deadline = time.monotonic() + 10
+          while not log_contains(b"SHINU_KERNEL_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("The kernel did not complete its user-mode self-tests.")
+              time.sleep(0.05)
+          PY
+
+          cat build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCK_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-keyboard.log
+          grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-keyboard.log
+          grep -Fq "SHINU_KEYBOARD_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_MOUSE_NO_ROUTE_FALLBACK" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_BAD_ADDRESS_REJECTED" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_NX_ENFORCED" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_WRITE_OK" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_PROCESS_API_ISOLATION_READY" build/qemu-keyboard.log
+          grep -Fq "SHINU_USERMODE_FAULT_ISOLATED" build/qemu-keyboard.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-keyboard.log
+
+
+      - name: Build PS/2 mouse self-test images
+        run: |
+          make image LIMINE_CONFIG=limine-mouse-test.conf ISO_IMAGE=build/shinu-mouse-test.iso
+          make image LIMINE_CONFIG=limine-pic-mouse-test.conf ISO_IMAGE=build/shinu-pic-mouse-test.iso
+
+      - name: Test PS/2 mouse input through APIC and PIC
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+
+          for mode in apic pic; do
+            vars_file="build/OVMF_VARS-mouse-${mode}.fd"
+            log_file="build/qemu-mouse-${mode}.log"
+            qmp_socket="build/qmp-mouse-${mode}.sock"
+            iso_file="build/shinu-mouse-test.iso"
+            if [ "$mode" = pic ]; then
+              iso_file="build/shinu-pic-mouse-test.iso"
+            fi
+            cp "$ovmf_vars" "$vars_file"
+            rm -f "$log_file" "$qmp_socket"
+
+            qemu-system-x86_64 \
+              -machine q35 \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -netdev user,id=net-rp1 \
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -m 512M \
+              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+              -drive if=pflash,format=raw,file="$vars_file" \
+              -cdrom "$iso_file" \
+              -boot order=d \
+              -serial "file:$log_file" \
+              -monitor none \
+              -qmp "unix:$qmp_socket,server=on,wait=off" \
+              -display none \
+              -no-reboot \
+              -no-shutdown &
+            qemu_pid=$!
+            trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+
+            python3 scripts/qemu_mouse_test.py --qmp "$qmp_socket" --log "$log_file"
+            cat "$log_file"
+            grep -Fq "SHINU_MOUSE_MOTION_READY" "$log_file"
+            grep -Fq "SHINU_MOUSE_BUTTON_READY" "$log_file"
+            if [ "$mode" = apic ]; then
+              grep -Fq "SHINU_APIC_READY" "$log_file"
+              grep -Fq "mouse GSI" "$log_file"
+            else
+              grep -Fq "SHINU_PIC_FALLBACK_READY" "$log_file"
+            fi
+
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            trap - EXIT
+          done
+
+      - name: Build PIC fallback keyboard self-test image
+        run: |
+          make image LIMINE_CONFIG=limine-pic-keyboard-test.conf ISO_IMAGE=build/shinu-pic-keyboard-test.iso
+
+      - name: Test legacy PIC fallback through QMP
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-pic.fd
+          rm -f build/qemu-pic.log build/qmp-pic.sock
+
+          qemu-system-x86_64 \
+            -machine q35 \
+            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+            -netdev user,id=net-rp1 \
+            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-pic.fd \
+            -cdrom build/shinu-pic-keyboard-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-pic.log \
+            -monitor none \
+            -qmp unix:build/qmp-pic.sock,server=on,wait=off \
+            -display none \
+            -no-reboot \
+            -no-shutdown &
+          qemu_pid=$!
+          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+
+          python3 - <<'PY'
+          import json
+          import os
+          import socket
+          import time
+
+          qmp_path = "build/qmp-pic.sock"
+          log_path = "build/qemu-pic.log"
+
+          def log_contains(marker: bytes) -> bool:
+              try:
+                  with open(log_path, "rb") as stream:
+                      return marker in stream.read()
+              except FileNotFoundError:
+                  return False
+
+          deadline = time.monotonic() + 20
+          while not os.path.exists(qmp_path) or not log_contains(b"SHINU_KEYBOARD_TEST_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("Shinu did not reach the PIC fallback keyboard self-test.")
+              time.sleep(0.05)
+
+          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+              connection.settimeout(5)
+              connection.connect(qmp_path)
+              stream = connection.makefile("rwb", buffering=0)
+
+              greeting = json.loads(stream.readline())
+              if "QMP" not in greeting:
+                  raise SystemExit("QMP greeting was not received.")
+
+              def command(payload, expected_id):
+                  stream.write((json.dumps(payload) + "\r\n").encode())
+                  while True:
+                      response = json.loads(stream.readline())
+                      if response.get("id") == expected_id:
+                          if "error" in response:
+                              raise SystemExit(f"QMP command failed: {response['error']}")
+                          return response
+
+              command({"execute": "qmp_capabilities", "id": "capabilities"}, "capabilities")
+              command({
+                  "execute": "human-monitor-command",
+                  "arguments": {"command-line": "sendkey a"},
+                  "id": "send-key"
+              }, "send-key")
+
+          deadline = time.monotonic() + 10
+          while not log_contains(b"SHINU_SHELL_READY"):
+              if time.monotonic() > deadline:
+                  raise SystemExit("PIC keyboard/timer interrupts did not reach the shell.")
+              time.sleep(0.05)
+          PY
+
+          cat build/qemu-pic.log
+          grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
+          if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
+            echo "Local APIC timer unexpectedly active in PIC fallback." >&2
+            exit 1
+          fi
+          grep -Fq "SHINU_CLOCK_MATH_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_MOUSE_DISABLED_FALLBACK" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_WAIT_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_TASK_LIFECYCLE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
+          grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
+          grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
+          grep -Fq "Timer IRQ ticks observed:" build/qemu-pic.log
+          grep -Fq "SHINU_IRQ_READY" build/qemu-pic.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-pic.log
 
       - name: Prepare VirtIO block self-test image and disk
         run: |

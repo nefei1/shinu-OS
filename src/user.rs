@@ -37,7 +37,7 @@ shinu_user_program_start:
     jne shinu_user_program_write_failed
 
     // Kernel-owned ring-3 tasks cannot send or receive through user IPC.
-    movq $12, %rax
+    movq $19, %rax
     movq $1, %rdi
     leaq shinu_user_message(%rip), %rsi
     movq $1, %rdx
@@ -45,7 +45,7 @@ shinu_user_program_start:
     cmpq $-1, %rax
     jne shinu_user_program_write_failed
 
-    movq $13, %rax
+    movq $20, %rax
     leaq shinu_user_probe_buffer(%rip), %rdi
     movq $1, %rsi
     xorq %rdx, %rdx

@@ -164,13 +164,13 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     let mut ready = [0u8; 8];
     let mut sender = 0u64;
     let ready_address = ready.as_mut_ptr() as u64;
-    if raw_syscall4(13, 0x0000_7FFF_FFFF_EFFF, 2, 0, 1) != -14
-        || raw_syscall4(13, 0x1000, 8, 0, 1) != -14
-        || raw_syscall4(13, 0xFFFF_8000_0000_0000, 8, 0, 1) != -14
-        || raw_syscall4(13, u64::MAX - 1, 4, 0, 1) != -14
-        || raw_syscall4(13, ready_address, 8, 0, 2) != -22
-        || raw_syscall4(13, ready_address, 0, 0, 1) != -22
-        || raw_syscall4(13, ready_address, 65, 0, 1) != -22
+    if raw_syscall4(20, 0x0000_7FFF_FFFF_EFFF, 2, 0, 1) != -14
+        || raw_syscall4(20, 0x1000, 8, 0, 1) != -14
+        || raw_syscall4(20, 0xFFFF_8000_0000_0000, 8, 0, 1) != -14
+        || raw_syscall4(20, u64::MAX - 1, 4, 0, 1) != -14
+        || raw_syscall4(20, ready_address, 8, 0, 2) != -22
+        || raw_syscall4(20, ready_address, 0, 0, 1) != -22
+        || raw_syscall4(20, ready_address, 65, 0, 1) != -22
     {
         return false;
     }
@@ -179,7 +179,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     if shinu_userland::ipc_receive(&mut too_small, None, 0) != -90 {
         return false;
     }
-    if raw_syscall4(13, ready_address, 8, 0x1000, 0) != -14 {
+    if raw_syscall4(20, ready_address, 8, 0x1000, 0) != -14 {
         return false;
     }
     if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 8
@@ -200,11 +200,11 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         return false;
     }
 
-    if raw_syscall4(12, server_pid as u64, 0x1000, 1, 0) != -14
-        || raw_syscall4(12, server_pid as u64, 0x0000_7FFF_FFFF_EFFF, 2, 0) != -14
-        || raw_syscall4(12, server_pid as u64, 0xFFFF_8000_0000_0000, 1, 0) != -14
-        || raw_syscall4(12, server_pid as u64, u64::MAX - 1, 4, 0) != -14
-        || raw_syscall4(12, server_pid as u64, 0, 1, 0) != -14
+    if raw_syscall4(19, server_pid as u64, 0x1000, 1, 0) != -14
+        || raw_syscall4(19, server_pid as u64, 0x0000_7FFF_FFFF_EFFF, 2, 0) != -14
+        || raw_syscall4(19, server_pid as u64, 0xFFFF_8000_0000_0000, 1, 0) != -14
+        || raw_syscall4(19, server_pid as u64, u64::MAX - 1, 4, 0) != -14
+        || raw_syscall4(19, server_pid as u64, 0, 1, 0) != -14
         || shinu_userland::ipc_send(u64::MAX, b"x") != -3
         || shinu_userland::ipc_send(server_pid as u64, &[]) != -22
         || shinu_userland::ipc_send(server_pid as u64, &[0; 65]) != -22
@@ -792,6 +792,27 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return 102;
     }
     let _ = write_all(STDOUT, b"SHINU_CWD_INVALID_USER_POINTERS_OK\n");
+
+    let existing_path = b"/readme.txt";
+    let existing_address = existing_path.as_ptr() as u64;
+    let existing_length = existing_path.len() as u64;
+    let output_length = core::mem::size_of::<shinu_userland::OpenHandleList>() as u64;
+    if raw_syscall4(12, unmapped_user_address, 1, 0, 0) != -14
+        || raw_syscall4(13, unmapped_user_address, 1, 0, 0) != -14
+        || raw_syscall4(14, unmapped_user_address, 1, 0, 0) != -14
+        || raw_syscall4(15, existing_address, existing_length, unmapped_user_address, 1) != -14
+        || raw_syscall4(16, existing_address, existing_length, unmapped_user_address, 1) != -14
+        || raw_syscall4(18, existing_address, existing_length, unmapped_user_address, output_length) != -14
+    {
+        let _ = write_all(STDERR, b"SHINU_FILESYSTEM_BAD_ADDRESS_FAILED\n");
+        return 103;
+    }
+    let existing_after_bad_calls = shinu_userland::open(existing_path, shinu_userland::OPEN_READ);
+    if existing_after_bad_calls < 3 || shinu_userland::close(existing_after_bad_calls as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_FILESYSTEM_BAD_ADDRESS_MUTATED_STATE\n");
+        return 104;
+    }
+    let _ = write_all(STDOUT, b"SHINU_FILESYSTEM_INVALID_POINTERS_OK\n");
 
     let relative_executable = if expected_cwd_length == 1 {
         b"bin/test.elf" as &[u8]
