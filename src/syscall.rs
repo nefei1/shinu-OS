@@ -180,6 +180,9 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 second_argument,
                 third_argument,
                 fourth_argument,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         SYSCALL_MKDIR => {
             let result = mutate_user_path(first_argument, second_argument, scheduler::mkdir_user_path);
             unsafe { frame.add(14).write_volatile(result); }

@@ -399,7 +399,7 @@ pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {
     if target_pid == 0 || payload.is_empty() || payload.len() > IPC_MAX_MESSAGE_LENGTH {
         return -22;
     }
-    syscall4(12, target_pid, payload.as_ptr() as u64, payload.len() as u64, 0)
+    syscall4(19, target_pid, payload.as_ptr() as u64, payload.len() as u64, 0)
 }
 
 /// Receives one message. A zero sender pointer omits sender identity output.
@@ -413,7 +413,7 @@ pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) 
     }
     let sender_address = sender_pid.map_or(0, |sender| sender as *mut u64 as u64);
     syscall4(
-        13,
+        20,
         output.as_mut_ptr() as u64,
         output.len() as u64,
         sender_address,

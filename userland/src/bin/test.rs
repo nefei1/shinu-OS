@@ -164,13 +164,13 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     let mut ready = [0u8; 8];
     let mut sender = 0u64;
     let ready_address = ready.as_mut_ptr() as u64;
-    if raw_syscall4(13, 0x0000_7FFF_FFFF_EFFF, 2, 0, 1) != -14
-        || raw_syscall4(13, 0x1000, 8, 0, 1) != -14
-        || raw_syscall4(13, 0xFFFF_8000_0000_0000, 8, 0, 1) != -14
-        || raw_syscall4(13, u64::MAX - 1, 4, 0, 1) != -14
-        || raw_syscall4(13, ready_address, 8, 0, 2) != -22
-        || raw_syscall4(13, ready_address, 0, 0, 1) != -22
-        || raw_syscall4(13, ready_address, 65, 0, 1) != -22
+    if raw_syscall4(20, 0x0000_7FFF_FFFF_EFFF, 2, 0, 1) != -14
+        || raw_syscall4(20, 0x1000, 8, 0, 1) != -14
+        || raw_syscall4(20, 0xFFFF_8000_0000_0000, 8, 0, 1) != -14
+        || raw_syscall4(20, u64::MAX - 1, 4, 0, 1) != -14
+        || raw_syscall4(20, ready_address, 8, 0, 2) != -22
+        || raw_syscall4(20, ready_address, 0, 0, 1) != -22
+        || raw_syscall4(20, ready_address, 65, 0, 1) != -22
     {
         return false;
     }
@@ -179,7 +179,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     if shinu_userland::ipc_receive(&mut too_small, None, 0) != -90 {
         return false;
     }
-    if raw_syscall4(13, ready_address, 8, 0x1000, 0) != -14 {
+    if raw_syscall4(20, ready_address, 8, 0x1000, 0) != -14 {
         return false;
     }
     if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 8
@@ -200,11 +200,11 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         return false;
     }
 
-    if raw_syscall4(12, server_pid as u64, 0x1000, 1, 0) != -14
-        || raw_syscall4(12, server_pid as u64, 0x0000_7FFF_FFFF_EFFF, 2, 0) != -14
-        || raw_syscall4(12, server_pid as u64, 0xFFFF_8000_0000_0000, 1, 0) != -14
-        || raw_syscall4(12, server_pid as u64, u64::MAX - 1, 4, 0) != -14
-        || raw_syscall4(12, server_pid as u64, 0, 1, 0) != -14
+    if raw_syscall4(19, server_pid as u64, 0x1000, 1, 0) != -14
+        || raw_syscall4(19, server_pid as u64, 0x0000_7FFF_FFFF_EFFF, 2, 0) != -14
+        || raw_syscall4(19, server_pid as u64, 0xFFFF_8000_0000_0000, 1, 0) != -14
+        || raw_syscall4(19, server_pid as u64, u64::MAX - 1, 4, 0) != -14
+        || raw_syscall4(19, server_pid as u64, 0, 1, 0) != -14
         || shinu_userland::ipc_send(u64::MAX, b"x") != -3
         || shinu_userland::ipc_send(server_pid as u64, &[]) != -22
         || shinu_userland::ipc_send(server_pid as u64, &[0; 65]) != -22
