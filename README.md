@@ -40,6 +40,14 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 
 Limine is not the Shinu kernel. Keeping the early boot path simple lets kernel development start before a Shinu-owned boot manager or loader is designed.
 
+## Input subsystem
+
+The kernel normalizes translated set-1 keyboard scan codes into stable key events with press/release state, repeat information, modifier flags, and an optional US-layout character. The canonical TTY consumes those events through a compatibility adapter, preserving its byte-oriented read contract, line editing, echo, and single-reader behavior.
+
+A shared i8042 transport owns controller I/O and bounded device-command waits. The optional auxiliary PS/2 channel publishes standard three-byte, three-button mouse packets as relative pointer events. Pointer coordinates are maintained independently of framebuffer drawing and are clamped once a display size is known. Keyboard and pointer streams use separate fixed-capacity SPSC queues; queue overflow drops the newest event and increments a diagnostic counter.
+
+The current input implementation is intentionally limited to the legacy i8042-compatible controller, translated set-1 keyboard input, and standard three-byte PS/2 mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are not implemented. Mouse initialization is optional: its absence does not prevent keyboard input or shell startup.
+
 ## Build environment
 
 The supported development environment for the first milestone is Linux or WSL2 with Ubuntu.
