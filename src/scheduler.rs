@@ -1528,7 +1528,7 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
     }
 
     let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
-        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\\r\\n");
+        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
         return Err(UserFileError::DescriptorTableFull);
     };
 
@@ -1552,7 +1552,7 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
             vfs::open(resolved_path)
         }.map_err(|error| {
             if error == vfs::VfsError::TooManyOpenFiles {
-                crate::serial_write(b"SHINU_VFS_OPEN_FILE_REGISTRY_FULL\\r\\n");
+                crate::serial_write(b"SHINU_VFS_OPEN_FILE_REGISTRY_FULL\r\n");
             }
             UserFileError::Vfs(error)
         })?;
