@@ -638,7 +638,7 @@ pub extern "C" fn kernel_main() -> ! {
         fail(b"IDT installation verification failed");
     }
 
-    serial_write(b"CPU exception IDT and IRQ vectors: 49 gates installed, including APIC spurious vector; IST stacks configured\r\n");
+    serial_write(b"CPU exception IDT and IRQ vectors: 50 gates installed, including APIC spurious vector; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
     serial_write(b"SHINU_KERNEL_SYMBOL_ANCHOR=0x");
     serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
@@ -1092,6 +1092,10 @@ pub extern "C" fn kernel_main() -> ! {
         }
         serial_write(b"Legacy PIC/PIT interrupt routing active\r\n");
         serial_write(b"SHINU_PIC_FALLBACK_READY\r\n");
+    }
+
+    if apic_ready && mouse_ready && !mouse_route_ready {
+        serial_write(b"WARNING: PS/2 mouse detected but no safe IRQ12 route was available; pointer input disabled\r\n");
     }
 
     if controller_ready
