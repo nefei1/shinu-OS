@@ -29,7 +29,7 @@ impl TransactionGuard {
     fn acquire() -> Self {
         let flags: u64;
         unsafe {
-            asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+            asm!("pushfq", "pop {}", "cli", out(reg) flags);
         }
         while TRANSACTION_LOCK
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)

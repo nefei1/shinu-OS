@@ -14,7 +14,7 @@ impl QueueCriticalSection {
     fn new() -> Self {
         let flags: u64;
         unsafe {
-            core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem));
+            core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags);
         }
         Self {
             restore_interrupts: flags & (1 << 9) != 0,
