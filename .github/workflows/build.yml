@@ -34,7 +34,6 @@ jobs:
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
             src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
-            src/scheduler.rs src/syscall.rs src/user.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs
 

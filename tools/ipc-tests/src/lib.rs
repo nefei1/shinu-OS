@@ -3,7 +3,7 @@ mod ipc;
 
 #[cfg(test)]
 mod tests {
-    use super::ipc::{Mailbox, Message, MAILBOX_CAPACITY, MAX_MESSAGE_LENGTH};
+    use super::ipc::{MAILBOX_CAPACITY, MAX_MESSAGE_LENGTH, Mailbox, Message};
 
     fn message(sender: u64, byte: u8) -> Message {
         Message::new(sender, &[byte]).expect("valid bounded message")
