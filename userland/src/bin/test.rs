@@ -144,10 +144,7 @@ fn ipc_deny_helper_process(parent_pid: u64, main_pid: u64) -> i64 {
     0
 }
 
-fn run_ipc_default_deny_self_test(
-    main_pid: u64,
-    main_argument: &[u8; 21],
-) -> bool {
+fn run_ipc_default_deny_self_test(main_argument: &[u8; 21]) -> bool {
     let arguments = [
         b"test.elf\0".as_ptr(),
         b"ipc-deny-parent\0".as_ptr(),
@@ -275,7 +272,7 @@ fn ipc_tty_waiter_process(parent_pid: u64) -> i64 {
 }
 
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
-    if !run_ipc_default_deny_self_test(parent_pid, parent_argument) {
+    if !run_ipc_default_deny_self_test(parent_argument) {
         return false;
     }
     let server_arguments = [
@@ -892,18 +889,6 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 3 && argument_equals(arguments[1], b"ipc-server") {
         return parse_pid_argument(arguments[2]).map_or(117, ipc_server_process);
-    }
-    if argc == 3 && argument_equals(arguments[1], b"ipc-deny-parent") {
-        return parse_pid_argument(arguments[2]).map_or(157, ipc_deny_parent_process);
-    }
-    if argc == 4 && argument_equals(arguments[1], b"ipc-deny-helper") {
-        let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
-            return 158;
-        };
-        let Some(main_pid) = parse_pid_argument(arguments[3]) else {
-            return 158;
-        };
-        return ipc_deny_helper_process(parent_pid, main_pid);
     }
     if argc == 3 && argument_equals(arguments[1], b"ipc-deny-parent") {
         return parse_pid_argument(arguments[2]).map_or(157, ipc_deny_parent_process);
