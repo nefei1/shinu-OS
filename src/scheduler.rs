@@ -1,4 +1,12 @@
-use crate::{clock, elf, fpu::FxState, gdt, ipc::{Mailbox, Message}, memory, paging, path, vfs};
+use crate::{
+    clock, elf,
+    fpu::FxState,
+    gdt,
+    ipc::{Mailbox, Message},
+    memory,
+    open_handle_abi::{self, OpenHandleList, OpenHandleRecord},
+    paging, path, vfs,
+};
 
 use core::{
     arch::asm,
@@ -93,7 +101,6 @@ impl ProcessId {
         self.0
     }
 }
-
 
 struct UserPage(NonNull<u8>);
 
@@ -283,8 +290,6 @@ pub enum SchedulerError {
     Paging(paging::PagingError),
     Elf(elf::ElfError),
 }
-
-
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UserFileError {
@@ -1355,7 +1360,6 @@ fn spawn_elf_with_parent(
     )
 }
 
-
 /// Errors returned by process working-directory operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CwdError {
@@ -1404,7 +1408,12 @@ pub fn change_directory(input: &[u8]) -> Result<(), CwdError> {
         path::PathError::InvalidPath | path::PathError::InvalidBase => CwdError::InvalidPath,
     })?;
 
-    let directory = vfs::open_directory(&resolved[..length]).map_err(|error| match error {
+    let owner_pid = state.tasks[current].process_id;
+    let directory = vfs::open_directory_for_process(
+        &resolved[..length],
+        owner_pid,
+        open_handle_abi::ACCESS_READ,
+    ).map_err(|error| match error {
         vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)
         | vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory) => CwdError::NotDirectory,
         other => CwdError::Vfs(other),
@@ -1433,6 +1442,233 @@ pub fn copy_current_working_directory(output: &mut [u8]) -> Result<usize, CwdErr
     output[..task.cwd_length].copy_from_slice(&task.cwd[..task.cwd_length]);
     output[task.cwd_length] = 0;
     Ok(task.cwd_length)
+}
+
+fn normalize_task_path(
+    state: &SchedulerState,
+    current: usize,
+    input: &[u8],
+    output: &mut [u8; MAX_CWD_LENGTH + 1],
+) -> Result<usize, UserFileError> {
+    path::normalize(
+        &state.tasks[current].cwd[..state.tasks[current].cwd_length],
+        input,
+        output,
+    ).map_err(|error| match error {
+        path::PathError::NameTooLong => UserFileError::NameTooLong,
+        path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+    })
+}
+
+fn is_live_user_process(task: &Task) -> bool {
+    task.user_mode
+        && task.process_id != 0
+        && !matches!(task.state, TaskState::Empty | TaskState::Terminated)
+}
+
+/// Creates exactly one directory relative to the caller's CWD.
+pub fn mkdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    vfs::create_directory(&resolved[..length]).map_err(UserFileError::Vfs)
+}
+
+/// Removes one regular file. Directories are rejected by VFS.
+pub fn unlink_user_path(input: &[u8]) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    vfs::remove_file(&resolved[..length]).map_err(UserFileError::Vfs)
+}
+
+/// Removes one empty directory unless it is a live process's exact CWD.
+pub fn rmdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    let target = &resolved[..length];
+    if target == b"/" {
+        return Err(UserFileError::InvalidPath);
+    }
+    for task in state.tasks.iter().take(state.task_count) {
+        if is_live_user_process(task)
+            && vfs::directory_is_ancestor_or_equal(
+                target,
+                &task.cwd[..task.cwd_length],
+            ).map_err(UserFileError::Vfs)?
+        {
+            return Err(UserFileError::Vfs(vfs::VfsError::Busy));
+        }
+    }
+    vfs::remove_directory(target).map_err(UserFileError::Vfs)
+}
+
+/// Renames or moves a file/directory. Both operands use the same CWD snapshot.
+pub fn rename_user_path(source: &[u8], destination: &[u8]) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let cwd = &state.tasks[current].cwd[..state.tasks[current].cwd_length];
+    let mut resolved_source = [0u8; MAX_CWD_LENGTH + 1];
+    let mut resolved_destination = [0u8; MAX_CWD_LENGTH + 1];
+    let source_length = path::normalize(cwd, source, &mut resolved_source)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    let destination_length = path::normalize(cwd, destination, &mut resolved_destination)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    let from = &resolved_source[..source_length];
+    let to = &resolved_destination[..destination_length];
+    if from == b"/" {
+        return Err(UserFileError::InvalidPath);
+    }
+
+    let is_directory = match vfs::directory_identity(from) {
+        Ok(_) => true,
+        Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => false,
+        Err(error) => return Err(UserFileError::Vfs(error)),
+    };
+    if is_directory {
+        for task in state.tasks.iter().take(state.task_count) {
+            if is_live_user_process(task)
+                && vfs::directory_is_ancestor_or_equal(
+                    from,
+                    &task.cwd[..task.cwd_length],
+                ).map_err(UserFileError::Vfs)?
+            {
+                return Err(UserFileError::Vfs(vfs::VfsError::Busy));
+            }
+        }
+    }
+    vfs::rename(from, to).map_err(UserFileError::Vfs)
+}
+
+/// Copies a regular file through the VFS bounded-buffer implementation.
+pub fn copy_user_path(source: &[u8], destination: &[u8]) -> Result<u64, UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let cwd = &state.tasks[current].cwd[..state.tasks[current].cwd_length];
+    let mut resolved_source = [0u8; MAX_CWD_LENGTH + 1];
+    let mut resolved_destination = [0u8; MAX_CWD_LENGTH + 1];
+    let source_length = path::normalize(cwd, source, &mut resolved_source)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    let destination_length = path::normalize(cwd, destination, &mut resolved_destination)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    vfs::copy(
+        &resolved_source[..source_length],
+        &resolved_destination[..destination_length],
+    ).map_err(UserFileError::Vfs)
+}
+
+/// Changes the length of a process-owned writable regular-file descriptor.
+pub fn truncate_user_file(descriptor: u64, new_length: u64) -> Result<(), UserFileError> {
+    let slot = usize::try_from(descriptor)
+        .ok()
+        .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let descriptor = state.tasks[current].user_files[slot]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    let UserDescriptor::File(file) = descriptor else {
+        return Err(UserFileError::IsDirectory);
+    };
+    if !file.writable {
+        return Err(UserFileError::PermissionDenied);
+    }
+    file.file.set_len(new_length).map_err(UserFileError::Vfs)
+}
+
+/// Produces a bounded exact-object handle snapshot plus separate live-CWD users.
+/// The first eight output slots are reserved for the maximum number of tasks so
+/// a large direct-handle set cannot hide every CWD blocker.
+pub fn list_user_open_handles(
+    input: &[u8],
+    output: &mut OpenHandleList,
+) -> Result<(), UserFileError> {
+    *output = OpenHandleList::empty();
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    let target = &resolved[..length];
+    let direct_limit = open_handle_abi::MAX_RECORDS.saturating_sub(MAX_TASKS);
+    let (direct_required, is_directory) = vfs::list_open_handles(
+        target,
+        &mut output.records[..direct_limit],
+    ).map_err(UserFileError::Vfs)?;
+    let mut written = direct_required.min(direct_limit);
+    let mut required = direct_required;
+
+    if is_directory {
+        for task in state.tasks.iter().take(state.task_count) {
+            if is_live_user_process(task)
+                && vfs::directory_is_ancestor_or_equal(
+                    target,
+                    &task.cwd[..task.cwd_length],
+                ).map_err(UserFileError::Vfs)?
+            {
+                if written < open_handle_abi::MAX_RECORDS {
+                    output.records[written] = OpenHandleRecord {
+                        process_id: task.process_id,
+                        kind: open_handle_abi::KIND_CWD,
+                        access: 0,
+                        reserved: [0; 6],
+                    };
+                    written += 1;
+                }
+                required += 1;
+            }
+        }
+    }
+
+    output.written = written as u32;
+    output.required = required as u32;
+    output.truncated = u32::from(direct_required > direct_limit || required > open_handle_abi::MAX_RECORDS);
+    Ok(())
 }
 
 /// Opens a file or directory in the current user process and returns a
@@ -1473,13 +1709,23 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
     })?;
     let resolved_path = &resolved[..resolved_length];
 
+    let owner_pid = state.tasks[current].process_id;
+    let access = (if flags & USER_FILE_READ != 0 { open_handle_abi::ACCESS_READ } else { 0 })
+        | (if flags & USER_FILE_WRITE != 0 { open_handle_abi::ACCESS_WRITE } else { 0 })
+        | (if flags & USER_FILE_APPEND != 0 { open_handle_abi::ACCESS_APPEND } else { 0 });
     let opened = if directory {
-        UserDescriptor::Directory(vfs::open_directory(resolved_path).map_err(UserFileError::Vfs)?)
+        UserDescriptor::Directory(
+            vfs::open_directory_for_process(
+                resolved_path,
+                owner_pid,
+                open_handle_abi::ACCESS_READ,
+            ).map_err(UserFileError::Vfs)?
+        )
     } else {
         let file = if flags & USER_FILE_CREATE != 0 {
-            vfs::create(resolved_path)
+            vfs::create_for_process(resolved_path, owner_pid, access)
         } else {
-            vfs::open(resolved_path)
+            vfs::open_for_process(resolved_path, owner_pid, access)
         }.map_err(UserFileError::Vfs)?;
         UserDescriptor::File(UserFile {
             file,

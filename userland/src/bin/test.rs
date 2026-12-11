@@ -403,6 +403,27 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     let _ = write_all(STDOUT, b"SHINU_CWD_INVALID_USER_POINTERS_OK\n");
 
+    let existing_path = b"/readme.txt";
+    let existing_address = existing_path.as_ptr() as u64;
+    let existing_length = existing_path.len() as u64;
+    let output_length = core::mem::size_of::<shinu_userland::OpenHandleList>() as u64;
+    if raw_syscall4(12, unmapped_user_address, 1, 0, 0) != -14
+        || raw_syscall4(13, unmapped_user_address, 1, 0, 0) != -14
+        || raw_syscall4(14, unmapped_user_address, 1, 0, 0) != -14
+        || raw_syscall4(15, existing_address, existing_length, unmapped_user_address, 1) != -14
+        || raw_syscall4(16, existing_address, existing_length, unmapped_user_address, 1) != -14
+        || raw_syscall4(18, existing_address, existing_length, unmapped_user_address, output_length) != -14
+    {
+        let _ = write_all(STDERR, b"SHINU_FILESYSTEM_BAD_ADDRESS_FAILED\n");
+        return 103;
+    }
+    let existing_after_bad_calls = shinu_userland::open(existing_path, shinu_userland::OPEN_READ);
+    if existing_after_bad_calls < 3 || shinu_userland::close(existing_after_bad_calls as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_FILESYSTEM_BAD_ADDRESS_MUTATED_STATE\n");
+        return 104;
+    }
+    let _ = write_all(STDOUT, b"SHINU_FILESYSTEM_INVALID_POINTERS_OK\n");
+
     let relative_executable = if expected_cwd_length == 1 {
         b"bin/test.elf" as &[u8]
     } else {
