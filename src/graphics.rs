@@ -118,10 +118,7 @@ impl FramebufferInfo {
         let green = Channel::new(green_size, green_shift)?;
         let blue = Channel::new(blue_size, blue_shift)?;
 
-        if red.mask & green.mask != 0
-            || red.mask & blue.mask != 0
-            || green.mask & blue.mask != 0
-        {
+        if red.mask & green.mask != 0 || red.mask & blue.mask != 0 || green.mask & blue.mask != 0 {
             return Err(VideoError::InvalidColorMasks);
         }
 
@@ -275,7 +272,9 @@ impl Surface {
             return;
         };
         if source_end > self.pixels.len()
-            || destination_start.checked_add(pixel_count).is_none_or(|end| end > self.pixels.len())
+            || destination_start
+                .checked_add(pixel_count)
+                .is_none_or(|end| end > self.pixels.len())
         {
             return;
         }
@@ -353,14 +352,8 @@ impl Graphics {
     }
 
     /// Copies rows within the off-screen surface using memmove semantics.
-    pub(crate) fn copy_rows(
-        &mut self,
-        destination_y: usize,
-        source_y: usize,
-        row_count: usize,
-    ) {
-        self.surface
-            .copy_rows(destination_y, source_y, row_count);
+    pub(crate) fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
+        self.surface.copy_rows(destination_y, source_y, row_count);
     }
 
     /// Presents the accumulated bounding rectangle, then clears the damage.
@@ -443,23 +436,11 @@ mod tests {
         assert_eq!(normal_info.pixel_format().pack((255, 128, 0)), 0x00FF_8000);
 
         let mut reversed_scanout = [SENTINEL; 4];
-        let reversed = info(
-            &mut reversed_scanout,
-            1,
-            1,
-            4,
-            [(8, 0), (8, 8), (8, 16)],
-        );
+        let reversed = info(&mut reversed_scanout, 1, 1, 4, [(8, 0), (8, 8), (8, 16)]);
         assert_eq!(reversed.pixel_format().pack((255, 128, 0)), 0x0000_80FF);
 
         let mut compact_scanout = [SENTINEL; 4];
-        let compact = info(
-            &mut compact_scanout,
-            1,
-            1,
-            4,
-            [(5, 11), (6, 5), (5, 0)],
-        );
+        let compact = info(&mut compact_scanout, 1, 1, 4, [(5, 11), (6, 5), (5, 0)]);
         assert_eq!(compact.pixel_format().pack((255, 128, 0)), 0x0000_FC00);
     }
 
@@ -508,8 +489,21 @@ mod tests {
             VideoError::InvalidColorMasks
         );
         assert_eq!(
-            FramebufferInfo::new(core::ptr::null_mut(), 1, 1, 4, 32, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
-                .unwrap_err(),
+            FramebufferInfo::new(
+                core::ptr::null_mut(),
+                1,
+                1,
+                4,
+                32,
+                FRAMEBUFFER_RGB,
+                8,
+                16,
+                8,
+                8,
+                8,
+                0
+            )
+            .unwrap_err(),
             VideoError::NullFramebuffer
         );
         assert_eq!(
@@ -546,13 +540,20 @@ mod tests {
         assert_eq!(graphics.surface.pixels[11], 0x0000_00FF);
         assert_eq!(graphics.surface.pixels[14], 0x0000_00FF);
         assert_eq!(graphics.surface.pixels[15], 0x0000_00FF);
-        assert!(graphics.surface.pixels[..10].iter().all(|pixel| *pixel == 0));
-        assert_eq!(graphics.surface.damage.bounds, Some(Rect {
-            left: 2,
-            top: 2,
-            right: 4,
-            bottom: 4,
-        }));
+        assert!(
+            graphics.surface.pixels[..10]
+                .iter()
+                .all(|pixel| *pixel == 0)
+        );
+        assert_eq!(
+            graphics.surface.damage.bounds,
+            Some(Rect {
+                left: 2,
+                top: 2,
+                right: 4,
+                bottom: 4,
+            })
+        );
     }
 
     #[test]
@@ -563,12 +564,15 @@ mod tests {
 
         graphics.put_pixel(1, 1, (255, 0, 0));
         graphics.fill_rect(3, 3, usize::MAX, usize::MAX, (0, 255, 0));
-        assert_eq!(graphics.surface.damage.bounds, Some(Rect {
-            left: 1,
-            top: 1,
-            right: 4,
-            bottom: 4,
-        }));
+        assert_eq!(
+            graphics.surface.damage.bounds,
+            Some(Rect {
+                left: 1,
+                top: 1,
+                right: 4,
+                bottom: 4,
+            })
+        );
 
         graphics.present();
         assert_eq!(graphics.surface.damage.bounds, None);
