@@ -54,7 +54,7 @@ const USER_CODE_BASE: u64 = 0x0040_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
-const MAX_USER_FILES: usize = 4;
+const MAX_USER_FILES: usize = 8;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
 const fn root_cwd() -> [u8; MAX_CWD_LENGTH + 1] {
