@@ -6,7 +6,6 @@ use core::{
 
 use crate::{
     directory_abi,
-    open_handle_abi::{self, OpenHandleRecord},
     block::{BlockError, BlockDevice},
     fat32::{self, Fat32Error},
     partition::{self, PartitionError},
@@ -25,15 +24,11 @@ static VFS_LOCK: AtomicBool = AtomicBool::new(false);
 
 const OPEN_FILE_CAPACITY: usize = 64;
 
-const OPEN_DIRECTORY_CAPACITY: usize = 64;
-
 #[derive(Clone, Copy)]
 struct OpenFileEntry {
     active: bool,
     directory_sector: u64,
     directory_offset: usize,
-    owner_pid: u64,
-    access: u8,
 }
 
 impl OpenFileEntry {
@@ -41,8 +36,6 @@ impl OpenFileEntry {
         active: false,
         directory_sector: 0,
         directory_offset: 0,
-        owner_pid: 0,
-        access: 0,
     };
 }
 
@@ -68,7 +61,9 @@ impl OpenFilesLockGuard {
         {
             spin_loop();
         }
-        Self { _preemption: preemption }
+        Self {
+            _preemption: preemption,
+        }
     }
 }
 
@@ -78,68 +73,16 @@ impl Drop for OpenFilesLockGuard {
     }
 }
 
-#[derive(Clone, Copy)]
-struct OpenDirectoryEntry {
-    active: bool,
-    cluster: u32,
-    owner_pid: u64,
-    access: u8,
-}
-
-impl OpenDirectoryEntry {
-    const EMPTY: Self = Self {
-        active: false,
-        cluster: 0,
-        owner_pid: 0,
-        access: 0,
-    };
-}
-
-struct OpenDirectoryRegistry(UnsafeCell<[OpenDirectoryEntry; OPEN_DIRECTORY_CAPACITY]>);
-
-// Access is serialized by OPEN_DIRECTORIES_LOCK.
-unsafe impl Sync for OpenDirectoryRegistry {}
-
-static OPEN_DIRECTORIES: OpenDirectoryRegistry =
-    OpenDirectoryRegistry(UnsafeCell::new([OpenDirectoryEntry::EMPTY; OPEN_DIRECTORY_CAPACITY]));
-static OPEN_DIRECTORIES_LOCK: AtomicBool = AtomicBool::new(false);
-
-struct OpenDirectoriesLockGuard {
-    _preemption: crate::scheduler::PreemptionGuard,
-}
-
-impl OpenDirectoriesLockGuard {
-    fn acquire() -> Self {
-        let preemption = crate::scheduler::PreemptionGuard::new();
-        while OPEN_DIRECTORIES_LOCK
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            spin_loop();
-        }
-        Self { _preemption: preemption }
-    }
-}
-
-impl Drop for OpenDirectoriesLockGuard {
-    fn drop(&mut self) {
-        OPEN_DIRECTORIES_LOCK.store(false, Ordering::Release);
-    }
-}
-
 fn find_free_open_file_slot() -> Result<usize, VfsError> {
     let _guard = OpenFilesLockGuard::acquire();
     let entries = unsafe { &*OPEN_FILES.0.get() };
-    entries.iter().position(|entry| !entry.active).ok_or(VfsError::TooManyOpenFiles)
+    entries
+        .iter()
+        .position(|entry| !entry.active)
+        .ok_or(VfsError::TooManyOpenFiles)
 }
 
-fn find_free_open_directory_slot() -> Result<usize, VfsError> {
-    let _guard = OpenDirectoriesLockGuard::acquire();
-    let entries = unsafe { &*OPEN_DIRECTORIES.0.get() };
-    entries.iter().position(|entry| !entry.active).ok_or(VfsError::TooManyOpenFiles)
-}
-
-fn register_open_file(inner: fat32::File, slot: usize, owner_pid: u64, access: u8) -> File {
+fn register_open_file(inner: fat32::File, slot: usize) -> File {
     let _guard = OpenFilesLockGuard::acquire();
     let (directory_sector, directory_offset) = inner.directory_identity();
     let entries = unsafe { &mut *OPEN_FILES.0.get() };
@@ -147,27 +90,11 @@ fn register_open_file(inner: fat32::File, slot: usize, owner_pid: u64, access: u
         active: true,
         directory_sector,
         directory_offset,
-        owner_pid,
-        access,
     };
-    File { inner, registry_slot: slot }
-}
-
-fn register_open_directory(
-    cursor: fat32::DirectoryCursor,
-    slot: usize,
-    owner_pid: u64,
-    access: u8,
-) -> Directory {
-    let _guard = OpenDirectoriesLockGuard::acquire();
-    let entries = unsafe { &mut *OPEN_DIRECTORIES.0.get() };
-    entries[slot] = OpenDirectoryEntry {
-        active: true,
-        cluster: cursor.directory_cluster(),
-        owner_pid,
-        access,
-    };
-    Directory { cursor, registry_slot: slot }
+    File {
+        inner,
+        registry_slot: slot,
+    }
 }
 
 fn is_file_open(identity: (u64, usize)) -> bool {
@@ -178,12 +105,6 @@ fn is_file_open(identity: (u64, usize)) -> bool {
             && entry.directory_sector == identity.0
             && entry.directory_offset == identity.1
     })
-}
-
-fn is_directory_open(cluster: u32) -> bool {
-    let _guard = OpenDirectoriesLockGuard::acquire();
-    let entries = unsafe { &*OPEN_DIRECTORIES.0.get() };
-    entries.iter().any(|entry| entry.active && entry.cluster == cluster)
 }
 
 struct VfsLockGuard {
@@ -233,7 +154,6 @@ pub enum VfsError {
 
 pub struct Directory {
     cursor: fat32::DirectoryCursor,
-    registry_slot: usize,
 }
 
 pub struct File {
@@ -255,14 +175,6 @@ impl Directory {
         let mut device = VirtioBlockDevice;
         volume.next_directory_entry(&mut device, &mut self.cursor)
             .map_err(VfsError::Fat32)
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _guard = OpenDirectoriesLockGuard::acquire();
-        let entries = unsafe { &mut *OPEN_DIRECTORIES.0.get() };
-        entries[self.registry_slot] = OpenDirectoryEntry::EMPTY;
     }
 }
 
@@ -390,40 +302,20 @@ pub fn mounted_info() -> Option<MountInfo> {
 
 /// Opens a directory stream without retaining a VFS lock or volume borrow.
 pub fn open_directory(path: &[u8]) -> Result<Directory, VfsError> {
-    open_directory_for_process(path, 0, open_handle_abi::ACCESS_READ)
-}
-
-/// Opens and registers a directory cursor with its process owner. PID zero is
-/// reserved for kernel-owned temporary handles.
-pub fn open_directory_for_process(
-    path: &[u8],
-    owner_pid: u64,
-    access: u8,
-) -> Result<Directory, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
-    let slot = find_free_open_directory_slot()?;
     let volume = unsafe { &*MOUNT.0.get() }
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let cursor = volume.open_directory_cursor(&mut device, path)
         .map_err(VfsError::Fat32)?;
-    Ok(register_open_directory(cursor, slot, owner_pid, access))
+    Ok(Directory { cursor })
 }
 
 pub fn open(path: &[u8]) -> Result<File, VfsError> {
-    open_for_process(path, 0, 0)
-}
-
-/// Opens a regular file and records its process owner and access mode.
-pub fn open_for_process(
-    path: &[u8],
-    owner_pid: u64,
-    access: u8,
-) -> Result<File, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
@@ -435,7 +327,7 @@ pub fn open_for_process(
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let inner = volume.open(&mut device, path).map_err(VfsError::Fat32)?;
-    Ok(register_open_file(inner, slot, owner_pid, access))
+    Ok(register_open_file(inner, slot))
 }
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
@@ -455,15 +347,6 @@ pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
 
 /// Creates an empty file with a VFAT long name and generated 8.3 alias when needed.
 pub fn create(path: &[u8]) -> Result<File, VfsError> {
-    create_for_process(path, 0, 0)
-}
-
-/// Creates a regular file and registers its returned handle with the owner.
-pub fn create_for_process(
-    path: &[u8],
-    owner_pid: u64,
-    access: u8,
-) -> Result<File, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
@@ -475,7 +358,7 @@ pub fn create_for_process(
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let inner = volume.create(&mut device, path).map_err(VfsError::Fat32)?;
-    Ok(register_open_file(inner, slot, owner_pid, access))
+    Ok(register_open_file(inner, slot))
 }
 
 /// Copies a file to a new path while holding the VFS operation lock.
@@ -602,15 +485,7 @@ pub fn rename(source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
 
     match volume.file_identity(&mut device, source) {
         Ok(identity) if is_file_open(identity) => return Err(VfsError::Busy),
-        Ok(_) => {}
-        Err(Fat32Error::IsDirectory) => {
-            let cluster = volume
-                .directory_identity(&mut device, source)
-                .map_err(VfsError::Fat32)?;
-            if is_directory_open(cluster) {
-                return Err(VfsError::Busy);
-            }
-        }
+        Ok(_) | Err(Fat32Error::IsDirectory) => {}
         Err(error) => return Err(VfsError::Fat32(error)),
     }
 
@@ -653,121 +528,11 @@ pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let cluster = volume
-        .directory_identity(&mut device, path)
-        .map_err(VfsError::Fat32)?;
-    if is_directory_open(cluster) {
-        return Err(VfsError::Busy);
-    }
     volume
         .remove_directory(&mut device, path)
         .map_err(VfsError::Fat32)
 }
 
-
-
-/// Returns direct handles for exactly one file or directory object. Filesystem
-/// lookup completes before registry locks are acquired; no FAT I/O occurs while
-/// either registry is locked. The return value is the untruncated match count.
-pub fn list_open_handles(
-    path: &[u8],
-    output: &mut [OpenHandleRecord],
-) -> Result<(usize, bool), VfsError> {
-    let (file_identity, directory_cluster) = {
-        let _guard = VfsLockGuard::acquire();
-        if !MOUNTED.load(Ordering::Acquire) {
-            return Err(VfsError::NotMounted);
-        }
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
-            .ok_or(VfsError::NotMounted)?;
-        let mut device = VirtioBlockDevice;
-        match volume.directory_identity(&mut device, path) {
-            Ok(cluster) => (None, Some(cluster)),
-            Err(Fat32Error::NotDirectory) => {
-                let identity = volume
-                    .file_identity(&mut device, path)
-                    .map_err(VfsError::Fat32)?;
-                (Some(identity), None)
-            }
-            Err(error) => return Err(VfsError::Fat32(error)),
-        }
-    };
-
-    let mut required = 0usize;
-    if let Some(identity) = file_identity {
-        let _guard = OpenFilesLockGuard::acquire();
-        let entries = unsafe { &*OPEN_FILES.0.get() };
-        for entry in entries.iter().filter(|entry| {
-            entry.active
-                && entry.directory_sector == identity.0
-                && entry.directory_offset == identity.1
-        }) {
-            if required < output.len() {
-                output[required] = OpenHandleRecord {
-                    process_id: entry.owner_pid,
-                    kind: open_handle_abi::KIND_FILE,
-                    access: entry.access,
-                    reserved: [0; 6],
-                };
-            }
-            required += 1;
-        }
-    }
-
-    if let Some(cluster) = directory_cluster {
-        let _guard = OpenDirectoriesLockGuard::acquire();
-        let entries = unsafe { &*OPEN_DIRECTORIES.0.get() };
-        for entry in entries.iter().filter(|entry| entry.active && entry.cluster == cluster) {
-            if required < output.len() {
-                output[required] = OpenHandleRecord {
-                    process_id: entry.owner_pid,
-                    kind: open_handle_abi::KIND_DIRECTORY,
-                    access: entry.access,
-                    reserved: [0; 6],
-                };
-            }
-            required += 1;
-        }
-    }
-
-    Ok((required, directory_cluster.is_some()))
-}
-
-/// Resolves a directory path to its stable FAT32 cluster identity.
-pub fn directory_identity(path: &[u8]) -> Result<u32, VfsError> {
-    let _guard = VfsLockGuard::acquire();
-    if !MOUNTED.load(Ordering::Acquire) {
-        return Err(VfsError::NotMounted);
-    }
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
-        .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .directory_identity(&mut device, path)
-        .map_err(VfsError::Fat32)
-}
-
-/// Returns whether ancestor_path names the same directory as, or a parent
-/// directory of, candidate_path. FAT32 resolves each component, including
-/// case-insensitive long names and 8.3 aliases, to directory-cluster identity.
-pub fn directory_is_ancestor_or_equal(
-    ancestor_path: &[u8],
-    candidate_path: &[u8],
-) -> Result<bool, VfsError> {
-    let _guard = VfsLockGuard::acquire();
-    if !MOUNTED.load(Ordering::Acquire) {
-        return Err(VfsError::NotMounted);
-    }
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
-        .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .directory_is_ancestor_or_equal(&mut device, ancestor_path, candidate_path)
-        .map_err(VfsError::Fat32)
-}
 
 /// Encodes as many complete Shinu directory records as fit. The cursor is
 /// copied first and committed only after the entire batch has been encoded.
