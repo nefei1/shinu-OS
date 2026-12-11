@@ -405,6 +405,13 @@ shinu_irq_virtio:
     pushq $48
     jmp shinu_irq_common
 
+.global shinu_irq_mouse
+.type shinu_irq_mouse, @function
+shinu_irq_mouse:
+    pushq $0
+    pushq $49
+    jmp shinu_irq_common
+
 
 .global shinu_irq_spurious
 .type shinu_irq_spurious, @function
@@ -474,6 +481,7 @@ shinu_irq_common:
 
 /// Dedicated APIC vector used by the VirtIO block queue MSI-X entry.
 pub const VIRTIO_BLOCK_VECTOR: u8 = 48;
+pub const MOUSE_VECTOR: u8 = 49;
 pub const SYSCALL_VECTOR: u8 = 0x80;
 
 type Handler = unsafe extern "C" fn();
@@ -528,11 +536,12 @@ unsafe extern "C" {
     fn shinu_irq_14();
     fn shinu_irq_15();
     fn shinu_irq_virtio();
+    fn shinu_irq_mouse();
     fn shinu_irq_spurious();
     fn shinu_irq_syscall();
 }
 
-const HANDLERS: [Handler; 49] = [
+const HANDLERS: [Handler; 50] = [
     shinu_isr_0,
     shinu_isr_1,
     shinu_isr_2,
@@ -582,6 +591,7 @@ const HANDLERS: [Handler; 49] = [
     shinu_irq_14,
     shinu_irq_15,
     shinu_irq_virtio,
+    shinu_irq_mouse,
 ];
 
 #[repr(C, packed)]
