@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,8 +16,35 @@ defaults:
     shell: bash
 
 jobs:
+  changes:
+    name: Detect CI image input changes
+    runs-on: ubuntu-latest
+    outputs:
+      ci_image: ${{ steps.detect.outputs.ci_image }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+
+      - name: Detect CI image inputs
+        id: detect
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            changed=true
+          elif git rev-parse --verify HEAD^ >/dev/null 2>&1 && ! git diff --quiet HEAD^ HEAD -- Dockerfile.ci; then
+            changed=true
+          else
+            changed=false
+          fi
+          echo "ci_image=${changed}" >> "${GITHUB_OUTPUT}"
+
+
   ci-image:
     name: Build and publish shared CI image
+    needs: changes
+    if: needs.changes.outputs.ci_image == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,10 +78,11 @@ jobs:
 
   host-tests:
     name: Formatting and host-side tests
-    needs: ci-image
+    needs: [changes, ci-image]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -86,10 +115,11 @@ jobs:
 
   userland-build:
     name: Build and validate freestanding userland
-    needs: ci-image
+    needs: [changes, ci-image]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -113,10 +143,11 @@ jobs:
 
   qemu-fixtures:
     name: Build QEMU test fixtures
-    needs: [ci-image, userland-build]
+    needs: [changes, ci-image, userland-build]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.userland-build.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1830,10 +1861,11 @@ jobs:
 
   boot-tests:
     name: Boot smoke tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -2009,10 +2041,11 @@ jobs:
 
   exception-tests:
     name: Exception tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -2078,10 +2111,11 @@ jobs:
 
   input-tests:
     name: Input subsystem tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -2432,10 +2466,11 @@ jobs:
 
   filesystem-tests:
     name: Interactive filesystem and shell tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -3196,10 +3231,11 @@ jobs:
 
   virtio-tests:
     name: VirtIO block transport tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -3392,10 +3428,11 @@ jobs:
 
   gpt-tests:
     name: GPT partition table tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -3480,10 +3517,11 @@ jobs:
 
   userland-integration-tests:
     name: Ring-3 userland integration tests
-    needs: [ci-image, qemu-fixtures]
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
