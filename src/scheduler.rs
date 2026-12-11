@@ -1527,9 +1527,10 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         return Err(UserFileError::NotUserTask);
     }
 
-    let descriptor = state.tasks[current].user_files.iter()
-        .position(Option::is_none)
-        .ok_or(UserFileError::DescriptorTableFull)?;
+    let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
+        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\\r\\n");
+        return Err(UserFileError::DescriptorTableFull);
+    };
 
     let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
     let resolved_length = path::normalize(
@@ -1549,7 +1550,12 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
             vfs::create(resolved_path)
         } else {
             vfs::open(resolved_path)
-        }.map_err(UserFileError::Vfs)?;
+        }.map_err(|error| {
+            if error == vfs::VfsError::TooManyOpenFiles {
+                crate::serial_write(b"SHINU_VFS_OPEN_FILE_REGISTRY_FULL\\r\\n");
+            }
+            UserFileError::Vfs(error)
+        })?;
         UserDescriptor::File(UserFile {
             file,
             readable: flags & USER_FILE_READ != 0,
