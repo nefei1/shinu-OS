@@ -36,8 +36,6 @@ const SYSCALL_SHM_UNMAP: u64 = 24;
 const SYSCALL_SHM_CLOSE: u64 = 25;
 const SYSCALL_SHM_REVOKE: u64 = 26;
 
-const SYSCALL_IPC_SEND: u64 = 19;
-const SYSCALL_IPC_RECEIVE: u64 = 20;
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
 const MAX_READ_LENGTH: u64 = 256;
@@ -68,9 +66,6 @@ const ERROR_NOT_DIRECTORY: u64 = (-20i64) as u64;
 const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
 const ERROR_RANGE: u64 = (-34i64) as u64;
 const ERROR_NAME_TOO_LONG: u64 = (-36i64) as u64;
-const ERROR_NO_SUCH_PROCESS: u64 = (-3i64) as u64;
-const ERROR_TRY_AGAIN: u64 = (-11i64) as u64;
-const ERROR_MESSAGE_TOO_LARGE: u64 = (-90i64) as u64;
 const ERROR_NO_SUCH_PROCESS: u64 = (-3i64) as u64;
 const ERROR_TRY_AGAIN: u64 = (-11i64) as u64;
 const ERROR_MESSAGE_TOO_LARGE: u64 = (-90i64) as u64;
@@ -187,7 +182,6 @@ pub extern "C" fn dispatch(frame: *const u64) {
             let result = send_ipc_message(first_argument, second_argument, third_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
-        SYSCALL_IPC_RECEIVE => {
         SYSCALL_IPC_RECEIVE => {
             let result = receive_ipc_message(
                 first_argument,

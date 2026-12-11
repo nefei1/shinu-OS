@@ -6,10 +6,10 @@ extern crate alloc;
 
 #[path = "../abi/directory.rs"]
 mod directory_abi;
-#[path = "../abi/shared_memory.rs"]
-mod shared_memory_abi;
 #[path = "../abi/open_handles.rs"]
 mod open_handle_abi;
+#[path = "../abi/shared_memory.rs"]
+mod shared_memory_abi;
 
 use core::{
     alloc::Layout,

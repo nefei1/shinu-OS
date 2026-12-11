@@ -122,7 +122,7 @@ User processes can create bounded, zero-initialized shared-memory objects and ex
 
 The userland API is exposed through `shm_create`, `shm_grant`, `shm_map`, `shm_unmap`, `shm_close`, and `shm_revoke`. No physical address or kernel pointer is returned to applications.
 
-Syscall numbers are 14–19 respectively and use the existing `int 0x80` ABI. `shm_map` returns the kernel-selected base and page-rounded size through two writable `u64` output pointers. The kernel rejects invalid, overlapping, or non-writable output ranges before installing a mapping.
+Shared-memory syscalls use the existing `int 0x80` ABI: `shm_create` = 21, `shm_grant` = 22, `shm_map` = 23, `shm_unmap` = 24, `shm_close` = 25, and `shm_revoke` = 26. `shm_map` returns the kernel-selected base and page-rounded size through two writable `u64` output pointers. The kernel rejects invalid, overlapping, or non-writable output ranges before installing a mapping.
 
 Rights are cumulative: READ is required; WRITE adds user write permission; GRANT allows delegating a subset of the caller's rights. A READ-only mapping is user-accessible, read-only at the leaf PTE, and non-executable. Every mapping is page-aligned and 2 MiB-base-aligned inside the reserved 128 MiB lower-half arena. A handle can have only one mapping per process at a time.
 
