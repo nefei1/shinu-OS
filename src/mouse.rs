@@ -77,23 +77,6 @@ impl MouseParser {
         })
     }
 
-    #[test]
-    fn button_transition_is_published_without_motion() {
-        let mut parser = MouseParser::default();
-        assert_eq!(parser.feed(0x08), PacketResult::Pending);
-        assert_eq!(parser.feed(0), PacketResult::Pending);
-        assert_eq!(parser.feed(0), PacketResult::NoChange);
-        assert_eq!(parser.feed(0x09), PacketResult::Pending);
-        assert_eq!(parser.feed(0), PacketResult::Pending);
-        assert_eq!(
-            parser.feed(0),
-            PacketResult::Complete(MousePacket {
-                delta_x: 0,
-                delta_y: 0,
-                buttons: 1,
-            })
-        );
-    }
 }
 
 fn signed_delta(value: u8, negative: bool) -> i16 {
@@ -183,5 +166,23 @@ mod tests {
         parser.feed(0xC8);
         parser.feed(0x7F);
         assert_eq!(parser.feed(0x7F), PacketResult::NoChange);
+    }
+
+    #[test]
+    fn button_transition_is_published_without_motion() {
+        let mut parser = MouseParser::default();
+        assert_eq!(parser.feed(0x08), PacketResult::Pending);
+        assert_eq!(parser.feed(0), PacketResult::Pending);
+        assert_eq!(parser.feed(0), PacketResult::NoChange);
+        assert_eq!(parser.feed(0x09), PacketResult::Pending);
+        assert_eq!(parser.feed(0), PacketResult::Pending);
+        assert_eq!(
+            parser.feed(0),
+            PacketResult::Complete(MousePacket {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+        );
     }
 }
