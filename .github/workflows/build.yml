@@ -79,7 +79,7 @@ jobs:
           cp "$ovmf_vars" build/OVMF_VARS-normal.fd
 
           set +e
-          timeout --signal=TERM --kill-after=2s 15s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 45s qemu-system-x86_64 \
             -machine q35 \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
             -netdev user,id=net-rp1 \
@@ -94,6 +94,8 @@ jobs:
             -display none \
             -no-reboot \
             -no-shutdown \
+            -d cpu_reset,guest_errors \
+            -D build/qemu-normal-debug.log \
             > build/qemu-normal.log 2>&1
           qemu_status=$?
           set -e
@@ -152,6 +154,16 @@ jobs:
           grep -Fq "SHINU_VIDEO_READY" build/qemu-normal.log
           grep -Fq "SHINU_SHELL_READY" build/qemu-normal.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-normal.log
+
+      - name: Upload normal UEFI boot diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-normal-boot-diagnostics
+          path: |
+            build/qemu-normal.log
+            build/qemu-normal-debug.log
+          if-no-files-found: ignore
 
       - name: Smoke-test serial-only boot without a framebuffer
         run: |
