@@ -136,8 +136,12 @@ impl FramebufferInfo {
         })
     }
 
-    fn pack_color(self, color: (u8, u8, u8)) -> u32 {
-        self.red.pack(color.0) | self.green.pack(color.1) | self.blue.pack(color.2)
+    fn pixel_format(self) -> PixelFormat {
+        PixelFormat {
+            red: self.red,
+            green: self.green,
+            blue: self.blue,
+        }
     }
 }
 
@@ -315,11 +319,7 @@ impl Graphics {
             address: info.address as *mut u32,
             stride: info.stride,
         };
-        let format = PixelFormat {
-            red: info.red,
-            green: info.green,
-            blue: info.blue,
-        };
+        let format = info.pixel_format();
 
         Ok(Self {
             format,
@@ -440,7 +440,7 @@ mod tests {
     fn packs_rgb_channels_and_leaves_reserved_bits_zero() {
         let mut scanout = [SENTINEL; 4];
         let normal_info = rgb_info(&mut scanout, 1, 1, 4);
-        assert_eq!(normal_info.pack_color((255, 128, 0)), 0x00FF_8000);
+        assert_eq!(normal_info.pixel_format().pack((255, 128, 0)), 0x00FF_8000);
 
         let mut reversed_scanout = [SENTINEL; 4];
         let reversed = info(
@@ -450,7 +450,17 @@ mod tests {
             4,
             [(8, 0), (8, 8), (8, 16)],
         );
-        assert_eq!(reversed.pack_color((255, 128, 0)), 0x0000_80FF);
+        assert_eq!(reversed.pixel_format().pack((255, 128, 0)), 0x0000_80FF);
+
+        let mut compact_scanout = [SENTINEL; 4];
+        let compact = info(
+            &mut compact_scanout,
+            1,
+            1,
+            4,
+            [(5, 11), (6, 5), (5, 0)],
+        );
+        assert_eq!(compact.pixel_format().pack((255, 128, 0)), 0x0000_FC00);
     }
 
     #[test]
@@ -501,6 +511,24 @@ mod tests {
             FramebufferInfo::new(core::ptr::null_mut(), 1, 1, 4, 32, FRAMEBUFFER_RGB, 8, 16, 8, 8, 8, 0)
                 .unwrap_err(),
             VideoError::NullFramebuffer
+        );
+        assert_eq!(
+            FramebufferInfo::new(
+                (usize::MAX - 3) as *mut u8,
+                1,
+                2,
+                4,
+                32,
+                FRAMEBUFFER_RGB,
+                8,
+                16,
+                8,
+                8,
+                8,
+                0,
+            )
+            .unwrap_err(),
+            VideoError::InvalidDimensions
         );
     }
 

@@ -241,6 +241,7 @@ pub(crate) fn write_bytes(bytes: &[u8]) {
 
 /// Clears the visible console and redraws its header.
 pub(crate) fn clear() -> bool {
+    let _preemption = crate::scheduler::PreemptionGuard::new();
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.clear_screen();
