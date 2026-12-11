@@ -494,7 +494,13 @@ fn run_directory_syscall_self_test() {
     let extra_two = runtime::open(b"/readme.txt", OPEN_READ);
     let overflow = runtime::open(b"/readme.txt", OPEN_READ);
     if extra_one < 0 || extra_two < 0 || overflow != -24 {
-        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED shared-table\n");
+        write_error(b"SHINU_DIRECTORY_TABLE_VALUES extra-one=");
+        write_signed(extra_one);
+        write_error(b" extra-two=");
+        write_signed(extra_two);
+        write_error(b" overflow=");
+        write_signed(overflow);
+        write_error(b"\nSHINU_DIRECTORY_SELFTEST_FAILED shared-table\n");
         let _ = runtime::close(file as u64);
         let _ = runtime::close(directory as u64);
         if extra_one >= 0 { let _ = runtime::close(extra_one as u64); }
