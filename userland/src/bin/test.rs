@@ -79,7 +79,12 @@ fn ipc_hold_process(parent_pid: u64, main_pid: u64) -> i64 {
     0
 }
 
-fn ipc_deny_parent_process(main_pid: u64) -> i64 {
+fn ipc_deny_parent_process(main_pid: u64, revoke_first: bool) -> i64 {
+    if revoke_first
+        && (shinu_userland::ipc_allow(main_pid) != 0
+            || shinu_userland::ipc_deny(main_pid) != 0) {
+        return 167;
+    }
     let parent_pid = shinu_userland::getpid();
     if parent_pid <= 0 {
         return 157;
@@ -144,10 +149,13 @@ fn ipc_deny_helper_process(parent_pid: u64, main_pid: u64) -> i64 {
     0
 }
 
-fn run_ipc_default_deny_self_test(main_argument: &[u8; 21]) -> bool {
+fn run_ipc_denied_sender_self_test(
+    main_argument: &[u8; 21],
+    mode: &[u8],
+) -> bool {
     let arguments = [
         b"test.elf\0".as_ptr(),
-        b"ipc-deny-parent\0".as_ptr(),
+        mode.as_ptr(),
         main_argument.as_ptr(),
     ];
     let denied_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
@@ -272,7 +280,8 @@ fn ipc_tty_waiter_process(parent_pid: u64) -> i64 {
 }
 
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
-    if !run_ipc_default_deny_self_test(parent_argument) {
+    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-deny-parent\0")
+        || !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
         return false;
     }
     let server_arguments = [
@@ -891,7 +900,10 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return parse_pid_argument(arguments[2]).map_or(117, ipc_server_process);
     }
     if argc == 3 && argument_equals(arguments[1], b"ipc-deny-parent") {
-        return parse_pid_argument(arguments[2]).map_or(157, ipc_deny_parent_process);
+        return parse_pid_argument(arguments[2]).map_or(157, |pid| ipc_deny_parent_process(pid, false));
+    }
+    if argc == 3 && argument_equals(arguments[1], b"ipc-revoke-parent") {
+        return parse_pid_argument(arguments[2]).map_or(168, |pid| ipc_deny_parent_process(pid, true));
     }
     if argc == 4 && argument_equals(arguments[1], b"ipc-deny-helper") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
