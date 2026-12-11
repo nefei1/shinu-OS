@@ -74,18 +74,18 @@ jobs:
     needs: userland-build
     runs-on: ubuntu-latest
     steps:
-            - name: Check out source
-              uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@v4
       
-            - name: Install system tools
-              run: |
-                sudo apt-get update
-                sudo apt-get install -y --no-install-recommends build-essential git xorriso qemu-system-x86 ovmf mtools
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential git xorriso qemu-system-x86 ovmf mtools
       
       
-            - name: Install Rust toolchain
-              run: |
-                rustup toolchain install nightly-2026-06-07 --profile minimal --component rust-src --component rustfmt --target x86_64-unknown-none
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install nightly-2026-06-07 --profile minimal --component rust-src --component rustfmt --target x86_64-unknown-none
       
       - name: Build bootable normal image
         run: |
