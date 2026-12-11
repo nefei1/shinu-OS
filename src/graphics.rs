@@ -349,7 +349,7 @@ impl Graphics {
         color: (u8, u8, u8),
     ) {
         self.surface
-            .fill_rect(x, y, width, height, self.info.pack_color(color));
+            .fill_rect(x, y, width, height, self.format.pack(color));
     }
 
     /// Copies rows within the off-screen surface using memmove semantics.
