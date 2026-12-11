@@ -1564,11 +1564,6 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         })
     };
     state.tasks[current].user_files[descriptor] = Some(opened);
-    crate::serial_write(b"SHINU_FD_OPEN task=");
-    crate::serial_write(&[b'0' + current as u8]);
-    crate::serial_write(b" slot=");
-    crate::serial_write(&[b'0' + descriptor as u8]);
-    crate::serial_write(b"\\r\\n");
     Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
 
@@ -1685,11 +1680,6 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
         .take()
         .ok_or(UserFileError::InvalidDescriptor)?;
     drop(descriptor);
-    crate::serial_write(b"SHINU_FD_CLOSE task=");
-    crate::serial_write(&[b'0' + current as u8]);
-    crate::serial_write(b" slot=");
-    crate::serial_write(&[b'0' + descriptor_slot as u8]);
-    crate::serial_write(b"\\r\\n");
     Ok(())
 }
 
