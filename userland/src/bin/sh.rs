@@ -435,6 +435,35 @@ fn run_qemu_self_test() {
 }
 
 #[cfg(feature = "qemu-self-test")]
+fn run_descriptor_table_probe_before_shm() {
+    let directory = runtime::open(b"/BIN", OPEN_READ | runtime::OPEN_DIRECTORY);
+    let file = runtime::open(b"/readme.txt", OPEN_READ);
+    let extra_one = runtime::open(b"/readme.txt", OPEN_READ);
+    let extra_two = runtime::open(b"/readme.txt", OPEN_READ);
+    let overflow = runtime::open(b"/readme.txt", OPEN_READ);
+    if directory >= 0 && file >= 0 && extra_one >= 0 && extra_two >= 0 && overflow == -24 {
+        let _ = runtime::write_all(STDOUT, b"SHINU_DIRECTORY_TABLE_BEFORE_SHM_OK\n");
+    } else {
+        write_error(b"SHINU_DIRECTORY_TABLE_BEFORE_SHM_VALUES directory=");
+        write_signed(directory);
+        write_error(b" file=");
+        write_signed(file);
+        write_error(b" extra-one=");
+        write_signed(extra_one);
+        write_error(b" extra-two=");
+        write_signed(extra_two);
+        write_error(b" overflow=");
+        write_signed(overflow);
+        write_error(b"\nSHINU_DIRECTORY_TABLE_BEFORE_SHM_FAILED\n");
+    }
+    for descriptor in [directory, file, extra_one, extra_two] {
+        if descriptor >= 0 {
+            let _ = runtime::close(descriptor as u64);
+        }
+    }
+}
+
+#[cfg(feature = "qemu-self-test")]
 fn run_directory_syscall_self_test() {
     let directory = runtime::open(b"/BIN", OPEN_READ | runtime::OPEN_DIRECTORY);
     if directory < 0 {
@@ -538,6 +567,7 @@ fn run_directory_syscall_self_test() {
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     {
+        run_descriptor_table_probe_before_shm();
         run_qemu_self_test();
         run_directory_syscall_self_test();
     }
