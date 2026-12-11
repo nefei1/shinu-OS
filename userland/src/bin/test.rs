@@ -110,11 +110,17 @@ fn ipc_deny_parent_process(main_pid: u64, revoke_first: bool) -> i64 {
     if helper_pid <= 0 {
         return 158;
     }
-    if shinu_userland::ipc_send(main_pid, &(helper_pid as u64).to_le_bytes()) != 8 {
+    let mut helper_ready = [0u8; 19];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut helper_ready, Some(&mut sender), 0) != 19
+        || &helper_ready != b"helper-parent-ready"
+        || sender != helper_pid as u64 {
         return 159;
     }
+    if shinu_userland::ipc_send(main_pid, &(helper_pid as u64).to_le_bytes()) != 8 {
+        return 160;
+    }
 
-    let mut sender = 0u64;
     let mut finished = [0u8; 8];
     if shinu_userland::ipc_receive(&mut finished, Some(&mut sender), 0) != 6
         || &finished[..6] != b"finish"
@@ -133,8 +139,7 @@ fn ipc_deny_helper_process(parent_pid: u64, main_pid: u64) -> i64 {
     if shinu_userland::ipc_allow(main_pid) != 0 {
         return 162;
     }
-    let helper_pid = shinu_userland::getpid();
-    if helper_pid <= 0 {
+    if shinu_userland::ipc_send(parent_pid, b"helper-parent-ready") != 19 {
         return 163;
     }
     let mut command = [0u8; 16];
