@@ -117,6 +117,7 @@ pub enum SenderPermissionError {
 pub enum AuthorizedEnqueueError {
     PermissionDenied,
     QueueFull,
+    InvalidMessage,
 }
 
 impl<const CAPACITY: usize> SenderPermissions<CAPACITY> {
@@ -187,11 +188,14 @@ impl<const CAPACITY: usize> SenderPermissions<CAPACITY> {
 pub fn enqueue_authorized<const CAPACITY: usize>(
     mailbox: &mut Mailbox,
     permissions: &SenderPermissions<CAPACITY>,
-    message: Message,
+    sender_pid: u64,
+    payload: &[u8],
 ) -> Result<(), AuthorizedEnqueueError> {
-    if !permissions.permits(message.sender_pid) {
+    if !permissions.permits(sender_pid) {
         return Err(AuthorizedEnqueueError::PermissionDenied);
     }
+    let message = Message::new(sender_pid, payload)
+        .ok_or(AuthorizedEnqueueError::InvalidMessage)?;
     mailbox
         .enqueue(message)
         .map_err(|()| AuthorizedEnqueueError::QueueFull)

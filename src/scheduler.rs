@@ -2334,35 +2334,34 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
             Err(IpcError::NotUserTask)
         } else {
             let sender_pid = state.tasks[current].process_id;
-            match Message::new(sender_pid, payload) {
-                None => Err(IpcError::InvalidMessage),
-                Some(message) => {
-                    let target_slot = (0..state.task_count).find(|&slot| {
-                        is_live_user_process(&state.tasks[slot])
-                            && state.tasks[slot].process_id == target_pid.as_raw()
-                    });
-                    match target_slot {
-                        None => Err(IpcError::TargetNotFound),
-                        Some(slot) => {
-                            let target = &mut state.tasks[slot];
-                            match enqueue_authorized(
-                                &mut target.mailbox,
-                                &target.ipc_senders,
-                                message,
-                            ) {
-                                Err(crate::ipc::AuthorizedEnqueueError::PermissionDenied) => {
-                                    Err(IpcError::PermissionDenied)
-                                }
-                                Err(crate::ipc::AuthorizedEnqueueError::QueueFull) => {
-                                    Err(IpcError::QueueFull)
-                                }
-                                Ok(()) => {
-                                    if target.state == TaskState::WaitingIpc {
-                                        target.state = TaskState::Ready;
-                                    }
-                                    Ok(())
-                                }
+            let target_slot = (0..state.task_count).find(|&slot| {
+                is_live_user_process(&state.tasks[slot])
+                    && state.tasks[slot].process_id == target_pid.as_raw()
+            });
+            match target_slot {
+                None => Err(IpcError::TargetNotFound),
+                Some(slot) => {
+                    let target = &mut state.tasks[slot];
+                    match enqueue_authorized(
+                        &mut target.mailbox,
+                        &target.ipc_senders,
+                        sender_pid,
+                        payload,
+                    ) {
+                        Err(crate::ipc::AuthorizedEnqueueError::PermissionDenied) => {
+                            Err(IpcError::PermissionDenied)
+                        }
+                        Err(crate::ipc::AuthorizedEnqueueError::QueueFull) => {
+                            Err(IpcError::QueueFull)
+                        }
+                        Err(crate::ipc::AuthorizedEnqueueError::InvalidMessage) => {
+                            Err(IpcError::InvalidMessage)
+                        }
+                        Ok(()) => {
+                            if target.state == TaskState::WaitingIpc {
+                                target.state = TaskState::Ready;
                             }
+                            Ok(())
                         }
                     }
                 }
@@ -2375,6 +2374,7 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
     }
     result
 }
+
 
 /// Allows a live user process to send to the caller's mailbox.
 pub fn ipc_allow_sender(raw_sender_pid: u64) -> Result<(), IpcPermissionError> {

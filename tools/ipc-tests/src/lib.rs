@@ -123,15 +123,21 @@ mod tests {
         let mut permissions = SenderPermissions::<1>::new();
 
         assert_eq!(
-            enqueue_authorized(&mut mailbox, &permissions, message(8, 99)),
+            enqueue_authorized(&mut mailbox, &permissions, 8, &[99]),
             Err(AuthorizedEnqueueError::PermissionDenied)
         );
         assert_eq!(mailbox.len(), MAILBOX_CAPACITY);
 
         permissions.allow(8).unwrap();
         assert_eq!(
-            enqueue_authorized(&mut mailbox, &permissions, message(8, 99)),
+            enqueue_authorized(&mut mailbox, &permissions, 8, &[99]),
             Err(AuthorizedEnqueueError::QueueFull)
+        );
+        assert_eq!(mailbox.len(), MAILBOX_CAPACITY);
+        permissions.deny(8);
+        assert_eq!(
+            enqueue_authorized(&mut mailbox, &permissions, 8, &[100]),
+            Err(AuthorizedEnqueueError::PermissionDenied)
         );
         assert_eq!(mailbox.len(), MAILBOX_CAPACITY);
         for index in 0..MAILBOX_CAPACITY as u8 {
