@@ -174,12 +174,16 @@ fn find_first_gpt_fat32<B: BlockDevice>(
         .checked_sub(1)
         .ok_or(PartitionError::InvalidGptHeader)?;
 
-    match read_gpt_copy(device, capacity_sectors, 1, backup_lba, true) {
-        Ok(copy) => find_first_gpt_fat32_in_copy(device, &copy),
+    let primary_result = read_gpt_copy(device, capacity_sectors, 1, backup_lba, true)
+        .and_then(|copy| find_first_gpt_fat32_in_copy(device, &copy));
+    match primary_result {
+        Ok(partition) => Ok(partition),
         Err(PartitionError::Block(error)) => Err(PartitionError::Block(error)),
         Err(primary_error) => {
-            match read_gpt_copy(device, capacity_sectors, backup_lba, 1, false) {
-                Ok(copy) => find_first_gpt_fat32_in_copy(device, &copy),
+            let backup_result = read_gpt_copy(device, capacity_sectors, backup_lba, 1, false)
+                .and_then(|copy| find_first_gpt_fat32_in_copy(device, &copy));
+            match backup_result {
+                Ok(partition) => Ok(partition),
                 Err(PartitionError::Block(error)) => Err(PartitionError::Block(error)),
                 Err(_) => Err(primary_error),
             }

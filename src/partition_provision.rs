@@ -341,7 +341,7 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
             return Err(ProvisionError::InvalidTable);
         }
         let end = start.checked_add(count).ok_or(ProvisionError::ArithmeticOverflow)?;
-        if end > info.capacity_sectors {
+        if end > info.capacity_sectors || end > u64::from(u32::MAX) + 1 {
             return Err(ProvisionError::InvalidTable);
         }
         // Extended partitions reserve their complete extent; this implementation
@@ -358,7 +358,7 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
     if occupied.is_empty() {
         return Err(ProvisionError::WholeDiskRequiresInitialization);
     }
-    let free = gaps(1, info.capacity_sectors, &occupied);
+    let free = gaps(1, info.capacity_sectors.min(u64::from(u32::MAX) + 1), &occupied);
     Ok(Layout {
         table: PartitionTable::Mbr,
         occupied,

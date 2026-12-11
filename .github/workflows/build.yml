@@ -3999,13 +3999,13 @@ jobs:
   partition-provisioning-tests:
     name: Safe FAT32 provisioning in QEMU (MBR and GPT)
     needs: [changes, ci-image, qemu-fixtures]
-    if: \${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/nefei1/shinu-os-ci@\${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
       credentials:
-        username: \${{ github.actor }}
-        password: \${{ secrets.GITHUB_TOKEN }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -4016,8 +4016,8 @@ jobs:
         run: |
           set -euo pipefail
           code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
-          suffix="\${code##*/OVMF_CODE}"
-          vars="/usr/share/OVMF/OVMF_VARS\${suffix}"
+          suffix="${code##*/OVMF_CODE}"
+          vars="/usr/share/OVMF/OVMF_VARS${suffix}"
           for kind in mbr gpt; do
             cp "$vars" "build/vars-$kind.fd"
             set +e
