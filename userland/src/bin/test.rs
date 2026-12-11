@@ -690,6 +690,26 @@ fn run_shared_memory_self_test() -> bool {
 }
 
 
+fn write_signed(value: i64) {
+    let mut buffer = [0u8; 21];
+    let mut cursor = buffer.len();
+    let negative = value < 0;
+    let mut magnitude = value.unsigned_abs();
+    loop {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if negative {
+        cursor -= 1;
+        buffer[cursor] = b'-';
+    }
+    let _ = write_all(STDERR, &buffer[cursor..]);
+}
+
 fn run_descriptor_table_probe(marker: &[u8]) -> bool {
     let directory = shinu_userland::open(
         b"/BIN",
@@ -701,7 +721,17 @@ fn run_descriptor_table_probe(marker: &[u8]) -> bool {
     let overflow = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
     let valid = directory >= 3 && file >= 3 && extra_one >= 3 && extra_two >= 3 && overflow == -24;
     if !valid {
-        let _ = write_all(STDERR, b"SHINU_DESCRIPTOR_PROBE_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_DESCRIPTOR_PROBE_VALUES directory=");
+        write_signed(directory);
+        let _ = write_all(STDERR, b" file=");
+        write_signed(file);
+        let _ = write_all(STDERR, b" extra-one=");
+        write_signed(extra_one);
+        let _ = write_all(STDERR, b" extra-two=");
+        write_signed(extra_two);
+        let _ = write_all(STDERR, b" overflow=");
+        write_signed(overflow);
+        let _ = write_all(STDERR, b"\n");
     }
     let mut close_ok = true;
     for descriptor in [directory, file, extra_one, extra_two, overflow] {
@@ -711,7 +741,7 @@ fn run_descriptor_table_probe(marker: &[u8]) -> bool {
     }
     if valid && close_ok {
         let _ = write_all(STDOUT, marker);
-        let _ = write_all(STDOUT, b"\\n");
+        let _ = write_all(STDOUT, b"\n");
         true
     } else {
         false
@@ -903,6 +933,13 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     let _ = write_all(STDOUT, b"SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK\n");
     let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
+
+    if should_run_ipc_self_test
+        && !run_descriptor_table_probe(b"SHINU_PRE_IPC_DESCRIPTOR_TABLE_OK")
+    {
+        let _ = write_all(STDERR, b"SHINU_PRE_IPC_DESCRIPTOR_TABLE_FAILED\n");
+        return 124;
+    }
 
     if should_run_ipc_self_test {
         if !run_ipc_self_test() {
