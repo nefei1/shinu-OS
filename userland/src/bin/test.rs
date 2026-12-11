@@ -329,8 +329,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
-    let run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
-    if argc == 4 && !run_ipc_self_test {
+    let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
+    if argc == 4 && !should_run_ipc_self_test {
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
     }
@@ -486,7 +486,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let _ = write_all(STDOUT, b"SHINU_ZERO_LENGTH_DESCRIPTOR_IO_OK\n");
     let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
 
-    if run_ipc_self_test {
+    if should_run_ipc_self_test {
         if !run_ipc_self_test() {
             let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
             return 119;
