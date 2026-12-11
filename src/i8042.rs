@@ -169,8 +169,8 @@ pub enum IrqReadResult {
     Corrupt,
 }
 
-/// Reads one byte without waiting. The status byte is checked first so IRQ1
-/// cannot consume auxiliary data and IRQ12 cannot consume keyboard data.
+/// Reads one byte without waiting. The IRQ vector identifies the source port;
+/// status is used only for output-buffer and parity/timeout checks.
 pub fn read_irq_byte() -> IrqReadResult {
     let status = inb(STATUS_PORT);
     if status & 0x01 == 0 {
