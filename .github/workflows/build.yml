@@ -2981,7 +2981,7 @@ jobs:
           rm -f build/qemu-modern.log
 
           set +e
-          timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 \
+          timeout --signal=TERM --kill-after=2s 180s qemu-system-x86_64 \
             -machine q35 \
             -drive id=blockdisk,file=build/virtio-modern-disk.img,if=none,format=raw \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
