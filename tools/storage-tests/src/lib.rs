@@ -537,6 +537,28 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
                 &mut block_bitmap,
             )
             .unwrap();
+            let mut first_invalid_bitmap_bit = None;
+            let bits_per_block = (jfs::BLOCK_SIZE * 8) as u64;
+            for bitmap_index in 0..geometry.block_bitmap_blocks {
+                let mut bitmap = [0u8; jfs::BLOCK_SIZE];
+                disk.read_sectors(
+                    partition.start_lba
+                        + (geometry.block_bitmap_start + bitmap_index) * jfs::SECTORS_PER_BLOCK,
+                    &mut bitmap,
+                )
+                .unwrap();
+                let valid = geometry
+                    .data_blocks
+                    .saturating_sub(bitmap_index * bits_per_block)
+                    .min(bits_per_block) as usize;
+                for bit in valid..jfs::BLOCK_SIZE * 8 {
+                    if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
+                        first_invalid_bitmap_bit =
+                            Some(bitmap_index * bits_per_block + bit as u64);
+                        break;
+                    }
+                }
+            }
             let mut inode_table = [0u8; jfs::BLOCK_SIZE];
             disk.read_sectors(
                 partition.start_lba + geometry.inode_table_start * jfs::SECTORS_PER_BLOCK,
@@ -548,7 +570,7 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
             let root =
                 jfs::Inode::decode(&root_bytes, geometry.data_start, geometry.backup_superblock);
             panic!(
-                "JFS format failed: {error:?}; geometry={geometry:?}; inode_bitmap={:?}; block_bitmap={:?}; root={root:?}",
+                "JFS format failed: {error:?}; geometry={geometry:?}; inode_bitmap={:?}; block_bitmap={:?}; invalid_bitmap_bit={first_invalid_bitmap_bit:?}; root={root:?}",
                 &inode_bitmap[..4],
                 &block_bitmap[..8],
             );
