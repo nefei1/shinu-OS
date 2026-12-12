@@ -249,6 +249,7 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                 .ok_or(PipeIoError::InvalidDescriptor)?;
             pipe.lifecycle.validate(identity).map_err(map_error)?;
             if pipe.lifecycle.readers == 0 {
+                crate::serial_write(b"SHINU_PIPE_BROKEN_PIPE_RETURN\n");
                 return Err(PipeIoError::BrokenPipe);
             }
             if pipe.buffer.available() >= input.len() {
@@ -279,7 +280,9 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                 return Ok(count);
             }
             WriteAction::Wait => {
+                crate::serial_write(b"SHINU_PIPE_WRITER_WAIT\n");
                 let waited = crate::scheduler::wait_for_pipe(identity, true, write_ready);
+                crate::serial_write(b"SHINU_PIPE_WRITER_RESUMED\n");
                 let released = with_interrupts_disabled(|pipes| {
                     let Some(pipe) = pipes.get_mut(identity.slot) else {
                         return Err(PipeIoError::Invariant);

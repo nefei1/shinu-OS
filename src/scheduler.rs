@@ -750,6 +750,7 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     let stdin = state.tasks[slot].stdin_pipe.take();
     let stdout = state.tasks[slot].stdout_pipe.take();
     if let Some(identity) = stdin {
+        crate::serial_write(b"SHINU_PIPE_STDIO_READER_CLOSED\n");
         if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
             crate::pipes::quarantine(identity);
         }
