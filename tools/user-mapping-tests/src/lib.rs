@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::vec::Vec;
+
 #[path = "../../../src/user_layout.rs"]
 mod user_layout;
 #[path = "../../../abi/user_mapping.rs"]
@@ -137,7 +139,6 @@ enum Fault {
     Allocation,
     Mapping,
     Unmapping,
-    Release,
 }
 
 #[test]
