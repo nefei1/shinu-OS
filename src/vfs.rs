@@ -184,6 +184,210 @@ fn is_directory_open(identity: DirectoryIdentity) -> bool {
     entries.iter().any(|entry| entry.active && entry.identity == Some(identity))
 }
 
+
+impl FileInner {
+    fn size(&self) -> u64 {
+        match self { Self::Fat32(file) => u64::from(file.size()), Self::Jfs(file) => file.size() }
+    }
+    fn position(&self) -> u64 {
+        match self { Self::Fat32(file) => file.position(), Self::Jfs(file) => file.position() }
+    }
+    fn rewind(&mut self) {
+        match self { Self::Fat32(file) => file.rewind(), Self::Jfs(file) => file.rewind() }
+    }
+    fn identity(&self, volume: &MountedVolume) -> FileIdentity {
+        match (self, volume) {
+            (Self::Fat32(file), MountedVolume::Fat32(_)) => {
+                let (directory_sector, directory_offset) = file.directory_identity();
+                FileIdentity::Fat32 { directory_sector, directory_offset }
+            }
+            (Self::Jfs(file), MountedVolume::Jfs(volume)) => FileIdentity::Jfs(file.identity(volume.superblock().uuid)),
+            _ => unreachable!("VFS file handle and mounted filesystem differ"),
+        }
+    }
+}
+
+impl DirectoryCursorInner {
+    fn identity(&self, volume: &MountedVolume) -> DirectoryIdentity {
+        match (self, volume) {
+            (Self::Fat32(cursor), MountedVolume::Fat32(_)) => DirectoryIdentity::Fat32(cursor.directory_cluster()),
+            (Self::Jfs(cursor), MountedVolume::Jfs(volume)) => DirectoryIdentity::Jfs(cursor.identity(volume.superblock().uuid)),
+            _ => unreachable!("VFS directory handle and mounted filesystem differ"),
+        }
+    }
+}
+
+impl MountedVolume {
+    fn mount_info(&self) -> MountInfo {
+        match self {
+            Self::Fat32(volume) => {
+                let info = volume.info();
+                MountInfo {
+                    filesystem: FilesystemType::Fat32,
+                    partition_start_lba: info.partition_start_lba,
+                    total_sectors: u64::from(info.total_sectors),
+                    total_bytes: u64::from(info.total_sectors) * 512,
+                    free_bytes: 0,
+                    read_only: false,
+                    cluster_count: u64::from(info.cluster_count),
+                    sectors_per_cluster: info.sectors_per_cluster,
+                }
+            }
+            Self::Jfs(volume) => {
+                let info = volume.info();
+                MountInfo {
+                    filesystem: FilesystemType::Jfs,
+                    partition_start_lba: info.partition_start_lba,
+                    total_sectors: info.total_bytes / 512,
+                    total_bytes: info.total_bytes,
+                    free_bytes: info.free_blocks_hint.saturating_mul(jfs::BLOCK_SIZE as u64),
+                    read_only: info.read_only,
+                    cluster_count: 0,
+                    sectors_per_cluster: jfs::SECTORS_PER_BLOCK as u8,
+                }
+            }
+        }
+    }
+
+    fn open<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<FileInner, VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.open(device, path).map(FileInner::Fat32).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.open(device, path).map(FileInner::Jfs).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn create<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<FileInner, VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.create(device, path).map(FileInner::Fat32).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.create(device, path).map(FileInner::Jfs).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn open_directory<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<DirectoryCursorInner, VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.open_directory_cursor(device, path).map(DirectoryCursorInner::Fat32).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.open_directory_cursor(device, path).map(DirectoryCursorInner::Jfs).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn next_directory_entry<B: BlockDevice>(
+        &mut self, device: &mut B, cursor: &mut DirectoryCursorInner,
+    ) -> Result<Option<DirectoryEntryInfo>, VfsError> {
+        match (self, cursor) {
+            (Self::Fat32(volume), DirectoryCursorInner::Fat32(cursor)) => {
+                volume.next_directory_entry(device, cursor).map(|entry| entry.map(|entry| DirectoryEntryInfo {
+                    name: entry.name, short_name: entry.short_name, attributes: entry.attributes, size: entry.size,
+                })).map_err(VfsError::Fat32)
+            }
+            (Self::Jfs(volume), DirectoryCursorInner::Jfs(cursor)) => {
+                volume.next_directory_entry(device, cursor).map(|entry| entry.map(|entry| DirectoryEntryInfo {
+                    name: entry.name, short_name: entry.short_name, attributes: entry.attributes, size: entry.size,
+                })).map_err(VfsError::Jfs)
+            }
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn read<B: BlockDevice>(&mut self, device: &mut B, file: &mut FileInner, output: &mut [u8]) -> Result<usize, VfsError> {
+        match (self, file) {
+            (Self::Fat32(volume), FileInner::Fat32(file)) => volume.read(device, file, output).map_err(VfsError::Fat32),
+            (Self::Jfs(volume), FileInner::Jfs(file)) => volume.read(device, file, output).map_err(VfsError::Jfs),
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn write<B: BlockDevice>(&mut self, device: &mut B, file: &mut FileInner, input: &[u8]) -> Result<usize, VfsError> {
+        match (self, file) {
+            (Self::Fat32(volume), FileInner::Fat32(file)) => volume.write(device, file, input).map_err(VfsError::Fat32),
+            (Self::Jfs(volume), FileInner::Jfs(file)) => volume.write(device, file, input).map_err(VfsError::Jfs),
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn append<B: BlockDevice>(&mut self, device: &mut B, file: &mut FileInner, input: &[u8]) -> Result<usize, VfsError> {
+        match (self, file) {
+            (Self::Fat32(volume), FileInner::Fat32(file)) => volume.append(device, file, input).map_err(VfsError::Fat32),
+            (Self::Jfs(volume), FileInner::Jfs(file)) => volume.append(device, file, input).map_err(VfsError::Jfs),
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn refresh_file<B: BlockDevice>(&mut self, device: &mut B, file: &mut FileInner) -> Result<(), VfsError> {
+        match (self, file) {
+            (Self::Fat32(volume), FileInner::Fat32(file)) => volume.refresh_file(device, file).map_err(VfsError::Fat32),
+            (Self::Jfs(volume), FileInner::Jfs(file)) => volume.refresh_file(device, file).map_err(VfsError::Jfs),
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn set_len<B: BlockDevice>(&mut self, device: &mut B, file: &mut FileInner, size: u64) -> Result<(), VfsError> {
+        match (self, file) {
+            (Self::Fat32(volume), FileInner::Fat32(file)) => volume.set_len(device, file, size).map_err(VfsError::Fat32),
+            (Self::Jfs(volume), FileInner::Jfs(file)) => volume.set_len(device, file, size).map_err(VfsError::Jfs),
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn seek<B: BlockDevice>(&mut self, device: &mut B, file: &mut FileInner, position: u64) -> Result<(), VfsError> {
+        match (self, file) {
+            (Self::Fat32(volume), FileInner::Fat32(file)) => volume.seek(device, file, position).map_err(VfsError::Fat32),
+            (Self::Jfs(volume), FileInner::Jfs(file)) => volume.seek(device, file, position).map_err(VfsError::Jfs),
+            _ => Err(VfsError::NotMounted),
+        }
+    }
+
+    fn create_directory<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<(), VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.create_directory(device, path).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.create_directory(device, path).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn rename<B: BlockDevice>(&mut self, device: &mut B, source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.rename(device, source, destination).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.rename(device, source, destination).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn remove_file<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<(), VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.remove_file(device, path).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.remove_file(device, path).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn remove_directory<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<(), VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.remove_directory(device, path).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.remove_directory(device, path).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn file_identity<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<FileIdentity, VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.file_identity(device, path).map(|(directory_sector, directory_offset)| FileIdentity::Fat32 { directory_sector, directory_offset }).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.file_identity(device, path).map(FileIdentity::Jfs).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn directory_identity<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<DirectoryIdentity, VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.directory_identity(device, path).map(DirectoryIdentity::Fat32).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.directory_identity(device, path).map(DirectoryIdentity::Jfs).map_err(VfsError::Jfs),
+        }
+    }
+
+    fn directory_is_ancestor_or_equal<B: BlockDevice>(
+        &mut self, device: &mut B, ancestor: &[u8], candidate: &[u8],
+    ) -> Result<bool, VfsError> {
+        match self {
+            Self::Fat32(volume) => volume.directory_is_ancestor_or_equal(device, ancestor, candidate).map_err(VfsError::Fat32),
+            Self::Jfs(volume) => volume.directory_is_ancestor_or_equal(device, ancestor, candidate).map_err(VfsError::Jfs),
+        }
+    }
+}
+
 struct VfsLockGuard {
     _preemption: crate::scheduler::PreemptionGuard,
 }
