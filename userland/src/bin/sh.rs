@@ -754,12 +754,9 @@ fn run_directory_syscall_self_test() {
         extra_descriptors[extra_count] = opened;
         extra_count += 1;
     }
-    if extra_count == 0 {
-        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED shared-table-capacity\n");
-        let _ = runtime::close(file as u64);
-        let _ = runtime::close(directory as u64);
-        return;
-    }
+    // The shell may already own descriptors from earlier setup. Reaching
+    // EMFILE is the invariant; requiring this test to allocate at least one
+    // additional descriptor makes it depend on unrelated descriptor usage.
     if runtime::close(directory as u64) != 0 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-close\n");
         let _ = runtime::close(file as u64);
