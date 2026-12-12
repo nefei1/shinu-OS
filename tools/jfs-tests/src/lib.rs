@@ -539,4 +539,33 @@ mod tests {
         assert_eq!(reopened.size(), (4 * BLOCK_SIZE) as u64);
     }
 
+
+    #[test]
+    fn jfs_directories_grow_and_iterate_across_multiple_blocks() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0xAA; 16]).unwrap();
+        let initial_free = volume.info().free_blocks_hint;
+        for index in 0..190 {
+            let path = alloc::format!("/tmp/f{index:03}.txt");
+            let _file = volume.create(&mut disk, path.as_bytes()).unwrap();
+        }
+        assert_eq!(volume.info().free_blocks_hint, initial_free - 1);
+        let mut cursor = volume.open_directory_cursor(&mut disk, b"/tmp").unwrap();
+        let mut count = 0usize;
+        while volume.next_directory_entry(&mut disk, &mut cursor).unwrap().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 190);
+        let last = volume.open(&mut disk, b"/tmp/f189.txt").unwrap();
+        assert_eq!(last.size(), 0);
+
+        let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
+        let mut cursor = mounted.open_directory_cursor(&mut disk, b"/tmp").unwrap();
+        let mut remounted_count = 0usize;
+        while mounted.next_directory_entry(&mut disk, &mut cursor).unwrap().is_some() {
+            remounted_count += 1;
+        }
+        assert_eq!(remounted_count, 190);
+    }
+
 }
