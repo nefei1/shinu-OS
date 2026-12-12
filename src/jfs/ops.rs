@@ -181,6 +181,161 @@ impl Volume {
     }
 
 
+
+    pub fn set_len<B: BlockDevice>(
+        &mut self,
+        device: &mut B,
+        file: &mut File,
+        new_size: u64,
+    ) -> Result<(), Error> {
+        if self.read_only { return Err(Error::ReadOnly); }
+        let mut inode = self.read_inode(device, file.inode)?;
+        if inode.generation != file.generation { return Err(Error::NotFound); }
+        if inode.kind != 1 { return Err(Error::IsDirectory); }
+        let max_size = self.superblock.geometry.data_blocks.checked_mul(BLOCK_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        if new_size > max_size { return Err(Error::FileTooLarge); }
+        if new_size == inode.size {
+            file.size = inode.size;
+            if file.position > new_size { file.position = new_size; }
+            return Ok(());
+        }
+        let old_blocks = div_ceil(inode.size, BLOCK_SIZE as u64)?;
+        let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
+        let mut bitmap_updates: Vec<(u64, [u8; BLOCK_SIZE])> = Vec::new();
+
+        if new_size > inode.size {
+            let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
+            if extra != 0 {
+                let count = u32::try_from(extra).map_err(|_| Error::FileTooLarge)?;
+                let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, count)?;
+                let bit_start = start - self.superblock.geometry.data_start;
+                for index in 0..extra {
+                    let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
+                    bitmap[bit / 8] |= 1 << (bit % 8);
+                }
+                let extent_count = inode.extent_count as usize;
+                if extent_count != 0 {
+                    let last = &mut inode.extents[extent_count - 1];
+                    let logical_end = last.logical_start + u64::from(last.block_count);
+                    let physical_end = last.physical_start + u64::from(last.block_count);
+                    if logical_end == old_blocks && physical_end == start {
+                        last.block_count = last.block_count.checked_add(count).ok_or(Error::FileTooLarge)?;
+                    } else if extent_count < inode.extents.len() {
+                        inode.extents[extent_count] = Extent { logical_start: old_blocks, physical_start: start, block_count: count };
+                        inode.extent_count += 1;
+                    } else {
+                        return Err(Error::TooFragmented);
+                    }
+                } else {
+                    inode.extents[0] = Extent { logical_start: 0, physical_start: start, block_count: count };
+                    inode.extent_count = 1;
+                }
+                inode.allocated_blocks = inode.allocated_blocks.checked_add(extra).ok_or(Error::FileTooLarge)?;
+                for index in 0..extra {
+                    write_block(device, self.partition_start_lba, start + index, &[0u8; BLOCK_SIZE])?;
+                }
+                bitmap_updates.push((bitmap_target, bitmap));
+            }
+            if inode.size % BLOCK_SIZE as u64 != 0 {
+                let logical = inode.size / BLOCK_SIZE as u64;
+                let mut tail = [0u8; BLOCK_SIZE];
+                self.read_data_block(device, &inode, logical, &mut tail)?;
+                let start = (inode.size % BLOCK_SIZE as u64) as usize;
+                tail[start..].fill(0);
+                write_block(device, self.partition_start_lba, self.physical_block(&inode, logical)?, &tail)?;
+            }
+        } else {
+            // Determine all bitmap blocks before writing the last retained data block.
+            let mut bitmap_indices: Vec<u64> = Vec::new();
+            for extent in &inode.extents[..inode.extent_count as usize] {
+                let logical_end = extent.logical_start + u64::from(extent.block_count);
+                if logical_end <= new_blocks { continue; }
+                let first_logical = extent.logical_start.max(new_blocks);
+                let first_physical = extent.physical_start + first_logical - extent.logical_start;
+                let free_count = logical_end - first_logical;
+                let first_index = (first_physical - self.superblock.geometry.data_start) / (BLOCK_SIZE * 8) as u64;
+                let last_index = (first_physical - self.superblock.geometry.data_start + free_count - 1) / (BLOCK_SIZE * 8) as u64;
+                for index in first_index..=last_index {
+                    if !bitmap_indices.contains(&index) { bitmap_indices.push(index); }
+                }
+            }
+            if bitmap_indices.len() + 1 > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
+            for index in bitmap_indices {
+                let mut bitmap = [0u8; BLOCK_SIZE];
+                let target = self.superblock.geometry.block_bitmap_start + index;
+                read_block(device, self.partition_start_lba, target, &mut bitmap)?;
+                bitmap_updates.push((target, bitmap));
+            }
+            for extent in &inode.extents[..inode.extent_count as usize] {
+                let logical_end = extent.logical_start + u64::from(extent.block_count);
+                if logical_end <= new_blocks { continue; }
+                let first_logical = extent.logical_start.max(new_blocks);
+                let first_physical = extent.physical_start + first_logical - extent.logical_start;
+                let free_count = logical_end - first_logical;
+                for offset in 0..free_count {
+                    let physical = first_physical + offset;
+                    let relative = physical - self.superblock.geometry.data_start;
+                    let bitmap_index = relative / (BLOCK_SIZE * 8) as u64;
+                    let bit = (relative % (BLOCK_SIZE * 8) as u64) as usize;
+                    let bitmap = &mut bitmap_updates.iter_mut().find(|item| item.0 == self.superblock.geometry.block_bitmap_start + bitmap_index)
+                        .ok_or(Error::CorruptMetadata)?.1;
+                    if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
+                    bitmap[bit / 8] &= !(1 << (bit % 8));
+                }
+            }
+            let mut kept = [Extent::default(); 4];
+            let mut kept_count = 0usize;
+            for extent in &inode.extents[..inode.extent_count as usize] {
+                if extent.logical_start >= new_blocks { continue; }
+                let keep = (new_blocks - extent.logical_start).min(u64::from(extent.block_count));
+                if keep != 0 {
+                    kept[kept_count] = Extent { block_count: keep as u32, ..*extent };
+                    kept_count += 1;
+                }
+            }
+            inode.extents = kept;
+            inode.extent_count = kept_count as u16;
+            inode.allocated_blocks = new_blocks;
+            if new_size != 0 && new_size % BLOCK_SIZE as u64 != 0 {
+                let logical = (new_size - 1) / BLOCK_SIZE as u64;
+                let mut tail = [0u8; BLOCK_SIZE];
+                self.read_data_block(device, &inode, logical, &mut tail)?;
+                tail[(new_size % BLOCK_SIZE as u64) as usize..].fill(0);
+                write_block(device, self.partition_start_lba, self.physical_block(&inode, logical)?, &tail)?;
+            }
+        }
+
+        inode.size = new_size;
+        let byte_offset = inode.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        let table_block = byte_offset / BLOCK_SIZE as u64;
+        let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, self.superblock.geometry.inode_table_start + table_block, &mut inode_table)?;
+        inode_table[within..within + INODE_SIZE].copy_from_slice(&inode.encode()?);
+        let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(bitmap_updates.len() + 1);
+        for (target, bytes) in &bitmap_updates {
+            images.push(MetadataImage { target_block: *target, bytes });
+        }
+        images.push(MetadataImage {
+            target_block: self.superblock.geometry.inode_table_start + table_block,
+            bytes: &inode_table,
+        });
+        self.commit_metadata(device, &images)?;
+        file.size = new_size;
+        if file.position > new_size { file.position = new_size; }
+        Ok(())
+    }
+
+    fn physical_block(&self, inode: &Inode, logical: u64) -> Result<u64, Error> {
+        for extent in &inode.extents[..inode.extent_count as usize] {
+            let end = extent.logical_start + u64::from(extent.block_count);
+            if logical >= extent.logical_start && logical < end {
+                return Ok(extent.physical_start + logical - extent.logical_start);
+            }
+        }
+        Err(Error::CorruptMetadata)
+    }
+
     pub fn write<B: BlockDevice>(
         &mut self,
         device: &mut B,
