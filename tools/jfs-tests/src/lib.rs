@@ -10,6 +10,35 @@ pub mod block {
         fn write_sectors(&mut self, first_sector:u64, input:&[u8])->Result<(),BlockError>;
         fn flush(&mut self)->Result<(),BlockError>;
     }
+    #[test] fn committed_metadata_is_replayed_after_home_write_failure(){
+        let mut d=Disk::new(262_144+64);
+        let mut volume=Volume::format(&mut d,8,262_144,[3;16]).unwrap();
+        let target=volume.superblock().geometry.inode_bitmap_start;
+        let mut image=[0u8;BLOCK_SIZE];image[0]=0xA5;
+        let next_write=d.writes+4; // descriptor, image, commit, then the home write.
+        d.fail_write_at=Some(next_write);
+        let result=volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]);
+        assert_eq!(result,Err(Error::Block(BlockError::DeviceError)));
+        let recovered=Volume::mount(&mut d,8,262_144).unwrap();
+        assert_eq!(recovered.superblock().uuid,[3;16]);
+        let mut actual=[0u8;BLOCK_SIZE];
+        d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
+        assert_eq!(actual,image);
+    }
+
+    #[test] fn metadata_transactions_reject_duplicate_and_reserved_targets(){
+        let mut d=Disk::new(262_144+64);
+        let mut volume=Volume::format(&mut d,8,262_144,[4;16]).unwrap();
+        let image=[0u8;BLOCK_SIZE];
+        assert_eq!(volume.commit_metadata(&mut d,&[
+            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
+            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
+        ]),Err(Error::CorruptMetadata));
+        assert_eq!(volume.commit_metadata(&mut d,&[
+            MetadataImage{target_block:0,bytes:&image},
+        ]),Err(Error::CorruptMetadata));
+    }
+
 }
 #[path="../../../src/jfs.rs"] pub mod jfs;
 
@@ -17,8 +46,8 @@ pub mod block {
 mod tests {
     use super::{block::*,jfs::*};
     use std::vec;
-    struct Disk { bytes:Vec<u8>, flushes:usize, flush_supported:bool }
-    impl Disk { fn new(n:usize)->Self{Self{bytes:vec![0;n*SECTOR_SIZE],flushes:0,flush_supported:true}} }
+    struct Disk { bytes:Vec<u8>, flushes:usize, writes:usize, fail_write_at:Option<usize>, flush_supported:bool }
+    impl Disk { fn new(n:usize)->Self{Self{bytes:vec![0;n*SECTOR_SIZE],flushes:0,writes:0,fail_write_at:None,flush_supported:true}} }
     impl BlockDevice for Disk {
         fn info(&self)->Result<BlockDeviceInfo,BlockError>{Ok(BlockDeviceInfo{capacity_sectors:(self.bytes.len()/SECTOR_SIZE) as u64,device_read_only:false,flush_supported:self.flush_supported})}
         fn read_sectors(&mut self,lba:u64,out:&mut[u8])->Result<(),BlockError>{
@@ -29,6 +58,8 @@ mod tests {
         }
         fn write_sectors(&mut self,lba:u64,input:&[u8])->Result<(),BlockError>{
             if input.len()%SECTOR_SIZE!=0{return Err(BlockError::InvalidBufferLength)}
+            self.writes+=1;
+            if self.fail_write_at==Some(self.writes){self.fail_write_at=None;return Err(BlockError::DeviceError)}
             let s=(lba as usize).checked_mul(SECTOR_SIZE).ok_or(BlockError::OutOfRange)?;
             let e=s.checked_add(input.len()).ok_or(BlockError::OutOfRange)?;
             self.bytes.get_mut(s..e).ok_or(BlockError::OutOfRange)?.copy_from_slice(input);Ok(())
