@@ -356,13 +356,12 @@ pub fn parse_directory_record(block: &[u8; BLOCK_SIZE], offset: usize) -> Result
     if offset >= BLOCK_SIZE || offset % 8 != 0 || BLOCK_SIZE - offset < DIRECTORY_HEADER_SIZE {
         return Err(Error::CorruptMetadata);
     }
-    let record_len = get_u16(block,offset+12)? as usize;
+    let record_len = get_u16(block,offset+13)? as usize;
     if record_len == 0 { return Ok(None); }
-    let name_len = block[offset+14] as usize;
+    let name_len = block[offset+15] as usize;
     if record_len < DIRECTORY_HEADER_SIZE || record_len % 8 != 0
         || offset.checked_add(record_len).filter(|end| *end <= BLOCK_SIZE).is_none()
         || name_len == 0 || name_len > 255 || DIRECTORY_HEADER_SIZE + name_len > record_len
-        || block[offset+15] != 0
     { return Err(Error::CorruptMetadata); }
     let name_bytes = &block[offset+DIRECTORY_HEADER_SIZE..offset+DIRECTORY_HEADER_SIZE+name_len];
     let name = core::str::from_utf8(name_bytes).map_err(|_| Error::CorruptMetadata)?;
@@ -376,7 +375,7 @@ pub fn parse_directory_record(block: &[u8; BLOCK_SIZE], offset: usize) -> Result
     }
     Ok(Some(DirectoryRecord {
         inode:get_u64(block,offset)?, generation:get_u32(block,offset+8)? as u64,
-        kind:block[offset+11], name, record_length:record_len as u16,
+        kind:block[offset+12], name, record_length:record_len as u16,
     }))
 }
 
@@ -524,9 +523,9 @@ fn append_directory_record(block:&mut [u8;BLOCK_SIZE],offset:usize,inode:u64,nam
     if end>BLOCK_SIZE || record_len>u16::MAX as usize { return Err(Error::TooSmall); }
     put_u64(block,offset,inode);
     put_u32(block,offset+8,1);
-    block[offset+11]=2;
-    put_u16(block,offset+12,record_len as u16);
-    block[offset+14]=name_bytes.len() as u8;
+    block[offset+12]=2;
+    put_u16(block,offset+13,record_len as u16);
+    block[offset+15]=name_bytes.len() as u8;
     block[offset+16..offset+16+name_bytes.len()].copy_from_slice(name_bytes);
     Ok(end)
 }
