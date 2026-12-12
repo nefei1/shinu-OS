@@ -430,9 +430,10 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
 fn aligned_candidate(extent: Extent) -> Option<Extent> {
     let aligned_start =
         extent.start.checked_add(ALIGNMENT_SECTORS - 1)? / ALIGNMENT_SECTORS * ALIGNMENT_SECTORS;
-    (aligned_start < extent.end).then_some(Extent {
+    let aligned_end = extent.end / crate::jfs::SECTORS_PER_BLOCK * crate::jfs::SECTORS_PER_BLOCK;
+    (aligned_start < aligned_end).then_some(Extent {
         start: aligned_start,
-        end: extent.end,
+        end: aligned_end,
     })
 }
 
