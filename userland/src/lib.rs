@@ -474,8 +474,24 @@ pub fn spawn_with_stdio(
 }
 
 /// Starts a direct child with the existing TTY/console standard streams.
+/// Every argv pointer must refer to a readable NUL-terminated string.
 pub fn spawn(path: &[u8], argv: &[*const u8]) -> i64 {
-    spawn_with_stdio(path, argv, None, None)
+    if path.is_empty()
+        || path.len() > MAX_PATH_LENGTH
+        || path.contains(&0)
+        || argv.is_empty()
+        || argv.len() > MAX_ARGUMENTS
+        || argv.iter().any(|pointer| pointer.is_null())
+    {
+        return -22;
+    }
+    syscall4(
+        6,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        argv.as_ptr() as u64,
+        argv.len() as u64,
+    )
 }
 
 /// Waits for one direct child and stores its signed exit status on success.
