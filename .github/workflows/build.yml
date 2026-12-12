@@ -3867,13 +3867,38 @@ jobs:
       - name: Boot both fixtures and verify partition preservation
         run: |
           set -euo pipefail
+          run_qemu_until_marker() {
+            local log_file="$1" marker="$2" max_seconds="$3"
+            shift 3
+            rm -f "$log_file"
+            "$@" -serial "file:$log_file" -monitor none -display none -no-reboot -no-shutdown &
+            local qemu_pid=$!
+            local deadline=$((SECONDS + max_seconds))
+            while kill -0 "$qemu_pid" 2>/dev/null; do
+              if grep -Fq "$marker" "$log_file" 2>/dev/null; then
+                kill -TERM "$qemu_pid" 2>/dev/null || true
+                wait "$qemu_pid" || true
+                return 0
+              fi
+              if (( SECONDS >= deadline )); then
+                echo "Timed out waiting for $marker in $log_file"
+                kill -TERM "$qemu_pid" 2>/dev/null || true
+                wait "$qemu_pid" || true
+                return 1
+              fi
+              sleep 1
+            done
+            echo "QEMU exited before emitting $marker"
+            wait "$qemu_pid" || true
+            return 1
+          }
           code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
           suffix="${code##*/OVMF_CODE}"
           vars="/usr/share/OVMF/OVMF_VARS${suffix}"
           for kind in mbr gpt; do
             cp "$vars" "build/vars-$kind.fd"
-            set +e
-            timeout --signal=TERM --kill-after=2s 240s qemu-system-x86_64 \
+            run_qemu_until_marker "build/provision-$kind.log" SHINU_VFS_JFS_TEST_OK 240 \
+              qemu-system-x86_64 \
               -machine q35 \
               -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
               -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
@@ -3883,11 +3908,7 @@ jobs:
               -netdev user,id=net1 -device e1000e,netdev=net1,bus=rp1,addr=0x0 \
               -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
               -drive "if=pflash,format=raw,file=build/vars-$kind.fd" \
-              -cdrom build/shinu-provision-test.iso -boot order=d \
-              -serial "file:build/provision-$kind.log" -monitor none -display none -no-reboot -no-shutdown
-            status=$?
-            set -e
-            test "$status" -eq 124
+              -cdrom build/shinu-provision-test.iso -boot order=d
             for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_JFS_READY SHINU_VFS_JFS_PROVISIONED SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MARKER_CREATED SHINU_VFS_JFS_TEST_OK; do
               grep -Fq "$marker" "build/provision-$kind.log"
             done
@@ -3928,8 +3949,8 @@ jobs:
           PY
 
             cp "$vars" "build/vars-$kind-reboot.fd"
-            set +e
-            timeout --signal=TERM --kill-after=2s 90s qemu-system-x86_64 \
+            run_qemu_until_marker "build/provision-$kind-reboot.log" SHINU_VFS_JFS_TEST_OK 120 \
+              qemu-system-x86_64 \
               -machine q35 \
               -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
               -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
@@ -3939,11 +3960,7 @@ jobs:
               -netdev user,id=net1 -device e1000e,netdev=net1,bus=rp1,addr=0x0 \
               -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
               -drive "if=pflash,format=raw,file=build/vars-$kind-reboot.fd" \
-              -cdrom build/shinu-provision-test.iso -boot order=d \
-              -serial "file:build/provision-$kind-reboot.log" -monitor none -display none -no-reboot -no-shutdown
-            reboot_status=$?
-            set -e
-            test "$reboot_status" -eq 124
+              -cdrom build/shinu-provision-test.iso -boot order=d
             for marker in SHINU_VFS_JFS_READY SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MOUNT_OK SHINU_VFS_JFS_TEST_OK; do
               grep -Fq "$marker" "build/provision-$kind-reboot.log"
             done
