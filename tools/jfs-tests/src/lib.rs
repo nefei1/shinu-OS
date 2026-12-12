@@ -370,6 +370,9 @@ mod tests {
             allocated_blocks: 1,
             parent: 5,
             extent_count: 1,
+            extent_tree_root: 0,
+            extent_tree_height: 0,
+            extent_tree_nodes: 0,
             extents: [
                 Extent { logical_start: 0, physical_start: data_block, block_count: 1 },
                 Extent::default(),
