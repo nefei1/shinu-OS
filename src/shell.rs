@@ -2358,10 +2358,10 @@ fn serial_write_i64(value: i64) {
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
 fn run_user_shell_if_available() {
-    let mut file = match vfs::open(b"/BIN/SH.ELF") {
+    let mut file = match vfs::open(b"/bin/sh.elf") {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"User shell /BIN/SH.ELF is unavailable; using kernel shell.\r\n");
+            serial_write(b"User shell /bin/sh.elf is unavailable; using kernel shell.\r\n");
             return;
         }
     };
@@ -2400,7 +2400,7 @@ fn run_user_shell_if_available() {
 
     scheduler::reset_input_wait_verification();
     scheduler::reset_ipc_wait_verification();
-    let arguments: [&[u8]; 1] = [b"/BIN/SH.ELF"];
+    let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
     let task = match scheduler::spawn_elf(&image, &arguments) {
         Ok(task) => task,
         Err(_) => {
