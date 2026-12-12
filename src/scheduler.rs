@@ -6,7 +6,7 @@ use crate::{
 
     memory,
     open_handle_abi::{self, OpenHandleList, OpenHandleRecord},
-    paging, path, vfs,
+    paging, path, user_mapping_abi::{self, MappingDescriptor, MappingState}, vfs,
 };
 
 use core::{
@@ -64,6 +64,8 @@ const USER_STACK_BASE: u64 = crate::user_layout::USER_STACK_BASE;
 const USER_STACK_TOP: u64 = crate::user_layout::USER_STACK_END;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
 const MAX_USER_HEAP_PAGES: usize = crate::user_layout::MAX_USER_HEAP_PAGES;
+const MAX_USER_MAPPINGS: usize = crate::user_mapping_abi::MAX_MAPPINGS;
+const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
 const MAX_USER_FILES: usize = 4;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
@@ -193,6 +195,10 @@ struct Task {
     user_heap_page_owners: [Option<UserPage>; MAX_USER_HEAP_PAGES],
     user_heap_page_count: usize,
     user_heap_quarantined: bool,
+    user_mapping_descriptors: [MappingDescriptor; MAX_USER_MAPPINGS],
+    user_mapping_page_owners: [Option<UserPage>; MAX_USER_MAPPING_PAGES],
+    user_mapping_page_count: usize,
+    user_mapping_quarantined: bool,
     user_files: [Option<UserDescriptor>; MAX_USER_FILES],
     cwd: [u8; MAX_CWD_LENGTH + 1],
     cwd_length: usize,
@@ -221,6 +227,10 @@ impl Task {
             user_heap_page_owners: [const { None }; MAX_USER_HEAP_PAGES],
             user_heap_page_count: 0,
             user_heap_quarantined: false,
+            user_mapping_descriptors: [MappingDescriptor::empty(); MAX_USER_MAPPINGS],
+            user_mapping_page_owners: [const { None }; MAX_USER_MAPPING_PAGES],
+            user_mapping_page_count: 0,
+            user_mapping_quarantined: false,
             user_files: [const { None }; MAX_USER_FILES],
             cwd: root_cwd(),
             cwd_length: 1,
@@ -244,6 +254,8 @@ struct SchedulerState {
     shared_objects: [SharedObject; MAX_SHARED_OBJECTS],
     shared_pages: usize,
     user_heap_pages: usize,
+    user_mapping_pages: usize,
+    dynamic_user_pages: usize,
     next_shared_handle_token: u64,
 }
 
@@ -258,6 +270,8 @@ impl SchedulerState {
             shared_objects: [const { SharedObject::new() }; MAX_SHARED_OBJECTS],
             shared_pages: 0,
             user_heap_pages: 0,
+            user_mapping_pages: 0,
+            dynamic_user_pages: 0,
             next_shared_handle_token: 1,
             tasks: [
                 Task::new(),
@@ -478,6 +492,13 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
 
     task.fx_state = FxState::initial();
     task.saved_stack_pointer = frame_address;
+    task.user_heap_page_owners = [const { None }; MAX_USER_HEAP_PAGES];
+    task.user_heap_page_count = 0;
+    task.user_heap_quarantined = false;
+    task.user_mapping_descriptors = [MappingDescriptor::empty(); MAX_USER_MAPPINGS];
+    task.user_mapping_page_owners = [const { None }; MAX_USER_MAPPING_PAGES];
+    task.user_mapping_page_count = 0;
+    task.user_mapping_quarantined = false;
     task.wake_at_tick = 0;
     task.waiting_for = None;
     task.parent = None;
@@ -670,7 +691,6 @@ fn close_user_files(task: &mut Task) {
 }
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) {
-    let mut released_heap_pages = 0usize;
     // Remove the terminating identity from every receiver before its task slot
     // can be reused. Messages already queued in other mailboxes are untouched.
     let process_id = state.tasks[slot].process_id;
@@ -680,23 +700,81 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         }
     }
 
+    let heap_owned = state.tasks[slot]
+        .user_heap_page_owners.iter().filter(|owner| owner.is_some()).count();
+    let mapping_owned = state.tasks[slot]
+        .user_mapping_page_owners.iter().filter(|owner| owner.is_some()).count();
+    let private_owned = heap_owned.checked_add(mapping_owned);
+    let private_accounting_valid = private_owned.is_some_and(|owned| {
+        state.user_heap_pages >= heap_owned
+            && state.user_mapping_pages >= mapping_owned
+            && state.dynamic_user_pages >= owned
+            && state.tasks[slot].user_heap_page_count >= heap_owned
+            && state.tasks[slot].user_mapping_page_count >= mapping_owned
+    });
+
+    let mut released_heap_pages = 0usize;
+    let mut released_mapping_pages = 0usize;
     let handles = {
         let task = &mut state.tasks[slot];
         close_user_files(task);
-        // Drop the address space before releasing shared object references: no
-        // stale page table can retain access when the final frame is returned.
+        // Drop the address space before releasing private frames. No stale PTE
+        // can retain access when the final physical frame is returned.
         drop(task.address_space.take());
-        for page in &mut task.user_pages { drop(page.take()); }
-        for page in &mut task.user_heap_page_owners {
-            if let Some(owner) = page.take() {
-                match owner.try_release() {
-                    Ok(()) => released_heap_pages += 1,
-                    Err(owner) => *page = Some(owner),
+        for page in &mut task.user_pages {
+            drop(page.take());
+        }
+
+        if private_accounting_valid {
+            for page in &mut task.user_heap_page_owners {
+                if let Some(owner) = page.take() {
+                    match owner.try_release() {
+                        Ok(()) => released_heap_pages += 1,
+                        Err(owner) => *page = Some(owner),
+                    }
+                }
+            }
+            for page in &mut task.user_mapping_page_owners {
+                if let Some(owner) = page.take() {
+                    match owner.try_release() {
+                        Ok(()) => released_mapping_pages += 1,
+                        Err(owner) => *page = Some(owner),
+                    }
                 }
             }
         }
-        task.user_heap_page_count = 0;
-        task.user_heap_quarantined = task.user_heap_page_owners.iter().any(Option::is_some);
+
+        task.user_heap_page_count = task.user_heap_page_owners
+            .iter().filter(|owner| owner.is_some()).count();
+        task.user_heap_quarantined = task.user_heap_page_count != 0 || !private_accounting_valid;
+        task.user_mapping_page_count = task.user_mapping_page_owners
+            .iter().filter(|owner| owner.is_some()).count();
+
+        for descriptor in &mut task.user_mapping_descriptors {
+            if descriptor.state == MappingState::Free {
+                continue;
+            }
+            let Some(owner_end) = descriptor.owner_start.checked_add(descriptor.owner_count) else {
+                descriptor.state = MappingState::Quarantined;
+                continue;
+            };
+            if owner_end > task.user_mapping_page_owners.len() {
+                descriptor.state = MappingState::Quarantined;
+                continue;
+            }
+            let retained = task.user_mapping_page_owners[descriptor.owner_start..owner_end]
+                .iter().any(Option::is_some);
+            if retained || !private_accounting_valid {
+                descriptor.state = MappingState::Quarantined;
+            } else {
+                *descriptor = MappingDescriptor::empty();
+            }
+        }
+        task.user_mapping_quarantined = task.user_mapping_page_count != 0
+            || task.user_mapping_descriptors.iter()
+                .any(|descriptor| descriptor.state == MappingState::Quarantined)
+            || !private_accounting_valid;
+
         let handles = core::mem::replace(&mut task.shared_handles, [None; MAX_SHARED_HANDLES]);
         task.user_mode = false;
         task.cwd = root_cwd();
@@ -709,7 +787,15 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         task.exit_code = None;
         handles
     };
-    state.user_heap_pages = state.user_heap_pages.saturating_sub(released_heap_pages);
+
+    // The preflight above proves these decrements cannot underflow. Failed
+    // frame releases remain owned and charged, and quarantine the task slot.
+    if private_accounting_valid {
+        state.user_heap_pages -= released_heap_pages;
+        state.user_mapping_pages -= released_mapping_pages;
+        state.dynamic_user_pages -= released_heap_pages + released_mapping_pages;
+    }
+
     for handle in handles.into_iter().flatten() {
         release_shared_handle_reference(state, handle);
     }
@@ -741,7 +827,13 @@ fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
         }
 
         let task = &state.tasks[slot];
-        if task.user_heap_quarantined || task.user_heap_page_owners.iter().any(Option::is_some) {
+        if task.user_heap_quarantined
+            || task.user_heap_page_owners.iter().any(Option::is_some)
+            || task.user_mapping_quarantined
+            || task.user_mapping_page_owners.iter().any(Option::is_some)
+            || task.user_mapping_descriptors.iter()
+                .any(|descriptor| descriptor.state != MappingState::Free)
+        {
             return false;
         }
         match task.state {
@@ -2051,6 +2143,8 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
             Err(UserHeapError::NotUserTask)
         } else if page_count == 0 {
             Err(UserHeapError::InvalidArgument)
+        } else if !user_mapping_abi::aggregate_quota_allows(state.dynamic_user_pages, page_count) {
+            Err(UserHeapError::OutOfMemory)
         } else {
             let start_page = state.tasks[current].user_heap_page_count;
             if state.tasks[current].user_heap_quarantined {
@@ -2144,6 +2238,7 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                             let retained = state.tasks[current].user_heap_page_owners[start_page..end_page]
                                 .iter().filter(|owner| owner.is_some()).count();
                             state.user_heap_pages += retained;
+                            state.dynamic_user_pages += retained;
                             state.tasks[current].user_heap_quarantined = retained != 0;
 
                             if retained != 0 {
@@ -2154,6 +2249,7 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                         } else {
                             state.tasks[current].user_heap_page_count = end_page;
                             state.user_heap_pages += page_count;
+                            state.dynamic_user_pages += page_count;
                             Ok(crate::user_layout::USER_HEAP_BASE
                                 + start_page as u64 * memory::PAGE_SIZE)
                         }
@@ -2167,6 +2263,261 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
         unsafe { asm!("sti", options(nostack)); }
     }
     result
+}
+
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserMappingError {
+    NotUserTask,
+    InvalidArgument,
+    OutOfMemory,
+    MappingFailed,
+}
+
+/// Creates a private, eagerly allocated anonymous mapping in the current task.
+pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappingError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count
+        || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0
+        || state.tasks[current].state != TaskState::Running
+    {
+        return Err(UserMappingError::NotUserTask);
+    }
+
+    let page_count = user_mapping_abi::round_pages(byte_length)
+        .ok_or(UserMappingError::InvalidArgument)?;
+    if !user_mapping_abi::flags_valid(flags) {
+        return Err(UserMappingError::InvalidArgument);
+    }
+    if !user_mapping_abi::quota_allows(
+        state.tasks[current].user_mapping_page_count,
+        page_count,
+        MAX_USER_MAPPING_PAGES,
+    ) || !user_mapping_abi::quota_allows(
+        state.user_mapping_pages,
+        page_count,
+        crate::user_mapping_abi::MAX_GLOBAL_PAGES,
+    ) || !user_mapping_abi::aggregate_quota_allows(state.dynamic_user_pages, page_count)
+    {
+        return Err(UserMappingError::OutOfMemory);
+    }
+
+    let task = &mut state.tasks[current];
+    let descriptor_slot = task.user_mapping_descriptors.iter()
+        .position(|descriptor| descriptor.state == MappingState::Free)
+        .ok_or(UserMappingError::OutOfMemory)?;
+    let owner_start = user_mapping_abi::find_owner_range(
+        &task.user_mapping_page_owners,
+        page_count,
+    ).ok_or(UserMappingError::OutOfMemory)?;
+    let virtual_start_page = user_mapping_abi::find_virtual_range(
+        &task.user_mapping_descriptors,
+        crate::user_layout::USER_MAPPING_ARENA_PAGES,
+        page_count,
+    ).ok_or(UserMappingError::OutOfMemory)?;
+    let virtual_base = crate::user_layout::USER_MAPPING_ARENA_BASE
+        .checked_add((virtual_start_page as u64).checked_mul(memory::PAGE_SIZE)
+            .ok_or(UserMappingError::InvalidArgument)?)
+        .ok_or(UserMappingError::InvalidArgument)?;
+    if task.address_space.is_none() {
+        return Err(UserMappingError::MappingFailed);
+    }
+
+    let writable = flags & user_mapping_abi::VM_WRITE != 0;
+    let mut allocated = 0usize;
+    let mut mapped = 0usize;
+    let mut failure = None;
+
+    while allocated < page_count {
+        let Some(page) = UserPage::allocate() else {
+            failure = Some(UserMappingError::OutOfMemory);
+            break;
+        };
+        let physical_address = page.physical_address();
+        task.user_mapping_page_owners[owner_start + allocated] = Some(page);
+        let page_index = allocated;
+        allocated += 1;
+
+        let Some(physical_address) = physical_address else {
+            failure = Some(UserMappingError::MappingFailed);
+            break;
+        };
+        let virtual_address = virtual_base + page_index as u64 * memory::PAGE_SIZE;
+        let mapping_result = task.address_space.as_mut().map_or(
+            Err(paging::PagingError::AddressSpaceCreationFailed),
+            |space| space.map_user_page_with_permissions(
+                virtual_address,
+                physical_address,
+                writable,
+                false,
+            ),
+        );
+        match mapping_result {
+            Ok(()) => mapped += 1,
+            Err(paging::PagingError::OutOfMemory | paging::PagingError::NoVirtualRegion) => {
+                failure = Some(UserMappingError::OutOfMemory);
+                break;
+            }
+            Err(_) => {
+                failure = Some(UserMappingError::MappingFailed);
+                break;
+            }
+        }
+    }
+
+    if let Some(error) = failure {
+        let mut unmap_failed = false;
+        let mut released = 0usize;
+        for offset in 0..allocated {
+            if offset < mapped {
+                let virtual_address = virtual_base + offset as u64 * memory::PAGE_SIZE;
+                let unmap_result = task.address_space.as_mut().map_or(
+                    Err(paging::PagingError::AddressSpaceCreationFailed),
+                    |space| space.unmap_user_page(virtual_address),
+                );
+                if unmap_result.is_err() {
+                    unmap_failed = true;
+                    continue;
+                }
+            }
+            if let Some(owner) = task.user_mapping_page_owners[owner_start + offset].take() {
+                match owner.try_release() {
+                    Ok(()) => released += 1,
+                    Err(owner) => task.user_mapping_page_owners[owner_start + offset] = Some(owner),
+                }
+            }
+        }
+
+        let retained = allocated - released;
+        if retained != 0 || unmap_failed {
+            task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::new(
+                MappingState::Quarantined,
+                virtual_start_page,
+                page_count,
+                owner_start,
+                allocated,
+                writable,
+            );
+            task.user_mapping_page_count += retained;
+            state.user_mapping_pages += retained;
+            state.dynamic_user_pages += retained;
+            task.user_mapping_quarantined = true;
+            return Err(UserMappingError::MappingFailed);
+        }
+        return Err(error);
+    }
+
+    task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::new(
+        MappingState::Active,
+        virtual_start_page,
+        page_count,
+        owner_start,
+        page_count,
+        writable,
+    );
+    task.user_mapping_page_count += page_count;
+    state.user_mapping_pages += page_count;
+    state.dynamic_user_pages += page_count;
+    Ok(virtual_base)
+}
+
+/// Removes one complete mapping. Partial and interior unmaps are rejected.
+pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappingError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count
+        || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0
+        || state.tasks[current].state != TaskState::Running
+    {
+        return Err(UserMappingError::NotUserTask);
+    }
+
+    let page_count = user_mapping_abi::round_pages(byte_length)
+        .ok_or(UserMappingError::InvalidArgument)?;
+    if base & (memory::PAGE_SIZE - 1) != 0
+        || base < crate::user_layout::USER_MAPPING_ARENA_BASE
+        || base >= crate::user_layout::USER_MAPPING_ARENA_END
+    {
+        return Err(UserMappingError::InvalidArgument);
+    }
+    let offset = base - crate::user_layout::USER_MAPPING_ARENA_BASE;
+    let virtual_start_page = usize::try_from(offset / memory::PAGE_SIZE)
+        .map_err(|_| UserMappingError::InvalidArgument)?;
+
+    let task = &mut state.tasks[current];
+    let Some(descriptor_slot) = task.user_mapping_descriptors.iter().position(|descriptor| {
+        descriptor.state != MappingState::Free
+            && descriptor.virtual_start_page == virtual_start_page
+    }) else {
+        return Err(UserMappingError::InvalidArgument);
+    };
+    let descriptor = task.user_mapping_descriptors[descriptor_slot];
+    if descriptor.state == MappingState::Quarantined {
+        return Err(UserMappingError::MappingFailed);
+    }
+    if descriptor.state != MappingState::Active
+        || descriptor.page_count != page_count
+        || descriptor.owner_count != page_count
+    {
+        return Err(UserMappingError::InvalidArgument);
+    }
+    let owner_end = descriptor.owner_start.checked_add(descriptor.owner_count)
+        .ok_or(UserMappingError::MappingFailed)?;
+    if owner_end > task.user_mapping_page_owners.len()
+        || task.user_mapping_page_owners[descriptor.owner_start..owner_end]
+            .iter().any(Option::is_none)
+        || task.user_mapping_page_count < page_count
+        || state.user_mapping_pages < page_count
+        || state.dynamic_user_pages < page_count
+    {
+        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
+        task.user_mapping_quarantined = true;
+        return Err(UserMappingError::MappingFailed);
+    }
+
+    let Some(address_space) = task.address_space.as_mut() else {
+        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
+        task.user_mapping_quarantined = true;
+        return Err(UserMappingError::MappingFailed);
+    };
+    for offset in 0..page_count {
+        let virtual_address = base + offset as u64 * memory::PAGE_SIZE;
+        if address_space.unmap_user_page(virtual_address).is_err() {
+            task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
+            task.user_mapping_quarantined = true;
+            return Err(UserMappingError::MappingFailed);
+        }
+    }
+
+    let mut released = 0usize;
+    for offset in 0..descriptor.owner_count {
+        let owner_slot = descriptor.owner_start + offset;
+        if let Some(owner) = task.user_mapping_page_owners[owner_slot].take() {
+            match owner.try_release() {
+                Ok(()) => released += 1,
+                Err(owner) => task.user_mapping_page_owners[owner_slot] = Some(owner),
+            }
+        }
+    }
+    task.user_mapping_page_count -= released;
+    state.user_mapping_pages -= released;
+    state.dynamic_user_pages -= released;
+
+    if released == descriptor.page_count {
+        task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::empty();
+        task.user_mapping_quarantined = task.user_mapping_descriptors.iter()
+            .any(|entry| entry.state == MappingState::Quarantined);
+        Ok(())
+    } else {
+        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
+        task.user_mapping_quarantined = true;
+        Err(UserMappingError::MappingFailed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2193,6 +2544,13 @@ fn release_shared_handle_reference(state: &mut SchedulerState, handle: SharedHan
     if slot >= MAX_SHARED_OBJECTS { return; }
     let mut free_count = 0usize;
     let mut failed = false;
+    let owned_frames = state.shared_objects[slot].frames[..state.shared_objects[slot].page_count]
+        .iter().filter(|&&address| address != 0).count();
+    if state.shared_pages < owned_frames || state.dynamic_user_pages < owned_frames {
+        state.shared_objects[slot].active = false;
+        state.shared_objects[slot].quarantined = true;
+        return;
+    }
     {
         let object = &mut state.shared_objects[slot];
         if !crate::shared_memory_abi::generation_matches(object.active && !object.quarantined, object.generation, handle.object_generation) || object.handle_count == 0 {
@@ -2224,7 +2582,8 @@ fn release_shared_handle_reference(state: &mut SchedulerState, handle: SharedHan
             object.handle_count = 0;
         }
     }
-    state.shared_pages = state.shared_pages.saturating_sub(free_count);
+    state.shared_pages -= free_count;
+    state.dynamic_user_pages -= free_count;
 }
 
 pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> {
@@ -2238,7 +2597,9 @@ pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> 
     let rounded = crate::shared_memory_abi::round_size(byte_size)
         .ok_or(SharedMemoryError::InvalidArgument)?;
     let pages = rounded / memory::PAGE_SIZE as usize;
-    if !crate::shared_memory_abi::quota_allows(state.shared_pages, pages) {
+    if !crate::shared_memory_abi::quota_allows(state.shared_pages, pages)
+        || !user_mapping_abi::aggregate_quota_allows(state.dynamic_user_pages, pages)
+    {
         return Err(SharedMemoryError::OutOfMemory);
     }
     let handle_slot = state.tasks[current].shared_handles.iter().position(Option::is_none)
@@ -2249,6 +2610,7 @@ pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> 
     let generation = crate::shared_memory_abi::next_generation(state.shared_objects[object_slot].generation)
         .ok_or(SharedMemoryError::TokenExhausted)?;
     state.shared_pages += pages;
+    state.dynamic_user_pages += pages;
     let mut allocated = 0usize;
     for index in 0..pages {
         let Some(page) = memory::allocate_zeroed_page() else { break; };
@@ -2270,7 +2632,8 @@ pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> 
         }
         let remaining = crate::shared_memory_abi::allocation_rollback(pages, allocated, freed)
             .unwrap_or(allocated.saturating_sub(freed));
-        state.shared_pages = state.shared_pages.saturating_sub(pages - remaining);
+        state.shared_pages -= pages - remaining;
+        state.dynamic_user_pages -= pages - remaining;
         if state.shared_objects[object_slot].quarantined {
             state.shared_objects[object_slot].page_count = remaining;
         }
