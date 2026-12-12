@@ -119,7 +119,7 @@ jobs:
       - name: Test shared-memory ABI limits and rights
         run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
 
-      - name: Test safe partition provisioning and FAT32 formatting
+      - name: Test safe partition provisioning and JFS formatting
         run: cargo +nightly-2026-06-07 test --manifest-path tools/storage-tests/Cargo.toml
 
       - name: Test JFS v1 disk format and geometry
@@ -3849,7 +3849,7 @@ jobs:
           if-no-files-found: ignore
 
   partition-provisioning-tests:
-    name: Safe FAT32 provisioning in QEMU (MBR and GPT)
+    name: Safe JFS provisioning in QEMU (MBR and GPT)
     needs: [changes, ci-image, qemu-fixtures]
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
@@ -3888,7 +3888,7 @@ jobs:
             status=$?
             set -e
             test "$status" -eq 124
-            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_FAT32_FORMAT_VERIFIED SHINU_VFS_FAT32_READY SHINU_VFS_FAT32_PROVISIONED; do
+            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_FAT32_READY SHINU_VFS_JFS_PROVISIONED; do
               grep -Fq "$marker" "build/provision-$kind.log"
             done
             PROVISION_KIND="$kind" python3 - <<'PY'
@@ -3899,7 +3899,7 @@ jobs:
           with open(path,"rb") as f:
               m=sector(f,0)
               if kind=="mbr":
-                  assert m[450]==0x07 and m[466]==0x0C
+                  assert m[450]==0x07 and m[466]==0xDA
                   assert struct.unpack_from("<II",m,470)==(4096,2097152)
               else:
                   p=sector(f,1); b=sector(f,2199999)
@@ -3909,15 +3909,22 @@ jobs:
                   z=b"".join(sector(f,blba+i) for i in range(32))[:16384]
                   assert a==z
                   e=a[128:256]
+                  assert e[:16]==bytes([0x80,0x53,0x27,0x9D,0xAD,0x40,0x32,0x4A,0x9A,0x2F,0x53,0x48,0x4A,0x46,0x53,0x31])
                   assert struct.unpack_from("<QQ",e,32)==(4096,4096+2097152-1)
+                  assert "SHINU JFS".encode("utf-16le") in e[56:128]
               for lba,mark in ((2048,b"SHINU-EXISTING-FIRST"),(3072,b"SHINU-EXISTING-MIDDLE"),(4095,b"SHINU-EXISTING-LAST")):
                   assert sector(f,lba).startswith(mark)
-              boot=sector(f,4096)
-              assert boot[510:512]==bytes([85,170]) and boot[82:90]==b"FAT32   "
-              assert sector(f,4102)==boot
-              fs=sector(f,4097)
-              assert struct.unpack_from("<I",fs,0)[0]==0x41615252
-              assert sector(f,4103)==fs
+              def block(f,lba):
+                  f.seek(lba*512); return f.read(4096)
+              boot=block(f,4096)
+              assert boot[:8]==b"JIDAIFS1"
+              assert struct.unpack_from("<II",boot,8)==(1,4096)
+              total_blocks=struct.unpack_from("<Q",boot,40)[0]
+              assert total_blocks==2097152//8
+              backup_lba=4096+(total_blocks-1)*8
+              assert block(f,backup_lba)==boot
+              assert any(boot[16:32])
+              assert struct.unpack_from("<Q",boot,128)[0]==total_blocks-1
           PY
           done
 
