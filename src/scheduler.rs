@@ -1558,13 +1558,25 @@ fn enqueue_user_task(
                                     task.completion_consumed = false;
                                     let retain_result = (|| {
                                         if let Some(identity) = stdio.stdin {
-                                            crate::pipes::retain(identity, crate::pipe_abi::EndpointDirection::Read)
-                                                .map_err(map_pipe_spawn_error)?;
+                                            if let Err(error) = crate::pipes::retain(
+                                                identity,
+                                                crate::pipe_abi::EndpointDirection::Read,
+                                            ) {
+                                                wake_pipe_waiters(state, identity);
+                                                return Err(map_pipe_spawn_error(error));
+                                            }
                                         }
                                         if let Some(identity) = stdio.stdout {
-                                            if let Err(error) = crate::pipes::retain(identity, crate::pipe_abi::EndpointDirection::Write) {
+                                            if let Err(error) = crate::pipes::retain(
+                                                identity,
+                                                crate::pipe_abi::EndpointDirection::Write,
+                                            ) {
+                                                wake_pipe_waiters(state, identity);
                                                 if let Some(stdin) = stdio.stdin {
-                                                    let _ = crate::pipes::close(stdin, crate::pipe_abi::EndpointDirection::Read);
+                                                    let _ = crate::pipes::close(
+                                                        stdin,
+                                                        crate::pipe_abi::EndpointDirection::Read,
+                                                    );
                                                     wake_pipe_waiters(state, stdin);
                                                 }
                                                 return Err(map_pipe_spawn_error(error));
