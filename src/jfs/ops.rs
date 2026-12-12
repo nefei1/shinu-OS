@@ -187,7 +187,7 @@ impl Volume {
             } else { 0 };
             let node = self.set_extent_list(&mut updated, &changed, root)?;
             self.persist_directory_growth(
-                device, updated, changed, start, bitmap_target, bitmap, node,
+                device, updated, start, bitmap_target, bitmap, node,
                 allocation_count,
             )?;
         } else {
@@ -210,7 +210,6 @@ impl Volume {
         &mut self,
         device: &mut B,
         mut directory: Inode,
-        extents: Vec<Extent>,
         new_block: u64,
         bitmap_target: u64,
         bitmap: [u8; BLOCK_SIZE],
@@ -237,7 +236,6 @@ impl Volume {
         if images.len() > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
         self.commit_metadata(device, &images)?;
         self.free_blocks_hint = self.free_blocks_hint.checked_sub(allocated_delta).ok_or(Error::CorruptMetadata)?;
-        let _ = extents;
         Ok(())
     }
 
@@ -490,15 +488,16 @@ impl Volume {
         if inode.kind == 2 && self.directory_is_ancestor_or_equal(device, source, destination_parent_path(destination)?)? {
             return Err(Error::InvalidPath);
         }
-        let (source_block, source_bytes) = self.find_directory_record(device, &source_parent, source_name, inode.number, inode.generation)?;
-        let source_bytes = self.remove_directory_record(&source_bytes, source_name, inode.number, inode.generation)?;
+        let (source_block, source_bytes) =
+            self.find_directory_record(device, &source_parent, source_name, inode.number, inode.generation)?;
+        let removed_source = self.remove_directory_record(&source_bytes, source_name, inode.number, inode.generation)?;
         let same_parent = source_parent.number == destination_parent.number;
-        let (destination_block, mut destination_bytes, destination_offset) = if same_parent {
-            (source_block, source_bytes, 0usize)
-        } else {
-            self.find_directory_append_block(device, &destination_parent, destination_name)?
-        };
-        let destination_offset = if same_parent {
+        let (destination_block, mut destination_bytes, destination_offset) =
+            self.find_directory_append_block(device, &destination_parent, destination_name)?;
+        if same_parent && destination_block == source_block {
+            destination_bytes = removed_source;
+        }
+        let destination_offset = if same_parent && destination_block == source_block {
             let mut offset = 0usize;
             while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
                 match parse_directory_record(&destination_bytes, offset)? {
@@ -531,19 +530,19 @@ impl Volume {
             table[within..within + INODE_SIZE].copy_from_slice(&updated.encode()?);
             table_update = Some((table_target, table));
         }
-        if same_parent {
+        if same_parent && destination_block == source_block {
             let images = [MetadataImage { target_block: source_block, bytes: &destination_bytes }];
             self.commit_metadata(device, &images)?;
         } else if let Some((table_target, table)) = table_update {
             let images = [
-                MetadataImage { target_block: source_block, bytes: &source_bytes },
+                MetadataImage { target_block: source_block, bytes: &removed_source },
                 MetadataImage { target_block: destination_block, bytes: &destination_bytes },
                 MetadataImage { target_block: table_target, bytes: &table },
             ];
             self.commit_metadata(device, &images)?;
         } else {
             let images = [
-                MetadataImage { target_block: source_block, bytes: &source_bytes },
+                MetadataImage { target_block: source_block, bytes: &removed_source },
                 MetadataImage { target_block: destination_block, bytes: &destination_bytes },
             ];
             self.commit_metadata(device, &images)?;
