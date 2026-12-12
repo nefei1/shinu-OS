@@ -1,4 +1,13 @@
 #![no_std]
+#![feature(alloc_error_handler)]
+
+extern crate alloc;
+
+mod allocator;
+mod user_heap;
+
+pub use alloc::{boxed::Box, string::String, vec::Vec};
+pub use allocator::growth_calls as heap_growth_calls;
 
 #[path = "../../abi/directory.rs"]
 mod directory_abi;
@@ -11,7 +20,7 @@ pub use open_handle_abi::{
 };
 
 use core::arch::{asm, global_asm};
-use core::panic::PanicInfo;
+use core::{alloc::Layout, panic::PanicInfo, ptr::NonNull};
 
 global_asm!(
     r#"
@@ -122,6 +131,19 @@ fn syscall4(number: u64, first: u64, second: u64, third: u64, fourth: u64) -> i6
         );
     }
     result as i64
+}
+
+/// Requests a contiguous range of zero-filled user heap pages from the kernel.
+pub fn heap_extend(page_count: usize) -> Result<NonNull<u8>, i64> {
+    if page_count == 0 {
+        return Err(-22);
+    }
+    let result = syscall4(29, page_count as u64, 0, 0, 0);
+    if result < 0 {
+        Err(result)
+    } else {
+        NonNull::new(result as *mut u8).ok_or(-5)
+    }
 }
 
 /// Writes at most 256 bytes to a standard stream or process-owned descriptor.
@@ -466,6 +488,11 @@ pub fn exit(status: i64) -> ! {
     loop {
         unsafe { asm!("ud2", options(noreturn, nostack)); }
     }
+}
+
+#[alloc_error_handler]
+fn allocation_error(_layout: Layout) -> ! {
+    exit(12);
 }
 
 #[panic_handler]

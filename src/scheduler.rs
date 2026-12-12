@@ -60,9 +60,13 @@ const KERNEL_DATA_SELECTOR: u64 = 0x10;
 const INITIAL_RFLAGS: u64 = (1 << 9) | (1 << 1);
 const WORKER_SLEEP_TEST_TICKS: u64 = 3;
 const USER_CODE_BASE: u64 = 0x0040_0000;
-const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
-const USER_STACK_TOP: u64 = USER_STACK_BASE + memory::PAGE_SIZE;
+const USER_STACK_BASE: u64 = crate::user_layout::USER_STACK_BASE;
+const USER_STACK_TOP: u64 = crate::user_layout::USER_STACK_END;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
+const MAX_USER_HEAP_PAGES: usize =
+    (crate::user_layout::USER_HEAP_SIZE / memory::PAGE_SIZE) as usize;
+const MAX_GLOBAL_USER_HEAP_PAGES: usize =
+    (32 * 1024 * 1024) / memory::PAGE_SIZE as usize;
 const MAX_USER_FILES: usize = 4;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
@@ -159,6 +163,14 @@ impl UserPage {
     fn physical_address(&self) -> Option<u64> {
         (self.0.as_ptr() as u64).checked_sub(memory::hhdm_offset())
     }
+
+    fn try_release(self) -> Result<(), Self> {
+        let page = core::mem::ManuallyDrop::new(self);
+        match unsafe { memory::free_page(page.0) } {
+            Ok(()) => Ok(()),
+            Err(_) => Err(unsafe { core::mem::ManuallyDrop::into_inner(page) }),
+        }
+    }
 }
 
 impl Drop for UserPage {
@@ -181,6 +193,9 @@ struct Task {
     completion_consumed: bool,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
+    user_heap_page_owners: [Option<UserPage>; MAX_USER_HEAP_PAGES],
+    user_heap_page_count: usize,
+    user_heap_quarantined: bool,
     user_files: [Option<UserDescriptor>; MAX_USER_FILES],
     cwd: [u8; MAX_CWD_LENGTH + 1],
     cwd_length: usize,
@@ -206,6 +221,9 @@ impl Task {
             completion_consumed: true,
             address_space: None,
             user_pages: [const { None }; MAX_USER_PAGES],
+            user_heap_page_owners: [const { None }; MAX_USER_HEAP_PAGES],
+            user_heap_page_count: 0,
+            user_heap_quarantined: false,
             user_files: [const { None }; MAX_USER_FILES],
             cwd: root_cwd(),
             cwd_length: 1,
@@ -228,6 +246,7 @@ struct SchedulerState {
     tasks: [Task; MAX_TASKS],
     shared_objects: [SharedObject; MAX_SHARED_OBJECTS],
     shared_pages: usize,
+    user_heap_pages: usize,
     next_shared_handle_token: u64,
 }
 
@@ -241,6 +260,7 @@ impl SchedulerState {
             kernel_root_physical: 0,
             shared_objects: [const { SharedObject::new() }; MAX_SHARED_OBJECTS],
             shared_pages: 0,
+            user_heap_pages: 0,
             next_shared_handle_token: 1,
             tasks: [
                 Task::new(),
@@ -653,6 +673,7 @@ fn close_user_files(task: &mut Task) {
 }
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) {
+    let mut released_heap_pages = 0usize;
     // Remove the terminating identity from every receiver before its task slot
     // can be reused. Messages already queued in other mailboxes are untouched.
     let process_id = state.tasks[slot].process_id;
@@ -669,6 +690,16 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         // stale page table can retain access when the final frame is returned.
         drop(task.address_space.take());
         for page in &mut task.user_pages { drop(page.take()); }
+        for page in &mut task.user_heap_page_owners {
+            if let Some(owner) = page.take() {
+                match owner.try_release() {
+                    Ok(()) => released_heap_pages += 1,
+                    Err(owner) => *page = Some(owner),
+                }
+            }
+        }
+        task.user_heap_page_count = 0;
+        task.user_heap_quarantined = task.user_heap_page_owners.iter().any(Option::is_some);
         let handles = core::mem::replace(&mut task.shared_handles, [None; MAX_SHARED_HANDLES]);
         task.user_mode = false;
         task.cwd = root_cwd();
@@ -681,6 +712,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         task.exit_code = None;
         handles
     };
+    state.user_heap_pages = state.user_heap_pages.saturating_sub(released_heap_pages);
     for handle in handles.into_iter().flatten() {
         release_shared_handle_reference(state, handle);
     }
@@ -712,6 +744,9 @@ fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
         }
 
         let task = &state.tasks[slot];
+        if task.user_heap_quarantined || task.user_heap_page_owners.iter().any(Option::is_some) {
+            return false;
+        }
         match task.state {
             TaskState::Empty => true,
             TaskState::Terminated => {
@@ -1990,6 +2025,149 @@ pub fn current_user_task_id() -> Option<TaskId> {
         }
     }
 
+    result
+}
+
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserHeapError {
+    NotUserTask,
+    InvalidArgument,
+    OutOfMemory,
+    MappingFailed,
+}
+
+/// Extends the current ring-3 process heap with zero-filled, writable, NX pages.
+pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+
+        if current >= state.task_count
+            || !state.tasks[current].user_mode
+            || state.tasks[current].process_id == 0
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(UserHeapError::NotUserTask)
+        } else if page_count == 0 {
+            Err(UserHeapError::InvalidArgument)
+        } else {
+            let start_page = state.tasks[current].user_heap_page_count;
+            match start_page.checked_add(page_count) {
+                None => Err(UserHeapError::InvalidArgument),
+                Some(_) if state.tasks[current].user_heap_quarantined => {
+                    Err(UserHeapError::MappingFailed)
+                }
+                Some(end_page) if end_page > MAX_USER_HEAP_PAGES => {
+                    Err(UserHeapError::OutOfMemory)
+                }
+                Some(_end_page)
+                    if state.user_heap_pages.checked_add(page_count)
+                        .map_or(true, |total| total > MAX_GLOBAL_USER_HEAP_PAGES) =>
+                {
+                    Err(UserHeapError::OutOfMemory)
+                }
+                Some(end_page)
+                    if state.tasks[current].user_heap_page_owners[start_page..end_page]
+                        .iter().any(Option::is_some) =>
+                {
+                    Err(UserHeapError::MappingFailed)
+                }
+                Some(end_page) => {
+                    let mut mapped = 0usize;
+                    let mut failure = None;
+
+                    while mapped < page_count {
+                        let page_index = start_page + mapped;
+                        let Some(page) = UserPage::allocate() else {
+                            failure = Some(UserHeapError::OutOfMemory);
+                            break;
+                        };
+
+                        let Some(physical_address) = page.physical_address() else {
+                            if let Err(owner) = page.try_release() {
+                                state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
+                            }
+                            failure = Some(UserHeapError::MappingFailed);
+                            break;
+                        };
+
+                        let virtual_address = crate::user_layout::USER_HEAP_BASE
+                            + page_index as u64 * memory::PAGE_SIZE;
+                        let mapping_result = state.tasks[current].address_space.as_mut()
+                            .map_or(
+                                Err(paging::PagingError::AddressSpaceCreationFailed),
+                                |space| space.map_user_page(virtual_address, physical_address),
+                            );
+
+                        match mapping_result {
+                            Ok(()) => {
+                                state.tasks[current].user_heap_page_owners[page_index] = Some(page);
+                                mapped += 1;
+                            }
+                            Err(error) => {
+                                if let Err(owner) = page.try_release() {
+                                    state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
+                                }
+                                failure = Some(if error == paging::PagingError::OutOfMemory {
+                                    UserHeapError::OutOfMemory
+                                } else {
+                                    UserHeapError::MappingFailed
+                                });
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(error) = failure {
+                        for offset in 0..mapped {
+                            let page_index = start_page + offset;
+                            let virtual_address = crate::user_layout::USER_HEAP_BASE
+                                + page_index as u64 * memory::PAGE_SIZE;
+                            let unmap_result = state.tasks[current].address_space.as_mut()
+                                .map_or(
+                                    Err(paging::PagingError::AddressSpaceCreationFailed),
+                                    |space| space.unmap_user_page(virtual_address),
+                                );
+
+                            if unmap_result.is_ok() {
+                                if let Some(owner) =
+                                    state.tasks[current].user_heap_page_owners[page_index].take()
+                                {
+                                    if let Err(owner) = owner.try_release() {
+                                        state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
+                                    }
+                                }
+                            }
+                        }
+
+                        let retained = state.tasks[current].user_heap_page_owners[start_page..end_page]
+                            .iter().filter(|owner| owner.is_some()).count();
+                        state.user_heap_pages += retained;
+                        state.tasks[current].user_heap_quarantined = retained != 0;
+
+                        if retained != 0 {
+                            Err(UserHeapError::MappingFailed)
+                        } else {
+                            Err(error)
+                        }
+                    } else {
+                        state.tasks[current].user_heap_page_count = end_page;
+                        state.user_heap_pages += page_count;
+                        Ok(crate::user_layout::USER_HEAP_BASE
+                            + start_page as u64 * memory::PAGE_SIZE)
+                    }
+                }
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
     result
 }
 

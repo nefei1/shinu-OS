@@ -1,6 +1,9 @@
 use core::{arch::asm, ptr::NonNull};
 
-use crate::memory::{self, PAGE_SIZE};
+use crate::{
+    memory::{self, PAGE_SIZE},
+    user_layout::{SHARED_ARENA_BASE, SHARED_ARENA_SIZE, USER_CANONICAL_LIMIT},
+};
 
 const PAGE_PRESENT: u64 = 1 << 0;
 const PAGE_WRITABLE: u64 = 1 << 1;
@@ -17,13 +20,7 @@ const PAGE_NO_EXECUTE: u64 = 1 << 63;
 // Includes room for the bounded ELF image, private stack, and the complete
 // 128 MiB shared-memory arena (64 page-table leaves plus upper levels).
 const MAX_ADDRESS_SPACE_TABLES: usize = 256;
-const SHARED_ARENA_BASE: u64 = 0x0000_4000_0000_0000;
-const SHARED_ARENA_SIZE: u64 = 128 * 1024 * 1024;
 const SHARED_MAPPING_ALIGNMENT: u64 = 2 * 1024 * 1024;
-const USER_CANONICAL_LIMIT: u64 = 1 << 47;
-const _: () = assert!(SHARED_ARENA_BASE < USER_CANONICAL_LIMIT);
-const _: () = assert!(SHARED_ARENA_BASE + SHARED_ARENA_SIZE <= USER_CANONICAL_LIMIT);
-const _: () = assert!(SHARED_ARENA_BASE % SHARED_MAPPING_ALIGNMENT == 0);
 
 const CR4_LA57: u64 = 1 << 12;
 const PHYSICAL_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;

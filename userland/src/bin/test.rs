@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 
-use core::{arch::asm, slice};
+use core::{arch::asm, hint::black_box, slice};
+
+use shinu_userland::{Box, String, Vec};
 
 use shinu_userland::{write_all, STDERR, STDOUT};
 
@@ -27,6 +29,146 @@ fn raw_syscall(number: u64, first: u64, second: u64) -> i64 {
     raw_syscall4(number, first, second, 0, 0)
 }
 
+
+
+#[repr(align(4096))]
+struct PageAlignedByte(u8);
+
+fn heap_child_process(expected_box_address: usize) -> i64 {
+    let boxed = Box::new(0x4845_4150_4348_494Cu64);
+    let actual_box_address = (&*boxed as *const u64) as usize;
+    if actual_box_address != expected_box_address
+        || *boxed != 0x4845_4150_4348_494C
+    {
+        return 171;
+    }
+    let mut values = Vec::with_capacity(8);
+    for index in 0..8192u64 {
+        values.push(index ^ 0xA55A_1234);
+    }
+    let mut message = String::new();
+    for _ in 0..256 {
+        message.push_str("child-heap-");
+    }
+    if values.len() != 8192
+        || values[8191] != (8191u64 ^ 0xA55A_1234)
+        || message.len() != 11 * 256
+    {
+        return 172;
+    }
+    unsafe {
+        core::ptr::write_volatile(
+            (&*boxed as *const u64).cast_mut(),
+            0x4348_494C_445F_4845,
+        );
+    }
+    0
+}
+
+fn run_user_heap_self_test() -> bool {
+    let boxed = Box::new(0x5348_494E_5550_4845u64);
+    let parent_box_address = (&*boxed as *const u64) as usize;
+    if *boxed != 0x5348_494E_5550_4845 {
+        return false;
+    }
+
+    let first_extra = match shinu_userland::heap_extend(1) {
+        Ok(page) => page,
+        Err(_) => return false,
+    };
+    let second_extra = match shinu_userland::heap_extend(1) {
+        Ok(page) => page,
+        Err(_) => return false,
+    };
+    if first_extra.as_ptr() as usize & 4095 != 0
+        || second_extra.as_ptr() as usize != first_extra.as_ptr() as usize + 4096
+        || unsafe {
+            first_extra.as_ptr().read_volatile() != 0
+                || first_extra.as_ptr().add(4095).read_volatile() != 0
+                || second_extra.as_ptr().read_volatile() != 0
+                || second_extra.as_ptr().add(4095).read_volatile() != 0
+        }
+    {
+        return false;
+    }
+
+    if shinu_userland::heap_extend(0) != Err(-22)
+        || shinu_userland::heap_extend(usize::MAX) != Err(-22)
+        || shinu_userland::heap_extend(2049) != Err(-12)
+    {
+        return false;
+    }
+
+    let aligned = Box::new(PageAlignedByte(0x5A));
+    if (&*aligned as *const PageAlignedByte as usize) & 4095 != 0
+        || aligned.0 != 0x5A
+    {
+        return false;
+    }
+
+    let mut values = Vec::with_capacity(4);
+    for index in 0..12_000u64 {
+        values.push(index ^ 0xA55A_1234);
+    }
+    if values.len() != 12_000
+        || values.capacity() <= 4
+        || values.iter().enumerate()
+            .any(|(index, value)| *value != (index as u64 ^ 0xA55A_1234))
+    {
+        return false;
+    }
+
+    let mut message = String::new();
+    for _ in 0..512 {
+        message.push_str("userland-heap-");
+    }
+    if message.len() != 14 * 512 || !message.starts_with("userland-heap-") {
+        return false;
+    }
+
+    let reusable = Vec::<u8>::with_capacity(6000);
+    let _ = black_box(reusable.as_ptr());
+    let growth_after_first = shinu_userland::heap_growth_calls();
+    drop(reusable);
+    let reused = Vec::<u8>::with_capacity(6000);
+    let _ = black_box(reused.as_ptr());
+    let reused_without_growth = shinu_userland::heap_growth_calls() == growth_after_first;
+    drop(reused);
+    if !reused_without_growth {
+        return false;
+    }
+
+    let mut oversized = Vec::<u8>::new();
+    if oversized.try_reserve_exact(9 * 1024 * 1024).is_ok() {
+        return false;
+    }
+
+    let mut parent_argument_address = [0u8; 21];
+    write_pid_argument(parent_box_address as u64, &mut parent_argument_address);
+    let child_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"heap-child\\0".as_ptr(),
+        parent_argument_address.as_ptr(),
+    ];
+
+    for _ in 0..4 {
+        let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &child_arguments);
+        if child_pid <= 0 {
+            return false;
+        }
+        let mut child_status = -1i64;
+        if shinu_userland::wait(child_pid as u64, &mut child_status) != 0
+            || child_status != 0
+            || *boxed != 0x5348_494E_5550_4845
+        {
+            return false;
+        }
+    }
+
+    *boxed == 0x5348_494E_5550_4845
+        && values[0] == 0xA55A_1234
+        && black_box(parent_box_address) == parent_box_address
+}
 
 fn write_pid_argument(process_id: u64, output: &mut [u8; 21]) {
     let mut value = process_id;
@@ -932,6 +1074,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
+    if argc == 3 && argument_equals(arguments[1], b"heap-child") {
+        return parse_pid_argument(arguments[2]).map_or(173, |address| heap_child_process(address as usize));
+    }
     let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
     let is_ipc_hold = argc == 4 && argument_equals(arguments[1], b"ipc-hold");
     let is_ipc_deny_helper = argc == 4 && argument_equals(arguments[1], b"ipc-deny-helper");
@@ -1156,6 +1301,11 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 126;
         }
         let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
+        if !run_user_heap_self_test() {
+            let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
+            return 172;
+        }
+        let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23

@@ -58,6 +58,7 @@ mod syscall;
 mod terminal;
 mod tty;
 mod user;
+mod user_layout;
 mod vfs;
 mod virtio_blk;
 

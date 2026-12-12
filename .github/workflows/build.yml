@@ -98,7 +98,9 @@ jobs:
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
-            src/partition_provision.rs tools/storage-tests/src/lib.rs
+            src/partition_provision.rs tools/storage-tests/src/lib.rs \\
+             src/user_layout.rs userland/src/user_heap.rs userland/src/allocator.rs \\
+             tools/user-heap-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
@@ -117,6 +119,9 @@ jobs:
 
       - name: Test safe partition provisioning and FAT32 formatting
         run: cargo +nightly-2026-06-07 test --manifest-path tools/storage-tests/Cargo.toml
+
+      - name: Test bounded userland heap allocator
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/user-heap-tests/Cargo.toml
 
   userland-build:
     name: Build and validate freestanding userland
