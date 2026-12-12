@@ -575,6 +575,22 @@ pub fn initialize() -> Result<Option<MountInfo>, VfsError> {
     Ok(Some(publish_volume(MountedVolume::Fat32(volume))))
 }
 
+
+fn generate_jfs_uuid(partition_start_lba: u64, partition_sectors: u64) -> [u8; 16] {
+    let time = crate::clock::now_nanos();
+    let tsc = crate::clock::read_tsc();
+    let first = time ^ tsc.rotate_left(19) ^ partition_start_lba.rotate_left(7);
+    let second = partition_sectors.rotate_right(11)
+        ^ time.rotate_left(31)
+        ^ tsc
+        ^ 0x5348_494E_554A_4653;
+    let mut uuid = [0u8; 16];
+    uuid[..8].copy_from_slice(&first.to_le_bytes());
+    uuid[8..].copy_from_slice(&second.to_le_bytes());
+    if uuid.iter().all(|byte| *byte == 0) { uuid[0] = 1; }
+    uuid
+}
+
 fn publish_volume(volume: MountedVolume) -> MountInfo {
     let info = volume.mount_info();
     unsafe { *MOUNT.0.get() = Some(volume); }
@@ -608,10 +624,19 @@ pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, Vfs
     let partition = partition_provision::commit(&mut device, plan)
         .map_err(VfsError::Provisioning)?;
     crate::serial_write(b"SHINU_VFS_PARTITION_ENTRY_VERIFIED\r\n");
-    let volume = fat32::format(&mut device, partition)
-        .map_err(VfsError::ProvisioningIncomplete)?;
-    crate::serial_write(b"SHINU_VFS_FAT32_FORMAT_VERIFIED\r\n");
-    Ok(publish_volume(MountedVolume::Fat32(volume)))
+    let uuid = generate_jfs_uuid(partition.start_lba, partition.sector_count);
+    let formatted = jfs::Volume::format(
+        &mut device,
+        partition.start_lba,
+        partition.sector_count,
+        uuid,
+    )
+    .map_err(VfsError::ProvisioningIncompleteJfs)?;
+    drop(formatted);
+    crate::serial_write(b"SHINU_VFS_JFS_FORMAT_VERIFIED\r\n");
+    let volume = jfs::Volume::mount(&mut device, partition.start_lba, partition.sector_count)
+        .map_err(VfsError::Jfs)?;
+    Ok(publish_volume(MountedVolume::Jfs(volume)))
 }
 
 pub fn mounted_info() -> Option<MountInfo> {
