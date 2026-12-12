@@ -53,7 +53,7 @@ impl SharedObject {
 
 
 const WORKER_TASKS: usize = 2;
-const TASK_STACK_SIZE: usize = 16 * 1024;
+const TASK_STACK_SIZE: usize = 32 * 1024;
 const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
