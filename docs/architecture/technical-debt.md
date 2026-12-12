@@ -21,3 +21,13 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Dependencies:** None.
 - **Remediation direction:** Keep the runtime overview consistent with the bounded userland heap section.
 - **Status:** resolved — the overview now documents `alloc` and the per-process heap allocator.
+
+## TD-003 — FAT32-specific single-root VFS coupling
+
+- **Location:** `src/vfs.rs`, `src/fat32.rs`, filesystem-facing syscall and shell adapters.
+- **Cause:** The global mount cell, file/directory handles, identity registries, error mapping, and operation dispatch are directly typed to FAT32.
+- **Impact:** A native filesystem cannot be mounted without duplicating or bypassing the VFS lifecycle. Such a bypass would risk regressions in process ownership, open-handle protection, CWD safety, and directory cursor guarantees.
+- **Priority:** high.
+- **Dependencies:** JFS v1 implementation (Architecture Brief 017).
+- **Remediation direction:** Introduce a typed FAT32/JFS mounted-volume enum and backend-neutral file, directory, identity, and directory-entry contracts while preserving the existing syscall and userland ABI.
+- **Status:** in progress — JFS disk-format bootstrap exists on the `jfs-native-filesystem` branch; VFS dispatch and compatibility integration remain outstanding.

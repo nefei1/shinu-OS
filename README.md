@@ -40,6 +40,10 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 
 Limine is not the Shinu kernel. Keeping the early boot path simple lets kernel development start before a Shinu-owned boot manager or loader is designed.
 
+## Native filesystem direction
+
+Shinu's native filesystem is **JFS (Jidaifs)**, a project-specific format that is not compatible with IBM JFS. Its v1 disk-format foundation is being introduced alongside the existing FAT32 implementation. FAT32 remains supported for existing volumes and interoperability; until the JFS backend and recovery path are integrated and verified, FAT32 remains the only filesystem used by the current VFS and first-run boot flow.
+
 ## Input subsystem
 
 The kernel normalizes translated set-1 keyboard scan codes into stable key events with press/release state, repeat information, modifier flags, and an optional US-layout character. The full key-event stream is independent of a TTY-specific queue containing only character-producing presses, so navigation and release traffic cannot starve a blocked canonical reader. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior.
