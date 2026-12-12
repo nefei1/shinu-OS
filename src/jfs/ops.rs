@@ -49,6 +49,202 @@ impl DirectoryEntryInfo {
 }
 
 impl Volume {
+
+    fn resolve_parent<'a, B: BlockDevice>(
+        &self,
+        device: &mut B,
+        path: &'a [u8],
+    ) -> Result<(Inode, &'a str), Error> {
+        if path.is_empty() || path.len() > 255 || path.contains(&0) || path.ends_with(b"/") {
+            return Err(Error::InvalidPath);
+        }
+        let text = core::str::from_utf8(path).map_err(|_| Error::InvalidPath)?;
+        let (parent_path, name) = match text.rsplit_once('/') {
+            Some(("", name)) => (b"/".as_slice(), name),
+            Some((parent, name)) => (parent.as_bytes(), name),
+            None => (b"/".as_slice(), text),
+        };
+        if name.is_empty() || name == "." || name == ".." || name.as_bytes().contains(&b'/') {
+            return Err(Error::InvalidPath);
+        }
+        let parent = self.resolve_path(device, parent_path)?;
+        if parent.kind != 2 {
+            return Err(Error::NotDirectory);
+        }
+        Ok((parent, name))
+    }
+
+    fn find_free_inode<B: BlockDevice>(
+        &self,
+        device: &mut B,
+    ) -> Result<(u64, u64, [u8; BLOCK_SIZE], u64), Error> {
+        let g = self.superblock.geometry;
+        let bits_per_block = (BLOCK_SIZE * 8) as u64;
+        for bitmap_index in 0..g.inode_bitmap_blocks {
+            let mut bitmap = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, g.inode_bitmap_start + bitmap_index, &mut bitmap)?;
+            let first = bitmap_index * bits_per_block;
+            let end = (first + bits_per_block).min(g.inode_count);
+            for number in first.max(1)..end {
+                let bit = (number - first) as usize;
+                if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                    return Ok((number, g.inode_bitmap_start + bitmap_index, bitmap, number));
+                }
+            }
+        }
+        Err(Error::NoSpace)
+    }
+
+    fn find_free_data_run<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        requested: u32,
+    ) -> Result<(u64, u64, [u8; BLOCK_SIZE]), Error> {
+        if requested == 0 { return Err(Error::NoSpace); }
+        let g = self.superblock.geometry;
+        let bits_per_block = (BLOCK_SIZE * 8) as u64;
+        for bitmap_index in 0..g.block_bitmap_blocks {
+            let mut bitmap = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, g.block_bitmap_start + bitmap_index, &mut bitmap)?;
+            let first = bitmap_index * bits_per_block;
+            let end = (first + bits_per_block).min(g.data_blocks);
+            let mut run_start = None;
+            let mut run_length = 0u32;
+            for index in first..end {
+                let bit = (index - first) as usize;
+                if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                    if run_start.is_none() { run_start = Some(index); }
+                    run_length += 1;
+                    if run_length == requested {
+                        return Ok((g.data_start + run_start.unwrap(), g.block_bitmap_start + bitmap_index, bitmap));
+                    }
+                } else {
+                    run_start = None;
+                    run_length = 0;
+                }
+            }
+        }
+        Err(Error::NoSpace)
+    }
+
+    fn find_directory_append_block<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory: &Inode,
+        name: &str,
+    ) -> Result<(u64, [u8; BLOCK_SIZE], usize), Error> {
+        if self.lookup_child(device, directory, name).is_ok() {
+            return Err(Error::AlreadyExists);
+        }
+        if directory.extent_count != 1 || directory.extents[0].block_count != 1 {
+            return Err(Error::DirectoryFull);
+        }
+        let physical = directory.extents[0].physical_start;
+        let mut block = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, physical, &mut block)?;
+        let mut offset = 0usize;
+        while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
+            match parse_directory_record(&block, offset)? {
+                Some(record) => offset += record.record_length as usize,
+                None => break,
+            }
+        }
+        Ok((physical, block, offset))
+    }
+
+    fn next_inode_generation(
+        &self,
+        table: &[u8; BLOCK_SIZE],
+        within: usize,
+        number: u64,
+    ) -> Result<u64, Error> {
+        let old = &table[within..within + INODE_SIZE];
+        if old.iter().all(|byte| *byte == 0) {
+            return Ok(1);
+        }
+        if &old[..4] != INODE_MAGIC {
+            return Err(Error::CorruptMetadata);
+        }
+        let mut encoded = [0u8; INODE_SIZE];
+        encoded.copy_from_slice(old);
+        let previous = Inode::decode(
+            &encoded,
+            self.superblock.geometry.data_start,
+            self.superblock.geometry.backup_superblock,
+        )?;
+        if previous.number != number {
+            return Err(Error::CorruptMetadata);
+        }
+        previous.generation.checked_add(1).ok_or(Error::ArithmeticOverflow)
+    }
+
+    pub fn create<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<File, Error> {
+        if self.read_only { return Err(Error::ReadOnly); }
+        let (parent, name) = self.resolve_parent(device, path)?;
+        let (directory_block, mut directory_bytes, directory_offset) =
+            self.find_directory_append_block(device, &parent, name)?;
+        let (number, inode_bitmap_target, mut inode_bitmap, _) = self.find_free_inode(device)?;
+        let byte_offset = number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        let table_block = byte_offset / BLOCK_SIZE as u64;
+        let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, self.superblock.geometry.inode_table_start + table_block, &mut inode_table)?;
+        let generation = self.next_inode_generation(&inode_table, within, number)?;
+        let inode = Inode {
+            number, generation, kind: 1, flags: 0, size: 0, allocated_blocks: 0,
+            parent: parent.number, extent_count: 0,
+            extents: [Extent::default(); 4],
+        };
+        let encoded = inode.encode()?;
+        inode_table[within..within + INODE_SIZE].copy_from_slice(&encoded);
+        let bit = (number % (BLOCK_SIZE * 8) as u64) as usize;
+        inode_bitmap[bit / 8] |= 1 << (bit % 8);
+        append_directory_record(&mut directory_bytes, directory_offset, number, generation, 1, name)?;
+        let images = [
+            MetadataImage { target_block: inode_bitmap_target, bytes: &inode_bitmap },
+            MetadataImage { target_block: self.superblock.geometry.inode_table_start + table_block, bytes: &inode_table },
+            MetadataImage { target_block: directory_block, bytes: &directory_bytes },
+        ];
+        self.commit_metadata(device, &images)?;
+        Ok(File { inode: number, generation, position: 0, size: 0 })
+    }
+
+    pub fn create_directory<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<(), Error> {
+        if self.read_only { return Err(Error::ReadOnly); }
+        let (parent, name) = self.resolve_parent(device, path)?;
+        let (directory_block, mut directory_bytes, directory_offset) =
+            self.find_directory_append_block(device, &parent, name)?;
+        let (number, inode_bitmap_target, mut inode_bitmap, _) = self.find_free_inode(device)?;
+        let (data_block, block_bitmap_target, mut block_bitmap) = self.find_free_data_run(device, 1)?;
+        let byte_offset = number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        let table_block = byte_offset / BLOCK_SIZE as u64;
+        let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, self.superblock.geometry.inode_table_start + table_block, &mut inode_table)?;
+        let generation = self.next_inode_generation(&inode_table, within, number)?;
+        let inode = make_directory_inode(number, parent.number, data_block);
+        let mut inode = inode;
+        inode.generation = generation;
+        let encoded = inode.encode()?;
+        inode_table[within..within + INODE_SIZE].copy_from_slice(&encoded);
+        let inode_bit = (number % (BLOCK_SIZE * 8) as u64) as usize;
+        inode_bitmap[inode_bit / 8] |= 1 << (inode_bit % 8);
+        let block_index = data_block - self.superblock.geometry.data_start;
+        let block_bit = (block_index % (BLOCK_SIZE * 8) as u64) as usize;
+        block_bitmap[block_bit / 8] |= 1 << (block_bit % 8);
+        append_directory_record(&mut directory_bytes, directory_offset, number, generation, 2, name)?;
+        let zero = [0u8; BLOCK_SIZE];
+        write_block(device, self.partition_start_lba, data_block, &zero)?;
+        let images = [
+            MetadataImage { target_block: inode_bitmap_target, bytes: &inode_bitmap },
+            MetadataImage { target_block: block_bitmap_target, bytes: &block_bitmap },
+            MetadataImage { target_block: self.superblock.geometry.inode_table_start + table_block, bytes: &inode_table },
+            MetadataImage { target_block: directory_block, bytes: &directory_bytes },
+        ];
+        self.commit_metadata(device, &images)?;
+        Ok(())
+    }
+
     fn read_inode<B: BlockDevice>(&self, device: &mut B, number: u64) -> Result<Inode, Error> {
         let g = self.superblock.geometry;
         if number == 0 || number >= g.inode_count { return Err(Error::CorruptMetadata); }

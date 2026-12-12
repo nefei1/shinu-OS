@@ -396,4 +396,20 @@ mod tests {
         assert_eq!(volume.seek(&mut disk, &mut file, 6), Err(Error::InvalidSeek));
     }
 
+
+    #[test]
+    fn jfs_creates_files_and_directories_transactionally() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0x55; 16]).unwrap();
+        let file = volume.create(&mut disk, b"/etc/config.txt").unwrap();
+        assert_eq!(file.size(), 0);
+        volume.create_directory(&mut disk, b"/home/guest").unwrap();
+        let mut home = volume.open_directory_cursor(&mut disk, b"/home").unwrap();
+        let entry = volume.next_directory_entry(&mut disk, &mut home).unwrap().unwrap();
+        assert_eq!(entry.name, "guest");
+        assert!(entry.is_directory());
+        assert_eq!(volume.open(&mut disk, b"/home/guest").err(), Some(Error::IsDirectory));
+        assert_eq!(volume.open(&mut disk, b"/etc/config.txt").unwrap().size(), 0);
+    }
+
 }

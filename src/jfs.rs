@@ -49,6 +49,11 @@ pub enum Error {
     IsDirectory,
     FileTooLarge,
     InvalidSeek,
+    AlreadyExists,
+    NoSpace,
+    DirectoryFull,
+    DirectoryNotEmpty,
+    TooFragmented,
 }
 
 impl From<BlockError> for Error {
