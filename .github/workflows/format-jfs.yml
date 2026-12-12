@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: jfs-native-filesystem
-          token: \${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install pinned rustfmt
         run: rustup toolchain install nightly-2026-06-07 --profile minimal --component rustfmt
@@ -40,7 +40,7 @@ jobs:
 
       - name: Commit formatting and remove temporary workflow
         env:
-          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           rm .github/workflows/format-jfs.yml
@@ -50,4 +50,4 @@ jobs:
           git commit -m "Format JFS implementation"
           git push origin HEAD:jfs-native-filesystem
           echo "FORMATTED_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          gh api --method POST "repos/\${GITHUB_REPOSITORY}/actions/workflows/build.yml/dispatches" -f ref=jfs-native-filesystem
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/dispatches" -f ref=jfs-native-filesystem
