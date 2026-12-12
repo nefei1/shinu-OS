@@ -742,7 +742,7 @@ fn run_jfs_vfs_self_test() {
     };
     if vfs::write(&mut upper, b"UPPER").ok() != Some(5)
         || vfs::write(&mut lower, b"lower").ok() != Some(5)
-        || vfs::write(&mut unicode, b"UTF-8").ok() != Some(4)
+        || vfs::write(&mut unicode, b"UTF-8").ok() != Some(5)
     {
         fail_storage_self_test(b"JFS case-sensitive or UTF-8 file writes failed");
     }
@@ -764,10 +764,10 @@ fn run_jfs_vfs_self_test() {
     };
     let mut upper_bytes = [0u8; 5];
     let mut lower_bytes = [0u8; 5];
-    let mut unicode_bytes = [0u8; 4];
+    let mut unicode_bytes = [0u8; 5];
     if vfs::read(&mut upper, &mut upper_bytes).ok() != Some(5)
         || vfs::read(&mut lower, &mut lower_bytes).ok() != Some(5)
-        || vfs::read(&mut unicode, &mut unicode_bytes).ok() != Some(4)
+        || vfs::read(&mut unicode, &mut unicode_bytes).ok() != Some(5)
         || &upper_bytes != b"UPPER"
         || &lower_bytes != b"lower"
         || &unicode_bytes != b"UTF-8"
