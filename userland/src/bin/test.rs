@@ -490,7 +490,7 @@ fn vm_aggregate_probe_child(parent_pid: u64) -> i64 {
         }
         Err(_) => false,
     };
-    let response = if quota_enforced { b"quota-ok" } else { b"quota-fail" };
+    let response: &[u8] = if quota_enforced { b"quota-ok" } else { b"quota-fail" };
     if !vm_send_message(parent_pid, response) {
         return 215;
     }
