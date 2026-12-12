@@ -38,6 +38,8 @@ const SYSCALL_SHM_REVOKE: u64 = 26;
 const SYSCALL_IPC_ALLOW: u64 = 27;
 const SYSCALL_IPC_DENY: u64 = 28;
 const SYSCALL_HEAP_EXTEND: u64 = 29;
+const SYSCALL_VM_MAP: u64 = 30;
+const SYSCALL_VM_UNMAP: u64 = 31;
 
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
@@ -212,6 +214,24 @@ pub extern "C" fn dispatch(frame: *const u64) {
             );
             unsafe { frame.add(14).write_volatile(result); }
         }
+        SYSCALL_VM_MAP => {
+            interrupts::enable();
+            let result = usize::try_from(first_argument).ok().map_or(
+                ERROR_INVALID_ARGUMENT,
+                |length| scheduler::map_user_memory(length, second_argument)
+                    .map_or_else(map_user_mapping_error, |base| base),
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_VM_UNMAP => {
+            interrupts::enable();
+            let result = usize::try_from(second_argument).ok().map_or(
+                ERROR_INVALID_ARGUMENT,
+                |length| scheduler::unmap_user_memory(first_argument, length)
+                    .map_or_else(map_user_mapping_error, |_| 0),
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         SYSCALL_SHM_CREATE => {
             interrupts::enable();
             let result = usize::try_from(first_argument).ok().map_or(
@@ -300,6 +320,15 @@ pub extern "C" fn dispatch(frame: *const u64) {
     }
 }
 
+
+fn map_user_mapping_error(error: scheduler::UserMappingError) -> u64 {
+    match error {
+        scheduler::UserMappingError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::UserMappingError::InvalidArgument => ERROR_INVALID_ARGUMENT,
+        scheduler::UserMappingError::OutOfMemory => ERROR_NO_MEMORY,
+        scheduler::UserMappingError::MappingFailed => ERROR_IO,
+    }
+}
 
 fn map_user_heap_error(error: scheduler::UserHeapError) -> u64 {
     match error {
