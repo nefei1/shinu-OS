@@ -332,18 +332,13 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     assert_eq!(&primary[..128], original_entry.as_slice());
     assert_ne!(&primary[128..144], &[0u8; 16]);
     assert_eq!(disk.flushes, 2);
-    assert_eq!(
-        partition_provision::inspect(&mut disk),
-        Err(ProvisionError::NoFreeExtent)
-    );
+    assert!(partition_provision::inspect(&mut disk).is_ok());
     assert_eq!(partition.kind, partition::PartitionType::Gpt(partition::GPT_TYPE_SHINU_JFS));
     assert_eq!(partition::find_first_jfs(&mut disk).unwrap(), Some(partition));
     let volume = jfs::Volume::format(&mut disk, partition.start_lba, partition.sector_count, [0x5A; 16]).unwrap();
     assert_eq!(volume.superblock().uuid, [0x5A; 16]);
-    assert_eq!(
-        partition_provision::inspect(&mut disk),
-        Err(ProvisionError::NoFreeExtent)
-    );
+    let remaining_plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    assert!(remaining_plan.start_lba < partition.start_lba);
 }
 
 #[test]
