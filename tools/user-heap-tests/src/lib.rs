@@ -18,8 +18,11 @@ fn first_fit_splits_and_honors_alignment() {
         assert!(!first.is_null());
         assert_eq!(first as usize & 255, 0);
         first.write_bytes(0x5A, layout.size());
-        assert!(core::slice::from_raw_parts(first, layout.size())
-            .iter().all(|byte| *byte == 0x5A));
+        assert!(
+            core::slice::from_raw_parts(first, layout.size())
+                .iter()
+                .all(|byte| *byte == 0x5A)
+        );
         heap.deallocate(first);
         let second = heap.allocate(layout);
         assert_eq!(second, first);
@@ -90,10 +93,16 @@ fn large_allocations_cross_pages_without_overlapping_live_blocks() {
         assert!(first_end <= second_start || second_end <= first_start);
         first.write_bytes(0xA5, first_layout.size());
         second.write_bytes(0x5A, second_layout.size());
-        assert!(core::slice::from_raw_parts(first, first_layout.size())
-            .iter().all(|byte| *byte == 0xA5));
-        assert!(core::slice::from_raw_parts(second, second_layout.size())
-            .iter().all(|byte| *byte == 0x5A));
+        assert!(
+            core::slice::from_raw_parts(first, first_layout.size())
+                .iter()
+                .all(|byte| *byte == 0xA5)
+        );
+        assert!(
+            core::slice::from_raw_parts(second, second_layout.size())
+                .iter()
+                .all(|byte| *byte == 0x5A)
+        );
         heap.deallocate(first);
         heap.deallocate(second);
     }

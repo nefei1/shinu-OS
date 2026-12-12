@@ -35,12 +35,11 @@ impl UserAllocator {
     }
 
     fn lock(&self) -> HeapGuard<'_> {
-        while self.locked.compare_exchange_weak(
-            false,
-            true,
-            Ordering::Acquire,
-            Ordering::Relaxed,
-        ).is_err() {
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             spin_loop();
         }
         HeapGuard { allocator: self }
@@ -96,6 +95,8 @@ unsafe impl GlobalAlloc for UserAllocator {
             return;
         }
         let mut heap = self.lock();
-        unsafe { heap.deallocate(pointer); }
+        unsafe {
+            heap.deallocate(pointer);
+        }
     }
 }

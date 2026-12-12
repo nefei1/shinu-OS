@@ -2,7 +2,7 @@
 use core::{
     alloc::Layout,
     mem::{align_of, size_of},
-    ptr::{null_mut, NonNull},
+    ptr::{NonNull, null_mut},
 };
 
 pub const PAGE_SIZE: usize = 4096;
@@ -30,7 +30,9 @@ pub struct FreeList {
 
 impl FreeList {
     pub const fn new() -> Self {
-        Self { free_head: null_mut() }
+        Self {
+            free_head: null_mut(),
+        }
     }
 
     /// Adds a fresh, exclusively owned, writable region.
@@ -63,7 +65,10 @@ impl FreeList {
 
         let new_block = start.cast::<FreeBlock>();
         unsafe {
-            new_block.write(FreeBlock { size, next: current });
+            new_block.write(FreeBlock {
+                size,
+                next: current,
+            });
             if previous.is_null() {
                 self.free_head = new_block;
             } else {
@@ -141,14 +146,20 @@ impl FreeList {
                 if previous.is_null() {
                     self.free_head = next;
                 } else {
-                    unsafe { (*previous).next = next; }
+                    unsafe {
+                        (*previous).next = next;
+                    }
                 }
 
                 if prefix_size >= MIN_FREE_BLOCK {
-                    unsafe { self.insert_free_block(block_start as *mut u8, prefix_size); }
+                    unsafe {
+                        self.insert_free_block(block_start as *mut u8, prefix_size);
+                    }
                 }
                 if suffix_size >= MIN_FREE_BLOCK {
-                    unsafe { self.insert_free_block(aligned_end as *mut u8, suffix_size); }
+                    unsafe {
+                        self.insert_free_block(aligned_end as *mut u8, suffix_size);
+                    }
                 }
 
                 unsafe {
@@ -176,15 +187,10 @@ impl FreeList {
         if pointer.is_null() {
             return;
         }
-        let header = unsafe {
-            pointer.sub(HEADER_SIZE).cast::<AllocationHeader>().read()
-        };
+        let header = unsafe { pointer.sub(HEADER_SIZE).cast::<AllocationHeader>().read() };
         if header.block_size >= MIN_FREE_BLOCK {
             unsafe {
-                self.insert_free_block(
-                    header.block_start as *mut u8,
-                    header.block_size,
-                );
+                self.insert_free_block(header.block_start as *mut u8, header.block_size);
             }
         }
     }
@@ -206,7 +212,9 @@ impl FreeList {
             return null_mut();
         }
 
-        let Some(required_bytes) = layout.size().max(1)
+        let Some(required_bytes) = layout
+            .size()
+            .max(1)
             .checked_add(layout.align().saturating_sub(1))
             .and_then(|size| size.checked_add(HEADER_SIZE + MIN_FREE_BLOCK))
         else {
@@ -231,5 +239,7 @@ impl FreeList {
 
 fn align_up(value: usize, alignment: usize) -> Option<usize> {
     debug_assert!(alignment.is_power_of_two());
-    value.checked_add(alignment - 1).map(|value| value & !(alignment - 1))
+    value
+        .checked_add(alignment - 1)
+        .map(|value| value & !(alignment - 1))
 }

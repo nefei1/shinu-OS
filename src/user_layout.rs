@@ -29,11 +29,10 @@ const fn overlaps(start: u64, end: u64, region_start: u64, region_end: u64) -> b
 }
 /// Returns whether a non-empty half-open range intersects a reserved user region.
 pub const fn overlaps_reserved(start: u64, end: u64) -> bool {
-    start < end && (
-        overlaps(start, end, SHARED_ARENA_BASE, SHARED_ARENA_END)
-        || overlaps(start, end, USER_HEAP_GUARD_BASE, USER_HEAP_BASE)
-        || overlaps(start, end, USER_HEAP_BASE, USER_HEAP_END)
-        || overlaps(start, end, USER_HEAP_END, USER_HEAP_TRAILING_GUARD_END)
-        || overlaps(start, end, USER_STACK_BASE, USER_STACK_END)
-    )
+    start < end
+        && (overlaps(start, end, SHARED_ARENA_BASE, SHARED_ARENA_END)
+            || overlaps(start, end, USER_HEAP_GUARD_BASE, USER_HEAP_BASE)
+            || overlaps(start, end, USER_HEAP_BASE, USER_HEAP_END)
+            || overlaps(start, end, USER_HEAP_END, USER_HEAP_TRAILING_GUARD_END)
+            || overlaps(start, end, USER_STACK_BASE, USER_STACK_END))
 }
