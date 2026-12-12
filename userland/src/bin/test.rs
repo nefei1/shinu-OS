@@ -375,11 +375,14 @@ fn vm_global_anonymous_parent() -> i64 {
         Err(_) => return 197,
     };
     let (children, ready) = spawn_mapping_children(b"vm-global-anon-child\0", 3);
+    let _ = write_all(STDOUT, if ready { b"SHINU_VM_ANON_READY\n" } else { b"SHINU_VM_ANON_CHILDREN_FAILED\n" });
     let quota_enforced = ready
         && shinu_userland::vm_map(1, shinu_userland::VM_READ) == Err(-12);
+    let _ = write_all(STDOUT, if quota_enforced { b"SHINU_VM_ANON_QUOTA_OK\n" } else { b"SHINU_VM_ANON_QUOTA_FAILED\n" });
     let children_exited = finish_mapping_children(&children, 3);
     let parent_unmapped =
         shinu_userland::vm_unmap(parent_mapping, 4 * 1024 * 1024) == Ok(());
+    let _ = write_all(STDOUT, if children_exited && parent_unmapped { b"SHINU_VM_ANON_CLEANUP_OK\n" } else { b"SHINU_VM_ANON_CLEANUP_FAILED\n" });
     if ready && quota_enforced && children_exited && parent_unmapped {
         0
     } else {
@@ -392,6 +395,7 @@ fn vm_aggregate_parent() -> i64 {
         return 202;
     }
     let (children, ready) = spawn_mapping_children(b"vm-aggregate-child\0", 3);
+    let _ = write_all(STDOUT, if ready { b"SHINU_VM_AGG_CHILDREN_READY\n" } else { b"SHINU_VM_AGG_CHILDREN_FAILED\n" });
     let first = if ready {
         shinu_userland::shm_create(16 * 1024 * 1024)
     } else {
@@ -402,8 +406,11 @@ fn vm_aggregate_parent() -> i64 {
     } else {
         -12
     };
+    let _ = write_all(STDOUT, if first > 0 { b"SHINU_VM_AGG_FIRST_SHM_OK\n" } else { b"SHINU_VM_AGG_FIRST_SHM_FAILED\n" });
+    let _ = write_all(STDOUT, if second > 0 { b"SHINU_VM_AGG_SECOND_SHM_OK\n" } else { b"SHINU_VM_AGG_SECOND_SHM_FAILED\n" });
     let quota_enforced = second > 0
         && shinu_userland::vm_map(1, shinu_userland::VM_READ) == Err(-12);
+    let _ = write_all(STDOUT, if quota_enforced { b"SHINU_VM_AGG_QUOTA_OK\n" } else { b"SHINU_VM_AGG_QUOTA_FAILED\n" });
     let children_exited = finish_mapping_children(&children, 3);
     let first_closed = first <= 0 || shinu_userland::shm_close(first as u64) == 0;
     let second_closed = second <= 0 || shinu_userland::shm_close(second as u64) == 0;
@@ -428,6 +435,7 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_01\n");
     let first = match shinu_userland::vm_map(
         1,
         shinu_userland::VM_READ | shinu_userland::VM_WRITE,
@@ -462,6 +470,7 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_02\n");
     let reused = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
         Ok(base) => base,
         Err(_) => return false,
@@ -489,6 +498,7 @@ fn run_user_mapping_self_test() -> bool {
         }
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_03\n");
     let maximum = match shinu_userland::vm_map(
         4 * 1024 * 1024,
         shinu_userland::VM_READ | shinu_userland::VM_WRITE,
@@ -502,6 +512,7 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_04\n");
     let parent = match shinu_userland::vm_map(
         4096,
         shinu_userland::VM_READ | shinu_userland::VM_WRITE,
@@ -534,6 +545,7 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_05\n");
     let readonly_arguments = [b"test.elf\0".as_ptr(), b"vm-readonly-fault\0".as_ptr()];
     let readonly_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &readonly_arguments);
     if readonly_pid <= 0 {
@@ -546,6 +558,7 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_06\n");
     let nx_arguments = [b"test.elf\0".as_ptr(), b"vm-nx-fault\0".as_ptr()];
     let nx_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &nx_arguments);
     if nx_pid <= 0 {
@@ -556,9 +569,10 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_07\n");
     let global_anonymous_arguments = [
-        b"test.elf ".as_ptr(),
-        b"vm-global-anon-parent ".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"vm-global-anon-parent\0".as_ptr(),
     ];
     let global_anonymous_pid =
         shinu_userland::spawn(b"/BIN/TEST.ELF", &global_anonymous_arguments);
@@ -572,9 +586,10 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
 
+    let _ = write_all(STDOUT, b"SHINU_VM_STEP_08\n");
     let aggregate_arguments = [
-        b"test.elf ".as_ptr(),
-        b"vm-aggregate-parent ".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"vm-aggregate-parent\0".as_ptr(),
     ];
     let aggregate_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &aggregate_arguments);
     if aggregate_pid <= 0 {
