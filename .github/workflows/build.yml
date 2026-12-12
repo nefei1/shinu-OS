@@ -3871,11 +3871,13 @@ jobs:
             local log_file="$1" marker="$2" max_seconds="$3"
             shift 3
             rm -f "$log_file"
+            echo "Starting QEMU: $log_file (waiting for $marker)"
             "$@" -serial "file:$log_file" -monitor none -display none -no-reboot -no-shutdown &
             local qemu_pid=$!
             local deadline=$((SECONDS + max_seconds))
             while kill -0 "$qemu_pid" 2>/dev/null; do
               if grep -Fq "$marker" "$log_file" 2>/dev/null; then
+                echo "Observed QEMU marker: $marker"
                 kill -TERM "$qemu_pid" 2>/dev/null || true
                 wait "$qemu_pid" || true
                 return 0
@@ -3948,8 +3950,11 @@ jobs:
               assert struct.unpack_from("<Q",boot,128)[0]==total_blocks-1
           PY
 
+            echo "Verified $kind JFS partition metadata and preserved existing sectors"
             sync "build/provision-$kind-disk.img"
+            echo "Synchronized $kind JFS disk image"
             cp "$vars" "build/vars-$kind-reboot.fd"
+            echo "Starting $kind JFS reboot verification"
             run_qemu_until_marker "build/provision-$kind-reboot.log" SHINU_USER_SHELL_EXIT_STATUS=0 120 \
               qemu-system-x86_64 \
               -machine q35 \
@@ -3965,6 +3970,7 @@ jobs:
             for marker in SHINU_VFS_JFS_READY SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MOUNT_OK SHINU_VFS_JFS_EXEC_FIXTURE_PERSISTED SHINU_VFS_JFS_TEST_OK SHINU_JFS_EXEC_OK SHINU_USER_SHELL_STARTED SHINU_USER_SHELL_EXIT_STATUS=0; do
               grep -Fq "$marker" "build/provision-$kind-reboot.log"
             done
+            echo "Verified $kind JFS reboot markers"
             if grep -Fq "SHINU_VFS_JFS_PROVISIONED" "build/provision-$kind-reboot.log"; then
               echo "JFS reboot unexpectedly entered first-run provisioning mode"
               exit 1
