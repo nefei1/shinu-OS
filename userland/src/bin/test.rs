@@ -146,8 +146,8 @@ fn run_user_heap_self_test() -> bool {
     let mut parent_argument_address = [0u8; 21];
     write_pid_argument(parent_box_address as u64, &mut parent_argument_address);
     let child_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"heap-child\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"heap-child\0".as_ptr(),
         parent_argument_address.as_ptr(),
     ];
 
