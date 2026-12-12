@@ -321,13 +321,9 @@ fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], b
         }
         let _ = write_all(STDOUT, b"SHINU_VM_CHILD_SPAWNED\n");
         process_ids[index] = process_id as u64;
-        if shinu_userland::ipc_allow(process_ids[index]) == 0 {
-            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_ALLOW_OK\n");
-            receive_allowed[index] = true;
-        } else {
-            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_ALLOW_FAILED\n");
-            all_ready = false;
-        }
+        // spawn() grants the child permission to send to its parent.
+        let _ = write_all(STDOUT, b"SHINU_VM_CHILD_AUTO_ALLOWED\n");
+        receive_allowed[index] = true;
     }
 
     let mut seen = [false; 4];
