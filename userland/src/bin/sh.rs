@@ -230,7 +230,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /BIN/<name>.ELF\nPipelines: command | command (up to four external commands)\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /bin/<name>.elf\nPipelines: command | command (up to four external commands)\n",
     );
 }
 
@@ -638,7 +638,7 @@ fn build_executable_path(
         return Ok(command.len());
     }
 
-    let prefix = b"/BIN/";
+    let prefix = b"/bin/";
     let suffix = b".ELF";
     let length = prefix.len() + command.len() + suffix.len();
     if length > MAX_PATH_LENGTH {
