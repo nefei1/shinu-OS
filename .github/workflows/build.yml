@@ -3948,6 +3948,7 @@ jobs:
               assert struct.unpack_from("<Q",boot,128)[0]==total_blocks-1
           PY
 
+            sync "build/provision-$kind-disk.img"
             cp "$vars" "build/vars-$kind-reboot.fd"
             run_qemu_until_marker "build/provision-$kind-reboot.log" SHINU_VFS_JFS_TEST_OK 120 \
               qemu-system-x86_64 \
