@@ -615,34 +615,48 @@ impl Volume {
         let new_size = inode.size.max(end);
         let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
         let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
+        let mut extents = self.load_extents(device, &inode)?;
         let mut block_bitmap_update: Option<(u64, [u8; BLOCK_SIZE])> = None;
-        if extra > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
+        let mut tree_node_image: Option<[u8; BLOCK_SIZE]> = None;
+        let mut tree_blocks_allocated = 0u64;
+
         if extra != 0 {
-            let count = u32::try_from(extra).map_err(|_| Error::FileTooLarge)?;
-            let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, count)?;
+            let wants_tree_reserve = extents.len() == 4 && inode.extent_tree_root == 0;
+            let requested = extra.checked_add(u64::from(wants_tree_reserve)).ok_or(Error::FileTooLarge)?;
+            let requested_u32 = u32::try_from(requested).map_err(|_| Error::FileTooLarge)?;
+            let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, requested_u32)?;
+            let can_merge = extents.last().is_some_and(|last| {
+                last.logical_start + u64::from(last.block_count) == old_blocks
+                    && last.physical_start + u64::from(last.block_count) == start
+            });
+            let needs_tree = extents.len() == 4 && inode.extent_tree_root == 0 && !can_merge;
+            let allocation_count = extra + u64::from(needs_tree);
+            if allocation_count > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
             let bit_start = start - self.superblock.geometry.data_start;
-            for index in 0..extra {
+            for index in 0..allocation_count {
                 let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
                 bitmap[bit / 8] |= 1 << (bit % 8);
             }
-            let extent_count = inode.extent_count as usize;
-            if extent_count != 0 {
-                let last = &mut inode.extents[extent_count - 1];
-                let logical_end = last.logical_start.checked_add(u64::from(last.block_count)).ok_or(Error::ArithmeticOverflow)?;
-                let physical_end = last.physical_start.checked_add(u64::from(last.block_count)).ok_or(Error::ArithmeticOverflow)?;
-                if logical_end == old_blocks && physical_end == start {
-                    last.block_count = last.block_count.checked_add(count).ok_or(Error::FileTooLarge)?;
-                } else if extent_count < inode.extents.len() {
-                    inode.extents[extent_count] = Extent { logical_start: old_blocks, physical_start: start, block_count: count };
-                    inode.extent_count += 1;
-                } else {
-                    return Err(Error::TooFragmented);
-                }
+            if can_merge {
+                let last = extents.last_mut().ok_or(Error::CorruptMetadata)?;
+                last.block_count = last.block_count.checked_add(u32::try_from(extra).map_err(|_| Error::FileTooLarge)?)
+                    .ok_or(Error::FileTooLarge)?;
             } else {
-                inode.extents[0] = Extent { logical_start: 0, physical_start: start, block_count: count };
-                inode.extent_count = 1;
+                extents.push(Extent {
+                    logical_start: old_blocks,
+                    physical_start: start,
+                    block_count: u32::try_from(extra).map_err(|_| Error::FileTooLarge)?,
+                });
             }
+            if extents.len() > 4 + MAX_EXTENT_TREE_EXTENTS { return Err(Error::TooFragmented); }
             inode.allocated_blocks = inode.allocated_blocks.checked_add(extra).ok_or(Error::FileTooLarge)?;
+            let tree_root = if extents.len() > 4 {
+                if inode.extent_tree_root != 0 { inode.extent_tree_root } else { start + extra }
+            } else {
+                0
+            };
+            tree_node_image = self.set_extent_list(&mut inode, &extents, tree_root)?;
+            if needs_tree { tree_blocks_allocated = 1; }
             for index in 0..extra {
                 write_block(device, self.partition_start_lba, start + index, &[0u8; BLOCK_SIZE])?;
             }
@@ -656,46 +670,41 @@ impl Volume {
             let within = (absolute % BLOCK_SIZE as u64) as usize;
             let count = (input.len() - consumed).min(BLOCK_SIZE - within);
             let mut block = [0u8; BLOCK_SIZE];
-            self.read_data_block(device, &inode, logical, &mut block)?;
+            if logical < old_blocks {
+                let physical = Self::physical_block_in_extents(&extents, logical)?;
+                read_block(device, self.partition_start_lba, physical, &mut block)?;
+            }
             block[within..within + count].copy_from_slice(&input[consumed..consumed + count]);
-            let physical = inode.extents[..inode.extent_count as usize]
-                .iter()
-                .find_map(|extent| {
-                    let end = extent.logical_start + u64::from(extent.block_count);
-                    (logical >= extent.logical_start && logical < end)
-                        .then_some(extent.physical_start + logical - extent.logical_start)
-                })
-                .ok_or(Error::CorruptMetadata)?;
+            let physical = Self::physical_block_in_extents(&extents, logical)?;
             write_block(device, self.partition_start_lba, physical, &block)?;
             consumed += count;
         }
 
-        if new_size != inode.size {
-            inode.size = new_size;
-        }
+        inode.size = new_size;
         if new_size != file.size || extra != 0 {
             let byte_offset = inode.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
             let table_block = byte_offset / BLOCK_SIZE as u64;
             let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+            let table_target = self.superblock.geometry.inode_table_start + table_block;
             let mut inode_table = [0u8; BLOCK_SIZE];
-            read_block(device, self.partition_start_lba, self.superblock.geometry.inode_table_start + table_block, &mut inode_table)?;
+            read_block(device, self.partition_start_lba, table_target, &mut inode_table)?;
             inode_table[within..within + INODE_SIZE].copy_from_slice(&inode.encode()?);
-            if let Some((bitmap_target, bitmap)) = block_bitmap_update {
-                let images = [
-                    MetadataImage { target_block: bitmap_target, bytes: &bitmap },
-                    MetadataImage { target_block: self.superblock.geometry.inode_table_start + table_block, bytes: &inode_table },
-                ];
-                self.commit_metadata(device, &images)?;
-            } else {
-                let images = [MetadataImage { target_block: self.superblock.geometry.inode_table_start + table_block, bytes: &inode_table }];
-                self.commit_metadata(device, &images)?;
+            let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(3);
+            if let Some((bitmap_target, bitmap)) = &block_bitmap_update {
+                images.push(MetadataImage { target_block: *bitmap_target, bytes: bitmap });
             }
+            if let Some(node) = &tree_node_image {
+                images.push(MetadataImage { target_block: inode.extent_tree_root, bytes: node });
+            }
+            images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
+            self.commit_metadata(device, &images)?;
         } else if let Err(error) = device.flush() {
             self.read_only = true;
             return Err(Error::Block(error));
         }
-        if extra != 0 {
-            self.free_blocks_hint = self.free_blocks_hint.checked_sub(extra).ok_or(Error::CorruptMetadata)?;
+        let allocated_delta = extra.checked_add(tree_blocks_allocated).ok_or(Error::ArithmeticOverflow)?;
+        if allocated_delta != 0 {
+            self.free_blocks_hint = self.free_blocks_hint.checked_sub(allocated_delta).ok_or(Error::CorruptMetadata)?;
         }
         file.size = inode.size;
         file.position = end;
