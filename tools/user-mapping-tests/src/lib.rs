@@ -122,13 +122,11 @@ fn anonymous_arena_and_guards_are_reserved_from_elf_segments() {
     ));
 }
 
-
 #[path = "../../../src/user_mapping.rs"]
 mod user_mapping;
 
 use user_mapping::{
-    MapFailure, MapOperation, OwnerRangeError, UnmapFailure, map_transaction,
-    unmap_transaction,
+    MapFailure, MapOperation, OwnerRangeError, UnmapFailure, map_transaction, unmap_transaction,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -151,7 +149,9 @@ fn allocation_failure_rolls_back_the_allocated_prefix() {
         0,
         3,
         || {
-            if next == 1 { return Err(Fault::Allocation); }
+            if next == 1 {
+                return Err(Fault::Allocation);
+            }
             let page = FakePage(next);
             next += 1;
             Ok(page)
@@ -164,9 +164,13 @@ fn allocation_failure_rolls_back_the_allocated_prefix() {
             released.push(page.0);
             Ok(())
         },
-    ).unwrap();
+    )
+    .unwrap();
 
-    assert_eq!(outcome.failure, Some(MapFailure::Allocation(Fault::Allocation)));
+    assert_eq!(
+        outcome.failure,
+        Some(MapFailure::Allocation(Fault::Allocation))
+    );
     assert_eq!(outcome.allocated_pages, 1);
     assert_eq!(outcome.mapped_pages, 1);
     assert_eq!(outcome.released_pages, 1);
@@ -203,14 +207,18 @@ fn mapping_failure_rolls_back_every_installed_page() {
             released.push(page.0);
             Ok(())
         },
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(outcome.failure, Some(MapFailure::Mapping(Fault::Mapping)));
-    assert_eq!(operations, [
-        (MapOperation::Map, 0),
-        (MapOperation::Map, 1),
-        (MapOperation::Unmap, 0),
-    ]);
+    assert_eq!(
+        operations,
+        [
+            (MapOperation::Map, 0),
+            (MapOperation::Map, 1),
+            (MapOperation::Unmap, 0),
+        ]
+    );
     assert_eq!(released, [0, 1]);
     assert_eq!(outcome.released_pages, 2);
     assert_eq!(outcome.retained_pages, 0);
@@ -238,7 +246,8 @@ fn rollback_unmap_failure_retains_the_owner_and_quarantines() {
             _ => Ok(()),
         },
         |page| if page.0 == 0 { Err(page) } else { Ok(()) },
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(outcome.failure, Some(MapFailure::Mapping(Fault::Mapping)));
     assert_eq!(outcome.retained_pages, 1);
@@ -269,7 +278,8 @@ fn frame_release_failure_restores_owner_and_quarantines() {
             }
         },
         |page| if page.0 == 0 { Err(page) } else { Ok(()) },
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(outcome.retained_pages, 1);
     assert_eq!(outcome.released_pages, 1);
@@ -286,14 +296,24 @@ fn unmap_pte_failure_releases_no_frames() {
         &mut owners,
         0,
         2,
-        |offset| if offset == 1 { Err(Fault::Unmapping) } else { Ok(()) },
+        |offset| {
+            if offset == 1 {
+                Err(Fault::Unmapping)
+            } else {
+                Ok(())
+            }
+        },
         |page| {
             release_calls += 1;
             Ok::<_, FakePage>(page)
         },
-    ).unwrap();
+    )
+    .unwrap();
 
-    assert_eq!(outcome.failure, Some(UnmapFailure::PageTable(Fault::Unmapping)));
+    assert_eq!(
+        outcome.failure,
+        Some(UnmapFailure::PageTable(Fault::Unmapping))
+    );
     assert_eq!(outcome.unmapped_pages, 1);
     assert_eq!(outcome.released_pages, 0);
     assert_eq!(outcome.retained_pages, 2);
@@ -315,7 +335,8 @@ fn unmap_release_failure_retains_only_the_failed_owner() {
             Ok::<_, Fault>(())
         },
         |page| if page.0 == 1 { Err(page) } else { Ok(()) },
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(unmapped, [0, 1]);
     assert_eq!(outcome.failure, Some(UnmapFailure::FrameRelease));
