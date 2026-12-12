@@ -66,7 +66,7 @@ const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
 const MAX_USER_HEAP_PAGES: usize = crate::user_layout::MAX_USER_HEAP_PAGES;
 const MAX_USER_MAPPINGS: usize = crate::user_mapping_abi::MAX_MAPPINGS;
 const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
-const MAX_USER_FILES: usize = 4;
+const MAX_USER_FILES: usize = 8;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
 const fn root_cwd() -> [u8; MAX_CWD_LENGTH + 1] {
@@ -2194,7 +2194,7 @@ pub fn create_user_pipe() -> Result<(u64, u64), UserFileError> {
 }
 
 /// Opens a file or directory in the current user process and returns a
-/// process-local descriptor. Directory descriptors share the same four slots.
+/// process-local descriptor. File, directory, and pipe handles share the bounded slots.
 pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
     let directory = flags & USER_FILE_OPEN_DIRECTORY != 0;
     if directory {

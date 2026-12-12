@@ -1658,6 +1658,27 @@ fn pipe_resource_self_test() -> i64 {
         if result != -9 || shinu_userland::close(write_fd) != 0 { return 221; }
     }
 
+    let mut file_descriptors = [0u64; 8];
+    for descriptor in &mut file_descriptors {
+        let opened = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+        if opened < 3 {
+            for opened in file_descriptors.iter().copied() {
+                if opened >= 3 { let _ = shinu_userland::close(opened); }
+            }
+            return 223;
+        }
+        *descriptor = opened as u64;
+    }
+    if shinu_userland::pipe_create() != Err(-12) {
+        for descriptor in file_descriptors.iter().copied() {
+            let _ = shinu_userland::close(descriptor);
+        }
+        return 224;
+    }
+    for descriptor in file_descriptors {
+        if shinu_userland::close(descriptor) != 0 { return 225; }
+    }
+
     let _ = write_all(STDOUT, b"SHINU_PIPE_RESOURCE_SELFTEST_OK\n");
     0
 }
