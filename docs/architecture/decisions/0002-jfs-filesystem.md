@@ -39,7 +39,7 @@ The formatter may operate only on a newly allocated, validated partition extent.
 - JFS is a new, incompatible format and requires explicit versioning and conservative validation.
 - Journal commits depend on real device flush support; failed or uncertain commits quarantine the mounted volume from further writes.
 - Transaction memory and metadata changes are bounded. Operations that exceed the transaction limit must reject before persistent mutation.
-- Extent-tree depth, allocation, directory growth, recovery, and VFS lifecycle require dedicated host and QEMU coverage.
+- V1 uses four inline extents and one external leaf node with up to 168 additional extents (maximum 172 extents per inode); multi-level extent trees are explicitly out of scope. Directory growth uses the same bounded extent mapping. Host and QEMU tests must cover fragmented allocation, tree validation, multi-block iteration, crash replay, and VFS handle lifecycle.
 - No multi-volume namespace, SMP filesystem locking, links, compression, encryption, or online resizing is introduced in v1.
 
 ## References

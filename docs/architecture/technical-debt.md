@@ -30,4 +30,4 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Priority:** high.
 - **Dependencies:** JFS v1 implementation (Architecture Brief 017).
 - **Remediation direction:** Introduce a typed FAT32/JFS mounted-volume enum and backend-neutral file, directory, identity, and directory-entry contracts while preserving the existing syscall and userland ABI.
-- **Status:** in progress — JFS disk-format bootstrap exists on the `jfs-native-filesystem` branch; VFS dispatch and compatibility integration remain outstanding.
+- **Status:** implementation integrated on `jfs-native-filesystem`; host/QEMU verification is pending. The VFS now dispatches FAT32 and JFS handles through a mounted-volume enum while preserving process ownership, open-handle protection, CWD checks, and directory cursor behavior.

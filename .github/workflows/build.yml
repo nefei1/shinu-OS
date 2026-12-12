@@ -98,7 +98,7 @@ jobs:
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
-            src/partition_provision.rs tools/storage-tests/src/lib.rs src/jfs.rs tools/jfs-tests/src/lib.rs \
+            src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
             src/user_layout.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs src/pipes.rs \
