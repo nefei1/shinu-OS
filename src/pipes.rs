@@ -172,7 +172,14 @@ pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoEr
                 }
                 Ok(ReadAction::Wait)
             }
-        })?;
+        });
+        let action = match action {
+            Ok(action) => action,
+            Err(error) => {
+                crate::scheduler::notify_pipe_ready(identity);
+                return Err(error);
+            }
+        };
         match action {
             ReadAction::Complete(count) => {
                 if count != 0 {
@@ -196,7 +203,10 @@ pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoEr
                     }
                     Ok(())
                 });
-                released?;
+                if let Err(error) = released {
+                    crate::scheduler::notify_pipe_ready(identity);
+                    return Err(error);
+                }
                 waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
             }
         }
@@ -235,7 +245,14 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                 }
                 Ok(WriteAction::Wait)
             }
-        })?;
+        });
+        let action = match action {
+            Ok(action) => action,
+            Err(error) => {
+                crate::scheduler::notify_pipe_ready(identity);
+                return Err(error);
+            }
+        };
         match action {
             WriteAction::Complete(count) => {
                 if count != 0 {
@@ -259,7 +276,10 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                     }
                     Ok(())
                 });
-                released?;
+                if let Err(error) = released {
+                    crate::scheduler::notify_pipe_ready(identity);
+                    return Err(error);
+                }
                 waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
             }
         }
