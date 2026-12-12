@@ -180,6 +180,121 @@ impl Volume {
         previous.generation.checked_add(1).ok_or(Error::ArithmeticOverflow)
     }
 
+
+    pub fn write<B: BlockDevice>(
+        &mut self,
+        device: &mut B,
+        file: &mut File,
+        input: &[u8],
+    ) -> Result<usize, Error> {
+        if self.read_only { return Err(Error::ReadOnly); }
+        if input.is_empty() { return Ok(0); }
+        let mut inode = self.read_inode(device, file.inode)?;
+        if inode.generation != file.generation { return Err(Error::NotFound); }
+        if inode.kind != 1 { return Err(Error::IsDirectory); }
+        let input_len = u64::try_from(input.len()).map_err(|_| Error::FileTooLarge)?;
+        let end = file.position.checked_add(input_len).ok_or(Error::FileTooLarge)?;
+        let max_size = self.superblock.geometry.data_blocks.checked_mul(BLOCK_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        if end > max_size { return Err(Error::FileTooLarge); }
+
+        let old_blocks = div_ceil(inode.size, BLOCK_SIZE as u64)?;
+        let new_size = inode.size.max(end);
+        let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
+        let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
+        let mut block_bitmap_update: Option<(u64, [u8; BLOCK_SIZE])> = None;
+        if extra != 0 {
+            let count = u32::try_from(extra).map_err(|_| Error::FileTooLarge)?;
+            let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, count)?;
+            let bit_start = start - self.superblock.geometry.data_start;
+            for index in 0..extra {
+                let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
+                bitmap[bit / 8] |= 1 << (bit % 8);
+                write_block(device, self.partition_start_lba, start + index, &[0u8; BLOCK_SIZE])?;
+            }
+            let extent_count = inode.extent_count as usize;
+            if extent_count != 0 {
+                let last = &mut inode.extents[extent_count - 1];
+                let logical_end = last.logical_start.checked_add(u64::from(last.block_count)).ok_or(Error::ArithmeticOverflow)?;
+                let physical_end = last.physical_start.checked_add(u64::from(last.block_count)).ok_or(Error::ArithmeticOverflow)?;
+                if logical_end == old_blocks && physical_end == start {
+                    last.block_count = last.block_count.checked_add(count).ok_or(Error::FileTooLarge)?;
+                } else if extent_count < inode.extents.len() {
+                    inode.extents[extent_count] = Extent { logical_start: old_blocks, physical_start: start, block_count: count };
+                    inode.extent_count += 1;
+                } else {
+                    return Err(Error::TooFragmented);
+                }
+            } else {
+                inode.extents[0] = Extent { logical_start: 0, physical_start: start, block_count: count };
+                inode.extent_count = 1;
+            }
+            inode.allocated_blocks = inode.allocated_blocks.checked_add(extra).ok_or(Error::FileTooLarge)?;
+            block_bitmap_update = Some((bitmap_target, bitmap));
+        }
+
+        let mut consumed = 0usize;
+        while consumed < input.len() {
+            let absolute = file.position.checked_add(consumed as u64).ok_or(Error::ArithmeticOverflow)?;
+            let logical = absolute / BLOCK_SIZE as u64;
+            let within = (absolute % BLOCK_SIZE as u64) as usize;
+            let count = (input.len() - consumed).min(BLOCK_SIZE - within);
+            let mut block = [0u8; BLOCK_SIZE];
+            self.read_data_block(device, &inode, logical, &mut block)?;
+            block[within..within + count].copy_from_slice(&input[consumed..consumed + count]);
+            let physical = inode.extents[..inode.extent_count as usize]
+                .iter()
+                .find_map(|extent| {
+                    let end = extent.logical_start + u64::from(extent.block_count);
+                    (logical >= extent.logical_start && logical < end)
+                        .then_some(extent.physical_start + logical - extent.logical_start)
+                })
+                .ok_or(Error::CorruptMetadata)?;
+            write_block(device, self.partition_start_lba, physical, &block)?;
+            consumed += count;
+        }
+
+        if new_size != inode.size {
+            inode.size = new_size;
+        }
+        if new_size != file.size || extra != 0 {
+            let byte_offset = inode.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+            let table_block = byte_offset / BLOCK_SIZE as u64;
+            let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+            let mut inode_table = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, self.superblock.geometry.inode_table_start + table_block, &mut inode_table)?;
+            inode_table[within..within + INODE_SIZE].copy_from_slice(&inode.encode()?);
+            if let Some((bitmap_target, bitmap)) = block_bitmap_update {
+                let images = [
+                    MetadataImage { target_block: bitmap_target, bytes: &bitmap },
+                    MetadataImage { target_block: self.superblock.geometry.inode_table_start + table_block, bytes: &inode_table },
+                ];
+                self.commit_metadata(device, &images)?;
+            } else {
+                let images = [MetadataImage { target_block: self.superblock.geometry.inode_table_start + table_block, bytes: &inode_table }];
+                self.commit_metadata(device, &images)?;
+            }
+        } else if let Err(error) = device.flush() {
+            self.read_only = true;
+            return Err(Error::Block(error));
+        }
+        file.size = inode.size;
+        file.position = end;
+        Ok(input.len())
+    }
+
+    pub fn append<B: BlockDevice>(
+        &mut self,
+        device: &mut B,
+        file: &mut File,
+        input: &[u8],
+    ) -> Result<usize, Error> {
+        let inode = self.read_inode(device, file.inode)?;
+        if inode.generation != file.generation { return Err(Error::NotFound); }
+        file.position = inode.size;
+        file.size = inode.size;
+        self.write(device, file, input)
+    }
+
     pub fn create<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<File, Error> {
         if self.read_only { return Err(Error::ReadOnly); }
         let (parent, name) = self.resolve_parent(device, path)?;
