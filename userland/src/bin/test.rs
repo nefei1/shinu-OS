@@ -315,13 +315,17 @@ fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], b
     for index in 0..child_count {
         let process_id = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
         if process_id <= 0 {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_SPAWN_FAILED\n");
             all_ready = false;
             continue;
         }
+        let _ = write_all(STDOUT, b"SHINU_VM_CHILD_SPAWNED\n");
         process_ids[index] = process_id as u64;
         if shinu_userland::ipc_allow(process_ids[index]) == 0 {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_ALLOW_OK\n");
             receive_allowed[index] = true;
         } else {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_ALLOW_FAILED\n");
             all_ready = false;
         }
     }
@@ -340,7 +344,16 @@ fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], b
             continue;
         }
         seen[index] = true;
-        if received != 9 || &message[..9] != b"map-ready" {
+        if received == 9 && &message[..9] == b"map-ready" {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_READY\n");
+        } else if received == 8 && &message[..8] == b"map-fail" {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_MAP_FAILED\n");
+            all_ready = false;
+        } else if received == 9 && &message[..9] == b"heap-fail" {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_HEAP_FAILED\n");
+            all_ready = false;
+        } else {
+            let _ = write_all(STDOUT, b"SHINU_VM_CHILD_MESSAGE_INVALID\n");
             all_ready = false;
         }
     }
