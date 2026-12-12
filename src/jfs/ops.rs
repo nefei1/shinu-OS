@@ -178,7 +178,6 @@ impl Volume {
         }
         let mut updated = *directory;
         if can_merge {
-            let last = extents.last().ok_or(Error::CorruptMetadata)?;
             let mut changed = extents.clone();
             let last = changed.last_mut().ok_or(Error::CorruptMetadata)?;
             last.block_count = last.block_count.checked_add(1).ok_or(Error::FileTooLarge)?;
@@ -199,7 +198,7 @@ impl Volume {
             } else { 0 };
             let node = self.set_extent_list(&mut updated, &changed, root)?;
             self.persist_directory_growth(
-                device, updated, changed, start, bitmap_target, bitmap, node,
+                device, updated, start, bitmap_target, bitmap, node,
                 allocation_count,
             )?;
         }
