@@ -985,7 +985,7 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
 
 /// Visits directory entries while holding the VFS operation lock. The callback
 /// must not re-enter VFS; this preserves the original listing consistency contract.
-pub fn list_directory<F>(path: &[u8], visitor: F) -> Result<(), VfsError>
+pub fn list_directory<F>(path: &[u8], mut visitor: F) -> Result<(), VfsError>
 where
     F: FnMut(DirectoryEntryInfo),
 {
