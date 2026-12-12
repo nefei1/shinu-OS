@@ -401,7 +401,16 @@ fn vm_aggregate_parent() -> i64 {
         let _ = shinu_userland::vm_unmap(mapping, 4 * 1024 * 1024);
         return 204;
     }
-    let _ = write_all(STDOUT, b"SHINU_VM_AGG_SHARED_READY\n");
+    let extra_shared = shinu_userland::shm_create(1);
+    let shared_quota_enforced = extra_shared == -12;
+    if extra_shared > 0 {
+        let _ = shinu_userland::shm_close(extra_shared as u64);
+    }
+    let _ = write_all(STDOUT, if shared_quota_enforced {
+        b"SHINU_VM_AGG_SHARED_QUOTA_OK\n"
+    } else {
+        b"SHINU_VM_AGG_SHARED_QUOTA_FAILED\n"
+    });
 
     let (mapper, mapper_ready) =
         spawn_mapping_children(b"vm-aggregate-map-child\0", 1);
@@ -442,7 +451,9 @@ fn vm_aggregate_parent() -> i64 {
     let second_closed = shinu_userland::shm_close(second as u64) == 0;
     let mapping_unmapped =
         shinu_userland::vm_unmap(mapping, 4 * 1024 * 1024) == Ok(());
-    if quota_enforced && children_exited && first_closed && second_closed && mapping_unmapped {
+    if shared_quota_enforced && quota_enforced && children_exited
+        && first_closed && second_closed && mapping_unmapped
+    {
         0
     } else {
         207
