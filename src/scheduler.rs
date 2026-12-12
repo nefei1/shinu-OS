@@ -2,7 +2,8 @@ use crate::{
     clock, elf,
     fpu::FxState,
     gdt,
-    ipc::{Mailbox, Message},
+    ipc::{enqueue_authorized, Mailbox, Message, SenderPermissions},
+
     memory,
     open_handle_abi::{self, OpenHandleList, OpenHandleRecord},
     paging, path, vfs,
@@ -184,6 +185,7 @@ struct Task {
     cwd: [u8; MAX_CWD_LENGTH + 1],
     cwd_length: usize,
     mailbox: Mailbox,
+    ipc_senders: SenderPermissions<{ MAX_TASKS - 1 }>,
     shared_handles: [Option<SharedHandle>; MAX_SHARED_HANDLES],
     user_mode: bool,
     exit_code: Option<i64>,
@@ -208,6 +210,7 @@ impl Task {
             cwd: root_cwd(),
             cwd_length: 1,
             mailbox: Mailbox::new(),
+            ipc_senders: SenderPermissions::new(),
             shared_handles: [None; MAX_SHARED_HANDLES],
             user_mode: false,
             exit_code: None,
@@ -323,6 +326,7 @@ pub enum SchedulerError {
     TaskCapacityReached,
     TaskGenerationExhausted,
     ProcessIdExhausted,
+    IpcPermissionCapacity,
     NotUserTask,
     SchedulerInactive,
     InvalidUserProgram,
@@ -377,8 +381,17 @@ pub enum InputWaitError {
 pub enum IpcError {
     NotUserTask,
     TargetNotFound,
+    PermissionDenied,
     QueueFull,
     InvalidMessage,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IpcPermissionError {
+    NotUserTask,
+    InvalidProcessId,
+    TargetNotFound,
+    PermissionListFull,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -453,6 +466,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
+    task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = false;
     task.exit_code = None;
@@ -624,6 +638,7 @@ fn prepare_user_task(
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
+    task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = true;
     task.exit_code = None;
@@ -638,6 +653,15 @@ fn close_user_files(task: &mut Task) {
 }
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) {
+    // Remove the terminating identity from every receiver before its task slot
+    // can be reused. Messages already queued in other mailboxes are untouched.
+    let process_id = state.tasks[slot].process_id;
+    if process_id != 0 {
+        for task in state.tasks.iter_mut().take(state.task_count) {
+            task.ipc_senders.remove(process_id);
+        }
+    }
+
     let handles = {
         let task = &mut state.tasks[slot];
         close_user_files(task);
@@ -650,6 +674,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         task.cwd = root_cwd();
         task.cwd_length = 1;
         task.mailbox.clear();
+        task.ipc_senders.clear();
         task.process_id = 0;
         task.parent = None;
         task.completion_consumed = true;
@@ -1255,7 +1280,24 @@ fn enqueue_user_task(
                                     // or a user parent explicitly detaches the child.
                                     task.completion_consumed = false;
                                     let task_id = TaskId { slot, generation };
-                                    Ok((task_id, process_id))
+
+                                    // Grant child-to-parent messaging before interrupts
+                                    // are restored and the new Ready task can be scheduled.
+                                    let grant_result = match (parent, process_id) {
+                                        (Some(parent_id), Some(child_pid)) => state.tasks[parent_id.slot]
+                                            .ipc_senders
+                                            .allow(child_pid.as_raw())
+                                            .map_err(|_| SchedulerError::IpcPermissionCapacity),
+                                        _ => Ok(()),
+                                    };
+                                    match grant_result {
+                                        Ok(()) => Ok((task_id, process_id)),
+                                        Err(error) => {
+                                            release_user_resources(state, slot);
+                                            state.tasks[slot].state = TaskState::Empty;
+                                            Err(error)
+                                        }
+                                    }
                                 } else {
                                     Err(SchedulerError::InvalidTaskStack)
                                 }
@@ -2292,33 +2334,109 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
             Err(IpcError::NotUserTask)
         } else {
             let sender_pid = state.tasks[current].process_id;
-            match Message::new(sender_pid, payload) {
-                None => Err(IpcError::InvalidMessage),
-                Some(message) => {
-                    let target_slot = (0..state.task_count).find(|&slot| {
-                        let task = &state.tasks[slot];
-                        task.user_mode
-                            && task.process_id == target_pid.as_raw()
-                            && task.state != TaskState::Empty
-                            && task.state != TaskState::Terminated
-                    });
-                    match target_slot {
-                        None => Err(IpcError::TargetNotFound),
-                        Some(slot) => {
-                            let target = &mut state.tasks[slot];
-                            match target.mailbox.enqueue(message) {
-                                Err(()) => Err(IpcError::QueueFull),
-                                Ok(()) => {
-                                    if target.state == TaskState::WaitingIpc {
-                                        target.state = TaskState::Ready;
-                                    }
-                                    Ok(())
-                                }
+            let target_slot = (0..state.task_count).find(|&slot| {
+                is_live_user_process(&state.tasks[slot])
+                    && state.tasks[slot].process_id == target_pid.as_raw()
+            });
+            match target_slot {
+                None => Err(IpcError::TargetNotFound),
+                Some(slot) => {
+                    let target = &mut state.tasks[slot];
+                    match enqueue_authorized(
+                        &mut target.mailbox,
+                        &target.ipc_senders,
+                        sender_pid,
+                        payload,
+                    ) {
+                        Err(crate::ipc::AuthorizedEnqueueError::PermissionDenied) => {
+                            Err(IpcError::PermissionDenied)
+                        }
+                        Err(crate::ipc::AuthorizedEnqueueError::QueueFull) => {
+                            Err(IpcError::QueueFull)
+                        }
+                        Err(crate::ipc::AuthorizedEnqueueError::InvalidMessage) => {
+                            Err(IpcError::InvalidMessage)
+                        }
+                        Ok(()) => {
+                            if target.state == TaskState::WaitingIpc {
+                                target.state = TaskState::Ready;
                             }
+                            Ok(())
                         }
                     }
                 }
             }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    result
+}
+
+
+/// Allows a live user process to send to the caller's mailbox.
+pub fn ipc_allow_sender(raw_sender_pid: u64) -> Result<(), IpcPermissionError> {
+    let sender_pid = ProcessId::from_raw(raw_sender_pid)
+        .ok_or(IpcPermissionError::InvalidProcessId)?;
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if current >= state.task_count
+            || !state.tasks[current].user_mode
+            || state.tasks[current].process_id == 0
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(IpcPermissionError::NotUserTask)
+        } else if state.tasks[current].process_id == sender_pid.as_raw() {
+            Err(IpcPermissionError::InvalidProcessId)
+        } else {
+            let sender_is_live = (0..state.task_count).any(|slot| {
+                is_live_user_process(&state.tasks[slot])
+                    && state.tasks[slot].process_id == sender_pid.as_raw()
+            });
+            if !sender_is_live {
+                Err(IpcPermissionError::TargetNotFound)
+            } else {
+                state.tasks[current]
+                    .ipc_senders
+                    .allow(sender_pid.as_raw())
+                    .map_err(|_| IpcPermissionError::PermissionListFull)
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    result
+}
+
+/// Revokes a sender. A valid stale PID is accepted as an idempotent no-op.
+pub fn ipc_deny_sender(raw_sender_pid: u64) -> Result<(), IpcPermissionError> {
+    let sender_pid = ProcessId::from_raw(raw_sender_pid)
+        .ok_or(IpcPermissionError::InvalidProcessId)?;
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if current >= state.task_count
+            || !state.tasks[current].user_mode
+            || state.tasks[current].process_id == 0
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(IpcPermissionError::NotUserTask)
+        } else if state.tasks[current].process_id == sender_pid.as_raw() {
+            Err(IpcPermissionError::InvalidProcessId)
+        } else {
+            state.tasks[current].ipc_senders.deny(sender_pid.as_raw());
+            Ok(())
         }
     };
 

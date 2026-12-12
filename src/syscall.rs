@@ -35,6 +35,8 @@ const SYSCALL_SHM_MAP: u64 = 23;
 const SYSCALL_SHM_UNMAP: u64 = 24;
 const SYSCALL_SHM_CLOSE: u64 = 25;
 const SYSCALL_SHM_REVOKE: u64 = 26;
+const SYSCALL_IPC_ALLOW: u64 = 27;
+const SYSCALL_IPC_DENY: u64 = 28;
 
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
@@ -191,6 +193,16 @@ pub extern "C" fn dispatch(frame: *const u64) {
             );
             unsafe { frame.add(14).write_volatile(result); }
         }
+        SYSCALL_IPC_ALLOW => {
+            let result = scheduler::ipc_allow_sender(first_argument)
+                .map_or_else(map_ipc_permission_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_IPC_DENY => {
+            let result = scheduler::ipc_deny_sender(first_argument)
+                .map_or_else(map_ipc_permission_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         SYSCALL_SHM_CREATE => {
             interrupts::enable();
             let result = usize::try_from(first_argument).ok().map_or(
@@ -327,8 +339,18 @@ fn map_ipc_error(error: scheduler::IpcError) -> u64 {
     match error {
         scheduler::IpcError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::IpcError::TargetNotFound => ERROR_NO_SUCH_PROCESS,
+        scheduler::IpcError::PermissionDenied => ERROR_PERMISSION_DENIED,
         scheduler::IpcError::QueueFull => ERROR_TRY_AGAIN,
         scheduler::IpcError::InvalidMessage => ERROR_INVALID_ARGUMENT,
+    }
+}
+
+fn map_ipc_permission_error(error: scheduler::IpcPermissionError) -> u64 {
+    match error {
+        scheduler::IpcPermissionError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::IpcPermissionError::InvalidProcessId => ERROR_INVALID_ARGUMENT,
+        scheduler::IpcPermissionError::TargetNotFound => ERROR_NO_SUCH_PROCESS,
+        scheduler::IpcPermissionError::PermissionListFull => ERROR_NO_SPACE,
     }
 }
 
@@ -470,6 +492,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
             ERROR_NO_MEMORY
         }
         process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
+        process::ProcessError::Scheduler(SchedulerError::IpcPermissionCapacity) => ERROR_NO_SPACE,
         process::ProcessError::Scheduler(SchedulerError::Elf(_))
         | process::ProcessError::Scheduler(SchedulerError::InvalidUserProgram)
         | process::ProcessError::Scheduler(SchedulerError::UserProgramTooLarge) => {

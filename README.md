@@ -96,16 +96,27 @@ The kernel architecture (for example, monolithic versus microkernel) remains an 
 
 ## User-process IPC
 
-Ring-3 processes can exchange short messages through PID-addressed kernel mailboxes:
+Ring-3 processes exchange short messages through PID-addressed kernel mailboxes with receiver-controlled sender authorization:
 
 - Each live user process owns a fixed FIFO mailbox with 16 slots.
-- Messages carry the sender PID and 1–64 payload bytes.
-- `ipc_send` is non-blocking; a full mailbox returns `-EAGAIN` without overwriting queued messages.
+- Messages carry a kernel-derived sender PID and 1–64 payload bytes.
+- Mailboxes use **default deny**: knowing a target PID is not sufficient to send.
+- A receiver calls `ipc_allow(sender_pid)` to authorize a live process to enqueue messages to its mailbox. Authorization is one-way; it does not grant the reverse direction.
+- A receiver calls `ipc_deny(sender_pid)` to prevent future messages from that sender. Repeating `ipc_allow` for an already authorized live sender and repeating `ipc_deny` for an absent valid PID are idempotent.
+- Each receiver stores at most 7 authorized sender PIDs in a fixed-size kernel-owned list; no dynamic allocation is used for permissions.
+- A newly spawned child is automatically authorized to send to its direct parent. The parent is **not** automatically authorized to send to the child; the child must call `ipc_allow(parent_pid)`.
+- `ipc_send` is non-blocking; an authorized sender targeting a full mailbox receives `-EAGAIN` without overwriting queued messages. Authorization is checked before queue capacity.
 - `ipc_receive` blocks until a message arrives by default. Pass `IPC_RECEIVE_NONBLOCK` to poll and receive `-EAGAIN` when empty.
 - A receive buffer smaller than the oldest message returns `-EMSGSIZE` without consuming it.
+- Revocation prevents new enqueues but does not remove messages already accepted into the FIFO. Messages queued before sender exit remain receivable.
+- Terminating a process removes its PID from all live receivers' permission lists before its task slot can be reused.
 - The syscall boundary validates complete user ranges and copies payloads; the kernel never retains user pointers.
 
-This first version intentionally authorizes any live user process that knows a target PID to send it messages. PIDs are identifiers, not capabilities or secrets. Mailboxes bound kernel memory and copy cost, but this model is not a security boundary between mutually hostile applications. Shared-memory buffers, endpoint capabilities, access-control policy, and large payloads are separate future work.
+The userland API exposes `ipc_send`, `ipc_receive`, `ipc_allow`, and `ipc_deny`. Syscalls `ipc_allow` = 27 and `ipc_deny` = 28 take the sender PID in RDI and accept no user pointers.
+
+IPC errors use the kernel's negative errno convention: `-1` for a non-user caller, `-3` when an allow target is not live, `-11` for a full mailbox, `-13` for an unauthorized send, `-22` for an invalid/self PID, and `-28` when the fixed permission list is full.
+
+PIDs remain process identifiers rather than unforgeable capabilities. The receiver-owned allowlist provides mailbox access control within the current single-CPU scheduler model; it is not a complete process security model or a general capability framework.
 
 
 ## Shared memory objects

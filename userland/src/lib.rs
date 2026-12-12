@@ -406,6 +406,22 @@ pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {
     syscall4(19, target_pid, payload.as_ptr() as u64, payload.len() as u64, 0)
 }
 
+/// Allows a live process to send messages to this process.
+pub fn ipc_allow(sender_pid: u64) -> i64 {
+    if sender_pid == 0 || sender_pid > i64::MAX as u64 {
+        return -22;
+    }
+    syscall4(27, sender_pid, 0, 0, 0)
+}
+
+/// Revokes a sender. A valid stale PID is accepted as an idempotent no-op.
+pub fn ipc_deny(sender_pid: u64) -> i64 {
+    if sender_pid == 0 || sender_pid > i64::MAX as u64 {
+        return -22;
+    }
+    syscall4(28, sender_pid, 0, 0, 0)
+}
+
 /// Receives one message. A zero sender pointer omits sender identity output.
 /// Flags may be zero or IPC_RECEIVE_NONBLOCK.
 pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) -> i64 {
