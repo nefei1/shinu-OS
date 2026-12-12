@@ -3897,7 +3897,7 @@ jobs:
           vars="/usr/share/OVMF/OVMF_VARS${suffix}"
           for kind in mbr gpt; do
             cp "$vars" "build/vars-$kind.fd"
-            run_qemu_until_marker "build/provision-$kind.log" SHINU_VFS_JFS_TEST_OK 240 \
+            run_qemu_until_marker "build/provision-$kind.log" SHINU_USER_SHELL_EXIT_STATUS=0 240 \
               qemu-system-x86_64 \
               -machine q35 \
               -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
@@ -3909,7 +3909,7 @@ jobs:
               -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
               -drive "if=pflash,format=raw,file=build/vars-$kind.fd" \
               -cdrom build/shinu-provision-test.iso -boot order=d
-            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_JFS_READY SHINU_VFS_JFS_PROVISIONED SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MARKER_CREATED SHINU_VFS_JFS_TEST_OK; do
+            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_JFS_READY SHINU_VFS_JFS_PROVISIONED SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MARKER_CREATED SHINU_VFS_JFS_EXEC_FIXTURE_CREATED SHINU_VFS_JFS_TEST_OK SHINU_JFS_EXEC_OK SHINU_USER_SHELL_STARTED SHINU_USER_SHELL_EXIT_STATUS=0; do
               grep -Fq "$marker" "build/provision-$kind.log"
             done
             PROVISION_KIND="$kind" python3 - <<'PY'
@@ -3950,7 +3950,7 @@ jobs:
 
             sync "build/provision-$kind-disk.img"
             cp "$vars" "build/vars-$kind-reboot.fd"
-            run_qemu_until_marker "build/provision-$kind-reboot.log" SHINU_VFS_JFS_TEST_OK 120 \
+            run_qemu_until_marker "build/provision-$kind-reboot.log" SHINU_USER_SHELL_EXIT_STATUS=0 120 \
               qemu-system-x86_64 \
               -machine q35 \
               -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
@@ -3962,7 +3962,7 @@ jobs:
               -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
               -drive "if=pflash,format=raw,file=build/vars-$kind-reboot.fd" \
               -cdrom build/shinu-provision-test.iso -boot order=d
-            for marker in SHINU_VFS_JFS_READY SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MOUNT_OK SHINU_VFS_JFS_TEST_OK; do
+            for marker in SHINU_VFS_JFS_READY SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MOUNT_OK SHINU_VFS_JFS_EXEC_FIXTURE_PERSISTED SHINU_VFS_JFS_TEST_OK SHINU_JFS_EXEC_OK SHINU_USER_SHELL_STARTED SHINU_USER_SHELL_EXIT_STATUS=0; do
               grep -Fq "$marker" "build/provision-$kind-reboot.log"
             done
             if grep -Fq "SHINU_VFS_JFS_PROVISIONED" "build/provision-$kind-reboot.log"; then
