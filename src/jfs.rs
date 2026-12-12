@@ -502,7 +502,8 @@ impl Inode {
             || (extent_tree_root == 0) != (extent_tree_nodes == 0)
             || extent_tree_height > 1
             || extent_tree_nodes > 1
-            || (extent_tree_root != 0 && (extent_tree_root < data_start || extent_tree_root >= data_end))
+            || (extent_tree_root != 0
+                && (extent_tree_root < data_start || extent_tree_root >= data_end))
             || size
                 > allocated_blocks
                     .checked_mul(BLOCK_SIZE as u64)
@@ -598,10 +599,7 @@ impl Volume {
         let end = partition_start_lba
             .checked_add(partition_sectors)
             .ok_or(Error::ArithmeticOverflow)?;
-        if partition_start_lba == 0
-            || partition_sectors == 0
-            || end > info.capacity_sectors
-        {
+        if partition_start_lba == 0 || partition_sectors == 0 || end > info.capacity_sectors {
             return Err(Error::InvalidPartition);
         }
         if info.device_read_only {
@@ -1026,7 +1024,10 @@ fn count_free_blocks<B: BlockDevice>(
             &mut bitmap,
         )?;
         let first = bitmap_index * bits_per_block;
-        let valid = geometry.data_blocks.saturating_sub(first).min(bits_per_block) as usize;
+        let valid = geometry
+            .data_blocks
+            .saturating_sub(first)
+            .min(bits_per_block) as usize;
         for bit in 0..valid {
             if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
                 free = free.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
@@ -1251,7 +1252,11 @@ fn append_directory_record(
         return Err(Error::TooSmall);
     }
     put_u64(block, offset, inode);
-    put_u32(block, offset + 8, u32::try_from(generation).map_err(|_| Error::CorruptMetadata)?);
+    put_u32(
+        block,
+        offset + 8,
+        u32::try_from(generation).map_err(|_| Error::CorruptMetadata)?,
+    );
     block[offset + 12] = kind;
     put_u16(block, offset + 13, record_len as u16);
     block[offset + 15] = name_bytes.len() as u8;

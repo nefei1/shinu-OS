@@ -313,12 +313,23 @@ mod tests {
     fn jfs_path_lookup_and_directory_enumeration_use_inode_generations() {
         let mut disk = Disk::new(66_600 + 64);
         let volume = Volume::format(&mut disk, 8, 66_600, [0x33; 16]).unwrap();
-        assert_eq!(volume.open(&mut disk, b"/usr/bin").err(), Some(Error::IsDirectory));
+        assert_eq!(
+            volume.open(&mut disk, b"/usr/bin").err(),
+            Some(Error::IsDirectory)
+        );
         let identity = volume.directory_identity(&mut disk, b"/usr/bin").unwrap();
         assert_eq!(identity.filesystem_uuid, [0x33; 16]);
         assert_eq!(identity.inode, 14);
-        assert!(volume.directory_is_ancestor_or_equal(&mut disk, b"/usr", b"/usr/bin").unwrap());
-        assert!(!volume.directory_is_ancestor_or_equal(&mut disk, b"/bin", b"/usr/bin").unwrap());
+        assert!(
+            volume
+                .directory_is_ancestor_or_equal(&mut disk, b"/usr", b"/usr/bin")
+                .unwrap()
+        );
+        assert!(
+            !volume
+                .directory_is_ancestor_or_equal(&mut disk, b"/bin", b"/usr/bin")
+                .unwrap()
+        );
 
         let mut cursor = volume.open_directory_cursor(&mut disk, b"/").unwrap();
         let mut names = std::vec::Vec::new();
@@ -331,14 +342,24 @@ mod tests {
         assert_eq!(names[11], "var");
 
         let mut usr = volume.open_directory_cursor(&mut disk, b"/usr").unwrap();
-        let first = volume.next_directory_entry(&mut disk, &mut usr).unwrap().unwrap();
-        let second = volume.next_directory_entry(&mut disk, &mut usr).unwrap().unwrap();
+        let first = volume
+            .next_directory_entry(&mut disk, &mut usr)
+            .unwrap()
+            .unwrap();
+        let second = volume
+            .next_directory_entry(&mut disk, &mut usr)
+            .unwrap()
+            .unwrap();
         assert_eq!(first.name, "bin");
         assert_eq!(second.name, "lib");
         assert!(first.is_directory());
-        assert!(volume.next_directory_entry(&mut disk, &mut usr).unwrap().is_none());
+        assert!(
+            volume
+                .next_directory_entry(&mut disk, &mut usr)
+                .unwrap()
+                .is_none()
+        );
     }
-
 
     #[test]
     fn jfs_opens_and_reads_a_file_through_its_inode_extent() {
@@ -347,19 +368,36 @@ mod tests {
         let geometry = volume.superblock().geometry;
 
         let mut inode_bitmap = [0u8; BLOCK_SIZE];
-        disk.read_sectors(8 + geometry.inode_bitmap_start * SECTORS_PER_BLOCK, &mut inode_bitmap).unwrap();
+        disk.read_sectors(
+            8 + geometry.inode_bitmap_start * SECTORS_PER_BLOCK,
+            &mut inode_bitmap,
+        )
+        .unwrap();
         inode_bitmap[2] |= 1;
-        disk.write_sectors(8 + geometry.inode_bitmap_start * SECTORS_PER_BLOCK, &inode_bitmap).unwrap();
+        disk.write_sectors(
+            8 + geometry.inode_bitmap_start * SECTORS_PER_BLOCK,
+            &inode_bitmap,
+        )
+        .unwrap();
 
         let mut block_bitmap = [0u8; BLOCK_SIZE];
-        disk.read_sectors(8 + geometry.block_bitmap_start * SECTORS_PER_BLOCK, &mut block_bitmap).unwrap();
+        disk.read_sectors(
+            8 + geometry.block_bitmap_start * SECTORS_PER_BLOCK,
+            &mut block_bitmap,
+        )
+        .unwrap();
         block_bitmap[1] |= 0x80;
-        disk.write_sectors(8 + geometry.block_bitmap_start * SECTORS_PER_BLOCK, &block_bitmap).unwrap();
+        disk.write_sectors(
+            8 + geometry.block_bitmap_start * SECTORS_PER_BLOCK,
+            &block_bitmap,
+        )
+        .unwrap();
 
         let data_block = geometry.data_start + 15;
         let mut data = [0u8; BLOCK_SIZE];
         data[..5].copy_from_slice(b"hello");
-        disk.write_sectors(8 + data_block * SECTORS_PER_BLOCK, &data).unwrap();
+        disk.write_sectors(8 + data_block * SECTORS_PER_BLOCK, &data)
+            .unwrap();
 
         let inode = Inode {
             number: 16,
@@ -374,15 +412,25 @@ mod tests {
             extent_tree_height: 0,
             extent_tree_nodes: 0,
             extents: [
-                Extent { logical_start: 0, physical_start: data_block, block_count: 1 },
+                Extent {
+                    logical_start: 0,
+                    physical_start: data_block,
+                    block_count: 1,
+                },
                 Extent::default(),
                 Extent::default(),
                 Extent::default(),
             ],
-        }.encode().unwrap();
+        }
+        .encode()
+        .unwrap();
         let mut inode_table = [0u8; BLOCK_SIZE];
         inode_table[..INODE_SIZE].copy_from_slice(&inode);
-        disk.write_sectors(8 + (geometry.inode_table_start + 1) * SECTORS_PER_BLOCK, &inode_table).unwrap();
+        disk.write_sectors(
+            8 + (geometry.inode_table_start + 1) * SECTORS_PER_BLOCK,
+            &inode_table,
+        )
+        .unwrap();
 
         let parent_block = geometry.data_start + 4; // /etc is inode 5.
         let mut directory = [0u8; BLOCK_SIZE];
@@ -392,16 +440,19 @@ mod tests {
         directory[13..15].copy_from_slice(&32u16.to_le_bytes());
         directory[15] = 9;
         directory[16..25].copy_from_slice(b"hello.txt");
-        disk.write_sectors(8 + parent_block * SECTORS_PER_BLOCK, &directory).unwrap();
+        disk.write_sectors(8 + parent_block * SECTORS_PER_BLOCK, &directory)
+            .unwrap();
 
         let mut file = volume.open(&mut disk, b"/etc/hello.txt").unwrap();
         assert_eq!(file.size(), 5);
         let mut output = [0u8; 8];
         assert_eq!(volume.read(&mut disk, &mut file, &mut output).unwrap(), 5);
         assert_eq!(&output[..5], b"hello");
-        assert_eq!(volume.seek(&mut disk, &mut file, 6), Err(Error::InvalidSeek));
+        assert_eq!(
+            volume.seek(&mut disk, &mut file, 6),
+            Err(Error::InvalidSeek)
+        );
     }
-
 
     #[test]
     fn jfs_creates_files_and_directories_transactionally() {
@@ -409,24 +460,41 @@ mod tests {
         let mut volume = Volume::format(&mut disk, 8, 66_600, [0x55; 16]).unwrap();
         let file = volume.create(&mut disk, b"/etc/config.txt").unwrap();
         assert_eq!(file.size(), 0);
-        assert_eq!(volume.create(&mut disk, b"/etc/config.txt").err(), Some(Error::AlreadyExists));
+        assert_eq!(
+            volume.create(&mut disk, b"/etc/config.txt").err(),
+            Some(Error::AlreadyExists)
+        );
         volume.create_directory(&mut disk, b"/home/guest").unwrap();
-        assert_eq!(volume.create_directory(&mut disk, b"/home/guest"), Err(Error::AlreadyExists));
+        assert_eq!(
+            volume.create_directory(&mut disk, b"/home/guest"),
+            Err(Error::AlreadyExists)
+        );
         let mut home = volume.open_directory_cursor(&mut disk, b"/home").unwrap();
-        let entry = volume.next_directory_entry(&mut disk, &mut home).unwrap().unwrap();
+        let entry = volume
+            .next_directory_entry(&mut disk, &mut home)
+            .unwrap()
+            .unwrap();
         assert_eq!(entry.name, "guest");
         assert!(entry.is_directory());
-        assert_eq!(volume.open(&mut disk, b"/home/guest").err(), Some(Error::IsDirectory));
-        assert_eq!(volume.open(&mut disk, b"/etc/config.txt").unwrap().size(), 0);
+        assert_eq!(
+            volume.open(&mut disk, b"/home/guest").err(),
+            Some(Error::IsDirectory)
+        );
+        assert_eq!(
+            volume.open(&mut disk, b"/etc/config.txt").unwrap().size(),
+            0
+        );
     }
-
 
     #[test]
     fn jfs_write_allocates_blocks_and_persists_file_contents() {
         let mut disk = Disk::new(66_600 + 64);
         let mut volume = Volume::format(&mut disk, 8, 66_600, [0x66; 16]).unwrap();
         let mut file = volume.create(&mut disk, b"/etc/config.txt").unwrap();
-        assert_eq!(volume.write(&mut disk, &mut file, b"durable jfs").unwrap(), 11);
+        assert_eq!(
+            volume.write(&mut disk, &mut file, b"durable jfs").unwrap(),
+            11
+        );
         assert_eq!(file.size(), 11);
         volume.seek(&mut disk, &mut file, 0).unwrap();
         let mut output = [0u8; 16];
@@ -437,10 +505,14 @@ mod tests {
         let mut reopened = mounted.open(&mut disk, b"/etc/config.txt").unwrap();
         assert_eq!(reopened.size(), 11);
         let mut persisted = [0u8; 16];
-        assert_eq!(mounted.read(&mut disk, &mut reopened, &mut persisted).unwrap(), 11);
+        assert_eq!(
+            mounted
+                .read(&mut disk, &mut reopened, &mut persisted)
+                .unwrap(),
+            11
+        );
         assert_eq!(&persisted[..11], b"durable jfs");
     }
-
 
     #[test]
     fn jfs_file_resize_zero_fills_growth_and_reclaims_truncated_blocks() {
@@ -473,7 +545,6 @@ mod tests {
         assert_eq!(reopened.size(), 0);
     }
 
-
     #[test]
     fn jfs_rename_remove_and_inode_generation_reuse_are_consistent() {
         let mut disk = Disk::new(66_600 + 64);
@@ -482,20 +553,39 @@ mod tests {
         let mut old = volume.create(&mut disk, b"/etc/old.txt").unwrap();
         volume.write(&mut disk, &mut old, b"data").unwrap();
         let old_identity = volume.file_identity(&mut disk, b"/etc/old.txt").unwrap();
-        volume.rename(&mut disk, b"/etc/old.txt", b"/var/new.txt").unwrap();
+        volume
+            .rename(&mut disk, b"/etc/old.txt", b"/var/new.txt")
+            .unwrap();
         let new_identity = volume.file_identity(&mut disk, b"/var/new.txt").unwrap();
         assert_eq!(old_identity, new_identity);
-        assert_eq!(volume.open(&mut disk, b"/etc/old.txt").err(), Some(Error::NotFound));
+        assert_eq!(
+            volume.open(&mut disk, b"/etc/old.txt").err(),
+            Some(Error::NotFound)
+        );
         drop(old);
         volume.remove_file(&mut disk, b"/var/new.txt").unwrap();
-        assert_eq!(volume.open(&mut disk, b"/var/new.txt").err(), Some(Error::NotFound));
+        assert_eq!(
+            volume.open(&mut disk, b"/var/new.txt").err(),
+            Some(Error::NotFound)
+        );
 
         volume.create_directory(&mut disk, b"/home/parent").unwrap();
         volume.create(&mut disk, b"/home/parent/child.txt").unwrap();
-        assert_eq!(volume.remove_directory(&mut disk, b"/home/parent"), Err(Error::DirectoryNotEmpty));
-        volume.remove_file(&mut disk, b"/home/parent/child.txt").unwrap();
-        volume.rename(&mut disk, b"/home/parent", b"/var/parent").unwrap();
-        assert!(volume.directory_is_ancestor_or_equal(&mut disk, b"/var/parent", b"/var/parent").unwrap());
+        assert_eq!(
+            volume.remove_directory(&mut disk, b"/home/parent"),
+            Err(Error::DirectoryNotEmpty)
+        );
+        volume
+            .remove_file(&mut disk, b"/home/parent/child.txt")
+            .unwrap();
+        volume
+            .rename(&mut disk, b"/home/parent", b"/var/parent")
+            .unwrap();
+        assert!(
+            volume
+                .directory_is_ancestor_or_equal(&mut disk, b"/var/parent", b"/var/parent")
+                .unwrap()
+        );
         volume.remove_directory(&mut disk, b"/var/parent").unwrap();
 
         let reused = volume.create(&mut disk, b"/etc/reused.txt").unwrap();
@@ -503,7 +593,6 @@ mod tests {
         assert_eq!(reused_identity.inode, old_identity.inode);
         assert!(reused_identity.generation > old_identity.generation);
     }
-
 
     #[test]
     fn jfs_external_extent_tree_maps_fragmented_file_data() {
@@ -529,10 +618,15 @@ mod tests {
         assert_eq!(volume.info().free_blocks_hint, initial_free - 13);
         volume.seek(&mut disk, &mut file, 0).unwrap();
         let mut read_back = alloc::vec![0u8; 6 * BLOCK_SIZE];
-        assert_eq!(volume.read(&mut disk, &mut file, &mut read_back).unwrap(), read_back.len());
+        assert_eq!(
+            volume.read(&mut disk, &mut file, &mut read_back).unwrap(),
+            read_back.len()
+        );
         assert_eq!(read_back, contents);
 
-        volume.set_len(&mut disk, &mut file, (4 * BLOCK_SIZE) as u64).unwrap();
+        volume
+            .set_len(&mut disk, &mut file, (4 * BLOCK_SIZE) as u64)
+            .unwrap();
         assert_eq!(volume.info().free_blocks_hint, initial_free - 10);
         drop(file);
         drop(volume);
@@ -541,10 +635,17 @@ mod tests {
         let mut reopened = mounted.open(&mut disk, b"/etc/fragmented.bin").unwrap();
         assert_eq!(reopened.size(), (4 * BLOCK_SIZE) as u64);
         let mut truncated = alloc::vec![0u8; 4 * BLOCK_SIZE];
-        assert_eq!(mounted.read(&mut disk, &mut reopened, &mut truncated).unwrap(), truncated.len());
+        assert_eq!(
+            mounted
+                .read(&mut disk, &mut reopened, &mut truncated)
+                .unwrap(),
+            truncated.len()
+        );
         assert!(truncated.iter().all(|byte| *byte == 0xA5));
         drop(reopened);
-        mounted.remove_file(&mut disk, b"/etc/fragmented.bin").unwrap();
+        mounted
+            .remove_file(&mut disk, b"/etc/fragmented.bin")
+            .unwrap();
         for index in (0..12).step_by(2) {
             let path = alloc::format!("/etc/f{index:02}.tmp");
             mounted.remove_file(&mut disk, path.as_bytes()).unwrap();
@@ -564,7 +665,11 @@ mod tests {
         assert_eq!(volume.info().free_blocks_hint, initial_free - 1);
         let mut cursor = volume.open_directory_cursor(&mut disk, b"/tmp").unwrap();
         let mut count = 0usize;
-        while volume.next_directory_entry(&mut disk, &mut cursor).unwrap().is_some() {
+        while volume
+            .next_directory_entry(&mut disk, &mut cursor)
+            .unwrap()
+            .is_some()
+        {
             count += 1;
         }
         assert_eq!(count, 190);
@@ -574,10 +679,13 @@ mod tests {
         let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
         let mut cursor = mounted.open_directory_cursor(&mut disk, b"/tmp").unwrap();
         let mut remounted_count = 0usize;
-        while mounted.next_directory_entry(&mut disk, &mut cursor).unwrap().is_some() {
+        while mounted
+            .next_directory_entry(&mut disk, &mut cursor)
+            .unwrap()
+            .is_some()
+        {
             remounted_count += 1;
         }
         assert_eq!(remounted_count, 190);
     }
-
 }

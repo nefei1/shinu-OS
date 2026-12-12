@@ -332,13 +332,26 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     assert_eq!(&primary[..128], original_entry.as_slice());
     assert_ne!(&primary[128..144], &[0u8; 16]);
     assert_eq!(disk.flushes, 2);
-    assert_eq!(partition.kind, partition::PartitionType::Gpt(partition::GPT_TYPE_SHINU_JFS));
-    assert_eq!(partition::find_first_jfs(&mut disk).unwrap(), Some(partition));
+    assert_eq!(
+        partition.kind,
+        partition::PartitionType::Gpt(partition::GPT_TYPE_SHINU_JFS)
+    );
+    assert_eq!(
+        partition::find_first_jfs(&mut disk).unwrap(),
+        Some(partition)
+    );
     assert!(partition_provision::inspect(&mut disk).is_ok());
-    let formatted = jfs::Volume::format(&mut disk, partition.start_lba, partition.sector_count, [0x5A; 16]).unwrap();
+    let formatted = jfs::Volume::format(
+        &mut disk,
+        partition.start_lba,
+        partition.sector_count,
+        [0x5A; 16],
+    )
+    .unwrap();
     assert_eq!(formatted.superblock().uuid, [0x5A; 16]);
     drop(formatted);
-    let mounted = jfs::Volume::mount(&mut disk, partition.start_lba, partition.sector_count).unwrap();
+    let mounted =
+        jfs::Volume::mount(&mut disk, partition.start_lba, partition.sector_count).unwrap();
     assert_eq!(mounted.superblock().uuid, [0x5A; 16]);
     let remaining = partition_provision::plan_maximum(&mut disk).unwrap();
     assert!(remaining.start_lba < partition.start_lba);
