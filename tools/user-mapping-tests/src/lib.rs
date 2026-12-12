@@ -1,18 +1,19 @@
 #![cfg(test)]
 
-#[path = "../../../abi/user_mapping.rs"]
-mod user_mapping_abi;
 #[path = "../../../src/user_layout.rs"]
 mod user_layout;
+#[path = "../../../abi/user_mapping.rs"]
+mod user_mapping_abi;
 
-use user_mapping_abi::{
-    aggregate_quota_allows, find_owner_range, find_virtual_range, flags_valid, quota_allows,
-    round_pages, MappingDescriptor, MappingState, MAX_GLOBAL_DYNAMIC_PAGES, MAX_GLOBAL_PAGES,
-    MAX_MAPPINGS, MAX_MAPPING_PAGE_TABLES, MAX_PROCESS_PAGES, PAGE_SIZE, VM_READ, VM_VALID_FLAGS, VM_WRITE,
-};
 use user_layout::{
-    overlaps_reserved, USER_MAPPING_ARENA_BASE, USER_MAPPING_ARENA_END,
-    USER_MAPPING_ARENA_PAGES, USER_MAPPING_GUARD_BASE, USER_MAPPING_TRAILING_GUARD_END,
+    USER_MAPPING_ARENA_BASE, USER_MAPPING_ARENA_END, USER_MAPPING_ARENA_PAGES,
+    USER_MAPPING_GUARD_BASE, USER_MAPPING_TRAILING_GUARD_END, overlaps_reserved,
+};
+use user_mapping_abi::{
+    MAX_GLOBAL_DYNAMIC_PAGES, MAX_GLOBAL_PAGES, MAX_MAPPING_PAGE_TABLES, MAX_MAPPINGS,
+    MAX_PROCESS_PAGES, MappingDescriptor, MappingState, PAGE_SIZE, VM_READ, VM_VALID_FLAGS,
+    VM_WRITE, aggregate_quota_allows, find_owner_range, find_virtual_range, flags_valid,
+    quota_allows, round_pages,
 };
 
 #[test]
@@ -89,10 +90,25 @@ fn process_category_and_aggregate_quotas_enforce_boundaries() {
 #[test]
 fn anonymous_arena_and_guards_are_reserved_from_elf_segments() {
     assert_eq!(USER_MAPPING_ARENA_PAGES, 262_144);
-    assert_eq!(USER_MAPPING_ARENA_END - USER_MAPPING_ARENA_BASE, 1024 * 1024 * 1024);
+    assert_eq!(
+        USER_MAPPING_ARENA_END - USER_MAPPING_ARENA_BASE,
+        1024 * 1024 * 1024
+    );
     assert!(USER_MAPPING_ARENA_BASE % (2 * 1024 * 1024) == 0);
-    assert!(overlaps_reserved(USER_MAPPING_GUARD_BASE, USER_MAPPING_ARENA_BASE));
-    assert!(overlaps_reserved(USER_MAPPING_ARENA_BASE, USER_MAPPING_ARENA_END));
-    assert!(overlaps_reserved(USER_MAPPING_ARENA_END, USER_MAPPING_TRAILING_GUARD_END));
-    assert!(!overlaps_reserved(USER_MAPPING_TRAILING_GUARD_END, USER_MAPPING_TRAILING_GUARD_END + PAGE_SIZE as u64));
+    assert!(overlaps_reserved(
+        USER_MAPPING_GUARD_BASE,
+        USER_MAPPING_ARENA_BASE
+    ));
+    assert!(overlaps_reserved(
+        USER_MAPPING_ARENA_BASE,
+        USER_MAPPING_ARENA_END
+    ));
+    assert!(overlaps_reserved(
+        USER_MAPPING_ARENA_END,
+        USER_MAPPING_TRAILING_GUARD_END
+    ));
+    assert!(!overlaps_reserved(
+        USER_MAPPING_TRAILING_GUARD_END,
+        USER_MAPPING_TRAILING_GUARD_END + PAGE_SIZE as u64
+    ));
 }
