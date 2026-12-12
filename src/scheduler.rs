@@ -2216,11 +2216,6 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         return Err(UserFileError::NotUserTask);
     }
 
-    let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
-        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
-        return Err(UserFileError::DescriptorTableFull);
-    };
-
     let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
     let resolved_length = path::normalize(
         &state.tasks[current].cwd[..state.tasks[current].cwd_length],
@@ -2256,6 +2251,10 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
             writable: flags & USER_FILE_WRITE != 0,
             append: flags & USER_FILE_APPEND != 0,
         })
+    };
+    let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
+        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
+        return Err(UserFileError::DescriptorTableFull);
     };
     state.tasks[current].user_files[descriptor] = Some(opened);
     Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
