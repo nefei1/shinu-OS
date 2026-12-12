@@ -336,4 +336,64 @@ mod tests {
         assert!(volume.next_directory_entry(&mut disk, &mut usr).unwrap().is_none());
     }
 
+
+    #[test]
+    fn jfs_opens_and_reads_a_file_through_its_inode_extent() {
+        let mut disk = Disk::new(66_600 + 64);
+        let volume = Volume::format(&mut disk, 8, 66_600, [0x44; 16]).unwrap();
+        let geometry = volume.superblock().geometry;
+
+        let mut inode_bitmap = [0u8; BLOCK_SIZE];
+        disk.read_sectors(8 + geometry.inode_bitmap_start * SECTORS_PER_BLOCK, &mut inode_bitmap).unwrap();
+        inode_bitmap[2] |= 1;
+        disk.write_sectors(8 + geometry.inode_bitmap_start * SECTORS_PER_BLOCK, &inode_bitmap).unwrap();
+
+        let mut block_bitmap = [0u8; BLOCK_SIZE];
+        disk.read_sectors(8 + geometry.block_bitmap_start * SECTORS_PER_BLOCK, &mut block_bitmap).unwrap();
+        block_bitmap[1] |= 0x80;
+        disk.write_sectors(8 + geometry.block_bitmap_start * SECTORS_PER_BLOCK, &block_bitmap).unwrap();
+
+        let data_block = geometry.data_start + 15;
+        let mut data = [0u8; BLOCK_SIZE];
+        data[..5].copy_from_slice(b"hello");
+        disk.write_sectors(8 + data_block * SECTORS_PER_BLOCK, &data).unwrap();
+
+        let inode = Inode {
+            number: 16,
+            generation: 1,
+            kind: 1,
+            flags: 0,
+            size: 5,
+            allocated_blocks: 1,
+            parent: 5,
+            extent_count: 1,
+            extents: [
+                Extent { logical_start: 0, physical_start: data_block, block_count: 1 },
+                Extent::default(),
+                Extent::default(),
+                Extent::default(),
+            ],
+        }.encode().unwrap();
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        inode_table[..INODE_SIZE].copy_from_slice(&inode);
+        disk.write_sectors(8 + (geometry.inode_table_start + 1) * SECTORS_PER_BLOCK, &inode_table).unwrap();
+
+        let parent_block = geometry.data_start + 4; // /etc is inode 5.
+        let mut directory = [0u8; BLOCK_SIZE];
+        directory[..8].copy_from_slice(&16u64.to_le_bytes());
+        directory[8..12].copy_from_slice(&1u32.to_le_bytes());
+        directory[12] = 1;
+        directory[13..15].copy_from_slice(&32u16.to_le_bytes());
+        directory[15] = 9;
+        directory[16..25].copy_from_slice(b"hello.txt");
+        disk.write_sectors(8 + parent_block * SECTORS_PER_BLOCK, &directory).unwrap();
+
+        let mut file = volume.open(&mut disk, b"/etc/hello.txt").unwrap();
+        assert_eq!(file.size(), 5);
+        let mut output = [0u8; 8];
+        assert_eq!(volume.read(&mut disk, &mut file, &mut output).unwrap(), 5);
+        assert_eq!(&output[..5], b"hello");
+        assert_eq!(volume.seek(&mut disk, &mut file, 6), Err(Error::InvalidSeek));
+    }
+
 }
