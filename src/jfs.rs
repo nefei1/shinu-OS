@@ -625,19 +625,19 @@ impl Volume {
             incompatible_features: 0,
         };
         let encoded = superblock.encode()?;
-        // Initialize only metadata and the root directory block within this partition.
-        let zero = [0u8; BLOCK_SIZE];
-        for block in 1..geometry.data_start {
-            write_block(device, partition_start_lba, block, &zero)?;
-        }
-        for index in 0..15u64 {
-            write_block(
-                device,
-                partition_start_lba,
-                geometry.data_start + index,
-                &zero,
-            )?;
-        }
+        // Initialize only metadata and the initial directory blocks. Batch
+        // sector writes instead of issuing two VirtIO requests for every block.
+        let zero_end = geometry
+            .data_start
+            .checked_add(15)
+            .ok_or(Error::ArithmeticOverflow)?;
+        zero_blocks(
+            device,
+            partition_start_lba,
+            partition_sectors,
+            1,
+            zero_end.checked_sub(1).ok_or(Error::ArithmeticOverflow)?,
+        )?;
         // Reserve inode zero and allocate the root plus the initial system directory tree.
         let mut inode_bitmap = [0u8; BLOCK_SIZE];
         for inode in 0..=15usize {
@@ -1281,6 +1281,63 @@ fn write_block<B: BlockDevice>(
         .ok_or(Error::ArithmeticOverflow)?;
     device.write_sectors(lba, bytes).map_err(Error::Block)
 }
+fn zero_blocks<B: BlockDevice>(
+    device: &mut B,
+    partition_start: u64,
+    partition_sectors: u64,
+    first_block: u64,
+    block_count: u64,
+) -> Result<(), Error> {
+    if partition_sectors == 0 || partition_sectors % SECTORS_PER_BLOCK != 0 {
+        return Err(Error::InvalidPartition);
+    }
+    let total_blocks = partition_sectors / SECTORS_PER_BLOCK;
+    let backup_superblock = total_blocks.checked_sub(1).ok_or(Error::InvalidPartition)?;
+    let end_block = first_block
+        .checked_add(block_count)
+        .ok_or(Error::ArithmeticOverflow)?;
+    if block_count == 0 || end_block > backup_superblock {
+        return Err(Error::InvalidPartition);
+    }
+    let first_sector = first_block
+        .checked_mul(SECTORS_PER_BLOCK)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let sector_count = block_count
+        .checked_mul(SECTORS_PER_BLOCK)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let start_lba = partition_start
+        .checked_add(first_sector)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let end_lba = start_lba
+        .checked_add(sector_count)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let partition_end = partition_start
+        .checked_add(partition_sectors)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let backup_lba = partition_end
+        .checked_sub(SECTORS_PER_BLOCK)
+        .ok_or(Error::InvalidPartition)?;
+    if end_lba > backup_lba {
+        return Err(Error::InvalidPartition);
+    }
+
+    // The block driver bounds one request to seven sectors. Zeroing a long
+    // contiguous metadata range in those chunks avoids two requests per block.
+    let zero = [0u8; SECTOR_SIZE * 7];
+    let mut completed = 0u64;
+    while completed < sector_count {
+        let count = (sector_count - completed).min(7) as usize;
+        let lba = start_lba
+            .checked_add(completed)
+            .ok_or(Error::ArithmeticOverflow)?;
+        device
+            .write_sectors(lba, &zero[..count * SECTOR_SIZE])
+            .map_err(Error::Block)?;
+        completed += count as u64;
+    }
+    Ok(())
+}
+
 fn read_block<B: BlockDevice>(
     device: &mut B,
     partition_start: u64,
