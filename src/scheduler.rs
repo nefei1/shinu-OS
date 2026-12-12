@@ -2169,8 +2169,6 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
             Err(UserHeapError::InvalidArgument)
         } else if !dynamic_user_page_accounting_valid(state) {
             Err(UserHeapError::MappingFailed)
-        } else if !user_mapping_abi::aggregate_quota_allows(state.dynamic_user_pages, page_count) {
-            Err(UserHeapError::OutOfMemory)
         } else {
             let start_page = state.tasks[current].user_heap_page_count;
             if state.tasks[current].user_heap_quarantined {
@@ -2185,6 +2183,14 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                         Err(UserHeapError::InvalidArgument)
                     }
                     Err(crate::user_layout::HeapGrowthLimitError::OutOfMemory) => {
+                        Err(UserHeapError::OutOfMemory)
+                    }
+                    Ok(_end_page)
+                        if !user_mapping_abi::aggregate_quota_allows(
+                            state.dynamic_user_pages,
+                            page_count,
+                        ) =>
+                    {
                         Err(UserHeapError::OutOfMemory)
                     }
                     Ok(end_page)
