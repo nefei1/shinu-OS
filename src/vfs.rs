@@ -854,24 +854,17 @@ pub fn list_open_handles(
     path: &[u8],
     output: &mut [OpenHandleRecord],
 ) -> Result<(usize, bool), VfsError> {
-    let (file_identity, directory_cluster) = {
+    let (file_identity, directory_identity) = {
         let _guard = VfsLockGuard::acquire();
-        if !MOUNTED.load(Ordering::Acquire) {
-            return Err(VfsError::NotMounted);
-        }
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
-            .ok_or(VfsError::NotMounted)?;
+        if !MOUNTED.load(Ordering::Acquire) { return Err(VfsError::NotMounted); }
+        let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
         let mut device = VirtioBlockDevice;
         match volume.directory_identity(&mut device, path) {
-            Ok(cluster) => (None, Some(cluster)),
-            Err(Fat32Error::NotDirectory) => {
-                let identity = volume
-                    .file_identity(&mut device, path)
-                    .map_err(VfsError::Fat32)?;
-                (Some(identity), None)
+            Ok(identity) => (None, Some(identity)),
+            Err(VfsError::Fat32(Fat32Error::NotDirectory)) | Err(VfsError::Jfs(jfs::Error::NotDirectory)) => {
+                (Some(volume.file_identity(&mut device, path)?), None)
             }
-            Err(error) => return Err(VfsError::Fat32(error)),
+            Err(error) => return Err(error),
         }
     };
 
@@ -879,11 +872,7 @@ pub fn list_open_handles(
     if let Some(identity) = file_identity {
         let _guard = OpenFilesLockGuard::acquire();
         let entries = unsafe { &*OPEN_FILES.0.get() };
-        for entry in entries.iter().filter(|entry| {
-            entry.active
-                && entry.directory_sector == identity.0
-                && entry.directory_offset == identity.1
-        }) {
+        for entry in entries.iter().filter(|entry| entry.active && entry.identity == Some(identity)) {
             if required < output.len() {
                 output[required] = OpenHandleRecord {
                     process_id: entry.owner_pid,
@@ -896,10 +885,10 @@ pub fn list_open_handles(
         }
     }
 
-    if let Some(cluster) = directory_cluster {
+    if let Some(identity) = directory_identity {
         let _guard = OpenDirectoriesLockGuard::acquire();
         let entries = unsafe { &*OPEN_DIRECTORIES.0.get() };
-        for entry in entries.iter().filter(|entry| entry.active && entry.cluster == cluster) {
+        for entry in entries.iter().filter(|entry| entry.active && entry.identity == Some(identity)) {
             if required < output.len() {
                 output[required] = OpenHandleRecord {
                     process_id: entry.owner_pid,
@@ -912,22 +901,15 @@ pub fn list_open_handles(
         }
     }
 
-    Ok((required, directory_cluster.is_some()))
+    Ok((required, directory_identity.is_some()))
 }
 
 /// Resolves a directory path to its stable FAT32 cluster identity.
-pub fn directory_identity(path: &[u8]) -> Result<u32, VfsError> {
+pub fn directory_identity(path: &[u8]) -> Result<DirectoryIdentity, VfsError> {
     let _guard = VfsLockGuard::acquire();
-    if !MOUNTED.load(Ordering::Acquire) {
-        return Err(VfsError::NotMounted);
-    }
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
-        .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .directory_identity(&mut device, path)
-        .map_err(VfsError::Fat32)
+    if !MOUNTED.load(Ordering::Acquire) { return Err(VfsError::NotMounted); }
+    let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
+    volume.directory_identity(&mut VirtioBlockDevice, path)
 }
 
 /// Returns whether ancestor_path names the same directory as, or a parent
@@ -941,13 +923,8 @@ pub fn directory_is_ancestor_or_equal(
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
-        .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .directory_is_ancestor_or_equal(&mut device, ancestor_path, candidate_path)
-        .map_err(VfsError::Fat32)
+    let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
+    volume.directory_is_ancestor_or_equal(&mut VirtioBlockDevice, ancestor_path, candidate_path)
 }
 
 /// Encodes as many complete Shinu directory records as fit. The cursor is
@@ -960,9 +937,7 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
-        .ok_or(VfsError::NotMounted)?;
+    let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let mut cursor = directory.cursor.clone();
     let mut written = 0usize;
@@ -971,8 +946,7 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
         // Advance a candidate cursor first. If the next record does not fit,
         // leave the committed cursor before that entry for the next syscall.
         let mut next_cursor = cursor.clone();
-        let Some(entry) = volume.next_directory_entry(&mut device, &mut next_cursor)
-            .map_err(VfsError::Fat32)? else {
+        let Some(entry) = volume.next_directory_entry(&mut device, &mut next_cursor)? else {
             cursor = next_cursor;
             break;
         };
@@ -1014,7 +988,7 @@ pub fn read_directory_batch(directory: &mut Directory, output: &mut [u8]) -> Res
 /// must not re-enter VFS; this preserves the original listing consistency contract.
 pub fn list_directory<F>(path: &[u8], visitor: F) -> Result<(), VfsError>
 where
-    F: FnMut(fat32::DirectoryEntryInfo),
+    F: FnMut(DirectoryEntryInfo),
 {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
