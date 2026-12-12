@@ -386,24 +386,55 @@ impl Volume {
         for block in 1..geometry.data_start {
             write_block(device, partition_start_lba, block, &zero)?;
         }
+        // Reserve inode zero and allocate the root plus the initial system directory tree.
         let mut inode_bitmap = [0u8; BLOCK_SIZE];
-        inode_bitmap[0] = 0b0000_0011; // inode 0 reserved; root inode 1 allocated.
+        for inode in 0..=15usize { inode_bitmap[inode / 8] |= 1 << (inode % 8); }
         write_block(device, partition_start_lba, geometry.inode_bitmap_start, &inode_bitmap)?;
         let mut block_bitmap = [0u8; BLOCK_SIZE];
-        block_bitmap[0] = 1; // first data block is the root directory.
+        for block in 0..15usize { block_bitmap[block / 8] |= 1 << (block % 8); }
         write_block(device, partition_start_lba, geometry.block_bitmap_start, &block_bitmap)?;
-        let root = Inode {
-            number:ROOT_INODE, generation:1, kind:2, flags:0, size:BLOCK_SIZE as u64,
-            allocated_blocks:1, parent:ROOT_INODE, extent_count:1,
-            extents:[Extent { logical_start:0, physical_start:geometry.data_start, block_count:1 },Extent::default(),Extent::default(),Extent::default()],
-        }.encode()?;
-        let mut inode_block = [0u8;BLOCK_SIZE];
-        inode_block[..INODE_SIZE].copy_from_slice(&root);
-        write_block(device, partition_start_lba, geometry.inode_table_start, &inode_block)?;
-        let mut root_dir = [0u8;BLOCK_SIZE];
-        // Directory records are variable-length, 8-byte aligned. Root starts empty.
-        root_dir[0..16].fill(0);
+
+        let directories: [(&str, u64, u64); 14] = [
+            ("bin",2,ROOT_INODE),("boot",3,ROOT_INODE),("dev",4,ROOT_INODE),
+            ("etc",5,ROOT_INODE),("home",6,ROOT_INODE),("lib",7,ROOT_INODE),
+            ("mnt",8,ROOT_INODE),("proc",9,ROOT_INODE),("sys",10,ROOT_INODE),
+            ("tmp",11,ROOT_INODE),("usr",12,ROOT_INODE),("var",13,ROOT_INODE),
+            ("bin",14,12),("lib",15,12),
+        ];
+        let mut root_dir = [0u8; BLOCK_SIZE];
+        let mut root_offset = 0usize;
+        for (name, inode, _) in directories.iter().take(12) {
+            root_offset = append_directory_record(&mut root_dir, root_offset, *inode, name)?;
+        }
+        let mut usr_dir = [0u8; BLOCK_SIZE];
+        let mut usr_offset = 0usize;
+        for (name, inode, _) in directories.iter().skip(12) {
+            usr_offset = append_directory_record(&mut usr_dir, usr_offset, *inode, name)?;
+        }
         write_block(device, partition_start_lba, geometry.data_start, &root_dir)?;
+        write_block(device, partition_start_lba, geometry.data_start + 11, &usr_dir)?;
+
+        let mut inode_blocks = [[0u8; BLOCK_SIZE]; 1];
+        let root = make_directory_inode(ROOT_INODE, ROOT_INODE, geometry.data_start).encode()?;
+        inode_blocks[0][INODE_SIZE..INODE_SIZE*2].copy_from_slice(&root);
+        for (name, inode, parent) in directories {
+            let data_block = geometry.data_start + inode - 1;
+            let encoded = make_directory_inode(inode, parent, data_block).encode()?;
+            let byte_offset = usize::try_from(inode).map_err(|_| Error::ArithmeticOverflow)?
+                .checked_mul(INODE_SIZE).ok_or(Error::ArithmeticOverflow)?;
+            let table_block = byte_offset / BLOCK_SIZE;
+            let within = byte_offset % BLOCK_SIZE;
+            if table_block == 0 {
+                inode_blocks[0][within..within+INODE_SIZE].copy_from_slice(&encoded);
+            } else {
+                let mut table = [0u8; BLOCK_SIZE];
+                read_block(device, partition_start_lba, geometry.inode_table_start + table_block as u64, &mut table)?;
+                table[within..within+INODE_SIZE].copy_from_slice(&encoded);
+                write_block(device, partition_start_lba, geometry.inode_table_start + table_block as u64, &table)?;
+            }
+            let _ = name;
+        }
+        write_block(device, partition_start_lba, geometry.inode_table_start, &inode_blocks[0])?;
         write_block(device, partition_start_lba, geometry.backup_superblock, &encoded)?;
         device.flush()?;
         write_block(device, partition_start_lba, 0, &encoded)?;
@@ -460,6 +491,30 @@ impl Volume {
     }
 
     pub const fn superblock(&self) -> Superblock { self.superblock }
+}
+
+
+fn make_directory_inode(number:u64,parent:u64,data_block:u64)->Inode {
+    Inode { number,generation:1,kind:2,flags:0,size:BLOCK_SIZE as u64,allocated_blocks:1,parent,
+        extent_count:1,extents:[Extent{logical_start:0,physical_start:data_block,block_count:1},Extent::default(),Extent::default(),Extent::default()] }
+}
+
+fn append_directory_record(block:&mut [u8;BLOCK_SIZE],offset:usize,inode:u64,name:&str)->Result<usize,Error>{
+    let name_bytes=name.as_bytes();
+    if name_bytes.is_empty() || name_bytes.len()>255 || name_bytes.contains(&b'/') || name_bytes.contains(&0) {
+        return Err(Error::CorruptMetadata);
+    }
+    let raw=DIRECTORY_HEADER_SIZE.checked_add(name_bytes.len()).ok_or(Error::ArithmeticOverflow)?;
+    let record_len=(raw+7)&!7;
+    let end=offset.checked_add(record_len).ok_or(Error::ArithmeticOverflow)?;
+    if end>BLOCK_SIZE || record_len>u16::MAX as usize { return Err(Error::TooSmall); }
+    put_u64(block,offset,inode);
+    put_u32(block,offset+8,1);
+    block[offset+11]=2;
+    put_u16(block,offset+12,record_len as u16);
+    block[offset+14]=name_bytes.len() as u8;
+    block[offset+16..offset+16+name_bytes.len()].copy_from_slice(name_bytes);
+    Ok(end)
 }
 
 fn write_block<B:BlockDevice>(device:&mut B,partition_start:u64,block:u64,bytes:&[u8;BLOCK_SIZE])->Result<(),Error>{
