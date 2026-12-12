@@ -1,0 +1,491 @@
+//! JFS (Jidaifs) v1 on-disk format and bounded volume bootstrap.
+//!
+//! JFS is Shinu's project-specific format. It is not compatible with IBM JFS.
+//! The first implementation layer deliberately keeps serialization and geometry
+//! independent of the VFS so they can be exercised against memory-backed devices.
+
+use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
+
+pub const BLOCK_SIZE: usize = 4096;
+pub const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;
+pub const FORMAT_VERSION: u32 = 1;
+pub const MAGIC: &[u8; 8] = b"JIDAIFS1";
+pub const INODE_SIZE: usize = 256;
+pub const MAX_TRANSACTION_BLOCKS: usize = 32;
+pub const MIN_JOURNAL_BLOCKS: u64 = 66;
+pub const MAX_JOURNAL_BLOCKS: u64 = 256;
+pub const ROOT_INODE: u64 = 1;
+pub const FEATURE_INCOMPAT_MASK: u64 = 0;
+
+const SUPERBLOCK_CRC_OFFSET: usize = 160;
+const JOURNAL_MAGIC: &[u8; 8] = b"JFSJNL01";
+const INODE_MAGIC: &[u8; 4] = b"JINO";
+const DIRECTORY_HEADER_SIZE: usize = 16;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Block(BlockError),
+    InvalidPartition,
+    TooSmall,
+    ArithmeticOverflow,
+    InvalidSuperblock,
+    ConflictingSuperblocks,
+    UnsupportedVersion,
+    UnsupportedFeature,
+    CorruptMetadata,
+    ReadOnly,
+    FlushUnsupported,
+    TransactionTooLarge,
+    JournalCorrupt,
+}
+
+impl From<BlockError> for Error {
+    fn from(value: BlockError) -> Self { Self::Block(value) }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Geometry {
+    pub total_blocks: u64,
+    pub journal_start: u64,
+    pub journal_blocks: u64,
+    pub inode_bitmap_start: u64,
+    pub inode_bitmap_blocks: u64,
+    pub block_bitmap_start: u64,
+    pub block_bitmap_blocks: u64,
+    pub inode_table_start: u64,
+    pub inode_table_blocks: u64,
+    pub data_start: u64,
+    pub data_blocks: u64,
+    pub backup_superblock: u64,
+    pub inode_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Superblock {
+    pub uuid: [u8; 16],
+    pub clean: bool,
+    pub total_blocks: u64,
+    pub geometry: Geometry,
+    pub journal_head: u64,
+    pub journal_tail: u64,
+    pub transaction_sequence: u64,
+    pub generation: u64,
+    pub compatible_features: u64,
+    pub read_only_features: u64,
+    pub incompatible_features: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VolumeInfo {
+    pub partition_start_lba: u64,
+    pub total_bytes: u64,
+    pub free_blocks_hint: u64,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Inode {
+    pub number: u64,
+    pub generation: u64,
+    pub kind: u8,
+    pub flags: u32,
+    pub size: u64,
+    pub allocated_blocks: u64,
+    pub parent: u64,
+    pub extent_count: u16,
+    pub extents: [Extent; 4],
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Extent {
+    pub logical_start: u64,
+    pub physical_start: u64,
+    pub block_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryRecord<'a> {
+    pub inode: u64,
+    pub generation: u64,
+    pub kind: u8,
+    pub name: &'a str,
+    pub record_length: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MetadataImage<'a> {
+    pub target_block: u64,
+    pub bytes: &'a [u8; BLOCK_SIZE],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Volume {
+    partition_start_lba: u64,
+    partition_sectors: u64,
+    superblock: Superblock,
+    read_only: bool,
+}
+
+impl Geometry {
+    pub fn calculate(partition_sectors: u64) -> Result<Self, Error> {
+        if partition_sectors % SECTORS_PER_BLOCK != 0 {
+            return Err(Error::InvalidPartition);
+        }
+        let total_blocks = partition_sectors / SECTORS_PER_BLOCK;
+        // A modest fixed journal keeps boot-time memory and replay work bounded.
+        let journal_blocks = (total_blocks / 256)
+            .clamp(MIN_JOURNAL_BLOCKS, MAX_JOURNAL_BLOCKS);
+        let inode_count = (total_blocks / 16).clamp(128, 65_536);
+        let inode_bitmap_blocks = div_ceil(inode_count, (BLOCK_SIZE * 8) as u64)?;
+        let inode_table_blocks = div_ceil(
+            inode_count.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?,
+            BLOCK_SIZE as u64,
+        )?;
+        let mut block_bitmap_blocks = 1u64;
+        let mut data_start;
+        let mut data_blocks;
+        loop {
+            let inode_bitmap_start = 1u64.checked_add(journal_blocks).ok_or(Error::ArithmeticOverflow)?;
+            let block_bitmap_start = inode_bitmap_start.checked_add(inode_bitmap_blocks).ok_or(Error::ArithmeticOverflow)?;
+            let inode_table_start = block_bitmap_start.checked_add(block_bitmap_blocks).ok_or(Error::ArithmeticOverflow)?;
+            data_start = inode_table_start.checked_add(inode_table_blocks).ok_or(Error::ArithmeticOverflow)?;
+            if data_start >= total_blocks.saturating_sub(1) { return Err(Error::TooSmall); }
+            data_blocks = total_blocks - data_start - 1;
+            let required = div_ceil(data_blocks, (BLOCK_SIZE * 8) as u64)?;
+            if required == block_bitmap_blocks { break; }
+            block_bitmap_blocks = required;
+        }
+        if total_blocks < MIN_JOURNAL_BLOCKS + 8 || data_blocks < 2 {
+            return Err(Error::TooSmall);
+        }
+        let inode_bitmap_start = 1 + journal_blocks;
+        let block_bitmap_start = inode_bitmap_start + inode_bitmap_blocks;
+        let inode_table_start = block_bitmap_start + block_bitmap_blocks;
+        Ok(Self {
+            total_blocks,
+            journal_start: 1,
+            journal_blocks,
+            inode_bitmap_start,
+            inode_bitmap_blocks,
+            block_bitmap_start,
+            block_bitmap_blocks,
+            inode_table_start,
+            inode_table_blocks,
+            data_start,
+            data_blocks,
+            backup_superblock: total_blocks - 1,
+            inode_count,
+        })
+    }
+
+    pub fn validate(self) -> Result<(), Error> {
+        let g = self;
+        if g.total_blocks < 2 || g.backup_superblock != g.total_blocks - 1
+            || g.journal_start != 1 || g.journal_blocks < MIN_JOURNAL_BLOCKS
+            || g.journal_blocks > MAX_JOURNAL_BLOCKS || g.inode_count < 2
+            || g.inode_count > 65_536 || g.data_blocks < 2
+        { return Err(Error::InvalidSuperblock); }
+        let regions = [
+            (g.journal_start, g.journal_blocks),
+            (g.inode_bitmap_start, g.inode_bitmap_blocks),
+            (g.block_bitmap_start, g.block_bitmap_blocks),
+            (g.inode_table_start, g.inode_table_blocks),
+            (g.data_start, g.data_blocks),
+        ];
+        let mut previous_end = 1u64;
+        for (start, length) in regions {
+            let end = start.checked_add(length).ok_or(Error::ArithmeticOverflow)?;
+            if length == 0 || start < previous_end || end > g.backup_superblock {
+                return Err(Error::InvalidSuperblock);
+            }
+            previous_end = end;
+        }
+        if g.data_start.checked_add(g.data_blocks) != Some(g.backup_superblock) {
+            return Err(Error::InvalidSuperblock);
+        }
+        if g.inode_bitmap_blocks < div_ceil(g.inode_count, (BLOCK_SIZE * 8) as u64)?
+            || g.inode_table_blocks < div_ceil(g.inode_count * INODE_SIZE as u64, BLOCK_SIZE as u64)?
+            || g.block_bitmap_blocks < div_ceil(g.data_blocks, (BLOCK_SIZE * 8) as u64)?
+        { return Err(Error::InvalidSuperblock); }
+        Ok(())
+    }
+}
+
+impl Superblock {
+    pub fn encode(self) -> Result<[u8; BLOCK_SIZE], Error> {
+        self.geometry.validate()?;
+        if self.total_blocks != self.geometry.total_blocks
+            || self.journal_head >= self.geometry.journal_blocks
+            || self.journal_tail >= self.geometry.journal_blocks
+        { return Err(Error::InvalidSuperblock); }
+        let mut bytes = [0u8; BLOCK_SIZE];
+        bytes[..8].copy_from_slice(MAGIC);
+        put_u32(&mut bytes, 8, FORMAT_VERSION);
+        put_u32(&mut bytes, 12, BLOCK_SIZE as u32);
+        bytes[16..32].copy_from_slice(&self.uuid);
+        bytes[32] = u8::from(self.clean);
+        put_u64(&mut bytes, 40, self.total_blocks);
+        let g = self.geometry;
+        for (offset, value) in [
+            (48,g.journal_start),(56,g.journal_blocks),(64,g.inode_bitmap_start),
+            (72,g.inode_bitmap_blocks),(80,g.block_bitmap_start),(88,g.block_bitmap_blocks),
+            (96,g.inode_table_start),(104,g.inode_table_blocks),(112,g.data_start),
+            (120,g.data_blocks),(128,g.backup_superblock),(136,g.inode_count),
+            (144,self.journal_head),(152,self.journal_tail),(168,self.transaction_sequence),
+            (176,self.generation),(184,self.compatible_features),(192,self.read_only_features),
+            (200,self.incompatible_features),
+        ] { put_u64(&mut bytes, offset, value); }
+        let crc = crc32c(&bytes);
+        put_u32(&mut bytes, SUPERBLOCK_CRC_OFFSET, crc);
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8; BLOCK_SIZE]) -> Result<Self, Error> {
+        if &bytes[..8] != MAGIC { return Err(Error::InvalidSuperblock); }
+        if get_u32(bytes, 8)? != FORMAT_VERSION { return Err(Error::UnsupportedVersion); }
+        if get_u32(bytes, 12)? as usize != BLOCK_SIZE { return Err(Error::InvalidSuperblock); }
+        if bytes[32] > 1 || bytes[33..40].iter().any(|byte| *byte != 0)
+            || bytes[208..].iter().any(|byte| *byte != 0)
+        { return Err(Error::InvalidSuperblock); }
+        let stored_crc = get_u32(bytes, SUPERBLOCK_CRC_OFFSET)?;
+        let mut checked = *bytes;
+        checked[SUPERBLOCK_CRC_OFFSET..SUPERBLOCK_CRC_OFFSET + 4].fill(0);
+        if crc32c(&checked) != stored_crc { return Err(Error::InvalidSuperblock); }
+        let g = Geometry {
+            total_blocks: get_u64(bytes,40)?,
+            journal_start: get_u64(bytes,48)?, journal_blocks: get_u64(bytes,56)?,
+            inode_bitmap_start: get_u64(bytes,64)?, inode_bitmap_blocks: get_u64(bytes,72)?,
+            block_bitmap_start: get_u64(bytes,80)?, block_bitmap_blocks: get_u64(bytes,88)?,
+            inode_table_start: get_u64(bytes,96)?, inode_table_blocks: get_u64(bytes,104)?,
+            data_start: get_u64(bytes,112)?, data_blocks: get_u64(bytes,120)?,
+            backup_superblock: get_u64(bytes,128)?, inode_count: get_u64(bytes,136)?,
+        };
+        g.validate()?;
+        let total_blocks = get_u64(bytes,40)?;
+        if total_blocks != g.total_blocks { return Err(Error::InvalidSuperblock); }
+        let incompatible_features = get_u64(bytes,200)?;
+        if incompatible_features & !FEATURE_INCOMPAT_MASK != 0 { return Err(Error::UnsupportedFeature); }
+        let journal_head = get_u64(bytes,144)?;
+        let journal_tail = get_u64(bytes,152)?;
+        if journal_head >= g.journal_blocks || journal_tail >= g.journal_blocks {
+            return Err(Error::InvalidSuperblock);
+        }
+        Ok(Self {
+            uuid: bytes[16..32].try_into().map_err(|_| Error::InvalidSuperblock)?,
+            clean: bytes[32] == 1, total_blocks, geometry: g,
+            journal_head, journal_tail, transaction_sequence: get_u64(bytes,168)?,
+            generation: get_u64(bytes,176)?, compatible_features: get_u64(bytes,184)?,
+            read_only_features: get_u64(bytes,192)?, incompatible_features,
+        })
+    }
+}
+
+impl Inode {
+    pub fn encode(self) -> Result<[u8; INODE_SIZE], Error> {
+        if self.number == 0 || self.generation == 0 || self.extent_count as usize > self.extents.len() {
+            return Err(Error::CorruptMetadata);
+        }
+        let mut bytes = [0u8; INODE_SIZE];
+        bytes[..4].copy_from_slice(INODE_MAGIC);
+        put_u64(&mut bytes,8,self.number);
+        put_u64(&mut bytes,16,self.generation);
+        bytes[24] = self.kind;
+        put_u32(&mut bytes,28,self.flags);
+        put_u64(&mut bytes,32,self.size);
+        put_u64(&mut bytes,40,self.allocated_blocks);
+        put_u64(&mut bytes,48,self.parent);
+        put_u16(&mut bytes,56,self.extent_count);
+        for (i,e) in self.extents.iter().enumerate() {
+            let o = 64 + i * 24;
+            put_u64(&mut bytes,o,e.logical_start);
+            put_u64(&mut bytes,o+8,e.physical_start);
+            put_u32(&mut bytes,o+16,e.block_count);
+        }
+        let crc = crc32c(&bytes);
+        put_u32(&mut bytes,252,crc);
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8; INODE_SIZE], data_start: u64, data_end: u64) -> Result<Self, Error> {
+        if &bytes[..4] != INODE_MAGIC || bytes[25..28].iter().any(|b| *b != 0)
+            || bytes[58..64].iter().any(|b| *b != 0) || bytes[160..252].iter().any(|b| *b != 0)
+        { return Err(Error::CorruptMetadata); }
+        let stored = get_u32(bytes,252)?;
+        let mut checked = *bytes;
+        checked[252..256].fill(0);
+        if crc32c(&checked) != stored { return Err(Error::CorruptMetadata); }
+        let count = get_u16(bytes,56)? as usize;
+        if count > 4 { return Err(Error::CorruptMetadata); }
+        let mut extents = [Extent::default();4];
+        let mut previous_logical_end = 0u64;
+        for i in 0..count {
+            let o = 64 + i * 24;
+            let e = Extent { logical_start:get_u64(bytes,o)?, physical_start:get_u64(bytes,o+8)?, block_count:get_u32(bytes,o+16)? };
+            if bytes[o+20..o+24].iter().any(|b| *b != 0) || e.block_count == 0
+                || e.logical_start < previous_logical_end || e.physical_start < data_start
+            { return Err(Error::CorruptMetadata); }
+            let physical_end = e.physical_start.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
+            let logical_end = e.logical_start.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
+            if physical_end > data_end { return Err(Error::CorruptMetadata); }
+            previous_logical_end = logical_end;
+            extents[i] = e;
+        }
+        if extents[count..].iter().any(|e| *e != Extent::default()) { return Err(Error::CorruptMetadata); }
+        Ok(Self {
+            number:get_u64(bytes,8)?, generation:get_u64(bytes,16)?, kind:bytes[24],
+            flags:get_u32(bytes,28)?, size:get_u64(bytes,32)?, allocated_blocks:get_u64(bytes,40)?,
+            parent:get_u64(bytes,48)?, extent_count:count as u16, extents,
+        })
+    }
+}
+
+pub fn parse_directory_record(block: &[u8; BLOCK_SIZE], offset: usize) -> Result<Option<DirectoryRecord<'_>>, Error> {
+    if offset >= BLOCK_SIZE || offset % 8 != 0 || BLOCK_SIZE - offset < DIRECTORY_HEADER_SIZE {
+        return Err(Error::CorruptMetadata);
+    }
+    let record_len = get_u16(block,offset+12)? as usize;
+    if record_len == 0 { return Ok(None); }
+    let name_len = block[offset+14] as usize;
+    if record_len < DIRECTORY_HEADER_SIZE || record_len % 8 != 0
+        || offset.checked_add(record_len).filter(|end| *end <= BLOCK_SIZE).is_none()
+        || name_len == 0 || name_len > 255 || DIRECTORY_HEADER_SIZE + name_len > record_len
+        || block[offset+15] != 0
+    { return Err(Error::CorruptMetadata); }
+    let name_bytes = &block[offset+DIRECTORY_HEADER_SIZE..offset+DIRECTORY_HEADER_SIZE+name_len];
+    let name = core::str::from_utf8(name_bytes).map_err(|_| Error::CorruptMetadata)?;
+    if name.as_bytes().contains(&b'/') || name.as_bytes().contains(&0) || name == "." || name == ".." {
+        return Err(Error::CorruptMetadata);
+    }
+    let padding_start = offset + DIRECTORY_HEADER_SIZE + name_len;
+    let padding_end = offset + record_len;
+    if block[padding_start..padding_end].iter().any(|byte| *byte != 0) {
+        return Err(Error::CorruptMetadata);
+    }
+    Ok(Some(DirectoryRecord {
+        inode:get_u64(block,offset)?, generation:get_u32(block,offset+8)? as u64,
+        kind:block[offset+11], name, record_length:record_len as u16,
+    }))
+}
+
+impl Volume {
+    pub fn format<B: BlockDevice>(device: &mut B, partition_start_lba: u64, partition_sectors: u64, uuid: [u8;16]) -> Result<Self, Error> {
+        let info = device.info()?;
+        let end = partition_start_lba.checked_add(partition_sectors).ok_or(Error::ArithmeticOverflow)?;
+        if partition_start_lba == 0 || partition_sectors == 0 || end > info.capacity_sectors
+            || info.device_read_only { return Err(Error::InvalidPartition); }
+        if !info.flush_supported { return Err(Error::FlushUnsupported); }
+        let geometry = Geometry::calculate(partition_sectors)?;
+        let superblock = Superblock {
+            uuid, clean:true, total_blocks:geometry.total_blocks, geometry,
+            journal_head:0, journal_tail:0, transaction_sequence:0, generation:1,
+            compatible_features:0, read_only_features:0, incompatible_features:0,
+        };
+        let encoded = superblock.encode()?;
+        // Initialize only metadata and the root directory block within this partition.
+        let zero = [0u8; BLOCK_SIZE];
+        for block in 1..geometry.data_start {
+            write_block(device, partition_start_lba, block, &zero)?;
+        }
+        let mut inode_bitmap = [0u8; BLOCK_SIZE];
+        inode_bitmap[0] = 0b0000_0011; // inode 0 reserved; root inode 1 allocated.
+        write_block(device, partition_start_lba, geometry.inode_bitmap_start, &inode_bitmap)?;
+        let mut block_bitmap = [0u8; BLOCK_SIZE];
+        block_bitmap[0] = 1; // first data block is the root directory.
+        write_block(device, partition_start_lba, geometry.block_bitmap_start, &block_bitmap)?;
+        let root = Inode {
+            number:ROOT_INODE, generation:1, kind:2, flags:0, size:BLOCK_SIZE as u64,
+            allocated_blocks:1, parent:ROOT_INODE, extent_count:1,
+            extents:[Extent { logical_start:0, physical_start:geometry.data_start, block_count:1 },Extent::default(),Extent::default(),Extent::default()],
+        }.encode()?;
+        let mut inode_block = [0u8;BLOCK_SIZE];
+        inode_block[..INODE_SIZE].copy_from_slice(&root);
+        write_block(device, partition_start_lba, geometry.inode_table_start, &inode_block)?;
+        let mut root_dir = [0u8;BLOCK_SIZE];
+        // Directory records are variable-length, 8-byte aligned. Root starts empty.
+        root_dir[0..16].fill(0);
+        write_block(device, partition_start_lba, geometry.data_start, &root_dir)?;
+        write_block(device, partition_start_lba, geometry.backup_superblock, &encoded)?;
+        device.flush()?;
+        write_block(device, partition_start_lba, 0, &encoded)?;
+        device.flush()?;
+        Self::mount(device, partition_start_lba, partition_sectors)
+    }
+
+    pub fn mount<B: BlockDevice>(device: &mut B, partition_start_lba: u64, partition_sectors: u64) -> Result<Self, Error> {
+        let info = device.info()?;
+        let end = partition_start_lba.checked_add(partition_sectors).ok_or(Error::ArithmeticOverflow)?;
+        if partition_start_lba == 0 || partition_sectors == 0 || end > info.capacity_sectors
+            || partition_sectors % SECTORS_PER_BLOCK != 0 { return Err(Error::InvalidPartition); }
+        let total_blocks = partition_sectors / SECTORS_PER_BLOCK;
+        if total_blocks < 2 { return Err(Error::TooSmall); }
+        let mut primary_bytes = [0u8;BLOCK_SIZE];
+        let mut backup_bytes = [0u8;BLOCK_SIZE];
+        read_block(device,partition_start_lba,0,&mut primary_bytes)?;
+        read_block(device,partition_start_lba,total_blocks-1,&mut backup_bytes)?;
+        let primary = Superblock::decode(&primary_bytes);
+        let backup = Superblock::decode(&backup_bytes);
+        let superblock = match (primary,backup) {
+            (Ok(a),Ok(b)) if a == b => a,
+            (Ok(_),Ok(_)) => return Err(Error::ConflictingSuperblocks),
+            (Ok(a),Err(_)) => a,
+            (Err(_),Ok(b)) => b,
+            (Err(Error::UnsupportedVersion),_) | (_,Err(Error::UnsupportedVersion)) => return Err(Error::UnsupportedVersion),
+            (Err(Error::UnsupportedFeature),_) | (_,Err(Error::UnsupportedFeature)) => return Err(Error::UnsupportedFeature),
+            _ => return Err(Error::InvalidSuperblock),
+        };
+        if superblock.total_blocks != total_blocks { return Err(Error::InvalidSuperblock); }
+        let read_only = info.device_read_only || !info.flush_supported;
+        if !superblock.clean { return Err(Error::JournalCorrupt); } // Replay is added with the journal engine; never guess.
+        let mut inode_bitmap = [0u8;BLOCK_SIZE];
+        read_block(device,partition_start_lba,superblock.geometry.inode_bitmap_start,&mut inode_bitmap)?;
+        if inode_bitmap[0] & 0b10 == 0 { return Err(Error::CorruptMetadata); }
+        let mut inode_block = [0u8;BLOCK_SIZE];
+        read_block(device,partition_start_lba,superblock.geometry.inode_table_start,&mut inode_block)?;
+        let mut inode_bytes = [0u8;INODE_SIZE];
+        inode_bytes.copy_from_slice(&inode_block[..INODE_SIZE]);
+        let root = Inode::decode(&inode_bytes,superblock.geometry.data_start,superblock.geometry.backup_superblock)?;
+        if root.number != ROOT_INODE || root.kind != 2 || root.parent != ROOT_INODE {
+            return Err(Error::CorruptMetadata);
+        }
+        Ok(Self { partition_start_lba, partition_sectors, superblock, read_only })
+    }
+
+    pub const fn info(&self) -> VolumeInfo {
+        VolumeInfo {
+            partition_start_lba:self.partition_start_lba,
+            total_bytes:self.partition_sectors * SECTOR_SIZE as u64,
+            free_blocks_hint:self.superblock.geometry.data_blocks.saturating_sub(1),
+            read_only:self.read_only,
+        }
+    }
+
+    pub const fn superblock(&self) -> Superblock { self.superblock }
+}
+
+fn write_block<B:BlockDevice>(device:&mut B,partition_start:u64,block:u64,bytes:&[u8;BLOCK_SIZE])->Result<(),Error>{
+    let lba=partition_start.checked_add(block.checked_mul(SECTORS_PER_BLOCK).ok_or(Error::ArithmeticOverflow)?).ok_or(Error::ArithmeticOverflow)?;
+    device.write_sectors(lba,bytes).map_err(Error::Block)
+}
+fn read_block<B:BlockDevice>(device:&mut B,partition_start:u64,block:u64,bytes:&mut[u8;BLOCK_SIZE])->Result<(),Error>{
+    let lba=partition_start.checked_add(block.checked_mul(SECTORS_PER_BLOCK).ok_or(Error::ArithmeticOverflow)?).ok_or(Error::ArithmeticOverflow)?;
+    device.read_sectors(lba,bytes).map_err(Error::Block)
+}
+fn div_ceil(value:u64,divisor:u64)->Result<u64,Error>{
+    value.checked_add(divisor-1).ok_or(Error::ArithmeticOverflow).map(|v|v/divisor)
+}
+fn put_u16(b:&mut[u8],o:usize,v:u16){b[o..o+2].copy_from_slice(&v.to_le_bytes());}
+fn put_u32(b:&mut[u8],o:usize,v:u32){b[o..o+4].copy_from_slice(&v.to_le_bytes());}
+fn put_u64(b:&mut[u8],o:usize,v:u64){b[o..o+8].copy_from_slice(&v.to_le_bytes());}
+fn get_u16(b:&[u8],o:usize)->Result<u16,Error>{Ok(u16::from_le_bytes(b.get(o..o+2).ok_or(Error::CorruptMetadata)?.try_into().map_err(|_|Error::CorruptMetadata)?))}
+fn get_u32(b:&[u8],o:usize)->Result<u32,Error>{Ok(u32::from_le_bytes(b.get(o..o+4).ok_or(Error::CorruptMetadata)?.try_into().map_err(|_|Error::CorruptMetadata)?))}
+fn get_u64(b:&[u8],o:usize)->Result<u64,Error>{Ok(u64::from_le_bytes(b.get(o..o+8).ok_or(Error::CorruptMetadata)?.try_into().map_err(|_|Error::CorruptMetadata)?))}
+
+/// Castagnoli CRC used by the JFS v1 disk format.
+pub fn crc32c(bytes:&[u8])->u32{
+    let mut crc=!0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 { crc=(crc>>1) ^ (0x82F6_3B78 & (0u32.wrapping_sub(crc&1))); }
+    }
+    !crc
+}

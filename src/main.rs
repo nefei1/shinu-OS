@@ -46,6 +46,7 @@ mod i8042;
 mod input;
 mod interrupts;
 mod ipc;
+mod jfs;
 mod keyboard;
 mod memory;
 mod mouse;
