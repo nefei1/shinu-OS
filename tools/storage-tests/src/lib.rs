@@ -613,7 +613,7 @@ fn existing_fat32_mount_does_not_write_to_disk() {
     let mut disk = MemoryDisk::new(80_000);
     let mut mbr = [0u8; SECTOR_SIZE];
     let offset = 446;
-    mbr[offset + 4] = partition::MBR_TYPE_FAT32_LBA;
+    mbr[offset + 4] = 0x0C;
     mbr[offset + 8..offset + 12].copy_from_slice(&2048u32.to_le_bytes());
     mbr[offset + 12..offset + 16].copy_from_slice(&70_000u32.to_le_bytes());
     mbr[510] = 0x55;
