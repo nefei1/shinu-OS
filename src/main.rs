@@ -61,6 +61,7 @@ mod terminal;
 mod tty;
 mod user;
 mod user_layout;
+mod user_mapping;
 mod vfs;
 mod virtio_blk;
 
