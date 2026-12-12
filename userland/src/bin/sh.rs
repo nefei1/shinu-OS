@@ -977,6 +977,7 @@ fn run_file_handle_self_test(process_id: u64) -> bool {
     let renamed = b"/bin/.shinu-fs-selftest/renamed.txt";
 
     let file = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILE_HANDLE_OPEN_RETURNED\n");
     if file < 3 || runtime::write_all(file as u64, b"alpha") != 5
         || runtime::ftruncate(file as u64, 3) != 0
         || runtime::close(file as u64) != 0
@@ -1244,9 +1245,16 @@ fn run_filesystem_mutation_self_test() {
     }
 
     let process_id = runtime::getpid() as u64;
-    if !run_file_handle_self_test(process_id)
-        || !run_directory_handle_self_test()
-        || !run_cwd_component_guard_self_test()
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILESYSTEM_MUTATION_BEGIN\n");
+    if !run_file_handle_self_test(process_id) {
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILE_HANDLE_SELFTEST_OK\n");
+    if !run_directory_handle_self_test() {
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"SHINU_DIRECTORY_HANDLE_SELFTEST_OK\n");
+    if !run_cwd_component_guard_self_test()
         || !run_cwd_identity_alias_self_test(process_id)
         || !run_cwd_ancestor_lsof_self_test(process_id)
     {
