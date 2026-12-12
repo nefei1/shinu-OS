@@ -725,7 +725,38 @@ fn run_jfs_vfs_self_test() {
     {
         fail_storage_self_test(b"JFS nested file cleanup failed");
     }
-    serial_write(b"SHINU_VFS_JFS_MUTATIONS_OK\r\nSHINU_VFS_JFS_TEST_OK\r\n");
+    serial_write(b"SHINU_VFS_JFS_MUTATIONS_OK\r\n");
+    run_jfs_reboot_persistence_self_test();
+    serial_write(b"SHINU_VFS_JFS_TEST_OK\r\n");
+}
+
+fn run_jfs_reboot_persistence_self_test() {
+    const PATH: &[u8] = b"/var/.shinu-jfs-reboot-marker";
+    const CONTENT: &[u8] = b"SHINU-JFS-REBOOT-PERSISTENCE-V1";
+    match vfs::open(PATH) {
+        Ok(mut file) => {
+            let mut actual = [0u8; CONTENT.len()];
+            if file.size() != CONTENT.len() as u64
+                || vfs::read(&mut file, &mut actual).ok() != Some(CONTENT.len())
+                || actual != CONTENT
+            {
+                fail_storage_self_test(b"JFS reboot persistence marker is invalid");
+            }
+            serial_write(b"SHINU_VFS_JFS_REBOOT_MOUNT_OK\r\n");
+        }
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
+            let mut file = match vfs::create(PATH) {
+                Ok(file) => file,
+                Err(_) => fail_storage_self_test(b"JFS reboot persistence marker creation failed"),
+            };
+            if vfs::write(&mut file, CONTENT).ok() != Some(CONTENT.len()) {
+                fail_storage_self_test(b"JFS reboot persistence marker write failed");
+            }
+            drop(file);
+            serial_write(b"SHINU_VFS_JFS_REBOOT_MARKER_CREATED\r\n");
+        }
+        Err(_) => fail_storage_self_test(b"JFS reboot persistence marker lookup failed"),
+    }
 }
 
 fn run_vfs_self_test() {
