@@ -100,7 +100,7 @@ jobs:
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition_provision.rs tools/storage-tests/src/lib.rs \
             src/user_layout.rs userland/src/user_heap.rs userland/src/allocator.rs \
-            tools/user-heap-tests/src/lib.rs
+            tools/user-heap-tests/src/lib.rs abi/user_mapping.rs tools/user-mapping-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
@@ -122,6 +122,9 @@ jobs:
 
       - name: Test bounded userland heap allocator
         run: cargo +nightly-2026-06-07 test --manifest-path tools/user-heap-tests/Cargo.toml
+
+      - name: Test bounded anonymous user mappings
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/user-mapping-tests/Cargo.toml
 
   userland-build:
     name: Build and validate freestanding userland

@@ -12,6 +12,22 @@ pub const USER_HEAP_END: u64 = USER_HEAP_BASE + USER_HEAP_SIZE;
 pub const USER_HEAP_TRAILING_GUARD_END: u64 = USER_HEAP_END + PAGE_SIZE;
 pub const MAX_USER_HEAP_PAGES: usize = (USER_HEAP_SIZE / PAGE_SIZE) as usize;
 pub const MAX_GLOBAL_USER_HEAP_PAGES: usize = (32 * 1024 * 1024) / PAGE_SIZE as usize;
+pub const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
+pub const MAX_GLOBAL_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_GLOBAL_PAGES;
+pub const MAX_GLOBAL_DYNAMIC_USER_PAGES: usize = crate::user_mapping_abi::MAX_GLOBAL_DYNAMIC_PAGES;
+
+pub const USER_MAPPING_GUARD_BASE: u64 = USER_HEAP_TRAILING_GUARD_END;
+pub const USER_MAPPING_GUARD_SIZE: u64 = 2 * 1024 * 1024;
+pub const USER_MAPPING_GUARD_END: u64 = USER_MAPPING_GUARD_BASE + USER_MAPPING_GUARD_SIZE;
+pub const USER_MAPPING_ARENA_BASE: u64 =
+    (USER_MAPPING_GUARD_END + (2 * 1024 * 1024 - 1)) & !(2 * 1024 * 1024 - 1);
+pub const USER_MAPPING_ARENA_SIZE: u64 = 1024 * 1024 * 1024;
+pub const USER_MAPPING_ARENA_END: u64 = USER_MAPPING_ARENA_BASE + USER_MAPPING_ARENA_SIZE;
+pub const USER_MAPPING_TRAILING_GUARD_SIZE: u64 = 2 * 1024 * 1024;
+pub const USER_MAPPING_TRAILING_GUARD_END: u64 =
+    USER_MAPPING_ARENA_END + USER_MAPPING_TRAILING_GUARD_SIZE;
+pub const USER_MAPPING_ARENA_PAGES: usize =
+    (USER_MAPPING_ARENA_SIZE / PAGE_SIZE) as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeapGrowthLimitError {
@@ -53,6 +69,14 @@ const _: () = assert!(USER_HEAP_GUARD_SIZE >= 2 * 1024 * 1024);
 const _: () = assert!(USER_HEAP_BASE % PAGE_SIZE == 0);
 const _: () = assert!(USER_HEAP_SIZE % PAGE_SIZE == 0);
 const _: () = assert!(USER_HEAP_END <= USER_CANONICAL_LIMIT);
+const _: () = assert!(USER_HEAP_TRAILING_GUARD_END < USER_MAPPING_GUARD_END);
+const _: () = assert!(USER_MAPPING_GUARD_END <= USER_MAPPING_ARENA_BASE);
+const _: () = assert!(USER_MAPPING_ARENA_BASE % (2 * 1024 * 1024) == 0);
+const _: () = assert!(USER_MAPPING_ARENA_SIZE % PAGE_SIZE == 0);
+const _: () = assert!(USER_MAPPING_ARENA_END <= USER_CANONICAL_LIMIT);
+const _: () = assert!(USER_MAPPING_ARENA_END < USER_MAPPING_TRAILING_GUARD_END);
+const _: () = assert!(USER_MAPPING_TRAILING_GUARD_END < USER_STACK_BASE);
+const _: () = assert!(USER_MAPPING_ARENA_PAGES == 262_144);
 const _: () = assert!(USER_HEAP_TRAILING_GUARD_END < USER_STACK_BASE);
 const _: () = assert!(USER_STACK_END <= USER_CANONICAL_LIMIT);
 const _: () = assert!(USER_HEAP_TRAILING_GUARD_END < USER_ELF_ADDRESS_END);
@@ -66,5 +90,8 @@ pub const fn overlaps_reserved(start: u64, end: u64) -> bool {
             || overlaps(start, end, USER_HEAP_GUARD_BASE, USER_HEAP_BASE)
             || overlaps(start, end, USER_HEAP_BASE, USER_HEAP_END)
             || overlaps(start, end, USER_HEAP_END, USER_HEAP_TRAILING_GUARD_END)
+            || overlaps(start, end, USER_MAPPING_GUARD_BASE, USER_MAPPING_ARENA_BASE)
+            || overlaps(start, end, USER_MAPPING_ARENA_BASE, USER_MAPPING_ARENA_END)
+            || overlaps(start, end, USER_MAPPING_ARENA_END, USER_MAPPING_TRAILING_GUARD_END)
             || overlaps(start, end, USER_STACK_BASE, USER_STACK_END))
 }

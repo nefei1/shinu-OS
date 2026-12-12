@@ -10,6 +10,8 @@ mod directory_abi;
 mod open_handle_abi;
 #[path = "../abi/shared_memory.rs"]
 mod shared_memory_abi;
+#[path = "../abi/user_mapping.rs"]
+mod user_mapping_abi;
 
 use core::{
     alloc::Layout,
