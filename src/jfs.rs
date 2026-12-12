@@ -832,7 +832,7 @@ impl Volume {
             journal_head,
             transaction_sequence,
             checkpoint_generation,
-            free_blocks_hint: geometry.data_blocks.saturating_sub(15),
+            free_blocks_hint,
         })
     }
 

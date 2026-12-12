@@ -342,6 +342,8 @@ impl Volume {
         images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
         images.push(MetadataImage { target_block: parent_block, bytes: &parent_bytes });
         self.commit_metadata(device, &images)?;
+        self.free_blocks_hint = self.free_blocks_hint.checked_add(inode.allocated_blocks)
+            .filter(|free| *free <= self.superblock.geometry.data_blocks).ok_or(Error::CorruptMetadata)?;
         Ok(())
     }
 
@@ -447,10 +449,14 @@ impl Volume {
         let old_blocks = div_ceil(inode.size, BLOCK_SIZE as u64)?;
         let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
         let mut bitmap_updates: Vec<(u64, [u8; BLOCK_SIZE])> = Vec::new();
+        let mut allocated_delta = 0u64;
+        let mut freed_delta = 0u64;
         let mut tail_after_commit: Option<(u64, [u8; BLOCK_SIZE])> = None;
 
         if new_size > inode.size {
             let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
+            if extra > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
+            allocated_delta = extra;
             if extra != 0 {
                 let count = u32::try_from(extra).map_err(|_| Error::FileTooLarge)?;
                 let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, count)?;
@@ -491,6 +497,7 @@ impl Volume {
                 write_block(device, self.partition_start_lba, self.physical_block(&inode, logical)?, &tail)?;
             }
         } else {
+            freed_delta = old_blocks - new_blocks;
             // Determine all bitmap blocks before writing the last retained data block.
             let mut bitmap_indices: Vec<u64> = Vec::new();
             for extent in &inode.extents[..inode.extent_count as usize] {
@@ -567,6 +574,8 @@ impl Volume {
             bytes: &inode_table,
         });
         self.commit_metadata(device, &images)?;
+        self.free_blocks_hint = self.free_blocks_hint.checked_sub(allocated_delta).ok_or(Error::CorruptMetadata)?
+            .checked_add(freed_delta).filter(|free| *free <= self.superblock.geometry.data_blocks).ok_or(Error::CorruptMetadata)?;
         file.size = new_size;
         if file.position > new_size { file.position = new_size; }
         Ok(())
@@ -604,6 +613,7 @@ impl Volume {
         let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
         let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
         let mut block_bitmap_update: Option<(u64, [u8; BLOCK_SIZE])> = None;
+        if extra > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
         if extra != 0 {
             let count = u32::try_from(extra).map_err(|_| Error::FileTooLarge)?;
             let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, count)?;
@@ -680,6 +690,9 @@ impl Volume {
         } else if let Err(error) = device.flush() {
             self.read_only = true;
             return Err(Error::Block(error));
+        }
+        if extra != 0 {
+            self.free_blocks_hint = self.free_blocks_hint.checked_sub(extra).ok_or(Error::CorruptMetadata)?;
         }
         file.size = inode.size;
         file.position = end;
