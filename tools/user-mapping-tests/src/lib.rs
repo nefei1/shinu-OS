@@ -144,6 +144,7 @@ fn allocation_failure_rolls_back_the_allocated_prefix() {
     let mut owners = [None, None, None];
     let mut next = 0usize;
     let mut released = Vec::new();
+    let mut operations = Vec::new();
     let outcome = map_transaction(
         &mut owners,
         0,
@@ -157,7 +158,7 @@ fn allocation_failure_rolls_back_the_allocated_prefix() {
             Ok(page)
         },
         |operation, _, _| {
-            assert_eq!(operation, MapOperation::Map);
+            operations.push(operation);
             Ok(())
         },
         |page| {
@@ -177,6 +178,7 @@ fn allocation_failure_rolls_back_the_allocated_prefix() {
     assert_eq!(outcome.retained_pages, 0);
     assert!(!outcome.quarantined);
     assert_eq!(released, [0]);
+    assert_eq!(operations, [MapOperation::Map, MapOperation::Unmap]);
     assert!(owners.iter().all(Option::is_none));
 }
 
