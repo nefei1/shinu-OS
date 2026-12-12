@@ -305,7 +305,7 @@ fn unmap_pte_failure_releases_no_frames() {
         },
         |page| {
             release_calls += 1;
-            Ok::<_, FakePage>(page)
+            Ok(())
         },
     )
     .unwrap();
@@ -367,7 +367,7 @@ fn invalid_or_missing_owner_ranges_are_rejected_without_mutation() {
             0,
             2,
             |_| Ok::<_, Fault>(()),
-            |page| Ok::<_, FakePage>(page),
+            |_| Ok(()),
         ),
         Err(OwnerRangeError::MissingOwner),
     );
