@@ -443,7 +443,11 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
         }
     }
     serial_write(b"Filesystem access: ");
-    serial_write(if info.read_only { b"read-only\r\n" } else { b"read-write\r\n" });
+    serial_write(if info.read_only {
+        b"read-only\r\n"
+    } else {
+        b"read-write\r\n"
+    });
     match info.filesystem {
         vfs::FilesystemType::Jfs => serial_write(b"SHINU_VFS_JFS_READY\r\n"),
         vfs::FilesystemType::Fat32 => serial_write(b"SHINU_VFS_FAT32_READY\r\n"),
