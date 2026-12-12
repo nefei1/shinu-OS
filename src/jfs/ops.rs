@@ -183,12 +183,11 @@ impl Volume {
             Err(error) => return Err(error),
         }
         let extents = self.load_extents(device, directory)?;
-        let required = align_up(
-            DIRECTORY_HEADER_SIZE
-                .checked_add(name.len())
-                .ok_or(Error::ArithmeticOverflow)?,
-            8,
-        )?;
+        let required = DIRECTORY_HEADER_SIZE
+            .checked_add(name.len())
+            .and_then(|length| length.checked_add(7))
+            .map(|length| length & !7)
+            .ok_or(Error::ArithmeticOverflow)?;
         let block_count = div_ceil(directory.size, BLOCK_SIZE as u64)?;
         for logical in 0..block_count {
             let physical = Self::physical_block_in_extents(&extents, logical)?;
