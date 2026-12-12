@@ -1634,7 +1634,7 @@ jobs:
               struct.pack_into("<Q", elf_code, tty_max_ok_message_immediate, tty_max_ok_message_virtual_address)
               for immediate in extra_path_immediates:
                   struct.pack_into("<Q", elf_code, immediate, path_virtual_address)
-              struct.pack_into("<Q", elf_code, fifth_path_immediate, path_virtual_address)
+              struct.pack_into("<Q", elf_code, ninth_path_immediate, path_virtual_address)
 
               elf_text_size = (
                   len(elf_code) + len(elf_message) + len(elf_path) + 1
