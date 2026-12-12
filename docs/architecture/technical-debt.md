@@ -4,13 +4,13 @@ This register contains concrete liabilities that create a measurable maintenance
 
 ## TD-001 — No aggregate quota across dynamic user-memory subsystems
 
-- **Location:** `src/scheduler.rs` (`SchedulerState.user_heap_pages`, `shared_pages`); `src/user_layout.rs`; `abi/shared_memory.rs`.
+- **Location:** `src/scheduler.rs` (`user_heap_pages`, `user_mapping_pages`, `shared_pages`, `dynamic_user_pages`); `src/user_layout.rs`; `abi/shared_memory.rs`; `abi/user_mapping.rs`.
 - **Cause:** The heap and shared-memory object systems enforce separate global page ceilings. Each subsystem is bounded, but there is no aggregate counter covering all dynamic user backing pages.
 - **Impact:** Their category limits can be consumed simultaneously. Adding another independently-quotaed subsystem would increase the total physical-memory commitment without a single system-wide ceiling. This makes resource-pressure behavior harder to reason about and can starve unrelated kernel allocations.
 - **Priority:** medium.
 - **Dependencies:** Anonymous user mappings (Architecture Brief 015).
 - **Remediation direction:** Introduce one aggregate 64 MiB dynamic-user-page quota covering heap pages, anonymous mapping pages, and shared-object backing frames. Keep category-specific ceilings as additional limits. Count shared backing frames once per object, and update accounting only for frames actually retained or released.
-- **Status:** planned — remediation is part of Architecture Brief 015.
+- **Status:** in progress — aggregate accounting is implemented on `feat/bounded-anonymous-user-mappings`; awaiting CI and independent review before merge.
 
 ## TD-002 — Userland runtime overview contradicts allocator documentation
 

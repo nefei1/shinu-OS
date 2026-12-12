@@ -72,3 +72,10 @@ Selected. It provides independent region lifetimes while keeping the first imple
 - Linux `mmap(2)` semantics for kernel-selected addresses, anonymous zero-filled mappings, and page-aligned regions: https://man7.org/linux/man-pages/man2/mmap.2.html
 - Linux `munmap(2)` semantics and mapping lifetime: https://man7.org/linux/man-pages/man2/munmap.2.html
 - Linux kernel page-table documentation, including allocation failure when page-table structures must be created: https://docs.kernel.org/mm/kernel-page-tables.html
+
+
+## Implementation tracking
+
+- Implementation branch: `feat/bounded-anonymous-user-mappings`.
+- Current state: virtual layout, descriptor policy helpers, scheduler ownership lifecycle, aggregate dynamic-page accounting, and syscalls 30–31 are implemented. QEMU and host verification are being added.
+- The decision is not considered delivered until the implementation is merged to `main` and its acceptance checks pass.

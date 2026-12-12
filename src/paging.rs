@@ -19,6 +19,10 @@ const PAGE_NO_EXECUTE: u64 = 1 << 63;
 // PML4 is owned separately by AddressSpace.
 // Includes room for the bounded ELF image, private stack, and the complete
 // 128 MiB shared-memory arena (64 page-table leaves plus upper levels).
+// Worst-case leaf-table budget: 44 ELF pages across at most 16 load
+// segments, 64 shared-arena tables, 4 heap tables, 18 anonymous-mapping
+// tables, and one stack table. The segment bound adds at most 48 upper-level
+// tables; the remaining capacity is reserved for shared region boundaries.
 const MAX_ADDRESS_SPACE_TABLES: usize = 256;
 const SHARED_MAPPING_ALIGNMENT: u64 = 2 * 1024 * 1024;
 

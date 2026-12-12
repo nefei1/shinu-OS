@@ -8,7 +8,7 @@ mod user_layout;
 use user_mapping_abi::{
     aggregate_quota_allows, find_owner_range, find_virtual_range, flags_valid, quota_allows,
     round_pages, MappingDescriptor, MappingState, MAX_GLOBAL_DYNAMIC_PAGES, MAX_GLOBAL_PAGES,
-    MAX_MAPPINGS, MAX_PROCESS_PAGES, PAGE_SIZE, VM_READ, VM_VALID_FLAGS, VM_WRITE,
+    MAX_MAPPINGS, MAX_MAPPING_PAGE_TABLES, MAX_PROCESS_PAGES, PAGE_SIZE, VM_READ, VM_VALID_FLAGS, VM_WRITE,
 };
 use user_layout::{
     overlaps_reserved, USER_MAPPING_ARENA_BASE, USER_MAPPING_ARENA_END,
@@ -74,6 +74,7 @@ fn owner_slot_selection_finds_contiguous_free_runs() {
 fn process_category_and_aggregate_quotas_enforce_boundaries() {
     assert_eq!(MAX_MAPPINGS, 16);
     assert_eq!(MAX_PROCESS_PAGES, 1024);
+    assert_eq!(MAX_MAPPING_PAGE_TABLES, 18);
     assert_eq!(MAX_GLOBAL_PAGES, 4096);
     assert_eq!(MAX_GLOBAL_DYNAMIC_PAGES, 16384);
     assert!(quota_allows(0, MAX_PROCESS_PAGES, MAX_PROCESS_PAGES));
