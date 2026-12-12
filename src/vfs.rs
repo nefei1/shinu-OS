@@ -43,7 +43,7 @@ enum FileIdentity {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DirectoryIdentity {
+pub enum DirectoryIdentity {
     Fat32(u32),
     Jfs(jfs::ObjectIdentity),
 }
@@ -414,7 +414,6 @@ impl Drop for VfsLockGuard {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilesystemType { Fat32, Jfs }
 
 pub struct MountInfo {
@@ -442,8 +441,10 @@ pub enum VfsError {
     Busy,
     TooManyOpenFiles,
     DirectoryBufferTooSmall,
+    CorruptVolume,
 }
 
+#[derive(Clone)]
 enum DirectoryCursorInner {
     Fat32(fat32::DirectoryCursor),
     Jfs(jfs::DirectoryCursor),
@@ -479,17 +480,16 @@ pub struct File {
 impl Directory {
     /// Returns the next owned directory entry. The VFS lock is held only for
     /// this operation, never for the lifetime of the handle.
-    pub fn next_entry(&mut self) -> Result<Option<fat32::DirectoryEntryInfo>, VfsError> {
+    pub fn next_entry(&mut self) -> Result<Option<DirectoryEntryInfo>, VfsError> {
         let _guard = VfsLockGuard::acquire();
         if !MOUNTED.load(Ordering::Acquire) {
             return Err(VfsError::NotMounted);
         }
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
+        let volume = unsafe { &mut *MOUNT.0.get() }
+            .as_mut()
             .ok_or(VfsError::NotMounted)?;
         let mut device = VirtioBlockDevice;
         volume.next_directory_entry(&mut device, &mut self.cursor)
-            .map_err(VfsError::Fat32)
     }
 }
 
@@ -527,49 +527,25 @@ impl File {
     /// Refreshes cached file metadata after another handle may have changed the file.
     pub fn refresh(&mut self) -> Result<(), VfsError> {
         let _guard = VfsLockGuard::acquire();
-        if !MOUNTED.load(Ordering::Acquire) {
-            return Err(VfsError::NotMounted);
-        }
-
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
-            .ok_or(VfsError::NotMounted)?;
-        let mut device = VirtioBlockDevice;
-        volume
-            .refresh_file(&mut device, &mut self.inner)
-            .map_err(VfsError::Fat32)
+        if !MOUNTED.load(Ordering::Acquire) { return Err(VfsError::NotMounted); }
+        let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
+        volume.refresh_file(&mut VirtioBlockDevice, &mut self.inner)
     }
 
-    /// Changes the file length and updates its FAT32 cluster chain.
+    /// Changes the file length using the mounted filesystem's allocation rules.
     pub fn set_len(&mut self, new_size: u64) -> Result<(), VfsError> {
         let _guard = VfsLockGuard::acquire();
-        if !MOUNTED.load(Ordering::Acquire) {
-            return Err(VfsError::NotMounted);
-        }
-
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
-            .ok_or(VfsError::NotMounted)?;
-        let mut device = VirtioBlockDevice;
-        volume
-            .set_len(&mut device, &mut self.inner, new_size)
-            .map_err(VfsError::Fat32)
+        if !MOUNTED.load(Ordering::Acquire) { return Err(VfsError::NotMounted); }
+        let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
+        volume.set_len(&mut VirtioBlockDevice, &mut self.inner, new_size)
     }
 
     /// Moves the cursor to an existing byte position. Seeking past EOF is rejected.
     pub fn seek(&mut self, position: u64) -> Result<(), VfsError> {
         let _guard = VfsLockGuard::acquire();
-        if !MOUNTED.load(Ordering::Acquire) {
-            return Err(VfsError::NotMounted);
-        }
-
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
-            .ok_or(VfsError::NotMounted)?;
-        let mut device = VirtioBlockDevice;
-        volume
-            .seek(&mut device, &mut self.inner, position)
-            .map_err(VfsError::Fat32)
+        if !MOUNTED.load(Ordering::Acquire) { return Err(VfsError::NotMounted); }
+        let volume = unsafe { &mut *MOUNT.0.get() }.as_mut().ok_or(VfsError::NotMounted)?;
+        volume.seek(&mut VirtioBlockDevice, &mut self.inner, position)
     }
 }
 
@@ -586,28 +562,23 @@ pub fn initialize() -> Result<Option<MountInfo>, VfsError> {
         Err(error) => return Err(VfsError::Block(error)),
     }
 
-    let partition = partition::find_first_fat32(&mut device)
-        .map_err(VfsError::Partition)?;
-    let Some(partition) = partition else {
+    if let Some(partition) = partition::find_first_jfs(&mut device).map_err(VfsError::Partition)? {
+        let volume = jfs::Volume::mount(&mut device, partition.start_lba, partition.sector_count)
+            .map_err(VfsError::Jfs)?;
+        return Ok(Some(publish_volume(MountedVolume::Jfs(volume))));
+    }
+    let Some(partition) = partition::find_first_fat32(&mut device).map_err(VfsError::Partition)? else {
         return Ok(None);
     };
-
     let volume = fat32::Volume::mount(&mut device, partition).map_err(VfsError::Fat32)?;
-    Ok(Some(publish_volume(volume)))
+    Ok(Some(publish_volume(MountedVolume::Fat32(volume))))
 }
 
-fn publish_volume(volume: fat32::Volume) -> MountInfo {
-    let info = volume.info();
-    unsafe {
-        *MOUNT.0.get() = Some(volume);
-    }
+fn publish_volume(volume: MountedVolume) -> MountInfo {
+    let info = volume.mount_info();
+    unsafe { *MOUNT.0.get() = Some(volume); }
     MOUNTED.store(true, Ordering::Release);
-    MountInfo {
-        partition_start_lba: info.partition_start_lba,
-        total_sectors: info.total_sectors,
-        cluster_count: info.cluster_count,
-        sectors_per_cluster: info.sectors_per_cluster,
-    }
+    info
 }
 
 /// Read-only capacity discovery for the interactive first-run setup.
@@ -639,7 +610,7 @@ pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, Vfs
     let volume = fat32::format(&mut device, partition)
         .map_err(VfsError::ProvisioningIncomplete)?;
     crate::serial_write(b"SHINU_VFS_FAT32_FORMAT_VERIFIED\r\n");
-    Ok(publish_volume(volume))
+    Ok(publish_volume(MountedVolume::Fat32(volume)))
 }
 
 pub fn mounted_info() -> Option<MountInfo> {
@@ -648,13 +619,7 @@ pub fn mounted_info() -> Option<MountInfo> {
     }
 
     let volume = unsafe { &*MOUNT.0.get() }.as_ref()?;
-    let info = volume.info();
-    Some(MountInfo {
-        partition_start_lba: info.partition_start_lba,
-        total_sectors: info.total_sectors,
-        cluster_count: info.cluster_count,
-        sectors_per_cluster: info.sectors_per_cluster,
-    })
+    Some(volume.mount_info())
 }
 
 /// Opens a directory stream without retaining a VFS lock or volume borrow.
