@@ -305,4 +305,35 @@ mod tests {
             .unwrap();
         assert_ne!(actual, image);
     }
+
+    #[test]
+    fn jfs_path_lookup_and_directory_enumeration_use_inode_generations() {
+        let mut disk = Disk::new(66_600 + 64);
+        let volume = Volume::format(&mut disk, 8, 66_600, [0x33; 16]).unwrap();
+        assert_eq!(volume.open(&mut disk, b"/usr/bin").unwrap_err(), Error::IsDirectory);
+        let identity = volume.directory_identity(&mut disk, b"/usr/bin").unwrap();
+        assert_eq!(identity.filesystem_uuid, [0x33; 16]);
+        assert_eq!(identity.inode, 14);
+        assert!(volume.directory_is_ancestor_or_equal(&mut disk, b"/usr", b"/usr/bin").unwrap());
+        assert!(!volume.directory_is_ancestor_or_equal(&mut disk, b"/bin", b"/usr/bin").unwrap());
+
+        let mut cursor = volume.open_directory_cursor(&mut disk, b"/").unwrap();
+        let mut names = std::vec::Vec::new();
+        while let Some(entry) = volume.next_directory_entry(&mut disk, &mut cursor).unwrap() {
+            names.push(entry.name);
+        }
+        assert_eq!(names.len(), 12);
+        assert_eq!(names[0], "bin");
+        assert_eq!(names[10], "usr");
+        assert_eq!(names[11], "var");
+
+        let mut usr = volume.open_directory_cursor(&mut disk, b"/usr").unwrap();
+        let first = volume.next_directory_entry(&mut disk, &mut usr).unwrap().unwrap();
+        let second = volume.next_directory_entry(&mut disk, &mut usr).unwrap().unwrap();
+        assert_eq!(first.name, "bin");
+        assert_eq!(second.name, "lib");
+        assert!(first.is_directory());
+        assert!(volume.next_directory_entry(&mut disk, &mut usr).unwrap().is_none());
+    }
+
 }
