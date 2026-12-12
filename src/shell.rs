@@ -28,7 +28,7 @@ fn print_help() {
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file (quote paths containing spaces)\r\n");
-    serial_write(b"  exec     Load and run a static ELF64 executable from FAT32\r\n");
+    serial_write(b"  exec     Load and run a static ELF64 executable from the mounted filesystem\r\n");
     serial_write(b"  ls       List a directory (quote paths containing spaces)\r\n");
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
@@ -429,6 +429,21 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
     serial_write(b" sectors, ");
     serial_write_u64(info.cluster_count);
     serial_write(b" allocation units\r\n");
+    serial_write(b"Volume capacity: ");
+    serial_write_u64(info.total_bytes);
+    serial_write(b" bytes\r\n");
+    match info.filesystem {
+        vfs::FilesystemType::Jfs => {
+            serial_write(b"Available space: ");
+            serial_write_u64(info.free_bytes);
+            serial_write(b" bytes\r\n");
+        }
+        vfs::FilesystemType::Fat32 => {
+            serial_write(b"Available space: not reported by the FAT32 compatibility backend\r\n");
+        }
+    }
+    serial_write(b"Filesystem access: ");
+    serial_write(if info.read_only { b"read-only\r\n" } else { b"read-write\r\n" });
     match info.filesystem {
         vfs::FilesystemType::Jfs => serial_write(b"SHINU_VFS_JFS_READY\r\n"),
         vfs::FilesystemType::Fat32 => serial_write(b"SHINU_VFS_FAT32_READY\r\n"),
@@ -559,7 +574,7 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
         Err(vfs::VfsError::Partition(_)) => {
             serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
             if vfs_test {
-                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+                fail_storage_self_test(b"requested root filesystem could not be mounted");
             }
         }
         Err(_) => {
