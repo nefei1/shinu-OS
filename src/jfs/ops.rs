@@ -221,8 +221,9 @@ impl Volume {
         inode: &Inode,
     ) -> Result<Vec<(u64, [u8; BLOCK_SIZE])>, Error> {
         let bits = (BLOCK_SIZE * 8) as u64;
+        let extents = self.load_extents(device, inode)?;
         let mut indices: Vec<u64> = Vec::new();
-        for extent in &inode.extents[..inode.extent_count as usize] {
+        for extent in &extents {
             let first = extent.physical_start - self.superblock.geometry.data_start;
             let last = first + u64::from(extent.block_count) - 1;
             let first_bitmap = first / bits;
@@ -230,6 +231,11 @@ impl Volume {
             for index in first_bitmap..=last_bitmap {
                 if !indices.contains(&index) { indices.push(index); }
             }
+        }
+        if inode.extent_tree_root != 0 {
+            let relative = inode.extent_tree_root - self.superblock.geometry.data_start;
+            let index = relative / bits;
+            if !indices.contains(&index) { indices.push(index); }
         }
         if indices.len() + 3 > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
         let mut updates = Vec::with_capacity(indices.len());
@@ -239,7 +245,7 @@ impl Volume {
             read_block(device, self.partition_start_lba, target, &mut bitmap)?;
             updates.push((target, bitmap));
         }
-        for extent in &inode.extents[..inode.extent_count as usize] {
+        for extent in &extents {
             for offset in 0..u64::from(extent.block_count) {
                 let physical = extent.physical_start + offset;
                 let relative = physical - self.superblock.geometry.data_start;
@@ -251,6 +257,16 @@ impl Volume {
                 if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
                 bitmap[bit / 8] &= !(1 << (bit % 8));
             }
+        }
+        if inode.extent_tree_root != 0 {
+            let relative = inode.extent_tree_root - self.superblock.geometry.data_start;
+            let index = relative / bits;
+            let bit = (relative % bits) as usize;
+            let bitmap = &mut updates.iter_mut()
+                .find(|item| item.0 == self.superblock.geometry.block_bitmap_start + index)
+                .ok_or(Error::CorruptMetadata)?.1;
+            if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
+            bitmap[bit / 8] &= !(1 << (bit % 8));
         }
         Ok(updates)
     }
@@ -345,7 +361,8 @@ impl Volume {
         images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
         images.push(MetadataImage { target_block: parent_block, bytes: &parent_bytes });
         self.commit_metadata(device, &images)?;
-        self.free_blocks_hint = self.free_blocks_hint.checked_add(inode.allocated_blocks)
+        let freed = inode.allocated_blocks.checked_add(u64::from(inode.extent_tree_nodes)).ok_or(Error::ArithmeticOverflow)?;
+        self.free_blocks_hint = self.free_blocks_hint.checked_add(freed)
             .filter(|free| *free <= self.superblock.geometry.data_blocks).ok_or(Error::CorruptMetadata)?;
         Ok(())
     }
