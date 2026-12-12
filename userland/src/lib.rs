@@ -13,6 +13,8 @@ pub use allocator::growth_calls as heap_growth_calls;
 mod directory_abi;
 #[path = "../../abi/open_handles.rs"]
 mod open_handle_abi;
+#[path = "../../abi/user_mapping.rs"]
+mod user_mapping_abi;
 
 pub use open_handle_abi::{
     OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
@@ -115,6 +117,7 @@ pub const SHM_MAX_OBJECT_SIZE: usize = 16 * 1024 * 1024;
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
 pub const SHM_RIGHT_GRANT: u64 = 4;
+pub use user_mapping_abi::{VM_READ, VM_WRITE};
 
 #[inline(always)]
 fn syscall4(number: u64, first: u64, second: u64, third: u64, fourth: u64) -> i64 {
@@ -143,6 +146,42 @@ pub fn heap_extend(page_count: usize) -> Result<NonNull<u8>, i64> {
         Err(result)
     } else {
         NonNull::new(result as *mut u8).ok_or(-5)
+    }
+}
+
+/// Creates a zero-filled, private anonymous mapping in the current process.
+/// The returned pointer is page-aligned and valid until a matching vm_unmap.
+pub fn vm_map(length: usize, flags: u64) -> Result<NonNull<u8>, i64> {
+    let length = u64::try_from(length).map_err(|_| -22i64)?;
+    if user_mapping_abi::round_pages(length as usize).is_none()
+        || !user_mapping_abi::flags_valid(flags)
+    {
+        return Err(-22);
+    }
+    let result = syscall4(30, length, flags, 0, 0);
+    if result < 0 {
+        Err(result)
+    } else {
+        NonNull::new(result as *mut u8).ok_or(-5)
+    }
+}
+
+/// Removes one complete mapping. All pointers into the region become invalid
+/// after success; the base must be the exact pointer returned by vm_map.
+pub fn vm_unmap(base: NonNull<u8>, length: usize) -> Result<(), i64> {
+    let length = u64::try_from(length).map_err(|_| -22i64)?;
+    if user_mapping_abi::round_pages(length as usize).is_none()
+        || base.as_ptr() as usize & (user_mapping_abi::PAGE_SIZE - 1) != 0
+    {
+        return Err(-22);
+    }
+    let result = syscall4(31, base.as_ptr() as u64, length, 0, 0);
+    if result < 0 {
+        Err(result)
+    } else if result == 0 {
+        Ok(())
+    } else {
+        Err(-5)
     }
 }
 

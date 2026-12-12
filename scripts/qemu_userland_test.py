@@ -111,6 +111,7 @@ def main() -> int:
                 "SHINU_IPC_SELFTEST_OK",
                 "SHINU_IPC_SELFTEST_OK",
                 "SHINU_SHM_SELFTEST_OK",
+                "SHINU_USER_MAPPING_SELFTEST_OK",
                 "SHINU_USER_HEAP_SELFTEST_OK",
                 "SHINU_CWD_PROCESS_RELATIVE_OK",
                 "SHINU_CWD_PROCESS_RELATIVE_OK",

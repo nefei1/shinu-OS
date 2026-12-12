@@ -4,6 +4,8 @@
 mod user_heap;
 #[path = "../../../src/user_layout.rs"]
 mod user_layout;
+#[path = "../../../abi/user_mapping.rs"]
+mod user_mapping_abi;
 
 use core::{alloc::Layout, ptr::NonNull};
 use user_heap::{FreeList, MAX_ALIGNMENT, MIN_GROWTH_PAGES, PAGE_SIZE};

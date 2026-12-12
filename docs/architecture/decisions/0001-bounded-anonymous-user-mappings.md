@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-12
-- **Implementation status:** Planned; specified by Architecture Brief 015.
+- **Implementation status:** In progress on `feat/bounded-anonymous-user-mappings`; implementation and integration tests are present, with CI verification pending.
 
 ## Context
 
@@ -72,3 +72,13 @@ Selected. It provides independent region lifetimes while keeping the first imple
 - Linux `mmap(2)` semantics for kernel-selected addresses, anonymous zero-filled mappings, and page-aligned regions: https://man7.org/linux/man-pages/man2/mmap.2.html
 - Linux `munmap(2)` semantics and mapping lifetime: https://man7.org/linux/man-pages/man2/munmap.2.html
 - Linux kernel page-table documentation, including allocation failure when page-table structures must be created: https://docs.kernel.org/mm/kernel-page-tables.html
+- Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 3A, sections 6.13 and 6.13.2: NXE activation and execute-disable page protection: https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf
+- Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 2A, `INVLPG`: invalidates TLB entries for the page containing its operand: https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf
+
+
+
+## Implementation tracking
+
+- Implementation branch: `feat/bounded-anonymous-user-mappings`.
+- Current state: virtual layout, descriptor policy helpers, scheduler ownership lifecycle, aggregate dynamic-page accounting, syscalls 30–31, userland wrappers, host policy tests, and QEMU integration coverage are implemented on this branch.
+- CI run #719 is the current verification run; earlier runs exposed and drove fixes to formatting and test integration. The decision is not considered delivered until the latest revision passes all affected checks and receives independent review.
