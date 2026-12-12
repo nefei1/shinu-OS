@@ -738,7 +738,7 @@ fn run_jfs_reboot_persistence_self_test() {
             let mut actual = [0u8; CONTENT.len()];
             if file.size() != CONTENT.len() as u64
                 || vfs::read(&mut file, &mut actual).ok() != Some(CONTENT.len())
-                || actual != CONTENT
+                || actual.as_slice() != CONTENT
             {
                 fail_storage_self_test(b"JFS reboot persistence marker is invalid");
             }
