@@ -64,7 +64,7 @@ mod tests {
 
     #[test] fn directory_records_validate_utf8_and_boundaries(){
         let mut b=[0u8;BLOCK_SIZE];b[0..8].copy_from_slice(&2u64.to_le_bytes());b[8..12].copy_from_slice(&1u32.to_le_bytes());
-        b[13..15].copy_from_slice(&24u16.to_le_bytes());b[15]=3;b[16..19].copy_from_slice(b"abc");
+        b[12]=1;b[13..15].copy_from_slice(&24u16.to_le_bytes());b[15]=3;b[16..19].copy_from_slice(b"abc");
         assert_eq!(parse_directory_record(&b,0).unwrap().unwrap().name,"abc");
         b[16]=0xff;assert_eq!(parse_directory_record(&b,0),Err(Error::CorruptMetadata));
         assert_eq!(parse_directory_record(&b,BLOCK_SIZE-8),Err(Error::CorruptMetadata));
