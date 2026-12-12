@@ -42,7 +42,6 @@ pub const fn validate_heap_growth(
     }
     Ok(process_end)
 }
-pub const USER_HEAP_TRAILING_GUARD_END: u64 = USER_HEAP_END + PAGE_SIZE;
 pub const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 pub const USER_STACK_END: u64 = USER_STACK_BASE + PAGE_SIZE;
 pub const USER_ELF_ADDRESS_END: u64 = 0x0000_7FFF_FFFF_A000;

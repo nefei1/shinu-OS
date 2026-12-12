@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 #[path = "../../../userland/src/user_heap.rs"]
 mod user_heap;
 #[path = "../../../src/user_layout.rs"]
