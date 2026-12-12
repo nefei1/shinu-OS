@@ -71,30 +71,30 @@ mod tests {
     }
 
     #[test] fn format_mount_and_backup_superblock_recovery(){
-        let mut d=Disk::new(262_144+64);
-        let v=Volume::format(&mut d,8,262_144,[7;16]).unwrap();
+        let mut d=Disk::new(66_600+64);
+        let v=Volume::format(&mut d,8,66_600,[7;16]).unwrap();
         assert_eq!(v.info().partition_start_lba,8);assert_eq!(v.superblock().uuid,[7;16]);
         // Damage only the primary superblock; the independently checked backup remains usable.
         d.bytes[8*SECTOR_SIZE]^=0x40;
-        let recovered=Volume::mount(&mut d,8,262_144).unwrap();
+        let recovered=Volume::mount(&mut d,8,66_600).unwrap();
         assert_eq!(recovered.superblock().uuid,[7;16]);
     }
 
     #[test] fn formatter_requires_flush_before_any_write(){
-        let mut d=Disk::new(262_144+32);d.flush_supported=false;
-        assert_eq!(Volume::format(&mut d,8,262_144,[1;16]),Err(Error::FlushUnsupported));
+        let mut d=Disk::new(66_600+32);d.flush_supported=false;
+        assert_eq!(Volume::format(&mut d,8,66_600,[1;16]),Err(Error::FlushUnsupported));
         assert!(d.bytes.iter().all(|b|*b==0));
     }
     #[test] fn committed_metadata_is_replayed_after_home_write_failure(){
-        let mut d=Disk::new(262_144+64);
-        let mut volume=Volume::format(&mut d,8,262_144,[3;16]).unwrap();
+        let mut d=Disk::new(66_600+64);
+        let mut volume=Volume::format(&mut d,8,66_600,[3;16]).unwrap();
         let target=volume.superblock().geometry.inode_bitmap_start;
         let mut image=[0u8;BLOCK_SIZE];image[0]=0xA5;
         let next_write=d.writes+4; // descriptor, image, commit, then the home write.
         d.fail_write_at=Some(next_write);
         let result=volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]);
         assert_eq!(result,Err(Error::Block(BlockError::DeviceError)));
-        let recovered=Volume::mount(&mut d,8,262_144).unwrap();
+        let recovered=Volume::mount(&mut d,8,66_600).unwrap();
         assert_eq!(recovered.superblock().uuid,[3;16]);
         let mut actual=[0u8;BLOCK_SIZE];
         d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
@@ -102,8 +102,8 @@ mod tests {
     }
 
     #[test] fn metadata_transactions_reject_duplicate_and_reserved_targets(){
-        let mut d=Disk::new(262_144+64);
-        let mut volume=Volume::format(&mut d,8,262_144,[4;16]).unwrap();
+        let mut d=Disk::new(66_600+64);
+        let mut volume=Volume::format(&mut d,8,66_600,[4;16]).unwrap();
         let image=[0u8;BLOCK_SIZE];
         assert_eq!(volume.commit_metadata(&mut d,&[
             MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
@@ -112,6 +112,20 @@ mod tests {
         assert_eq!(volume.commit_metadata(&mut d,&[
             MetadataImage{target_block:0,bytes:&image},
         ]),Err(Error::CorruptMetadata));
+    }
+
+
+    #[test] fn formatter_creates_the_expected_unix_directory_tree(){
+        let mut d=Disk::new(66_600+64);
+        Volume::format(&mut d,8,66_600,[5;16]).unwrap();
+        let geometry=Geometry::calculate(66_600).unwrap();
+        let mut root=[0u8;BLOCK_SIZE];
+        d.read_sectors(8+geometry.data_start*SECTORS_PER_BLOCK,&mut root).unwrap();
+        let mut offset=0usize;let mut names=std::vec::Vec::new();
+        while let Some(record)=parse_directory_record(&root,offset).unwrap(){
+            names.push(record.name);offset+=record.record_length as usize;
+        }
+        assert_eq!(names,["bin","boot","dev","etc","home","lib","mnt","proc","sys","tmp","usr","var"]);
     }
 
 }
