@@ -488,7 +488,7 @@ impl Volume {
         read_block(device,partition_start_lba,total_blocks-1,&mut backup_bytes)?;
         let primary = Superblock::decode(&primary_bytes);
         let backup = Superblock::decode(&backup_bytes);
-        let superblock = match (primary,backup) {
+        let mut superblock = match (primary,backup) {
             (Err(Error::UnsupportedVersion),_) | (_,Err(Error::UnsupportedVersion)) => return Err(Error::UnsupportedVersion),
             (Err(Error::UnsupportedFeature),_) | (_,Err(Error::UnsupportedFeature)) => return Err(Error::UnsupportedFeature),
             (Ok(a),Ok(b)) if a == b => a,
@@ -501,6 +501,8 @@ impl Volume {
         let (mut checkpoint_generation, mut journal_head) = load_checkpoint(device, partition_start_lba, superblock.geometry)?;
         let mut transaction_sequence = checkpoint_generation;
         recover_journal(device, partition_start_lba, superblock.geometry, &mut checkpoint_generation, &mut journal_head, &mut transaction_sequence, info.flush_supported)?;
+        superblock.transaction_sequence=transaction_sequence;
+        superblock.journal_head=journal_head;
         let read_only = info.device_read_only || !info.flush_supported || superblock.read_only_features != 0;
         if !superblock.clean { return Err(Error::JournalCorrupt); } // Recovery is fail-closed until replay completes.
         let mut inode_bitmap = [0u8;BLOCK_SIZE];
@@ -576,7 +578,7 @@ impl Volume {
             Ok(())
         })();
         match result{
-            Ok(())=>{self.journal_head=(self.journal_head+1)%slots;self.transaction_sequence=sequence;self.checkpoint_generation=sequence;Ok(())}
+            Ok(())=>{self.journal_head=(self.journal_head+1)%slots;self.transaction_sequence=sequence;self.checkpoint_generation=sequence;self.superblock.transaction_sequence=sequence;self.superblock.journal_head=self.journal_head;Ok(())}
             Err(error)=>{self.read_only=true;Err(error)}
         }
     }
@@ -590,7 +592,7 @@ fn encode_checkpoint(generation:u64,head:u64)->Result<[u8;BLOCK_SIZE],Error>{
     let crc=crc32c(&b); put_u32(&mut b,24,crc); Ok(b)
 }
 fn decode_checkpoint(b:&[u8;BLOCK_SIZE],slots:u64)->Result<(u64,u64),Error>{
-    if &b[..8]!=CHECKPOINT_MAGIC || b[32..].iter().any(|v|*v!=0){return Err(Error::JournalCorrupt);}
+    if &b[..8]!=CHECKPOINT_MAGIC || b[28..].iter().any(|v|*v!=0){return Err(Error::JournalCorrupt);}
     let stored=get_u32(b,24)?; let mut copy=*b; copy[24..28].fill(0);
     if crc32c(&copy)!=stored{return Err(Error::JournalCorrupt);}
     let generation=get_u64(b,8)?; let head=get_u64(b,16)?;
@@ -634,14 +636,14 @@ fn recover_journal<B:BlockDevice>(device:&mut B,start:u64,g:Geometry,checkpoint_
     }
     let Some((slot,seq,count,expected_crc))=found else{return Ok(())};
     if !flush_supported{return Err(Error::FlushUnsupported);}
-    if slot!=*head{return Err(Error::JournalCorrupt);}
+    if slot!=*head || seq!=checkpoint_generation.checked_add(1).ok_or(Error::ArithmeticOverflow)? {return Err(Error::JournalCorrupt);}
     let at=g.journal_start+2+slot*JOURNAL_SLOT_BLOCKS;
     let mut descriptor=[0u8;BLOCK_SIZE];read_block(device,start,at,&mut descriptor)?;
     if &descriptor[..8]!=JOURNAL_MAGIC || get_u64(&descriptor,8)?!=seq || get_u32(&descriptor,16)? as usize!=count
         || descriptor[20..24].iter().any(|v|*v!=0) || descriptor[DESCRIPTOR_CRC_OFFSET+4..].iter().any(|v|*v!=0)
     {return Err(Error::JournalCorrupt);}
     let stored=get_u32(&descriptor,DESCRIPTOR_CRC_OFFSET)?;let mut checked=descriptor;checked[DESCRIPTOR_CRC_OFFSET..DESCRIPTOR_CRC_OFFSET+4].fill(0);
-    if stored!=expected_crc || crc32c(&checked)!=stored{return Err(Error::JournalCorrupt);}
+    if stored!=expected_crc || crc32c(&checked)!=stored || descriptor[24+count*16..DESCRIPTOR_CRC_OFFSET].iter().any(|v|*v!=0){return Err(Error::JournalCorrupt);}
     for i in 0..count{
         let o=24+i*16;let target=get_u64(&descriptor,o)?;
         if target==0 || target>=g.backup_superblock || (target>=g.journal_start && target<g.journal_start+g.journal_blocks)
