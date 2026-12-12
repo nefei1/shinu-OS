@@ -727,7 +727,93 @@ fn run_jfs_vfs_self_test() {
     }
     serial_write(b"SHINU_VFS_JFS_MUTATIONS_OK\r\n");
     run_jfs_reboot_persistence_self_test();
+    run_jfs_exec_fixture_self_test();
     serial_write(b"SHINU_VFS_JFS_TEST_OK\r\n");
+}
+
+fn build_jfs_exec_test_elf() -> Vec<u8> {
+    const CODE: [u8; 35] = [
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, SYS_WRITE
+        0xBF, 0x01, 0x00, 0x00, 0x00, // mov edi, STDOUT
+        0x48, 0x8D, 0x35, 0x12, 0x00, 0x00, 0x00, // lea rsi, [rip + message]
+        0xBA, 0x13, 0x00, 0x00, 0x00, // mov edx, message length
+        0xCD, 0x80, // int 0x80
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, SYS_EXIT
+        0x31, 0xFF, // xor edi, edi
+        0xCD, 0x80, // int 0x80
+        0x0F, 0x0B, // ud2 if exit unexpectedly returns
+    ];
+    const MESSAGE: &[u8] = b"SHINU_JFS_EXEC_OK\r\n";
+    fn put_u16(image: &mut [u8], offset: usize, value: u16) {
+        image[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(image: &mut [u8], offset: usize, value: u32) {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u64(image: &mut [u8], offset: usize, value: u64) {
+        image[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    let segment_size = (CODE.len() + MESSAGE.len()) as u64;
+    let mut image = alloc::vec![0u8; 0x1000 + segment_size as usize];
+    image[..4].copy_from_slice(b"\x7FELF");
+    image[4] = 2;
+    image[5] = 1;
+    image[6] = 1;
+    put_u16(&mut image, 16, 2);
+    put_u16(&mut image, 18, 0x3E);
+    put_u32(&mut image, 20, 1);
+    put_u64(&mut image, 24, 0x0040_0000);
+    put_u64(&mut image, 32, 64);
+    put_u32(&mut image, 48, 0);
+    put_u16(&mut image, 52, 64);
+    put_u16(&mut image, 54, 56);
+    put_u16(&mut image, 56, 1);
+    put_u16(&mut image, 58, 64);
+
+    put_u32(&mut image, 64, 1);
+    put_u32(&mut image, 68, 5);
+    put_u64(&mut image, 72, 0x1000);
+    put_u64(&mut image, 80, 0x0040_0000);
+    put_u64(&mut image, 88, 0);
+    put_u64(&mut image, 96, segment_size);
+    put_u64(&mut image, 104, segment_size);
+    put_u64(&mut image, 112, 4096);
+
+    image[0x1000..0x1000 + CODE.len()].copy_from_slice(&CODE);
+    image[0x1000 + CODE.len()..].copy_from_slice(MESSAGE);
+    image
+}
+
+fn run_jfs_exec_fixture_self_test() {
+    const PATH: &[u8] = b"/bin/sh.elf";
+    let expected = build_jfs_exec_test_elf();
+    match vfs::open(PATH) {
+        Ok(mut file) => {
+            if file.size() != expected.len() as u64 {
+                fail_storage_self_test(b"JFS executable fixture size changed across reboot");
+            }
+            let mut actual = alloc::vec![0u8; expected.len()];
+            if vfs::read(&mut file, &mut actual).ok() != Some(expected.len())
+                || actual != expected
+            {
+                fail_storage_self_test(b"JFS executable fixture changed across reboot");
+            }
+            serial_write(b"SHINU_VFS_JFS_EXEC_FIXTURE_PERSISTED\r\n");
+        }
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
+            let mut file = match vfs::create(PATH) {
+                Ok(file) => file,
+                Err(_) => fail_storage_self_test(b"JFS executable fixture creation failed"),
+            };
+            if vfs::write(&mut file, &expected).ok() != Some(expected.len()) {
+                fail_storage_self_test(b"JFS executable fixture write failed");
+            }
+            drop(file);
+            serial_write(b"SHINU_VFS_JFS_EXEC_FIXTURE_CREATED\r\n");
+        }
+        Err(_) => fail_storage_self_test(b"JFS executable fixture lookup failed"),
+    }
 }
 
 fn run_jfs_reboot_persistence_self_test() {
