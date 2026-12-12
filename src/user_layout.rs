@@ -91,6 +91,11 @@ pub const fn overlaps_reserved(start: u64, end: u64) -> bool {
             || overlaps(start, end, USER_HEAP_END, USER_HEAP_TRAILING_GUARD_END)
             || overlaps(start, end, USER_MAPPING_GUARD_BASE, USER_MAPPING_ARENA_BASE)
             || overlaps(start, end, USER_MAPPING_ARENA_BASE, USER_MAPPING_ARENA_END)
-            || overlaps(start, end, USER_MAPPING_ARENA_END, USER_MAPPING_TRAILING_GUARD_END)
+            || overlaps(
+                start,
+                end,
+                USER_MAPPING_ARENA_END,
+                USER_MAPPING_TRAILING_GUARD_END,
+            )
             || overlaps(start, end, USER_STACK_BASE, USER_STACK_END))
 }
