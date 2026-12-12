@@ -177,7 +177,7 @@ impl Volume {
                         size: inode.size.min(u32::MAX as u64) as u32,
                     }));
                 }
-                None => cursor.offset = (logical + 1) * BLOCK_SIZE as u64,
+                None => cursor.offset = directory.size,
             }
         }
         Ok(None)

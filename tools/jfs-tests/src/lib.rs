@@ -310,7 +310,7 @@ mod tests {
     fn jfs_path_lookup_and_directory_enumeration_use_inode_generations() {
         let mut disk = Disk::new(66_600 + 64);
         let volume = Volume::format(&mut disk, 8, 66_600, [0x33; 16]).unwrap();
-        assert_eq!(volume.open(&mut disk, b"/usr/bin").unwrap_err(), Error::IsDirectory);
+        assert_eq!(volume.open(&mut disk, b"/usr/bin").err(), Some(Error::IsDirectory));
         let identity = volume.directory_identity(&mut disk, b"/usr/bin").unwrap();
         assert_eq!(identity.filesystem_uuid, [0x33; 16]);
         assert_eq!(identity.inode, 14);
