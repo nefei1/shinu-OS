@@ -33,11 +33,13 @@ pub mod jfs;
 mod tests {
     use super::{block::*, jfs::*};
     use std::vec;
+    #[derive(Clone)]
     struct Disk {
         bytes: Vec<u8>,
         flushes: usize,
         writes: usize,
         fail_write_at: Option<usize>,
+        fail_flush_at: Option<usize>,
         flush_supported: bool,
     }
     impl Disk {
@@ -47,6 +49,7 @@ mod tests {
                 flushes: 0,
                 writes: 0,
                 fail_write_at: None,
+                fail_flush_at: None,
                 flush_supported: true,
             }
         }
@@ -90,10 +93,14 @@ mod tests {
             Ok(())
         }
         fn flush(&mut self) -> Result<(), BlockError> {
+            self.flushes += 1;
+            if self.fail_flush_at == Some(self.flushes) {
+                self.fail_flush_at = None;
+                return Err(BlockError::DeviceError);
+            }
             if !self.flush_supported {
                 return Err(BlockError::UnsupportedOperation);
             }
-            self.flushes += 1;
             Ok(())
         }
     }
@@ -226,6 +233,82 @@ mod tests {
         d.read_sectors(8 + target * SECTORS_PER_BLOCK, &mut actual)
             .unwrap();
         assert_eq!(actual, image);
+    }
+
+    fn assert_file_after_failed_write(
+        disk: &mut Disk,
+        base_free_blocks: u64,
+        expected: &[u8; BLOCK_SIZE],
+    ) {
+        let mut mounted = Volume::mount(disk, 8, 66_600).unwrap();
+        let mut file = mounted.open(disk, b"/etc/fault-boundary.bin").unwrap();
+        let size = file.size();
+        let mut actual = [0u8; BLOCK_SIZE];
+        let read = mounted.read(disk, &mut file, &mut actual).unwrap();
+        match size {
+            0 => {
+                assert_eq!(read, 0);
+                assert_eq!(mounted.info().free_blocks_hint, base_free_blocks);
+            }
+            size if size == BLOCK_SIZE as u64 => {
+                assert_eq!(read, BLOCK_SIZE);
+                assert_eq!(&actual, expected);
+                assert_eq!(mounted.info().free_blocks_hint, base_free_blocks - 1);
+            }
+            other => panic!("recovered file has an invalid size: {other}"),
+        }
+    }
+
+    #[test]
+    fn file_write_recovers_at_every_data_journal_home_and_checkpoint_boundary() {
+        let mut base = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut base, 8, 66_600, [0xA7; 16]).unwrap();
+        let file = volume.create(&mut base, b"/etc/fault-boundary.bin").unwrap();
+        drop(file);
+        let base_free_blocks = volume.info().free_blocks_hint;
+
+        let payload = [0xD3; BLOCK_SIZE];
+        let mut probe = base.clone();
+        let mut probe_volume = Volume::mount(&mut probe, 8, 66_600).unwrap();
+        let mut probe_file = probe_volume
+            .open(&mut probe, b"/etc/fault-boundary.bin")
+            .unwrap();
+        let write_start = probe.writes;
+        let flush_start = probe.flushes;
+        assert_eq!(
+            probe_volume.write(&mut probe, &mut probe_file, &payload),
+            Ok(BLOCK_SIZE)
+        );
+        let write_steps = probe.writes - write_start;
+        let flush_steps = probe.flushes - flush_start;
+        assert!(write_steps >= 8);
+        assert!(flush_steps >= 7);
+
+        for offset in 1..=write_steps {
+            let mut disk = base.clone();
+            let mut volume = Volume::mount(&mut disk, 8, 66_600).unwrap();
+            let mut file = volume.open(&mut disk, b"/etc/fault-boundary.bin").unwrap();
+            disk.fail_write_at = Some(disk.writes + offset);
+            assert!(
+                volume.write(&mut disk, &mut file, &payload).is_err(),
+                "write boundary {offset} unexpectedly succeeded"
+            );
+            drop(file);
+            assert_file_after_failed_write(&mut disk, base_free_blocks, &payload);
+        }
+
+        for offset in 1..=flush_steps {
+            let mut disk = base.clone();
+            let mut volume = Volume::mount(&mut disk, 8, 66_600).unwrap();
+            let mut file = volume.open(&mut disk, b"/etc/fault-boundary.bin").unwrap();
+            disk.fail_flush_at = Some(disk.flushes + offset);
+            assert!(
+                volume.write(&mut disk, &mut file, &payload).is_err(),
+                "flush boundary {offset} unexpectedly succeeded"
+            );
+            drop(file);
+            assert_file_after_failed_write(&mut disk, base_free_blocks, &payload);
+        }
     }
 
     #[test]
