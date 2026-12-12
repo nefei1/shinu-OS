@@ -21,6 +21,8 @@ const SUPERBLOCK_CRC_OFFSET: usize = 160;
 const JOURNAL_MAGIC: &[u8; 8] = b"JFSJNL01";
 const CHECKPOINT_MAGIC: &[u8; 8] = b"JFSCKP01";
 const JOURNAL_SLOT_BLOCKS: u64 = (MAX_TRANSACTION_BLOCKS as u64) + 2;
+const DESCRIPTOR_CRC_OFFSET: usize = 24 + MAX_TRANSACTION_BLOCKS * 16;
+const COMMIT_CRC_OFFSET: usize = 28;
 const INODE_MAGIC: &[u8; 4] = b"JINO";
 const DIRECTORY_HEADER_SIZE: usize = 16;
 
@@ -485,8 +487,9 @@ impl Volume {
             _ => return Err(Error::InvalidSuperblock),
         };
         if superblock.total_blocks != total_blocks { return Err(Error::InvalidSuperblock); }
-        let (_, journal_head) = load_checkpoint(device, partition_start_lba, superblock.geometry)?;
-        let transaction_sequence = superblock.transaction_sequence;
+        let (checkpoint_generation, mut journal_head) = load_checkpoint(device, partition_start_lba, superblock.geometry)?;
+        let mut transaction_sequence = superblock.transaction_sequence;
+        recover_journal(device, partition_start_lba, superblock.geometry, checkpoint_generation, &mut journal_head, &mut transaction_sequence, info.flush_supported)?;
         let read_only = info.device_read_only || !info.flush_supported;
         if !superblock.clean { return Err(Error::JournalCorrupt); } // Recovery is fail-closed until replay completes.
         let mut inode_bitmap = [0u8;BLOCK_SIZE];
@@ -512,7 +515,58 @@ impl Volume {
         }
     }
 
+
     pub const fn superblock(&self) -> Superblock { self.superblock }
+
+    /// Commits metadata after-images after a caller has completed its data writes.
+    /// The initial flush is the data-before-metadata durability barrier.
+    pub fn commit_metadata<B:BlockDevice>(&mut self,device:&mut B,images:&[MetadataImage<'_>])->Result<(),Error>{
+        if self.read_only{return Err(Error::ReadOnly);}
+        if images.is_empty() || images.len()>MAX_TRANSACTION_BLOCKS{return Err(Error::TransactionTooLarge);}
+        let g=self.superblock.geometry;
+        let slots=(g.journal_blocks-2)/JOURNAL_SLOT_BLOCKS;
+        if slots==0 || self.journal_head>=slots{self.read_only=true;return Err(Error::JournalCorrupt);}
+        for (i,image) in images.iter().enumerate(){
+            if image.target_block==0 || image.target_block>=g.backup_superblock
+                || (image.target_block>=g.journal_start && image.target_block<g.journal_start+g.journal_blocks)
+                || images[..i].iter().any(|other|other.target_block==image.target_block)
+            {return Err(Error::CorruptMetadata);}
+        }
+        let slot_start=g.journal_start+2+self.journal_head*JOURNAL_SLOT_BLOCKS;
+        let commit_lba=slot_start+JOURNAL_SLOT_BLOCKS-1;
+        let sequence=self.transaction_sequence.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+        let mut descriptor=[0u8;BLOCK_SIZE];
+        descriptor[..8].copy_from_slice(JOURNAL_MAGIC);
+        put_u64(&mut descriptor,8,sequence);put_u32(&mut descriptor,16,images.len() as u32);
+        for (i,image) in images.iter().enumerate(){
+            let o=24+i*16;put_u64(&mut descriptor,o,image.target_block);
+            put_u32(&mut descriptor,o+8,crc32c(image.bytes));
+        }
+        put_u32(&mut descriptor,DESCRIPTOR_CRC_OFFSET,crc32c(&descriptor));
+        let descriptor_crc=get_u32(&descriptor,DESCRIPTOR_CRC_OFFSET)?;
+        let mut commit=[0u8;BLOCK_SIZE];commit[..8].copy_from_slice(b"JFSCMT01");
+        put_u64(&mut commit,8,sequence);put_u32(&mut commit,16,images.len() as u32);
+        put_u32(&mut commit,24,descriptor_crc);put_u32(&mut commit,COMMIT_CRC_OFFSET,crc32c(&commit));
+        let result=(||{
+            device.flush().map_err(Error::Block)?;
+            write_block(device,self.partition_start_lba,slot_start,&descriptor)?;
+            for (i,image) in images.iter().enumerate(){write_block(device,self.partition_start_lba,slot_start+1+i as u64,image.bytes)?;}
+            device.flush().map_err(Error::Block)?;
+            write_block(device,self.partition_start_lba,commit_lba,&commit)?;
+            device.flush().map_err(Error::Block)?;
+            for image in images{write_block(device,self.partition_start_lba,image.target_block,image.bytes)?;}
+            device.flush().map_err(Error::Block)?;
+            write_block(device,self.partition_start_lba,commit_lba,&[0u8;BLOCK_SIZE])?;
+            device.flush().map_err(Error::Block)?;
+            let next=(self.journal_head+1)%slots;
+            persist_checkpoint(device,self.partition_start_lba,g,sequence+1,next)?;
+            Ok(())
+        })();
+        match result{
+            Ok(())=>{self.journal_head=(self.journal_head+1)%slots;self.transaction_sequence=sequence;Ok(())}
+            Err(error)=>{self.read_only=true;Err(error)}
+        }
+    }
 }
 
 
@@ -542,6 +596,58 @@ fn load_checkpoint<B:BlockDevice>(device:&mut B,start:u64,g:Geometry)->Result<(u
         (Ok(_),Ok(_))=>Err(Error::JournalCorrupt),
         (Ok(x),Err(_))=>Ok(x),(Err(_),Ok(y))=>Ok(y),_=>Err(Error::JournalCorrupt),
     }
+}
+
+
+fn persist_checkpoint<B:BlockDevice>(device:&mut B,start:u64,g:Geometry,generation:u64,head:u64)->Result<(),Error>{
+    let bytes=encode_checkpoint(generation,head)?;
+    write_block(device,start,g.journal_start,&bytes)?;device.flush().map_err(Error::Block)?;
+    write_block(device,start,g.journal_start+1,&bytes)?;device.flush().map_err(Error::Block)?;
+    Ok(())
+}
+fn recover_journal<B:BlockDevice>(device:&mut B,start:u64,g:Geometry,checkpoint_generation:u64,head:&mut u64,sequence:&mut u64,flush_supported:bool)->Result<(),Error>{
+    let slots=(g.journal_blocks-2)/JOURNAL_SLOT_BLOCKS;
+    let mut found:Option<(u64,u64,usize,u32)>=None;
+    for slot in 0..slots{
+        let at=g.journal_start+2+slot*JOURNAL_SLOT_BLOCKS;
+        let mut commit=[0u8;BLOCK_SIZE];read_block(device,start,at+JOURNAL_SLOT_BLOCKS-1,&mut commit)?;
+        if commit.iter().all(|v|*v==0){continue;}
+        if &commit[..8]!=b"JFSCMT01" || commit[20..24].iter().any(|v|*v!=0) || commit[32..].iter().any(|v|*v!=0){return Err(Error::JournalCorrupt);}
+        let stored=get_u32(&commit,COMMIT_CRC_OFFSET)?;let mut checked=commit;checked[COMMIT_CRC_OFFSET..COMMIT_CRC_OFFSET+4].fill(0);
+        if crc32c(&checked)!=stored{return Err(Error::JournalCorrupt);}
+        let seq=get_u64(&commit,8)?;let count=get_u32(&commit,16)? as usize;let descriptor_crc=get_u32(&commit,24)?;
+        if count==0 || count>MAX_TRANSACTION_BLOCKS || found.is_some(){return Err(Error::JournalCorrupt);}
+        found=Some((slot,seq,count,descriptor_crc));
+    }
+    let Some((slot,seq,count,expected_crc))=found else{return Ok(())};
+    if !flush_supported{return Err(Error::FlushUnsupported);}
+    if slot!=*head{return Err(Error::JournalCorrupt);}
+    let at=g.journal_start+2+slot*JOURNAL_SLOT_BLOCKS;
+    let mut descriptor=[0u8;BLOCK_SIZE];read_block(device,start,at,&mut descriptor)?;
+    if &descriptor[..8]!=JOURNAL_MAGIC || get_u64(&descriptor,8)?!=seq || get_u32(&descriptor,16)? as usize!=count
+        || descriptor[20..24].iter().any(|v|*v!=0) || descriptor[DESCRIPTOR_CRC_OFFSET+4..].iter().any(|v|*v!=0)
+    {return Err(Error::JournalCorrupt);}
+    let stored=get_u32(&descriptor,DESCRIPTOR_CRC_OFFSET)?;let mut checked=descriptor;checked[DESCRIPTOR_CRC_OFFSET..DESCRIPTOR_CRC_OFFSET+4].fill(0);
+    if stored!=expected_crc || crc32c(&checked)!=stored{return Err(Error::JournalCorrupt);}
+    for i in 0..count{
+        let o=24+i*16;let target=get_u64(&descriptor,o)?;
+        if target==0 || target>=g.backup_superblock || (target>=g.journal_start && target<g.journal_start+g.journal_blocks)
+            || descriptor[o+12..o+16].iter().any(|v|*v!=0)
+        {return Err(Error::JournalCorrupt);}
+        for j in 0..i{if get_u64(&descriptor,24+j*16)?==target{return Err(Error::JournalCorrupt);}}
+        let mut image=[0u8;BLOCK_SIZE];read_block(device,start,at+1+i as u64,&mut image)?;
+        if crc32c(&image)!=get_u32(&descriptor,o+8)?{return Err(Error::JournalCorrupt);}
+    }
+    for i in 0..count{
+        let target=get_u64(&descriptor,24+i*16)?;let mut image=[0u8;BLOCK_SIZE];
+        read_block(device,start,at+1+i as u64,&mut image)?;write_block(device,start,target,&image)?;
+    }
+    device.flush().map_err(Error::Block)?;
+    write_block(device,start,at+JOURNAL_SLOT_BLOCKS-1,&[0u8;BLOCK_SIZE])?;
+    device.flush().map_err(Error::Block)?;
+    let next=(slot+1)%slots;let generation=checkpoint_generation.max(seq).checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+    persist_checkpoint(device,start,g,generation,next)?;
+    *head=next;*sequence=seq;Ok(())
 }
 
 fn make_directory_inode(number:u64,parent:u64,data_block:u64)->Inode {
