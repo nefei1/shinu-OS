@@ -1565,6 +1565,7 @@ fn enqueue_user_task(
                                             if let Err(error) = crate::pipes::retain(identity, crate::pipe_abi::EndpointDirection::Write) {
                                                 if let Some(stdin) = stdio.stdin {
                                                     let _ = crate::pipes::close(stdin, crate::pipe_abi::EndpointDirection::Read);
+                                                    wake_pipe_waiters(state, stdin);
                                                 }
                                                 return Err(map_pipe_spawn_error(error));
                                             }
