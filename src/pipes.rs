@@ -279,7 +279,8 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                 return Ok(count);
             }
             WriteAction::Wait => {
-                let waited = crate::scheduler::wait_for_pipe(identity, true, input.len(), write_ready);
+                let waited =
+                    crate::scheduler::wait_for_pipe(identity, true, input.len(), write_ready);
                 let released = with_interrupts_disabled(|pipes| {
                     let Some(pipe) = pipes.get_mut(identity.slot) else {
                         return Err(PipeIoError::Invariant);
