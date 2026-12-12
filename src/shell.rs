@@ -794,9 +794,7 @@ fn run_jfs_exec_fixture_self_test() {
                 fail_storage_self_test(b"JFS executable fixture size changed across reboot");
             }
             let mut actual = alloc::vec![0u8; expected.len()];
-            if vfs::read(&mut file, &mut actual).ok() != Some(expected.len())
-                || actual != expected
-            {
+            if vfs::read(&mut file, &mut actual).ok() != Some(expected.len()) || actual != expected {
                 fail_storage_self_test(b"JFS executable fixture changed across reboot");
             }
             serial_write(b"SHINU_VFS_JFS_EXEC_FIXTURE_PERSISTED\r\n");
