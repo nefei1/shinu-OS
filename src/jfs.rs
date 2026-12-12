@@ -114,6 +114,9 @@ pub struct Inode {
     pub parent: u64,
     pub extent_count: u16,
     pub extents: [Extent; 4],
+    pub extent_tree_root: u64,
+    pub extent_tree_height: u8,
+    pub extent_tree_nodes: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -381,6 +384,10 @@ impl Inode {
             || self.generation == 0
             || self.generation > u32::MAX as u64
             || self.extent_count as usize > self.extents.len()
+            || (self.extent_tree_root == 0) != (self.extent_tree_height == 0)
+            || (self.extent_tree_root == 0) != (self.extent_tree_nodes == 0)
+            || self.extent_tree_height > 1
+            || self.extent_tree_nodes > 1
         {
             return Err(Error::CorruptMetadata);
         }
@@ -394,6 +401,9 @@ impl Inode {
         put_u64(&mut bytes, 40, self.allocated_blocks);
         put_u64(&mut bytes, 48, self.parent);
         put_u16(&mut bytes, 56, self.extent_count);
+        put_u64(&mut bytes, 160, self.extent_tree_root);
+        bytes[168] = self.extent_tree_height;
+        put_u32(&mut bytes, 172, self.extent_tree_nodes);
         for (i, e) in self.extents.iter().enumerate() {
             let o = 64 + i * 24;
             put_u64(&mut bytes, o, e.logical_start);
@@ -409,7 +419,8 @@ impl Inode {
         if &bytes[..4] != INODE_MAGIC
             || bytes[25..28].iter().any(|b| *b != 0)
             || bytes[58..64].iter().any(|b| *b != 0)
-            || bytes[160..252].iter().any(|b| *b != 0)
+            || bytes[169..172].iter().any(|b| *b != 0)
+            || bytes[176..252].iter().any(|b| *b != 0)
         {
             return Err(Error::CorruptMetadata);
         }
@@ -469,6 +480,9 @@ impl Inode {
         if extents[count..].iter().any(|e| *e != Extent::default()) {
             return Err(Error::CorruptMetadata);
         }
+        let extent_tree_root = get_u64(bytes, 160)?;
+        let extent_tree_height = bytes[168];
+        let extent_tree_nodes = get_u32(bytes, 172)?;
         let number = get_u64(bytes, 8)?;
         let generation = get_u64(bytes, 16)?;
         let size = get_u64(bytes, 32)?;
@@ -478,7 +492,13 @@ impl Inode {
             || generation > u32::MAX as u64
             || get_u64(bytes, 48)? == 0
             || !matches!(bytes[24], 1 | 2)
-            || allocated != allocated_blocks
+            || allocated > allocated_blocks
+            || (extent_tree_root == 0 && allocated != allocated_blocks)
+            || (extent_tree_root == 0) != (extent_tree_height == 0)
+            || (extent_tree_root == 0) != (extent_tree_nodes == 0)
+            || extent_tree_height > 1
+            || extent_tree_nodes > 1
+            || (extent_tree_root != 0 && (extent_tree_root < data_start || extent_tree_root >= data_end))
             || size
                 > allocated_blocks
                     .checked_mul(BLOCK_SIZE as u64)
@@ -496,6 +516,9 @@ impl Inode {
             parent: get_u64(bytes, 48)?,
             extent_count: count as u16,
             extents,
+            extent_tree_root,
+            extent_tree_height,
+            extent_tree_nodes,
         })
     }
 }
@@ -1181,6 +1204,9 @@ fn make_directory_inode(number: u64, parent: u64, data_block: u64) -> Inode {
         allocated_blocks: 1,
         parent,
         extent_count: 1,
+        extent_tree_root: 0,
+        extent_tree_height: 0,
+        extent_tree_nodes: 0,
         extents: [
             Extent {
                 logical_start: 0,

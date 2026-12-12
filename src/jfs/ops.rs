@@ -293,6 +293,9 @@ impl Volume {
             parent: inode.parent,
             extent_count: 0,
             extents: [Extent::default(); 4],
+            extent_tree_root: 0,
+            extent_tree_height: 0,
+            extent_tree_nodes: 0,
         }.encode()
     }
 
@@ -727,7 +730,7 @@ impl Volume {
         let inode = Inode {
             number, generation, kind: 1, flags: 0, size: 0, allocated_blocks: 0,
             parent: parent.number, extent_count: 0,
-            extents: [Extent::default(); 4],
+            extents: [Extent::default(); 4], extent_tree_root: 0, extent_tree_height: 0, extent_tree_nodes: 0,
         };
         let encoded = inode.encode()?;
         inode_table[within..within + INODE_SIZE].copy_from_slice(&encoded);
