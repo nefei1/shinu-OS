@@ -19,6 +19,8 @@ pub const FEATURE_INCOMPAT_MASK: u64 = 0;
 
 const SUPERBLOCK_CRC_OFFSET: usize = 160;
 const JOURNAL_MAGIC: &[u8; 8] = b"JFSJNL01";
+const CHECKPOINT_MAGIC: &[u8; 8] = b"JFSCKP01";
+const JOURNAL_SLOT_BLOCKS: u64 = (MAX_TRANSACTION_BLOCKS as u64) + 2;
 const INODE_MAGIC: &[u8; 4] = b"JINO";
 const DIRECTORY_HEADER_SIZE: usize = 16;
 
@@ -124,6 +126,8 @@ pub struct Volume {
     partition_sectors: u64,
     superblock: Superblock,
     read_only: bool,
+    journal_head: u64,
+    transaction_sequence: u64,
 }
 
 impl Geometry {
@@ -448,6 +452,9 @@ impl Volume {
             let _ = name;
         }
         write_block(device, partition_start_lba, geometry.inode_table_start, &inode_blocks[0])?;
+        let checkpoint = encode_checkpoint(1, 0)?;
+        write_block(device, partition_start_lba, geometry.journal_start, &checkpoint)?;
+        write_block(device, partition_start_lba, geometry.journal_start + 1, &checkpoint)?;
         write_block(device, partition_start_lba, geometry.backup_superblock, &encoded)?;
         device.flush()?;
         write_block(device, partition_start_lba, 0, &encoded)?;
@@ -478,8 +485,10 @@ impl Volume {
             _ => return Err(Error::InvalidSuperblock),
         };
         if superblock.total_blocks != total_blocks { return Err(Error::InvalidSuperblock); }
+        let (_, journal_head) = load_checkpoint(device, partition_start_lba, superblock.geometry)?;
+        let transaction_sequence = superblock.transaction_sequence;
         let read_only = info.device_read_only || !info.flush_supported;
-        if !superblock.clean { return Err(Error::JournalCorrupt); } // Replay is added with the journal engine; never guess.
+        if !superblock.clean { return Err(Error::JournalCorrupt); } // Recovery is fail-closed until replay completes.
         let mut inode_bitmap = [0u8;BLOCK_SIZE];
         read_block(device,partition_start_lba,superblock.geometry.inode_bitmap_start,&mut inode_bitmap)?;
         if inode_bitmap[0] & 0b10 == 0 { return Err(Error::CorruptMetadata); }
@@ -491,7 +500,7 @@ impl Volume {
         if root.number != ROOT_INODE || root.kind != 2 || root.parent != ROOT_INODE {
             return Err(Error::CorruptMetadata);
         }
-        Ok(Self { partition_start_lba, partition_sectors, superblock, read_only })
+        Ok(Self { partition_start_lba, partition_sectors, superblock, read_only, journal_head, transaction_sequence })
     }
 
     pub const fn info(&self) -> VolumeInfo {
@@ -506,6 +515,34 @@ impl Volume {
     pub const fn superblock(&self) -> Superblock { self.superblock }
 }
 
+
+
+fn encode_checkpoint(generation:u64,head:u64)->Result<[u8;BLOCK_SIZE],Error>{
+    let mut b=[0u8;BLOCK_SIZE]; b[..8].copy_from_slice(CHECKPOINT_MAGIC);
+    put_u64(&mut b,8,generation); put_u64(&mut b,16,head);
+    put_u32(&mut b,24,crc32c(&b)); Ok(b)
+}
+fn decode_checkpoint(b:&[u8;BLOCK_SIZE],slots:u64)->Result<(u64,u64),Error>{
+    if &b[..8]!=CHECKPOINT_MAGIC || b[32..].iter().any(|v|*v!=0){return Err(Error::JournalCorrupt);}
+    let stored=get_u32(b,24)?; let mut copy=*b; copy[24..28].fill(0);
+    if crc32c(&copy)!=stored{return Err(Error::JournalCorrupt);}
+    let generation=get_u64(b,8)?; let head=get_u64(b,16)?;
+    if generation==0 || head>=slots{return Err(Error::JournalCorrupt);} Ok((generation,head))
+}
+fn load_checkpoint<B:BlockDevice>(device:&mut B,start:u64,g:Geometry)->Result<(u64,u64),Error>{
+    let slots=(g.journal_blocks-2)/JOURNAL_SLOT_BLOCKS;
+    if slots==0{return Err(Error::InvalidSuperblock);}
+    let mut a=[0u8;BLOCK_SIZE]; let mut b=[0u8;BLOCK_SIZE];
+    read_block(device,start,g.journal_start,&mut a)?;
+    read_block(device,start,g.journal_start+1,&mut b)?;
+    match (decode_checkpoint(&a,slots),decode_checkpoint(&b,slots)){
+        (Ok(x),Ok(y)) if x==y=>Ok(x),
+        (Ok(x),Ok(y)) if x.0>y.0=>Ok(x),
+        (Ok(x),Ok(y)) if y.0>x.0=>Ok(y),
+        (Ok(_),Ok(_))=>Err(Error::JournalCorrupt),
+        (Ok(x),Err(_))=>Ok(x),(Err(_),Ok(y))=>Ok(y),_=>Err(Error::JournalCorrupt),
+    }
+}
 
 fn make_directory_inode(number:u64,parent:u64,data_block:u64)->Inode {
     Inode { number,generation:1,kind:2,flags:0,size:BLOCK_SIZE as u64,allocated_blocks:1,parent,
