@@ -362,13 +362,7 @@ fn invalid_or_missing_owner_ranges_are_rejected_without_mutation() {
         Err(OwnerRangeError::Occupied),
     );
     assert_eq!(
-        unmap_transaction(
-            &mut owners,
-            0,
-            2,
-            |_| Ok::<_, Fault>(()),
-            |_| Ok(()),
-        ),
+        unmap_transaction(&mut owners, 0, 2, |_| Ok::<_, Fault>(()), |_| Ok(()),),
         Err(OwnerRangeError::MissingOwner),
     );
     assert_eq!(owners, [Some(FakePage(0)), None]);
