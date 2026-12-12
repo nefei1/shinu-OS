@@ -242,7 +242,7 @@ impl MountedVolume {
                     total_bytes: info.total_bytes,
                     free_bytes: info.free_blocks_hint.saturating_mul(jfs::BLOCK_SIZE as u64),
                     read_only: info.read_only,
-                    cluster_count: 0,
+                    cluster_count: volume.superblock().geometry.data_blocks,
                     sectors_per_cluster: jfs::SECTORS_PER_BLOCK as u8,
                 }
             }
