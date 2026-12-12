@@ -34,6 +34,24 @@ fn raw_syscall(number: u64, first: u64, second: u64) -> i64 {
 #[repr(align(4096))]
 struct PageAlignedByte(u8);
 
+
+fn heap_limit_child() -> i64 {
+    let base = match shinu_userland::heap_extend(2048) {
+        Ok(base) => base,
+        Err(_) => return 174,
+    };
+    if base.as_ptr() as usize & 4095 != 0
+        || unsafe {
+            base.as_ptr().read_volatile() != 0
+                || base.as_ptr().add(8 * 1024 * 1024 - 1).read_volatile() != 0
+        }
+        || shinu_userland::heap_extend(1) != Err(-12)
+    {
+        return 175;
+    }
+    0
+}
+
 fn heap_child_process(expected_box_address: usize) -> i64 {
     let boxed = Box::new(Cell::new(0x4845_4150_4348_494Cu64));
     let actual_box_address = (&*boxed as *const Cell<u64>) as usize;
@@ -145,6 +163,18 @@ fn run_user_heap_self_test() -> bool {
         b"heap-child\0".as_ptr(),
         parent_argument_address.as_ptr(),
     ];
+
+    let limit_child_arguments = [b"test.elf\0".as_ptr(), b"heap-limit-child\0".as_ptr()];
+    for _ in 0..4 {
+        let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &limit_child_arguments);
+        if child_pid <= 0 {
+            return false;
+        }
+        let mut child_status = -1i64;
+        if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != 0 {
+            return false;
+        }
+    }
 
     for _ in 0..4 {
         let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &child_arguments);
@@ -1069,6 +1099,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
+    if argc == 2 && argument_equals(arguments[1], b"heap-limit-child") {
+        return heap_limit_child();
+    }
     if argc == 3 && argument_equals(arguments[1], b"heap-child") {
         return parse_pid_argument(arguments[2]).map_or(173, |address| heap_child_process(address as usize));
     }

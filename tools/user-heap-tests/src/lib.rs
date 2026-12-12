@@ -1,8 +1,11 @@
 #[path = "../../../userland/src/user_heap.rs"]
 mod user_heap;
+#[path = "../../../src/user_layout.rs"]
+mod user_layout;
 
 use core::{alloc::Layout, ptr::NonNull};
 use user_heap::{FreeList, MAX_ALIGNMENT, MIN_GROWTH_PAGES, PAGE_SIZE};
+use user_layout::{validate_heap_growth, HeapGrowthLimitError, MAX_GLOBAL_USER_HEAP_PAGES, MAX_USER_HEAP_PAGES};
 
 #[repr(align(4096))]
 struct Arena([u8; 16 * PAGE_SIZE]);
@@ -124,4 +127,28 @@ fn invalid_alignment_and_failed_growth_do_not_corrupt_the_list() {
         assert!(!available.is_null());
         heap.deallocate(available);
     }
+}
+
+#[test]
+fn process_and_global_heap_quotas_enforce_exact_boundaries() {
+    assert_eq!(MAX_USER_HEAP_PAGES, 2048);
+    assert_eq!(MAX_GLOBAL_USER_HEAP_PAGES, 8192);
+    assert_eq!(validate_heap_growth(0, 0, 2048), Ok(2048));
+    assert_eq!(
+        validate_heap_growth(2048, 0, 1),
+        Err(HeapGrowthLimitError::OutOfMemory)
+    );
+    assert_eq!(validate_heap_growth(0, 8191, 1), Ok(1));
+    assert_eq!(
+        validate_heap_growth(0, 8192, 1),
+        Err(HeapGrowthLimitError::OutOfMemory)
+    );
+    assert_eq!(
+        validate_heap_growth(usize::MAX, 0, 1),
+        Err(HeapGrowthLimitError::InvalidArgument)
+    );
+    assert_eq!(
+        validate_heap_growth(0, 0, 0),
+        Err(HeapGrowthLimitError::InvalidArgument)
+    );
 }

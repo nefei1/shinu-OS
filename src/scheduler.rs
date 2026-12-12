@@ -63,10 +63,6 @@ const USER_CODE_BASE: u64 = 0x0040_0000;
 const USER_STACK_BASE: u64 = crate::user_layout::USER_STACK_BASE;
 const USER_STACK_TOP: u64 = crate::user_layout::USER_STACK_END;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
-const MAX_USER_HEAP_PAGES: usize =
-    (crate::user_layout::USER_HEAP_SIZE / memory::PAGE_SIZE) as usize;
-const MAX_GLOBAL_USER_HEAP_PAGES: usize =
-    (32 * 1024 * 1024) / memory::PAGE_SIZE as usize;
 const MAX_USER_FILES: usize = 4;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
@@ -2056,109 +2052,112 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
             Err(UserHeapError::InvalidArgument)
         } else {
             let start_page = state.tasks[current].user_heap_page_count;
-            match start_page.checked_add(page_count) {
-                None => Err(UserHeapError::InvalidArgument),
-                Some(_) if state.tasks[current].user_heap_quarantined => {
-                    Err(UserHeapError::MappingFailed)
-                }
-                Some(end_page) if end_page > MAX_USER_HEAP_PAGES => {
-                    Err(UserHeapError::OutOfMemory)
-                }
-                Some(_end_page)
-                    if state.user_heap_pages.checked_add(page_count)
-                        .map_or(true, |total| total > MAX_GLOBAL_USER_HEAP_PAGES) =>
-                {
-                    Err(UserHeapError::OutOfMemory)
-                }
-                Some(end_page)
-                    if state.tasks[current].user_heap_page_owners[start_page..end_page]
-                        .iter().any(Option::is_some) =>
-                {
-                    Err(UserHeapError::MappingFailed)
-                }
-                Some(end_page) => {
-                    let mut mapped = 0usize;
-                    let mut failure = None;
+            if page_count == 0 {
+                Err(UserHeapError::InvalidArgument)
+            } else if state.tasks[current].user_heap_quarantined {
+                Err(UserHeapError::MappingFailed)
+            } else {
+                match crate::user_layout::validate_heap_growth(
+                    start_page,
+                    state.user_heap_pages,
+                    page_count,
+                ) {
+                    Err(crate::user_layout::HeapGrowthLimitError::InvalidArgument) => {
+                        Err(UserHeapError::InvalidArgument)
+                    }
+                    Err(crate::user_layout::HeapGrowthLimitError::OutOfMemory) => {
+                        Err(UserHeapError::OutOfMemory)
+                    }
+                    Ok(end_page)
+                        if state.tasks[current].user_heap_page_owners[start_page..end_page]
+                            .iter().any(Option::is_some) =>
+                    {
+                        Err(UserHeapError::MappingFailed)
+                    }
+                    Ok(end_page) => {
+                        let mut mapped = 0usize;
+                        let mut failure = None;
 
-                    while mapped < page_count {
-                        let page_index = start_page + mapped;
-                        let Some(page) = UserPage::allocate() else {
-                            failure = Some(UserHeapError::OutOfMemory);
-                            break;
-                        };
+                        while mapped < page_count {
+                            let page_index = start_page + mapped;
+                            let Some(page) = UserPage::allocate() else {
+                                failure = Some(UserHeapError::OutOfMemory);
+                                break;
+                            };
 
-                        let Some(physical_address) = page.physical_address() else {
-                            if let Err(owner) = page.try_release() {
-                                state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
-                            }
-                            failure = Some(UserHeapError::MappingFailed);
-                            break;
-                        };
-
-                        let virtual_address = crate::user_layout::USER_HEAP_BASE
-                            + page_index as u64 * memory::PAGE_SIZE;
-                        let mapping_result = state.tasks[current].address_space.as_mut()
-                            .map_or(
-                                Err(paging::PagingError::AddressSpaceCreationFailed),
-                                |space| space.map_user_page(virtual_address, physical_address),
-                            );
-
-                        match mapping_result {
-                            Ok(()) => {
-                                state.tasks[current].user_heap_page_owners[page_index] = Some(page);
-                                mapped += 1;
-                            }
-                            Err(error) => {
+                            let Some(physical_address) = page.physical_address() else {
                                 if let Err(owner) = page.try_release() {
                                     state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
                                 }
-                                failure = Some(if error == paging::PagingError::OutOfMemory {
-                                    UserHeapError::OutOfMemory
-                                } else {
-                                    UserHeapError::MappingFailed
-                                });
+                                failure = Some(UserHeapError::MappingFailed);
                                 break;
-                            }
-                        }
-                    }
+                            };
 
-                    if let Some(error) = failure {
-                        for offset in 0..mapped {
-                            let page_index = start_page + offset;
                             let virtual_address = crate::user_layout::USER_HEAP_BASE
                                 + page_index as u64 * memory::PAGE_SIZE;
-                            let unmap_result = state.tasks[current].address_space.as_mut()
+                            let mapping_result = state.tasks[current].address_space.as_mut()
                                 .map_or(
                                     Err(paging::PagingError::AddressSpaceCreationFailed),
-                                    |space| space.unmap_user_page(virtual_address),
+                                    |space| space.map_user_page(virtual_address, physical_address),
                                 );
 
-                            if unmap_result.is_ok() {
-                                if let Some(owner) =
-                                    state.tasks[current].user_heap_page_owners[page_index].take()
-                                {
-                                    if let Err(owner) = owner.try_release() {
+                            match mapping_result {
+                                Ok(()) => {
+                                    state.tasks[current].user_heap_page_owners[page_index] = Some(page);
+                                    mapped += 1;
+                                }
+                                Err(error) => {
+                                    if let Err(owner) = page.try_release() {
                                         state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
                                     }
+                                    failure = Some(if error == paging::PagingError::OutOfMemory {
+                                        UserHeapError::OutOfMemory
+                                    } else {
+                                        UserHeapError::MappingFailed
+                                    });
+                                    break;
                                 }
                             }
                         }
 
-                        let retained = state.tasks[current].user_heap_page_owners[start_page..end_page]
-                            .iter().filter(|owner| owner.is_some()).count();
-                        state.user_heap_pages += retained;
-                        state.tasks[current].user_heap_quarantined = retained != 0;
+                        if let Some(error) = failure {
+                            for offset in 0..mapped {
+                                let page_index = start_page + offset;
+                                let virtual_address = crate::user_layout::USER_HEAP_BASE
+                                    + page_index as u64 * memory::PAGE_SIZE;
+                                let unmap_result = state.tasks[current].address_space.as_mut()
+                                    .map_or(
+                                        Err(paging::PagingError::AddressSpaceCreationFailed),
+                                        |space| space.unmap_user_page(virtual_address),
+                                    );
 
-                        if retained != 0 {
-                            Err(UserHeapError::MappingFailed)
+                                if unmap_result.is_ok() {
+                                    if let Some(owner) =
+                                        state.tasks[current].user_heap_page_owners[page_index].take()
+                                    {
+                                        if let Err(owner) = owner.try_release() {
+                                            state.tasks[current].user_heap_page_owners[page_index] = Some(owner);
+                                        }
+                                    }
+                                }
+                            }
+
+                            let retained = state.tasks[current].user_heap_page_owners[start_page..end_page]
+                                .iter().filter(|owner| owner.is_some()).count();
+                            state.user_heap_pages += retained;
+                            state.tasks[current].user_heap_quarantined = retained != 0;
+
+                            if retained != 0 {
+                                Err(UserHeapError::MappingFailed)
+                            } else {
+                                Err(error)
+                            }
                         } else {
-                            Err(error)
+                            state.tasks[current].user_heap_page_count = end_page;
+                            state.user_heap_pages += page_count;
+                            Ok(crate::user_layout::USER_HEAP_BASE
+                                + start_page as u64 * memory::PAGE_SIZE)
                         }
-                    } else {
-                        state.tasks[current].user_heap_page_count = end_page;
-                        state.user_heap_pages += page_count;
-                        Ok(crate::user_layout::USER_HEAP_BASE
-                            + start_page as u64 * memory::PAGE_SIZE)
                     }
                 }
             }

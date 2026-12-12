@@ -8,6 +8,38 @@ pub const USER_HEAP_GUARD_SIZE: u64 = 2 * 1024 * 1024;
 pub const USER_HEAP_GUARD_BASE: u64 = SHARED_ARENA_END;
 pub const USER_HEAP_BASE: u64 = USER_HEAP_GUARD_BASE + USER_HEAP_GUARD_SIZE;
 pub const USER_HEAP_SIZE: u64 = 8 * 1024 * 1024;
+pub const MAX_USER_HEAP_PAGES: usize = (USER_HEAP_SIZE / PAGE_SIZE) as usize;
+pub const MAX_GLOBAL_USER_HEAP_PAGES: usize = (32 * 1024 * 1024) / PAGE_SIZE as usize;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeapGrowthLimitError {
+    InvalidArgument,
+    OutOfMemory,
+}
+
+/// Validates per-process and global heap quotas before any page is mapped.
+pub const fn validate_heap_growth(
+    process_pages: usize,
+    global_pages: usize,
+    requested_pages: usize,
+) -> Result<usize, HeapGrowthLimitError> {
+    if requested_pages == 0 {
+        return Err(HeapGrowthLimitError::InvalidArgument);
+    }
+    let Some(process_end) = process_pages.checked_add(requested_pages) else {
+        return Err(HeapGrowthLimitError::InvalidArgument);
+    };
+    if process_end > MAX_USER_HEAP_PAGES {
+        return Err(HeapGrowthLimitError::OutOfMemory);
+    }
+    let Some(global_end) = global_pages.checked_add(requested_pages) else {
+        return Err(HeapGrowthLimitError::OutOfMemory);
+    };
+    if global_end > MAX_GLOBAL_USER_HEAP_PAGES {
+        return Err(HeapGrowthLimitError::OutOfMemory);
+    }
+    Ok(process_end)
+}
 pub const USER_HEAP_END: u64 = USER_HEAP_BASE + USER_HEAP_SIZE;
 pub const USER_HEAP_TRAILING_GUARD_END: u64 = USER_HEAP_END + PAGE_SIZE;
 pub const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
