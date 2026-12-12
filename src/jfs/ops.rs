@@ -784,6 +784,147 @@ impl Volume {
         Ok(())
     }
 
+
+    fn load_extents<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        inode: &Inode,
+    ) -> Result<Vec<Extent>, Error> {
+        let mut extents = Vec::with_capacity(inode.extent_count as usize + MAX_EXTENT_TREE_EXTENTS);
+        extents.extend_from_slice(&inode.extents[..inode.extent_count as usize]);
+        if inode.extent_tree_root != 0 {
+            let mut node = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, inode.extent_tree_root, &mut node)?;
+            if &node[..4] != EXTENT_TREE_MAGIC
+                || get_u16(&node, 4)? != 1
+                || get_u16(&node, 6)? != 0
+                || node[10..16].iter().any(|byte| *byte != 0)
+                || get_u64(&node, 16)? != inode.number
+                || get_u64(&node, 24)? != inode.generation
+                || get_u64(&node, 32)? != 0
+                || node[40..EXTENT_TREE_HEADER_SIZE].iter().any(|byte| *byte != 0)
+            {
+                return Err(Error::CorruptMetadata);
+            }
+            let count = get_u16(&node, 8)? as usize;
+            if count == 0 || count > MAX_EXTENT_TREE_EXTENTS {
+                return Err(Error::CorruptMetadata);
+            }
+            let stored = get_u32(&node, BLOCK_SIZE - 4)?;
+            let mut checked = node;
+            checked[BLOCK_SIZE - 4..].fill(0);
+            if crc32c(&checked) != stored { return Err(Error::CorruptMetadata); }
+            for index in 0..count {
+                let offset = EXTENT_TREE_HEADER_SIZE + index * EXTENT_TREE_ENTRY_SIZE;
+                if node[offset + 20..offset + 24].iter().any(|byte| *byte != 0) {
+                    return Err(Error::CorruptMetadata);
+                }
+                extents.push(Extent {
+                    logical_start: get_u64(&node, offset)?,
+                    physical_start: get_u64(&node, offset + 8)?,
+                    block_count: get_u32(&node, offset + 16)?,
+                });
+            }
+            let used_end = EXTENT_TREE_HEADER_SIZE + count * EXTENT_TREE_ENTRY_SIZE;
+            if node[used_end..BLOCK_SIZE - 4].iter().any(|byte| *byte != 0) {
+                return Err(Error::CorruptMetadata);
+            }
+        } else if inode.extent_tree_height != 0 || inode.extent_tree_nodes != 0 {
+            return Err(Error::CorruptMetadata);
+        }
+        if (extents.len() > 4) != (inode.extent_tree_root != 0) {
+            return Err(Error::CorruptMetadata);
+        }
+        let mut logical_end = 0u64;
+        let mut allocated = 0u64;
+        for (index, extent) in extents.iter().enumerate() {
+            if extent.block_count == 0 || extent.logical_start != logical_end
+                || extent.physical_start < self.superblock.geometry.data_start
+            {
+                return Err(Error::CorruptMetadata);
+            }
+            let physical_end = extent.physical_start.checked_add(u64::from(extent.block_count))
+                .ok_or(Error::ArithmeticOverflow)?;
+            if physical_end > self.superblock.geometry.backup_superblock
+                || (inode.extent_tree_root >= extent.physical_start && inode.extent_tree_root < physical_end)
+            {
+                return Err(Error::CorruptMetadata);
+            }
+            for previous in &extents[..index] {
+                let previous_end = previous.physical_start.checked_add(u64::from(previous.block_count))
+                    .ok_or(Error::ArithmeticOverflow)?;
+                if extent.physical_start < previous_end && previous.physical_start < physical_end {
+                    return Err(Error::CorruptMetadata);
+                }
+            }
+            logical_end = logical_end.checked_add(u64::from(extent.block_count)).ok_or(Error::ArithmeticOverflow)?;
+            allocated = allocated.checked_add(u64::from(extent.block_count)).ok_or(Error::ArithmeticOverflow)?;
+        }
+        if allocated != inode.allocated_blocks || inode.size > allocated.checked_mul(BLOCK_SIZE as u64).ok_or(Error::ArithmeticOverflow)? {
+            return Err(Error::CorruptMetadata);
+        }
+        Ok(extents)
+    }
+
+    fn encode_extent_node(&self, inode: &Inode, extents: &[Extent]) -> Result<[u8; BLOCK_SIZE], Error> {
+        if extents.is_empty() || extents.len() > MAX_EXTENT_TREE_EXTENTS {
+            return Err(Error::TooFragmented);
+        }
+        let mut node = [0u8; BLOCK_SIZE];
+        node[..4].copy_from_slice(EXTENT_TREE_MAGIC);
+        put_u16(&mut node, 4, 1);
+        put_u16(&mut node, 6, 0);
+        put_u16(&mut node, 8, extents.len() as u16);
+        put_u64(&mut node, 16, inode.number);
+        put_u64(&mut node, 24, inode.generation);
+        for (index, extent) in extents.iter().enumerate() {
+            let offset = EXTENT_TREE_HEADER_SIZE + index * EXTENT_TREE_ENTRY_SIZE;
+            put_u64(&mut node, offset, extent.logical_start);
+            put_u64(&mut node, offset + 8, extent.physical_start);
+            put_u32(&mut node, offset + 16, extent.block_count);
+        }
+        let crc = crc32c(&node);
+        put_u32(&mut node, BLOCK_SIZE - 4, crc);
+        Ok(node)
+    }
+
+    fn set_extent_list(
+        &self,
+        inode: &mut Inode,
+        extents: &[Extent],
+        tree_root: u64,
+    ) -> Result<Option<[u8; BLOCK_SIZE]>, Error> {
+        if extents.len() > 4 + MAX_EXTENT_TREE_EXTENTS {
+            return Err(Error::TooFragmented);
+        }
+        inode.extents = [Extent::default(); 4];
+        let inline_count = extents.len().min(4);
+        inode.extents[..inline_count].copy_from_slice(&extents[..inline_count]);
+        inode.extent_count = inline_count as u16;
+        if extents.len() > 4 {
+            if tree_root == 0 { return Err(Error::CorruptMetadata); }
+            inode.extent_tree_root = tree_root;
+            inode.extent_tree_height = 1;
+            inode.extent_tree_nodes = 1;
+            Ok(Some(self.encode_extent_node(inode, &extents[4..])?))
+        } else {
+            inode.extent_tree_root = 0;
+            inode.extent_tree_height = 0;
+            inode.extent_tree_nodes = 0;
+            Ok(None)
+        }
+    }
+
+    fn physical_block_in_extents(extents: &[Extent], logical: u64) -> Result<u64, Error> {
+        for extent in extents {
+            let end = extent.logical_start.checked_add(u64::from(extent.block_count)).ok_or(Error::ArithmeticOverflow)?;
+            if logical >= extent.logical_start && logical < end {
+                return extent.physical_start.checked_add(logical - extent.logical_start).ok_or(Error::ArithmeticOverflow);
+            }
+        }
+        Err(Error::CorruptMetadata)
+    }
+
     fn read_inode<B: BlockDevice>(&self, device: &mut B, number: u64) -> Result<Inode, Error> {
         let g = self.superblock.geometry;
         if number == 0 || number >= g.inode_count { return Err(Error::CorruptMetadata); }
@@ -810,14 +951,9 @@ impl Volume {
         &self, device: &mut B, inode: &Inode, logical_block: u64,
         output: &mut [u8; BLOCK_SIZE],
     ) -> Result<(), Error> {
-        for extent in &inode.extents[..inode.extent_count as usize] {
-            let end = extent.logical_start.checked_add(u64::from(extent.block_count)).ok_or(Error::ArithmeticOverflow)?;
-            if logical_block >= extent.logical_start && logical_block < end {
-                let physical = extent.physical_start.checked_add(logical_block - extent.logical_start).ok_or(Error::ArithmeticOverflow)?;
-                return read_block(device, self.partition_start_lba, physical, output);
-            }
-        }
-        Err(Error::CorruptMetadata)
+        let extents = self.load_extents(device, inode)?;
+        let physical = Self::physical_block_in_extents(&extents, logical_block)?;
+        read_block(device, self.partition_start_lba, physical, output)
     }
 
     fn lookup_child<B: BlockDevice>(
