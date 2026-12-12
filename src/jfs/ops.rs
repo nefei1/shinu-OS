@@ -25,6 +25,7 @@ impl File {
     pub fn rewind(&mut self) { self.position = 0; }
 }
 
+#[derive(Clone)]
 pub struct DirectoryCursor {
     inode: u64,
     generation: u64,
@@ -893,7 +894,10 @@ impl Volume {
                         size: inode.size.min(u32::MAX as u64) as u32,
                     }));
                 }
-                None => cursor.offset = directory.size,
+                None => {
+                    let block_count = div_ceil(directory.size, BLOCK_SIZE as u64)?;
+                    cursor.offset = if logical + 1 < block_count { (logical + 1) * BLOCK_SIZE as u64 } else { directory.size };
+                },
             }
         }
         Ok(None)
