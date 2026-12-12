@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use core::{
     cell::UnsafeCell,
     hint::spin_loop,
@@ -9,12 +11,18 @@ use crate::{
     open_handle_abi::{self, OpenHandleRecord},
     block::{BlockError, BlockDevice},
     fat32::{self, Fat32Error},
+    jfs,
     partition::{self, PartitionError},
     partition_provision::{self, ProvisionError, ProvisioningInfo, ProvisioningPlan},
     virtio_blk::VirtioBlockDevice,
 };
 
-struct MountCell(UnsafeCell<Option<fat32::Volume>>);
+enum MountedVolume {
+    Fat32(fat32::Volume),
+    Jfs(jfs::Volume),
+}
+
+struct MountCell(UnsafeCell<Option<MountedVolume>>);
 
 // The volume is written once during boot, then accessed immutably after the
 // release-store to MOUNTED. No code mutates it after publication.
@@ -28,11 +36,22 @@ const OPEN_FILE_CAPACITY: usize = 64;
 
 const OPEN_DIRECTORY_CAPACITY: usize = 64;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FileIdentity {
+    Fat32 { directory_sector: u64, directory_offset: usize },
+    Jfs(jfs::ObjectIdentity),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DirectoryIdentity {
+    Fat32(u32),
+    Jfs(jfs::ObjectIdentity),
+}
+
 #[derive(Clone, Copy)]
 struct OpenFileEntry {
     active: bool,
-    directory_sector: u64,
-    directory_offset: usize,
+    identity: Option<FileIdentity>,
     owner_pid: u64,
     access: u8,
 }
@@ -40,8 +59,7 @@ struct OpenFileEntry {
 impl OpenFileEntry {
     const EMPTY: Self = Self {
         active: false,
-        directory_sector: 0,
-        directory_offset: 0,
+        identity: None,
         owner_pid: 0,
         access: 0,
     };
@@ -82,7 +100,7 @@ impl Drop for OpenFilesLockGuard {
 #[derive(Clone, Copy)]
 struct OpenDirectoryEntry {
     active: bool,
-    cluster: u32,
+    identity: Option<DirectoryIdentity>,
     owner_pid: u64,
     access: u8,
 }
@@ -90,7 +108,7 @@ struct OpenDirectoryEntry {
 impl OpenDirectoryEntry {
     const EMPTY: Self = Self {
         active: false,
-        cluster: 0,
+        identity: None,
         owner_pid: 0,
         access: 0,
     };
@@ -140,51 +158,30 @@ fn find_free_open_directory_slot() -> Result<usize, VfsError> {
     entries.iter().position(|entry| !entry.active).ok_or(VfsError::TooManyOpenFiles)
 }
 
-fn register_open_file(inner: fat32::File, slot: usize, owner_pid: u64, access: u8) -> File {
+fn register_open_file(inner: FileInner, identity: FileIdentity, slot: usize, owner_pid: u64, access: u8) -> File {
     let _guard = OpenFilesLockGuard::acquire();
-    let (directory_sector, directory_offset) = inner.directory_identity();
     let entries = unsafe { &mut *OPEN_FILES.0.get() };
-    entries[slot] = OpenFileEntry {
-        active: true,
-        directory_sector,
-        directory_offset,
-        owner_pid,
-        access,
-    };
+    entries[slot] = OpenFileEntry { active: true, identity: Some(identity), owner_pid, access };
     File { inner, registry_slot: slot }
 }
 
-fn register_open_directory(
-    cursor: fat32::DirectoryCursor,
-    slot: usize,
-    owner_pid: u64,
-    access: u8,
-) -> Directory {
+fn register_open_directory(cursor: DirectoryCursorInner, identity: DirectoryIdentity, slot: usize, owner_pid: u64, access: u8) -> Directory {
     let _guard = OpenDirectoriesLockGuard::acquire();
     let entries = unsafe { &mut *OPEN_DIRECTORIES.0.get() };
-    entries[slot] = OpenDirectoryEntry {
-        active: true,
-        cluster: cursor.directory_cluster(),
-        owner_pid,
-        access,
-    };
+    entries[slot] = OpenDirectoryEntry { active: true, identity: Some(identity), owner_pid, access };
     Directory { cursor, registry_slot: slot }
 }
 
-fn is_file_open(identity: (u64, usize)) -> bool {
+fn is_file_open(identity: FileIdentity) -> bool {
     let _guard = OpenFilesLockGuard::acquire();
     let entries = unsafe { &*OPEN_FILES.0.get() };
-    entries.iter().any(|entry| {
-        entry.active
-            && entry.directory_sector == identity.0
-            && entry.directory_offset == identity.1
-    })
+    entries.iter().any(|entry| entry.active && entry.identity == Some(identity))
 }
 
-fn is_directory_open(cluster: u32) -> bool {
+fn is_directory_open(identity: DirectoryIdentity) -> bool {
     let _guard = OpenDirectoriesLockGuard::acquire();
     let entries = unsafe { &*OPEN_DIRECTORIES.0.get() };
-    entries.iter().any(|entry| entry.active && entry.cluster == cluster)
+    entries.iter().any(|entry| entry.active && entry.identity == Some(identity))
 }
 
 struct VfsLockGuard {
@@ -213,10 +210,17 @@ impl Drop for VfsLockGuard {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FilesystemType { Fat32, Jfs }
+
 pub struct MountInfo {
+    pub filesystem: FilesystemType,
     pub partition_start_lba: u64,
-    pub total_sectors: u32,
-    pub cluster_count: u32,
+    pub total_sectors: u64,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub read_only: bool,
+    pub cluster_count: u64,
     pub sectors_per_cluster: u8,
 }
 
@@ -225,8 +229,10 @@ pub enum VfsError {
     Block(BlockError),
     Partition(PartitionError),
     Fat32(Fat32Error),
+    Jfs(jfs::Error),
     Provisioning(ProvisionError),
     ProvisioningIncomplete(Fat32Error),
+    ProvisioningIncompleteJfs(jfs::Error),
     NotMounted,
     PermissionDenied,
     Busy,
@@ -234,13 +240,35 @@ pub enum VfsError {
     DirectoryBufferTooSmall,
 }
 
+enum DirectoryCursorInner {
+    Fat32(fat32::DirectoryCursor),
+    Jfs(jfs::DirectoryCursor),
+}
+
+enum FileInner {
+    Fat32(fat32::File),
+    Jfs(jfs::File),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectoryEntryInfo {
+    pub name: String,
+    pub short_name: [u8; 11],
+    pub attributes: u8,
+    pub size: u32,
+}
+
+impl DirectoryEntryInfo {
+    pub const fn is_directory(&self) -> bool { self.attributes & 0x10 != 0 }
+}
+
 pub struct Directory {
-    cursor: fat32::DirectoryCursor,
+    cursor: DirectoryCursorInner,
     registry_slot: usize,
 }
 
 pub struct File {
-    inner: fat32::File,
+    inner: FileInner,
     registry_slot: usize,
 }
 
