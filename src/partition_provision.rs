@@ -14,7 +14,7 @@ const MBR_TYPE_EXTENDED: [u8; 3] = [0x05, 0x0F, 0x85];
 const ALIGNMENT_SECTORS: u64 = 2048;
 const SECTORS_PER_GIB: u64 = 2 * 1024 * 1024;
 const FAT32_MIN_CLUSTERS: u32 = 65_525;
-const FAT32_MIN_SECTORS: u64 = 66_600;
+const JFS_MIN_SECTORS: u64 = 84 * 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PartitionTable {
@@ -448,7 +448,7 @@ fn choose_plan(
         .free
         .iter()
         .filter_map(|gap| aligned_candidate(*gap))
-        .filter(|candidate| candidate.len() >= FAT32_MIN_SECTORS)
+        .filter(|candidate| candidate.len() >= JFS_MIN_SECTORS)
         .collect();
     if candidates.is_empty() {
         return Err(ProvisionError::NoFreeExtent);
@@ -462,7 +462,7 @@ fn choose_plan(
             (selected, selected.len().min(u64::from(u32::MAX)))
         }
         Some(size) => {
-            if size < FAT32_MIN_SECTORS {
+            if size < JFS_MIN_SECTORS {
                 return Err(ProvisionError::TooSmall);
             }
             if size > u64::from(u32::MAX) {
@@ -498,7 +498,7 @@ pub fn inspect<B: BlockDevice>(device: &mut B) -> Result<ProvisioningInfo, Provi
         .iter()
         .filter_map(|gap| aligned_candidate(*gap))
         .map(|candidate| candidate.len().min(u64::from(u32::MAX)))
-        .filter(|sectors| *sectors >= FAT32_MIN_SECTORS)
+        .filter(|sectors| *sectors >= JFS_MIN_SECTORS)
         .max()
         .ok_or(ProvisionError::NoFreeExtent)?;
     Ok(ProvisioningInfo {
@@ -646,11 +646,11 @@ fn commit_gpt<B: BlockDevice>(
     let unique_guid = make_unique_guid(layout, plan, &entries, primary.entry_size);
     let entry = &mut entries[entry_offset..entry_offset + primary.entry_size];
     entry.fill(0);
-    entry[..16].copy_from_slice(&GPT_TYPE_BASIC_DATA);
+    entry[..16].copy_from_slice(&partition::GPT_TYPE_SHINU_JFS);
     entry[16..32].copy_from_slice(&unique_guid);
     write_u64(entry, 32, plan.start_lba);
     write_u64(entry, 40, end);
-    let name = "SHINU FAT32".encode_utf16().collect::<Vec<_>>();
+    let name = "SHINU JFS".encode_utf16().collect::<Vec<_>>();
     for (index, unit) in name.iter().enumerate() {
         let offset = 56 + index * 2;
         if offset + 2 <= entry.len() {
@@ -730,7 +730,7 @@ fn commit_mbr<B: BlockDevice>(
         return Err(ProvisionError::StalePlan);
     }
     sector[offset..offset + MBR_ENTRY_SIZE].fill(0);
-    sector[offset + 4] = 0x0C;
+    sector[offset + 4] = partition::MBR_TYPE_SHINU_JFS;
     sector[offset + 8..offset + 12].copy_from_slice(&(plan.start_lba as u32).to_le_bytes());
     sector[offset + 12..offset + 16].copy_from_slice(&(plan.sector_count as u32).to_le_bytes());
     device
@@ -750,7 +750,7 @@ fn commit_mbr<B: BlockDevice>(
     Ok(Partition {
         start_lba: plan.start_lba,
         sector_count: plan.sector_count,
-        kind: PartitionType::Mbr(0x0C),
+        kind: PartitionType::Mbr(partition::MBR_TYPE_SHINU_JFS),
     })
 }
 
@@ -771,7 +771,7 @@ pub fn commit<B: BlockDevice>(
             .is_some_and(|candidate| plan.start_lba >= candidate.start && plan_end <= candidate.end)
     });
     if !contained
-        || plan.sector_count < FAT32_MIN_SECTORS
+        || plan.sector_count < JFS_MIN_SECTORS
         || plan.sector_count > u64::from(u32::MAX)
         || plan.start_lba % ALIGNMENT_SECTORS != 0
     {
