@@ -622,7 +622,7 @@ fn existing_fat32_mount_does_not_write_to_disk() {
     let partition = partition::Partition {
         start_lba: 2048,
         sector_count: 70_000,
-        kind: partition::PartitionType::Mbr(partition::MBR_TYPE_FAT32_LBA),
+        kind: partition::PartitionType::Mbr(0x0C),
     };
     let _volume = fat32::format(&mut disk, partition).unwrap();
     disk.writes.clear();
