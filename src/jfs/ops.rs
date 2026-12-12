@@ -192,6 +192,7 @@ impl Volume {
         let mut inode = self.read_inode(device, file.inode)?;
         if inode.generation != file.generation { return Err(Error::NotFound); }
         if inode.kind != 1 { return Err(Error::IsDirectory); }
+        if file.position > inode.size { return Err(Error::InvalidSeek); }
         let input_len = u64::try_from(input.len()).map_err(|_| Error::FileTooLarge)?;
         let end = file.position.checked_add(input_len).ok_or(Error::FileTooLarge)?;
         let max_size = self.superblock.geometry.data_blocks.checked_mul(BLOCK_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
@@ -209,7 +210,6 @@ impl Volume {
             for index in 0..extra {
                 let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
                 bitmap[bit / 8] |= 1 << (bit % 8);
-                write_block(device, self.partition_start_lba, start + index, &[0u8; BLOCK_SIZE])?;
             }
             let extent_count = inode.extent_count as usize;
             if extent_count != 0 {
@@ -229,6 +229,9 @@ impl Volume {
                 inode.extent_count = 1;
             }
             inode.allocated_blocks = inode.allocated_blocks.checked_add(extra).ok_or(Error::FileTooLarge)?;
+            for index in 0..extra {
+                write_block(device, self.partition_start_lba, start + index, &[0u8; BLOCK_SIZE])?;
+            }
             block_bitmap_update = Some((bitmap_target, bitmap));
         }
 

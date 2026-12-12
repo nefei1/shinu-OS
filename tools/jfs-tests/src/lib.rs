@@ -414,4 +414,25 @@ mod tests {
         assert_eq!(volume.open(&mut disk, b"/etc/config.txt").unwrap().size(), 0);
     }
 
+
+    #[test]
+    fn jfs_write_allocates_blocks_and_persists_file_contents() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0x66; 16]).unwrap();
+        let mut file = volume.create(&mut disk, b"/etc/config.txt").unwrap();
+        assert_eq!(volume.write(&mut disk, &mut file, b"durable jfs").unwrap(), 11);
+        assert_eq!(file.size(), 11);
+        volume.seek(&mut disk, &mut file, 0).unwrap();
+        let mut output = [0u8; 16];
+        assert_eq!(volume.read(&mut disk, &mut file, &mut output).unwrap(), 11);
+        assert_eq!(&output[..11], b"durable jfs");
+
+        let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
+        let mut reopened = mounted.open(&mut disk, b"/etc/config.txt").unwrap();
+        assert_eq!(reopened.size(), 11);
+        let mut persisted = [0u8; 16];
+        assert_eq!(mounted.read(&mut disk, &mut reopened, &mut persisted).unwrap(), 11);
+        assert_eq!(&persisted[..11], b"durable jfs");
+    }
+
 }

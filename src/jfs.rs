@@ -650,12 +650,12 @@ impl Volume {
         let mut root_dir = [0u8; BLOCK_SIZE];
         let mut root_offset = 0usize;
         for (name, inode, _) in directories.iter().take(12) {
-            root_offset = append_directory_record(&mut root_dir, root_offset, *inode, name)?;
+            root_offset = append_directory_record(&mut root_dir, root_offset, *inode, 1, 2, name)?;
         }
         let mut usr_dir = [0u8; BLOCK_SIZE];
         let mut usr_offset = 0usize;
         for (name, inode, _) in directories.iter().skip(12) {
-            usr_offset = append_directory_record(&mut usr_dir, usr_offset, *inode, name)?;
+            usr_offset = append_directory_record(&mut usr_dir, usr_offset, *inode, 1, 2, name)?;
         }
         write_block(device, partition_start_lba, geometry.data_start, &root_dir)?;
         write_block(
@@ -1162,6 +1162,8 @@ fn append_directory_record(
     block: &mut [u8; BLOCK_SIZE],
     offset: usize,
     inode: u64,
+    generation: u64,
+    kind: u8,
     name: &str,
 ) -> Result<usize, Error> {
     let name_bytes = name.as_bytes();
@@ -1183,8 +1185,8 @@ fn append_directory_record(
         return Err(Error::TooSmall);
     }
     put_u64(block, offset, inode);
-    put_u32(block, offset + 8, 1);
-    block[offset + 12] = 2;
+    put_u32(block, offset + 8, u32::try_from(generation).map_err(|_| Error::CorruptMetadata)?);
+    block[offset + 12] = kind;
     put_u16(block, offset + 13, record_len as u16);
     block[offset + 15] = name_bytes.len() as u8;
     block[offset + 16..offset + 16 + name_bytes.len()].copy_from_slice(name_bytes);
