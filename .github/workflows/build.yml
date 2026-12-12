@@ -3928,6 +3928,14 @@ jobs:
           PY
           done
 
+      - name: Upload JFS provisioning diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-jfs-provisioning-diagnostics
+          path: build/provision-*.log
+          if-no-files-found: ignore
+
   userland-integration-tests:
     name: Ring-3 userland integration tests
     needs: [changes, ci-image, qemu-fixtures]
