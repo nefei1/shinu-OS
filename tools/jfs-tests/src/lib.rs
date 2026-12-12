@@ -276,8 +276,10 @@ mod tests {
         let write_start = probe.writes;
         let flush_start = probe.flushes;
         assert_eq!(
-            probe_volume.write(&mut probe, &mut probe_file, &payload),
-            Ok(BLOCK_SIZE)
+            probe_volume
+                .write(&mut probe, &mut probe_file, &payload)
+                .unwrap(),
+            BLOCK_SIZE
         );
         let write_steps = probe.writes - write_start;
         let flush_steps = probe.flushes - flush_start;
