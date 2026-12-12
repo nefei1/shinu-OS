@@ -182,6 +182,235 @@ impl Volume {
 
 
 
+
+    fn release_inode_bit<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        inode_number: u64,
+    ) -> Result<(u64, [u8; BLOCK_SIZE]), Error> {
+        let bits = (BLOCK_SIZE * 8) as u64;
+        let bitmap_index = inode_number / bits;
+        let bit = (inode_number % bits) as usize;
+        let target = self.superblock.geometry.inode_bitmap_start + bitmap_index;
+        let mut bitmap = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, target, &mut bitmap)?;
+        if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
+        bitmap[bit / 8] &= !(1 << (bit % 8));
+        Ok((target, bitmap))
+    }
+
+    fn release_data_bitmaps<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        inode: &Inode,
+    ) -> Result<Vec<(u64, [u8; BLOCK_SIZE])>, Error> {
+        let bits = (BLOCK_SIZE * 8) as u64;
+        let mut indices: Vec<u64> = Vec::new();
+        for extent in &inode.extents[..inode.extent_count as usize] {
+            let first = extent.physical_start - self.superblock.geometry.data_start;
+            let last = first + u64::from(extent.block_count) - 1;
+            let first_bitmap = first / bits;
+            let last_bitmap = last / bits;
+            for index in first_bitmap..=last_bitmap {
+                if !indices.contains(&index) { indices.push(index); }
+            }
+        }
+        if indices.len() + 3 > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
+        let mut updates = Vec::with_capacity(indices.len());
+        for index in indices {
+            let target = self.superblock.geometry.block_bitmap_start + index;
+            let mut bitmap = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, target, &mut bitmap)?;
+            updates.push((target, bitmap));
+        }
+        for extent in &inode.extents[..inode.extent_count as usize] {
+            for offset in 0..u64::from(extent.block_count) {
+                let physical = extent.physical_start + offset;
+                let relative = physical - self.superblock.geometry.data_start;
+                let index = relative / bits;
+                let bit = (relative % bits) as usize;
+                let bitmap = &mut updates.iter_mut()
+                    .find(|item| item.0 == self.superblock.geometry.block_bitmap_start + index)
+                    .ok_or(Error::CorruptMetadata)?.1;
+                if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
+                bitmap[bit / 8] &= !(1 << (bit % 8));
+            }
+        }
+        Ok(updates)
+    }
+
+    fn remove_directory_record(
+        &self,
+        block: &[u8; BLOCK_SIZE],
+        name: &str,
+        inode_number: u64,
+        generation: u64,
+    ) -> Result<[u8; BLOCK_SIZE], Error> {
+        let mut result = [0u8; BLOCK_SIZE];
+        let mut source_offset = 0usize;
+        let mut target_offset = 0usize;
+        let mut removed = false;
+        while source_offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
+            let Some(record) = parse_directory_record(block, source_offset)? else { break; };
+            let record_length = record.record_length as usize;
+            if record.name == name && record.inode == inode_number && record.generation == generation {
+                removed = true;
+            } else {
+                result[target_offset..target_offset + record_length]
+                    .copy_from_slice(&block[source_offset..source_offset + record_length]);
+                target_offset += record_length;
+            }
+            source_offset += record_length;
+        }
+        if !removed { return Err(Error::NotFound); }
+        Ok(result)
+    }
+
+    fn tombstone_inode(&self, inode: &Inode) -> Result<[u8; INODE_SIZE], Error> {
+        Inode {
+            number: inode.number,
+            generation: inode.generation,
+            kind: inode.kind,
+            flags: 0,
+            size: 0,
+            allocated_blocks: 0,
+            parent: inode.parent,
+            extent_count: 0,
+            extents: [Extent::default(); 4],
+        }.encode()
+    }
+
+    pub fn remove_file<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<(), Error> {
+        self.remove_object(device, path, 1)
+    }
+
+    pub fn remove_directory<B: BlockDevice>(&mut self, device: &mut B, path: &[u8]) -> Result<(), Error> {
+        self.remove_object(device, path, 2)
+    }
+
+    fn remove_object<B: BlockDevice>(
+        &mut self,
+        device: &mut B,
+        path: &[u8],
+        expected_kind: u8,
+    ) -> Result<(), Error> {
+        if self.read_only { return Err(Error::ReadOnly); }
+        let (parent, name) = self.resolve_parent(device, path)?;
+        let inode = self.lookup_child(device, &parent, name)?;
+        if inode.kind != expected_kind {
+            return Err(if inode.kind == 2 { Error::IsDirectory } else { Error::NotDirectory });
+        }
+        if inode.number == ROOT_INODE { return Err(Error::InvalidPath); }
+        if expected_kind == 2 {
+            let mut cursor = DirectoryCursor { inode: inode.number, generation: inode.generation, offset: 0 };
+            if self.next_directory_entry(device, &mut cursor)?.is_some() {
+                return Err(Error::DirectoryNotEmpty);
+            }
+        }
+        let (parent_block, parent_bytes, _) = self.find_directory_append_block(device, &parent, name)?;
+        let parent_bytes = self.remove_directory_record(&parent_bytes, name, inode.number, inode.generation)?;
+        let (inode_bitmap_target, inode_bitmap) = self.release_inode_bit(device, inode.number)?;
+        let mut bitmap_updates = self.release_data_bitmaps(device, &inode)?;
+        let byte_offset = inode.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        let table_block = byte_offset / BLOCK_SIZE as u64;
+        let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+        let table_target = self.superblock.geometry.inode_table_start + table_block;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, table_target, &mut inode_table)?;
+        inode_table[within..within + INODE_SIZE].copy_from_slice(&self.tombstone_inode(&inode)?);
+        let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(bitmap_updates.len() + 3);
+        images.push(MetadataImage { target_block: inode_bitmap_target, bytes: &inode_bitmap });
+        for (target, bytes) in &bitmap_updates {
+            images.push(MetadataImage { target_block: *target, bytes });
+        }
+        images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
+        images.push(MetadataImage { target_block: parent_block, bytes: &parent_bytes });
+        self.commit_metadata(device, &images)?;
+        bitmap_updates.clear();
+        Ok(())
+    }
+
+    pub fn rename<B: BlockDevice>(
+        &mut self,
+        device: &mut B,
+        source: &[u8],
+        destination: &[u8],
+    ) -> Result<(), Error> {
+        if self.read_only { return Err(Error::ReadOnly); }
+        let (source_parent, source_name) = self.resolve_parent(device, source)?;
+        let (destination_parent, destination_name) = self.resolve_parent(device, destination)?;
+        if source_parent.number == destination_parent.number && source_name == destination_name {
+            return Ok(());
+        }
+        let inode = self.lookup_child(device, &source_parent, source_name)?;
+        if self.lookup_child(device, &destination_parent, destination_name).is_ok() {
+            return Err(Error::AlreadyExists);
+        }
+        if inode.kind == 2 && self.directory_is_ancestor_or_equal(device, source, destination_parent_path(destination)?)? {
+            return Err(Error::InvalidPath);
+        }
+        let (source_block, source_bytes, _) =
+            self.find_directory_append_block(device, &source_parent, source_name)?;
+        let source_bytes = self.remove_directory_record(&source_bytes, source_name, inode.number, inode.generation)?;
+        let same_parent = source_parent.number == destination_parent.number;
+        let (destination_block, mut destination_bytes, destination_offset) = if same_parent {
+            (source_block, source_bytes, 0usize)
+        } else {
+            self.find_directory_append_block(device, &destination_parent, destination_name)?
+        };
+        let destination_offset = if same_parent {
+            let mut offset = 0usize;
+            while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
+                match parse_directory_record(&destination_bytes, offset)? {
+                    Some(record) => offset += record.record_length as usize,
+                    None => break,
+                }
+            }
+            offset
+        } else {
+            destination_offset
+        };
+        append_directory_record(
+            &mut destination_bytes,
+            destination_offset,
+            inode.number,
+            inode.generation,
+            inode.kind,
+            destination_name,
+        )?;
+        let mut table_update: Option<(u64, [u8; BLOCK_SIZE])> = None;
+        if inode.kind == 2 && !same_parent {
+            let byte_offset = inode.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+            let table_block = byte_offset / BLOCK_SIZE as u64;
+            let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+            let table_target = self.superblock.geometry.inode_table_start + table_block;
+            let mut table = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, table_target, &mut table)?;
+            let mut updated = inode;
+            updated.parent = destination_parent.number;
+            table[within..within + INODE_SIZE].copy_from_slice(&updated.encode()?);
+            table_update = Some((table_target, table));
+        }
+        if same_parent {
+            let images = [MetadataImage { target_block: source_block, bytes: &destination_bytes }];
+            self.commit_metadata(device, &images)?;
+        } else if let Some((table_target, table)) = table_update {
+            let images = [
+                MetadataImage { target_block: source_block, bytes: &source_bytes },
+                MetadataImage { target_block: destination_block, bytes: &destination_bytes },
+                MetadataImage { target_block: table_target, bytes: &table },
+            ];
+            self.commit_metadata(device, &images)?;
+        } else {
+            let images = [
+                MetadataImage { target_block: source_block, bytes: &source_bytes },
+                MetadataImage { target_block: destination_block, bytes: &destination_bytes },
+            ];
+            self.commit_metadata(device, &images)?;
+        }
+        Ok(())
+    }
+
     pub fn set_len<B: BlockDevice>(
         &mut self,
         device: &mut B,
