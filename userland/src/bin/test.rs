@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use core::{arch::asm, hint::black_box, slice};
+use core::{arch::asm, cell::Cell, hint::black_box, slice};
 
 use shinu_userland::{Box, String, Vec};
 
@@ -35,10 +35,10 @@ fn raw_syscall(number: u64, first: u64, second: u64) -> i64 {
 struct PageAlignedByte(u8);
 
 fn heap_child_process(expected_box_address: usize) -> i64 {
-    let boxed = Box::new(0x4845_4150_4348_494Cu64);
-    let actual_box_address = (&*boxed as *const u64) as usize;
+    let boxed = Box::new(Cell::new(0x4845_4150_4348_494Cu64));
+    let actual_box_address = (&*boxed as *const Cell<u64>) as usize;
     if actual_box_address != expected_box_address
-        || *boxed != 0x4845_4150_4348_494C
+        || boxed.get() != 0x4845_4150_4348_494C
     {
         return 171;
     }
@@ -56,19 +56,14 @@ fn heap_child_process(expected_box_address: usize) -> i64 {
     {
         return 172;
     }
-    unsafe {
-        core::ptr::write_volatile(
-            (&*boxed as *const u64).cast_mut(),
-            0x4348_494C_445F_4845,
-        );
-    }
+    boxed.set(0x4348_494C_445F_4845);
     0
 }
 
 fn run_user_heap_self_test() -> bool {
-    let boxed = Box::new(0x5348_494E_5550_4845u64);
-    let parent_box_address = (&*boxed as *const u64) as usize;
-    if *boxed != 0x5348_494E_5550_4845 {
+    let boxed = Box::new(Cell::new(0x5348_494E_5550_4845u64));
+    let parent_box_address = (&*boxed as *const Cell<u64>) as usize;
+    if boxed.get() != 0x5348_494E_5550_4845 {
         return false;
     }
 
@@ -159,13 +154,13 @@ fn run_user_heap_self_test() -> bool {
         let mut child_status = -1i64;
         if shinu_userland::wait(child_pid as u64, &mut child_status) != 0
             || child_status != 0
-            || *boxed != 0x5348_494E_5550_4845
+            || boxed.get() != 0x5348_494E_5550_4845
         {
             return false;
         }
     }
 
-    *boxed == 0x5348_494E_5550_4845
+    boxed.get() == 0x5348_494E_5550_4845
         && values[0] == 0xA55A_1234
         && black_box(parent_box_address) == parent_box_address
 }
