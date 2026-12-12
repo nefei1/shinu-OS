@@ -124,7 +124,11 @@ pub fn close(identity: PipeIdentity, direction: EndpointDirection) -> Result<(),
             .get_mut(identity.slot)
             .ok_or(PipeIoError::InvalidDescriptor)?;
         if let Err(error) = pipe.lifecycle.close(identity, direction) {
-            pipe.lifecycle.state = PipeSlotState::Quarantined;
+            if matches!(error, PipeError::NoReferences)
+                && pipe.lifecycle.generation == identity.generation
+            {
+                pipe.lifecycle.state = PipeSlotState::Quarantined;
+            }
             return Err(map_error(error));
         }
         if pipe.lifecycle.reusable() {
@@ -204,7 +208,11 @@ pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoEr
                         return Err(PipeIoError::Invariant);
                     };
                     if let Err(error) = pipe.lifecycle.remove_waiter(identity) {
-                        pipe.lifecycle.state = PipeSlotState::Quarantined;
+                        if matches!(error, PipeError::NoReferences)
+                            && pipe.lifecycle.generation == identity.generation
+                        {
+                            pipe.lifecycle.state = PipeSlotState::Quarantined;
+                        }
                         return Err(map_error(error));
                     }
                     if pipe.lifecycle.reusable() {
