@@ -1309,7 +1309,8 @@ pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
 pub fn wait_for_pipe(
     identity: crate::pipe_abi::PipeIdentity,
     writing: bool,
-    ready: fn(crate::pipe_abi::PipeIdentity) -> bool,
+    required: usize,
+    ready: fn(crate::pipe_abi::PipeIdentity, usize) -> bool,
 ) -> Result<(), ()> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
@@ -1320,7 +1321,7 @@ pub fn wait_for_pipe(
             || !state.tasks[current].user_mode
             || state.tasks[current].state != TaskState::Running
         { Err(()) }
-        else if ready(identity) { Ok(None) }
+        else if ready(identity, required) { Ok(None) }
         else {
             state.tasks[current].waiting_pipe = Some(identity);
             state.tasks[current].state = if writing { TaskState::WaitingPipeWrite } else { TaskState::WaitingPipeRead };
@@ -1336,7 +1337,7 @@ pub fn wait_for_pipe(
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        if state.current_task == current && ready(identity) {
+        if state.current_task == current && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
             state.tasks[current].waiting_pipe = None;
             if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
