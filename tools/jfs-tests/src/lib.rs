@@ -128,4 +128,18 @@ mod tests {
         assert_eq!(names,["bin","boot","dev","etc","home","lib","mnt","proc","sys","tmp","usr","var"]);
     }
 
+
+    #[test] fn incomplete_uncommitted_metadata_is_discarded(){
+        let mut d=Disk::new(66_600+64);
+        let mut volume=Volume::format(&mut d,8,66_600,[6;16]).unwrap();
+        let target=volume.superblock().geometry.inode_bitmap_start;
+        let mut image=[0u8;BLOCK_SIZE];image[0]=0xEE;
+        d.fail_write_at=Some(d.writes+3); // descriptor and image persist; commit marker does not.
+        assert_eq!(volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]),Err(Error::Block(BlockError::DeviceError)));
+        Volume::mount(&mut d,8,66_600).unwrap();
+        let mut actual=[0u8;BLOCK_SIZE];
+        d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
+        assert_ne!(actual,image);
+    }
+
 }
