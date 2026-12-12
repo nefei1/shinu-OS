@@ -2451,15 +2451,6 @@ pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappin
         return Err(UserMappingError::NotUserTask);
     }
     if !dynamic_user_page_accounting_valid(state) {
-        if let Some(descriptor) = state.tasks[current].user_mapping_descriptors.iter_mut()
-            .find(|descriptor| descriptor.state != MappingState::Free
-                && descriptor.virtual_start_page == usize::try_from(
-                    base.saturating_sub(crate::user_layout::USER_MAPPING_ARENA_BASE)
-                        / memory::PAGE_SIZE
-                ).unwrap_or(usize::MAX))
-        {
-            descriptor.state = MappingState::Quarantined;
-        }
         state.tasks[current].user_mapping_quarantined = true;
         return Err(UserMappingError::MappingFailed);
     }
