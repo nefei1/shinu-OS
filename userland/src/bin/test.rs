@@ -237,6 +237,17 @@ fn vm_isolation_child(expected_base: u64) -> i64 {
 }
 
 
+
+fn vm_send_message(target_pid: u64, message: &[u8]) -> bool {
+    for _ in 0..100_000 {
+        if shinu_userland::ipc_send(target_pid, message) == message.len() as i64 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
 fn vm_wait_for_release() -> bool {
     let mut message = [0u8; 16];
     shinu_userland::ipc_receive(&mut message, None, 0) == 7
@@ -249,18 +260,18 @@ fn vm_global_anonymous_child(parent_pid: u64) -> i64 {
         shinu_userland::VM_READ | shinu_userland::VM_WRITE,
     );
     if shinu_userland::ipc_allow(parent_pid) != 0 {
-        let _ = shinu_userland::ipc_send(parent_pid, b"map-fail");
+        let _ = vm_send_message(parent_pid, b"map-fail");
         return 189;
     }
     match mapping {
         Ok(_) => {
-            if shinu_userland::ipc_send(parent_pid, b"map-ready") != 9 {
+            if !vm_send_message(parent_pid, b"map-ready") {
                 return 190;
             }
             if vm_wait_for_release() { 0 } else { 191 }
         }
         Err(_) => {
-            let _ = shinu_userland::ipc_send(parent_pid, b"map-fail");
+            let _ = vm_send_message(parent_pid, b"map-fail");
             192
         }
     }
@@ -269,18 +280,18 @@ fn vm_global_anonymous_child(parent_pid: u64) -> i64 {
 fn vm_aggregate_child(parent_pid: u64) -> i64 {
     let heap = shinu_userland::heap_extend(2048);
     if shinu_userland::ipc_allow(parent_pid) != 0 {
-        let _ = shinu_userland::ipc_send(parent_pid, b"heap-fail");
+        let _ = vm_send_message(parent_pid, b"heap-fail");
         return 193;
     }
     match heap {
         Ok(_) => {
-            if shinu_userland::ipc_send(parent_pid, b"map-ready") != 9 {
+            if !vm_send_message(parent_pid, b"map-ready") {
                 return 194;
             }
             if vm_wait_for_release() { 0 } else { 195 }
         }
         Err(_) => {
-            let _ = shinu_userland::ipc_send(parent_pid, b"heap-fail");
+            let _ = vm_send_message(parent_pid, b"heap-fail");
             196
         }
     }
