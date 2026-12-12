@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const MAGIC: &[u8; 8] = b"JIDAIFS1";
 pub const INODE_SIZE: usize = 256;
 pub const MAX_TRANSACTION_BLOCKS: usize = 32;
-pub const MIN_JOURNAL_BLOCKS: u64 = 66;
+pub const MIN_JOURNAL_BLOCKS: u64 = 70;
 pub const MAX_JOURNAL_BLOCKS: u64 = 256;
 pub const ROOT_INODE: u64 = 1;
 pub const FEATURE_INCOMPAT_MASK: u64 = 0;
@@ -386,6 +386,7 @@ impl Volume {
         for block in 1..geometry.data_start {
             write_block(device, partition_start_lba, block, &zero)?;
         }
+        for index in 0..15u64 { write_block(device, partition_start_lba, geometry.data_start + index, &zero)?; }
         // Reserve inode zero and allocate the root plus the initial system directory tree.
         let mut inode_bitmap = [0u8; BLOCK_SIZE];
         for inode in 0..=15usize { inode_bitmap[inode / 8] |= 1 << (inode % 8); }
@@ -484,7 +485,7 @@ impl Volume {
     pub const fn info(&self) -> VolumeInfo {
         VolumeInfo {
             partition_start_lba:self.partition_start_lba,
-            total_bytes:self.partition_sectors * SECTOR_SIZE as u64,
+            total_bytes:self.partition_sectors.saturating_mul(SECTOR_SIZE as u64),
             free_blocks_hint:self.superblock.geometry.data_blocks.saturating_sub(1),
             read_only:self.read_only,
         }
