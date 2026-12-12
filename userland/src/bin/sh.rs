@@ -852,10 +852,20 @@ fn run_directory_syscall_self_test() {
         let _ = runtime::close(directory as u64);
         return;
     }
-    if runtime::open(b"/BIN", runtime::OPEN_DIRECTORY) != -22
-        || runtime::open(b"/readme.txt", OPEN_READ | runtime::OPEN_DIRECTORY) != -20
-        || runtime::open(b"/BIN", OPEN_READ) != -21
-    {
+    let missing_read_flag = runtime::open(b"/BIN", runtime::OPEN_DIRECTORY);
+    let directory_for_file = runtime::open(b"/readme.txt", OPEN_READ | runtime::OPEN_DIRECTORY);
+    let file_for_directory = runtime::open(b"/BIN", OPEN_READ);
+    if missing_read_flag != -22 || directory_for_file != -20 || file_for_directory != -21 {
+        write_error(b"SHINU_DIRECTORY_OPEN_FLAGS_RESULTS ");
+        write_signed(missing_read_flag);
+        write_error(b" ");
+        write_signed(directory_for_file);
+        write_error(b" ");
+        write_signed(file_for_directory);
+        write_error(b"\n");
+        for descriptor in [missing_read_flag, directory_for_file, file_for_directory] {
+            if descriptor >= 3 { let _ = runtime::close(descriptor as u64); }
+        }
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED open-flags\n");
         let _ = runtime::close(directory as u64);
         return;
