@@ -582,7 +582,7 @@ impl Volume {
         let parent_bytes =
             self.remove_directory_record(&parent_bytes, name, inode.number, inode.generation)?;
         let (inode_bitmap_target, inode_bitmap) = self.release_inode_bit(device, inode.number)?;
-        let mut bitmap_updates = self.release_data_bitmaps(device, &inode)?;
+        let bitmap_updates = self.release_data_bitmaps(device, &inode)?;
         let byte_offset = inode
             .number
             .checked_mul(INODE_SIZE as u64)
@@ -673,22 +673,32 @@ impl Volume {
             inode.generation,
         )?;
         let same_parent = source_parent.number == destination_parent.number;
-        let (destination_block, mut destination_bytes, destination_offset) =
-            self.find_directory_append_block(device, &destination_parent, destination_name)?;
-        if same_parent && destination_block == source_block {
-            destination_bytes = removed_source;
-        }
-        let destination_offset = if same_parent && destination_block == source_block {
+        let (destination_block, mut destination_bytes, destination_offset) = if same_parent {
             let mut offset = 0usize;
             while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
-                match parse_directory_record(&destination_bytes, offset)? {
+                match parse_directory_record(&removed_source, offset)? {
                     Some(record) => offset += record.record_length as usize,
                     None => break,
                 }
             }
-            offset
+            let required = DIRECTORY_HEADER_SIZE
+                .checked_add(destination_name.len())
+                .and_then(|length| length.checked_add(7))
+                .map(|length| length & !7)
+                .ok_or(Error::ArithmeticOverflow)?;
+            if offset.checked_add(required).ok_or(Error::ArithmeticOverflow)? <= BLOCK_SIZE {
+                (source_block, removed_source, offset)
+            } else {
+                let (block, bytes, append_offset) =
+                    self.find_directory_append_block(device, &destination_parent, destination_name)?;
+                if block == source_block {
+                    (block, removed_source, offset)
+                } else {
+                    (block, bytes, append_offset)
+                }
+            }
         } else {
-            destination_offset
+            self.find_directory_append_block(device, &destination_parent, destination_name)?
         };
         append_directory_record(
             &mut destination_bytes,
@@ -1062,7 +1072,7 @@ impl Volume {
             if extra > self.free_blocks_hint {
                 return Err(Error::NoSpace);
             }
-            let mut allocated_extents =
+            let allocated_extents =
                 self.allocate_data_extents(device, old_blocks, extra, &mut bitmap_updates)?;
             let mut merged_extents = allocated_extents.clone();
             if let (Some(last), Some(first)) = (extents.last_mut(), merged_extents.first()) {

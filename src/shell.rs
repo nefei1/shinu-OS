@@ -650,7 +650,7 @@ fn run_jfs_vfs_self_test() {
     if vfs::list_directory(b"/tmp/jfs-dir", |_| entries += 1).is_err() || entries != 190 {
         fail_storage_self_test(b"JFS multi-block directory iteration failed");
     }
-    let mut directory = match vfs::open_directory(b"/tmp/jfs-dir") {
+    let directory = match vfs::open_directory(b"/tmp/jfs-dir") {
         Ok(directory) => directory,
         Err(_) => fail_storage_self_test(b"JFS directory handle open failed"),
     };

@@ -8,6 +8,7 @@ use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
 
 #[path = "jfs/ops.rs"]
 mod ops;
+#[allow(unused_imports)]
 pub use ops::{DirectoryCursor, DirectoryEntryInfo, File, ObjectIdentity};
 
 pub const BLOCK_SIZE: usize = 4096;
