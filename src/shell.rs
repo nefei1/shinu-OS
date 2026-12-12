@@ -726,6 +726,71 @@ fn run_jfs_vfs_self_test() {
         fail_storage_self_test(b"JFS nested file cleanup failed");
     }
     serial_write(b"SHINU_VFS_JFS_MUTATIONS_OK\r\n");
+
+    let unicode_path = "/tmp/résumé-資料.txt".as_bytes();
+    let mut upper = match vfs::create(b"/tmp/Jfs-Case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the uppercase case-test name"),
+    };
+    let mut lower = match vfs::create(b"/tmp/jfs-case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the lowercase case-test name"),
+    };
+    let mut unicode = match vfs::create(unicode_path) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create a UTF-8 filename"),
+    };
+    if vfs::write(&mut upper, b"UPPER").ok() != Some(5)
+        || vfs::write(&mut lower, b"lower").ok() != Some(5)
+        || vfs::write(&mut unicode, b"UTF-8").ok() != Some(4)
+    {
+        fail_storage_self_test(b"JFS case-sensitive or UTF-8 file writes failed");
+    }
+    drop(upper);
+    drop(lower);
+    drop(unicode);
+
+    let mut upper = match vfs::open(b"/tmp/Jfs-Case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS uppercase filename lookup failed"),
+    };
+    let mut lower = match vfs::open(b"/tmp/jfs-case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS lowercase filename lookup failed"),
+    };
+    let mut unicode = match vfs::open(unicode_path) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS UTF-8 filename lookup failed"),
+    };
+    let mut upper_bytes = [0u8; 5];
+    let mut lower_bytes = [0u8; 5];
+    let mut unicode_bytes = [0u8; 4];
+    if vfs::read(&mut upper, &mut upper_bytes).ok() != Some(5)
+        || vfs::read(&mut lower, &mut lower_bytes).ok() != Some(5)
+        || vfs::read(&mut unicode, &mut unicode_bytes).ok() != Some(4)
+        || &upper_bytes != b"UPPER"
+        || &lower_bytes != b"lower"
+        || &unicode_bytes != b"UTF-8"
+    {
+        fail_storage_self_test(b"JFS case-sensitive or UTF-8 file read-back failed");
+    }
+    drop(upper);
+    drop(lower);
+    drop(unicode);
+    if !matches!(
+        vfs::open(b"/tmp/JFS-CASE.txt"),
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound))
+    ) {
+        fail_storage_self_test(b"JFS incorrectly folded case during path lookup");
+    }
+    if vfs::remove_file(b"/tmp/Jfs-Case.txt").is_err()
+        || vfs::remove_file(b"/tmp/jfs-case.txt").is_err()
+        || vfs::remove_file(unicode_path).is_err()
+    {
+        fail_storage_self_test(b"JFS case-sensitive and UTF-8 test cleanup failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_NAMES_OK\r\n");
+
     run_jfs_reboot_persistence_self_test();
     run_jfs_exec_fixture_self_test();
     serial_write(b"SHINU_VFS_JFS_TEST_OK\r\n");
