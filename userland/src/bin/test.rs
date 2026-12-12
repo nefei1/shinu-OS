@@ -367,27 +367,28 @@ fn finish_mapping_children(process_ids: &[u64; 4], child_count: usize) -> bool {
 }
 
 fn vm_global_anonymous_parent() -> i64 {
-    let parent_mapping = match shinu_userland::vm_map(
-        4 * 1024 * 1024,
-        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
-    ) {
-        Ok(mapping) => mapping,
-        Err(_) => return 197,
-    };
-    let (children, ready) = spawn_mapping_children(b"vm-global-anon-child\0", 3);
+    let (children, ready) = spawn_mapping_children(b"vm-global-anon-child\0", 4);
     let _ = write_all(STDOUT, if ready { b"SHINU_VM_ANON_READY\n" } else { b"SHINU_VM_ANON_CHILDREN_FAILED\n" });
     let quota_enforced = ready
         && shinu_userland::vm_map(1, shinu_userland::VM_READ) == Err(-12);
     let _ = write_all(STDOUT, if quota_enforced { b"SHINU_VM_ANON_QUOTA_OK\n" } else { b"SHINU_VM_ANON_QUOTA_FAILED\n" });
-    let children_exited = finish_mapping_children(&children, 3);
-    let parent_unmapped =
-        shinu_userland::vm_unmap(parent_mapping, 4 * 1024 * 1024) == Ok(());
-    let _ = write_all(STDOUT, if children_exited && parent_unmapped { b"SHINU_VM_ANON_CLEANUP_OK\n" } else { b"SHINU_VM_ANON_CLEANUP_FAILED\n" });
-    if ready && quota_enforced && children_exited && parent_unmapped {
+    let children_exited = finish_mapping_children(&children, 4);
+    let _ = write_all(STDOUT, if children_exited { b"SHINU_VM_ANON_CLEANUP_OK\n" } else { b"SHINU_VM_ANON_CLEANUP_FAILED\n" });
+    if ready && quota_enforced && children_exited {
         0
     } else {
         198
     }
+}
+
+fn vm_global_heap_parent() -> i64 {
+    let (children, ready) = spawn_mapping_children(b"vm-aggregate-child\0", 4);
+    let _ = write_all(STDOUT, if ready { b"SHINU_VM_HEAP_READY\n" } else { b"SHINU_VM_HEAP_CHILDREN_FAILED\n" });
+    let quota_enforced = ready && shinu_userland::heap_extend(1) == Err(-12);
+    let _ = write_all(STDOUT, if quota_enforced { b"SHINU_VM_HEAP_QUOTA_OK\n" } else { b"SHINU_VM_HEAP_QUOTA_FAILED\n" });
+    let children_exited = finish_mapping_children(&children, 4);
+    let _ = write_all(STDOUT, if children_exited { b"SHINU_VM_HEAP_CLEANUP_OK\n" } else { b"SHINU_VM_HEAP_CLEANUP_FAILED\n" });
+    if ready && quota_enforced && children_exited { 0 } else { 203 }
 }
 
 fn vm_aggregate_parent() -> i64 {
@@ -570,19 +571,10 @@ fn run_user_mapping_self_test() -> bool {
     }
 
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_07\n");
-    let global_anonymous_arguments = [
-        b"test.elf\0".as_ptr(),
-        b"vm-global-anon-parent\0".as_ptr(),
-    ];
-    let global_anonymous_pid =
-        shinu_userland::spawn(b"/BIN/TEST.ELF", &global_anonymous_arguments);
-    if global_anonymous_pid <= 0 {
+    if vm_global_heap_parent() != 0 {
         return false;
     }
-    let mut global_anonymous_status = -1i64;
-    if shinu_userland::wait(global_anonymous_pid as u64, &mut global_anonymous_status) != 0
-        || global_anonymous_status != 0
-    {
+    if vm_global_anonymous_parent() != 0 {
         return false;
     }
 
@@ -1507,9 +1499,6 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if argc == 2 {
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();
-        }
-        if argument_equals(arguments[1], b"vm-global-anon-parent") {
-            return vm_global_anonymous_parent();
         }
         if argument_equals(arguments[1], b"vm-aggregate-parent") {
             return vm_aggregate_parent();
