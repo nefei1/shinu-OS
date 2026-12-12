@@ -516,13 +516,49 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
 
     let plan = partition_provision::plan_maximum(&mut disk).unwrap();
     let partition = partition_provision::commit(&mut disk, plan).unwrap();
-    let mut volume = jfs::Volume::format(
+    let mut volume = match jfs::Volume::format(
         &mut disk,
         partition.start_lba,
         partition.sector_count,
         [0x5A; 16],
-    )
-    .unwrap();
+    ) {
+        Ok(volume) => volume,
+        Err(error) => {
+            let geometry = jfs::Geometry::calculate(partition.sector_count).unwrap();
+            let mut inode_bitmap = [0u8; jfs::BLOCK_SIZE];
+            disk.read_sectors(
+                partition.start_lba + geometry.inode_bitmap_start * jfs::SECTORS_PER_BLOCK,
+                &mut inode_bitmap,
+            )
+            .unwrap();
+            let mut block_bitmap = [0u8; jfs::BLOCK_SIZE];
+            disk.read_sectors(
+                partition.start_lba + geometry.block_bitmap_start * jfs::SECTORS_PER_BLOCK,
+                &mut block_bitmap,
+            )
+            .unwrap();
+            let mut inode_table = [0u8; jfs::BLOCK_SIZE];
+            disk.read_sectors(
+                partition.start_lba + geometry.inode_table_start * jfs::SECTORS_PER_BLOCK,
+                &mut inode_table,
+            )
+            .unwrap();
+            let mut root_bytes = [0u8; jfs::INODE_SIZE];
+            root_bytes.copy_from_slice(
+                &inode_table[jfs::INODE_SIZE..jfs::INODE_SIZE * 2],
+            );
+            let root = jfs::Inode::decode(
+                &root_bytes,
+                geometry.data_start,
+                geometry.backup_superblock,
+            );
+            panic!(
+                "JFS format failed: {error:?}; geometry={geometry:?}; inode_bitmap={:?}; block_bitmap={:?}; root={root:?}",
+                &inode_bitmap[..4],
+                &block_bitmap[..8],
+            );
+        }
+    };
     assert_eq!(disk.sector(2048), first_sentinel);
     assert_eq!(disk.sector(4095), last_sentinel);
     assert!(disk.writes.iter().all(|lba| {
