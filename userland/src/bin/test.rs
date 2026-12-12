@@ -1552,6 +1552,154 @@ fn run_shared_memory_self_test() -> bool {
 }
 
 
+fn pipe_producer() -> i64 {
+    let payload = [0xA5u8; 256];
+    for _ in 0..24 {
+        if write_all(STDOUT, &payload) != payload.len() as i64 { return 201; }
+    }
+    0
+}
+
+fn pipe_copy() -> i64 {
+    let mut buffer = [0u8; 256];
+    loop {
+        let count = shinu_userland::read(shinu_userland::STDIN, &mut buffer);
+        if count < 0 { return 202; }
+        if count == 0 { return 0; }
+        if write_all(STDOUT, &buffer[..count as usize]) != count { return 203; }
+    }
+}
+
+fn pipe_consumer() -> i64 {
+    let mut buffer = [0u8; 256];
+    let mut total = 0usize;
+    loop {
+        let count = shinu_userland::read(shinu_userland::STDIN, &mut buffer);
+        if count < 0 { return 204; }
+        if count == 0 { break; }
+        let count = count as usize;
+        if buffer[..count].iter().any(|byte| *byte != 0xA5) { return 205; }
+        total = match total.checked_add(count) { Some(total) => total, None => return 206 };
+    }
+    if total != 6144 { return 207; }
+    let _ = write_all(STDOUT, b"SHINU_PIPELINE_CONSUMER_OK\n");
+    0
+}
+
+fn pipe_early_consumer() -> i64 {
+    let mut byte = [0u8; 1];
+    let count = shinu_userland::read(shinu_userland::STDIN, &mut byte);
+    if count != 1 || byte[0] != 0xA5 { return 208; }
+    let _ = write_all(STDOUT, b"SHINU_PIPE_EARLY_CLOSE_OK\n");
+    0
+}
+
+fn pipe_epipe_producer() -> i64 {
+    let payload = [0xA5u8; 256];
+    loop {
+        let result = write_all(STDOUT, &payload);
+        if result == payload.len() as i64 { continue; }
+        if result == -32 {
+            let _ = write_all(STDERR, b"SHINU_PIPE_EPIPE_OK\n");
+            return 0;
+        }
+        return 209;
+    }
+}
+
+fn pipe_resource_self_test() -> i64 {
+    if raw_syscall4(32, 0, 0, 0, 0) != -14 { return 210; }
+    let invalid_options = [0u64; 7];
+    if raw_syscall4(33, invalid_options.as_ptr() as u64, 0, 0, 0) != -22 { return 222; }
+
+    let child_arguments = [b"test.elf\0".as_ptr(), b"pipe-consumer\0".as_ptr()];
+    let (read_fd, write_fd) = match shinu_userland::pipe_create() {
+        Ok(pair) => pair,
+        Err(_) => return 211,
+    };
+    let mut byte = [0u8; 1];
+    if shinu_userland::read(write_fd, &mut byte) != -22
+        || shinu_userland::write(read_fd, b"x") != -22
+        || shinu_userland::spawn_with_stdio(b"/BIN/TEST.ELF", &child_arguments, Some(write_fd), None) != -22
+        || shinu_userland::spawn_with_stdio(b"/BIN/TEST.ELF", &child_arguments, None, Some(read_fd)) != -22
+        || shinu_userland::close(read_fd) != 0
+        || shinu_userland::write(write_fd, b"x") != -32
+        || shinu_userland::close(write_fd) != 0
+    { return 212; }
+
+    let (read_fd, write_fd) = match shinu_userland::pipe_create() {
+        Ok(pair) => pair,
+        Err(_) => return 213,
+    };
+    if shinu_userland::close(write_fd) != 0
+        || shinu_userland::read(read_fd, &mut byte) != 0
+        || shinu_userland::close(read_fd) != 0
+    { return 214; }
+
+    let mut full_pipe_set = [(0u64, 0u64); 4];
+    for index in 0..full_pipe_set.len() {
+        match shinu_userland::pipe_create() {
+            Ok(pair) => full_pipe_set[index] = pair,
+            Err(_) => {
+                for (read_fd, write_fd) in full_pipe_set.iter().copied() {
+                    if read_fd != 0 { let _ = shinu_userland::close(read_fd); }
+                    if write_fd != 0 { let _ = shinu_userland::close(write_fd); }
+                }
+                return 216;
+            }
+        }
+    }
+    if shinu_userland::pipe_create() != Err(-12) {
+        for (read_fd, write_fd) in full_pipe_set {
+            let _ = shinu_userland::close(read_fd);
+            let _ = shinu_userland::close(write_fd);
+        }
+        return 217;
+    }
+    for (read_fd, write_fd) in full_pipe_set {
+        if shinu_userland::close(read_fd) != 0 || shinu_userland::close(write_fd) != 0 {
+            return 218;
+        }
+    }
+
+    let child_arguments = [b"test.elf\0".as_ptr(), b"pipe-consumer\0".as_ptr()];
+    for _ in 0..4 {
+        let (read_fd, write_fd) = match shinu_userland::pipe_create() {
+            Ok(pair) => pair,
+            Err(_) => return 219,
+        };
+        if shinu_userland::close(read_fd) != 0 { return 220; }
+        let result = shinu_userland::spawn_with_stdio(
+            b"/BIN/TEST.ELF", &child_arguments, Some(read_fd), None,
+        );
+        if result != -9 || shinu_userland::close(write_fd) != 0 { return 221; }
+    }
+
+    let mut file_descriptors = [0u64; 8];
+    for descriptor in &mut file_descriptors {
+        let opened = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+        if opened < 3 {
+            for opened in file_descriptors.iter().copied() {
+                if opened >= 3 { let _ = shinu_userland::close(opened); }
+            }
+            return 223;
+        }
+        *descriptor = opened as u64;
+    }
+    if shinu_userland::pipe_create() != Err(-12) {
+        for descriptor in file_descriptors.iter().copied() {
+            let _ = shinu_userland::close(descriptor);
+        }
+        return 224;
+    }
+    for descriptor in file_descriptors {
+        if shinu_userland::close(descriptor) != 0 { return 225; }
+    }
+
+    let _ = write_all(STDOUT, b"SHINU_PIPE_RESOURCE_SELFTEST_OK\n");
+    0
+}
+
 fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
     if pointer.is_null() {
         return false;
@@ -1573,6 +1721,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
     if argc == 2 {
+        if argument_equals(arguments[1], b"pipe-producer") { return pipe_producer(); }
+        if argument_equals(arguments[1], b"pipe-copy") { return pipe_copy(); }
+        if argument_equals(arguments[1], b"pipe-consumer") { return pipe_consumer(); }
+        if argument_equals(arguments[1], b"pipe-early-consumer") { return pipe_early_consumer(); }
+        if argument_equals(arguments[1], b"pipe-epipe-producer") { return pipe_epipe_producer(); }
+        if argument_equals(arguments[1], b"pipe-resource-selftest") { return pipe_resource_self_test(); }
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();
         }

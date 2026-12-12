@@ -100,7 +100,9 @@ jobs:
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition_provision.rs tools/storage-tests/src/lib.rs \
             src/user_layout.rs userland/src/user_heap.rs userland/src/allocator.rs \
-            tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs
+            tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
+            abi/pipe.rs abi/shell_pipeline.rs src/pipes.rs \
+            tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
@@ -125,6 +127,12 @@ jobs:
 
       - name: Test bounded anonymous user mappings
         run: cargo +nightly-2026-06-07 test --manifest-path tools/user-mapping-tests/Cargo.toml
+
+      - name: Test bounded pipe ABI and ring buffer
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/pipe-tests/Cargo.toml
+
+      - name: Test shell pipeline parsing
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/shell-pipeline-tests/Cargo.toml
 
   userland-build:
     name: Build and validate freestanding userland
@@ -1109,9 +1117,9 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # The four process-owned slots are exposed as descriptors 3..6.
+              # The eight process-owned slots are exposed as descriptors 3..10.
               extra_path_immediates = []
-              for expected_descriptor in (4, 5, 6):
+              for expected_descriptor in (4, 5, 6, 7, 8, 9, 10):
                   elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
                   extra_path_immediates.append(len(elf_code) + 2)
                   elf_code += b"\x48\xBF" + bytes(8)
@@ -1122,9 +1130,9 @@ jobs:
                   failure_branches.append(len(elf_code))
                   elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # A fifth open is rejected without evicting an existing descriptor.
+              # A ninth open is rejected without evicting an existing descriptor.
               elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
-              fifth_path_immediate = len(elf_code) + 2
+              ninth_path_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
               elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
@@ -1148,8 +1156,8 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Close all four descriptors and keep ownership local to the task.
-              for descriptor in (3, 4, 5, 6):
+              # Close all eight descriptors and keep ownership local to the task.
+              for descriptor in (3, 4, 5, 6, 7, 8, 9, 10):
                   elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")
                   elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
                   elf_code += b"\xCD\x80"
@@ -1626,7 +1634,7 @@ jobs:
               struct.pack_into("<Q", elf_code, tty_max_ok_message_immediate, tty_max_ok_message_virtual_address)
               for immediate in extra_path_immediates:
                   struct.pack_into("<Q", elf_code, immediate, path_virtual_address)
-              struct.pack_into("<Q", elf_code, fifth_path_immediate, path_virtual_address)
+              struct.pack_into("<Q", elf_code, ninth_path_immediate, path_virtual_address)
 
               elf_text_size = (
                   len(elf_code) + len(elf_message) + len(elf_path) + 1

@@ -40,6 +40,8 @@ const SYSCALL_IPC_DENY: u64 = 28;
 const SYSCALL_HEAP_EXTEND: u64 = 29;
 const SYSCALL_VM_MAP: u64 = 30;
 const SYSCALL_VM_UNMAP: u64 = 31;
+const SYSCALL_PIPE: u64 = 32;
+const SYSCALL_SPAWN_WITH_STDIO: u64 = 33;
 
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
@@ -75,6 +77,7 @@ const ERROR_NO_SUCH_PROCESS: u64 = (-3i64) as u64;
 const ERROR_TRY_AGAIN: u64 = (-11i64) as u64;
 const ERROR_MESSAGE_TOO_LARGE: u64 = (-90i64) as u64;
 const ERROR_DIRECTORY_NOT_EMPTY: u64 = (-39i64) as u64;
+const ERROR_BROKEN_PIPE: u64 = (-32i64) as u64;
 
 static USER_WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 static USER_WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -150,6 +153,11 @@ pub extern "C" fn dispatch(frame: *const u64) {
             unsafe {
                 frame.add(14).write_volatile(result);
             }
+        }
+        SYSCALL_SPAWN_WITH_STDIO => {
+            interrupts::enable();
+            let result = spawn_user_process_with_stdio(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_WAIT => {
             interrupts::enable();
@@ -230,6 +238,10 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 |length| scheduler::unmap_user_memory(first_argument, length)
                     .map_or_else(map_user_mapping_error, |_| 0),
             );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_PIPE => {
+            let result = create_user_pipe(first_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_CREATE => {
@@ -539,6 +551,9 @@ fn map_process_error(error: process::ProcessError) -> u64 {
             ERROR_NO_MEMORY
         }
         process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
+        process::ProcessError::Scheduler(SchedulerError::InvalidPipeDescriptor) => ERROR_BAD_FILE_DESCRIPTOR,
+        process::ProcessError::Scheduler(SchedulerError::PipeDirectionMismatch) => ERROR_INVALID_ARGUMENT,
+        process::ProcessError::Scheduler(SchedulerError::PipeInvariant) => ERROR_IO,
         process::ProcessError::Scheduler(SchedulerError::IpcPermissionCapacity) => ERROR_NO_SPACE,
         process::ProcessError::Scheduler(SchedulerError::Elf(_))
         | process::ProcessError::Scheduler(SchedulerError::InvalidUserProgram)
@@ -583,6 +598,36 @@ fn spawn_user_process(
     raw_path_length: u64,
     argv_address: u64,
     raw_argc: u64,
+) -> u64 {
+    spawn_user_process_with_bindings(
+        path_address, raw_path_length, argv_address, raw_argc,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+    )
+}
+
+fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    let options_size = core::mem::size_of::<crate::pipe_abi::SpawnWithStdioOptions>();
+    if !paging::current_user_range_accessible(options_address, options_size) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let options = unsafe {
+        (options_address as *const crate::pipe_abi::SpawnWithStdioOptions).read_unaligned()
+    };
+    if !options.version_valid() { return ERROR_INVALID_ARGUMENT; }
+    spawn_user_process_with_bindings(
+        options.path_ptr, options.path_len, options.argv_ptr, options.argc,
+        options.stdin_read_fd, options.stdout_write_fd,
+    )
+}
+
+fn spawn_user_process_with_bindings(
+    path_address: u64,
+    raw_path_length: u64,
+    argv_address: u64,
+    raw_argc: u64,
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
 ) -> u64 {
     // Reject kernel-owned ring-3 workers before allocating the large bounded
     // argument-capture buffers or touching any user-supplied pointer.
@@ -669,8 +714,9 @@ fn spawn_user_process(
     let argument_slices: [&[u8]; scheduler::MAX_PROCESS_ARGUMENTS] =
         core::array::from_fn(|index| &argument_storage[index][..argument_lengths[index]]);
 
-    process::spawn(&path_storage[..path_length], &argument_slices[..argc])
-        .map_or_else(map_process_error, |pid| pid.as_raw())
+    process::spawn_with_stdio(
+        &path_storage[..path_length], &argument_slices[..argc], stdin_read_fd, stdout_write_fd,
+    ).map_or_else(map_process_error, |pid| pid.as_raw())
 }
 
 fn map_wait_error(error: scheduler::WaitError) -> u64 {
@@ -733,6 +779,11 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::IsDirectory => ERROR_IS_DIRECTORY,
         scheduler::UserFileError::NotDirectory => ERROR_NOT_DIRECTORY,
         scheduler::UserFileError::DirectoryBufferTooSmall => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::BrokenPipe => ERROR_BROKEN_PIPE,
+        scheduler::UserFileError::PipeInvariant => ERROR_IO,
+        scheduler::UserFileError::PipeTableFull => ERROR_NO_MEMORY,
+        scheduler::UserFileError::PipeGenerationExhausted => (-11i64) as u64,
+        scheduler::UserFileError::PipeDirectionMismatch => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::NotMounted) => ERROR_NO_DEVICE,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => ERROR_INVALID_ARGUMENT,
@@ -1000,7 +1051,11 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
 
     let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
     match descriptor {
-        0 => tty::read(output).map_or_else(map_tty_error, |read| read as u64),
+        0 => match scheduler::current_stdin_pipe() {
+            Some(identity) => crate::pipes::read(identity, output)
+                .map_or_else(map_pipe_io_error, |read| read as u64),
+            None => tty::read(output).map_or_else(map_tty_error, |read| read as u64),
+        },
         1 | 2 => ERROR_BAD_FILE_DESCRIPTOR,
         _ => match scheduler::read_user_file(descriptor, output) {
             Ok(read) => read as u64,
@@ -1039,15 +1094,45 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
 
     let input = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
     match descriptor {
-        1 | 2 => {
-            serial_write(input);
-            length as u64
-        }
+        1 => match scheduler::current_stdout_pipe() {
+            Some(identity) => crate::pipes::write(identity, input)
+                .map_or_else(map_pipe_io_error, |written| written as u64),
+            None => { serial_write(input); length as u64 }
+        },
+        2 => { serial_write(input); length as u64 }
         _ => match scheduler::write_user_file(descriptor, input) {
             Ok(written) => written as u64,
             Err(error) => map_user_file_error(error),
         },
     }
+}
+
+fn map_pipe_io_error(error: crate::pipes::PipeIoError) -> u64 {
+    match error {
+        crate::pipes::PipeIoError::InvalidDescriptor => ERROR_BAD_FILE_DESCRIPTOR,
+        crate::pipes::PipeIoError::DirectionMismatch => ERROR_INVALID_ARGUMENT,
+        crate::pipes::PipeIoError::InvalidWriteSize => ERROR_INVALID_ARGUMENT,
+        crate::pipes::PipeIoError::BrokenPipe => ERROR_BROKEN_PIPE,
+        crate::pipes::PipeIoError::Invariant | crate::pipes::PipeIoError::SchedulerUnavailable => ERROR_IO,
+        crate::pipes::PipeIoError::NoCapacity => ERROR_NO_MEMORY,
+        crate::pipes::PipeIoError::GenerationExhausted => (-11i64) as u64,
+    }
+}
+
+fn create_user_pipe(address: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if address & 7 != 0 || !paging::current_user_range_writable(address, 16) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let (read_fd, write_fd) = match scheduler::create_user_pipe() {
+        Ok(pair) => pair,
+        Err(error) => return map_user_file_error(error),
+    };
+    unsafe {
+        (address as *mut u64).write_unaligned(read_fd);
+        (address.wrapping_add(8) as *mut u64).write_unaligned(write_fd);
+    }
+    0
 }
 
 fn close_user_file(descriptor: u64) -> u64 {

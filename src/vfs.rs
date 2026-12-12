@@ -441,13 +441,13 @@ pub fn open_directory_for_process(
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
-    let slot = find_free_open_directory_slot()?;
     let volume = unsafe { &*MOUNT.0.get() }
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let cursor = volume.open_directory_cursor(&mut device, path)
         .map_err(VfsError::Fat32)?;
+    let slot = find_free_open_directory_slot()?;
     Ok(register_open_directory(cursor, slot, owner_pid, access))
 }
 
@@ -466,12 +466,12 @@ pub fn open_for_process(
         return Err(VfsError::NotMounted);
     }
 
-    let slot = find_free_open_file_slot()?;
     let volume = unsafe { &*MOUNT.0.get() }
         .as_ref()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let inner = volume.open(&mut device, path).map_err(VfsError::Fat32)?;
+    let slot = find_free_open_file_slot()?;
     Ok(register_open_file(inner, slot, owner_pid, access))
 }
 

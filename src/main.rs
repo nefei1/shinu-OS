@@ -8,6 +8,8 @@ extern crate alloc;
 mod directory_abi;
 #[path = "../abi/open_handles.rs"]
 mod open_handle_abi;
+#[path = "../abi/pipe.rs"]
+mod pipe_abi;
 #[path = "../abi/shared_memory.rs"]
 mod shared_memory_abi;
 #[path = "../abi/user_mapping.rs"]
@@ -53,6 +55,7 @@ mod partition_provision;
 mod path;
 mod pci;
 mod pic;
+mod pipes;
 mod process;
 mod scheduler;
 mod shell;
