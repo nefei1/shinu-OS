@@ -525,6 +525,10 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
         Ok(volume) => volume,
         Err(error) => {
             let geometry = jfs::Geometry::calculate(partition.sector_count).unwrap();
+            let mut superblock_bytes = [0u8; jfs::BLOCK_SIZE];
+            disk.read_sectors(partition.start_lba, &mut superblock_bytes)
+                .unwrap();
+            let decoded_superblock = jfs::Superblock::decode(&superblock_bytes);
             let mut inode_bitmap = [0u8; jfs::BLOCK_SIZE];
             disk.read_sectors(
                 partition.start_lba + geometry.inode_bitmap_start * jfs::SECTORS_PER_BLOCK,
@@ -569,7 +573,7 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
             let root =
                 jfs::Inode::decode(&root_bytes, geometry.data_start, geometry.backup_superblock);
             panic!(
-                "JFS format failed: {error:?}; geometry={geometry:?}; inode_bitmap={:?}; block_bitmap={:?}; invalid_bitmap_bit={first_invalid_bitmap_bit:?}; root={root:?}",
+                "JFS format failed: {error:?}; geometry={geometry:?}; superblock={decoded_superblock:?}; inode_bitmap={:?}; block_bitmap={:?}; invalid_bitmap_bit={first_invalid_bitmap_bit:?}; root={root:?}",
                 &inode_bitmap[..4],
                 &block_bitmap[..8],
             );
