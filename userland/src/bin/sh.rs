@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use core::slice;
+use core::{cell::UnsafeCell, slice};
 
 use shinu_userland::{
     self as runtime, MAX_ARGUMENTS, MAX_ARGUMENT_LENGTH, MAX_PATH_LENGTH, OPEN_READ, STDERR,
@@ -10,6 +10,33 @@ use shinu_userland::{
 
 const INPUT_CAPACITY: usize = 256;
 const PATH_CAPACITY: usize = 256;
+
+struct ShellBuffers {
+    input: [u8; INPUT_CAPACITY],
+    command_buffers: [[u8; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS],
+    pipeline_arguments: [[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
+    argument_counts: [usize; runtime::MAX_PIPE_COMMANDS],
+    path: [u8; PATH_CAPACITY],
+    directory_buffer: [u8; runtime::MAX_GETDENTS_BUFFER],
+}
+
+impl ShellBuffers {
+    const fn new() -> Self {
+        Self {
+            input: [0; INPUT_CAPACITY],
+            command_buffers: [[0; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS],
+            pipeline_arguments: [[core::ptr::null(); MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
+            argument_counts: [0; runtime::MAX_PIPE_COMMANDS],
+            path: [0; PATH_CAPACITY],
+            directory_buffer: [0; runtime::MAX_GETDENTS_BUFFER],
+        }
+    }
+}
+
+struct ShellBuffersCell(UnsafeCell<ShellBuffers>);
+unsafe impl Sync for ShellBuffersCell {}
+
+static SHELL_BUFFERS: ShellBuffersCell = ShellBuffersCell(UnsafeCell::new(ShellBuffers::new()));
 
 #[derive(Clone, Copy)]
 enum ParseError {
@@ -839,14 +866,14 @@ fn run_directory_syscall_self_test() {
         let _ = runtime::close(directory as u64);
         return;
     }
-    let mut buffer = [0u8; runtime::MAX_GETDENTS_BUFFER];
-    let count = runtime::getdents(directory as u64, &mut buffer);
+    let directory_buffer = unsafe { &mut (*SHELL_BUFFERS.0.get()).directory_buffer };
+    let count = runtime::getdents(directory as u64, directory_buffer);
     if count <= 0 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED getdents\n");
         let _ = runtime::close(directory as u64);
         return;
     }
-    let mut entries = runtime::directory_entries(&buffer[..count as usize]);
+    let mut entries = runtime::directory_entries(&directory_buffer[..count as usize]);
     if !matches!(entries.next(), Some(Ok(_))) || entries.any(|entry| entry.is_err()) {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED record-parser\n");
         let _ = runtime::close(directory as u64);
@@ -872,7 +899,7 @@ fn run_directory_syscall_self_test() {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-open\n");
         return;
     }
-    if runtime::getdents(file as u64, &mut buffer) != -20 {
+    if runtime::getdents(file as u64, directory_buffer) != -20 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-kind\n");
         let _ = runtime::close(file as u64);
         return;
@@ -1240,15 +1267,16 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     }
 
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
-    let mut input = [0u8; INPUT_CAPACITY];
-    let mut command_buffers = [[0u8; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS];
-    let mut pipeline_arguments = [[core::ptr::null(); MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS];
-    let mut argument_counts = [0usize; runtime::MAX_PIPE_COMMANDS];
-    let mut path = [0u8; PATH_CAPACITY];
+    let buffers = unsafe { &mut *SHELL_BUFFERS.0.get() };
+    let input = &mut buffers.input;
+    let command_buffers = &mut buffers.command_buffers;
+    let pipeline_arguments = &mut buffers.pipeline_arguments;
+    let argument_counts = &mut buffers.argument_counts;
+    let path = &mut buffers.path;
 
     loop {
         let _ = runtime::write_all(STDOUT, b"shinu$ ");
-        let length = match read_line(&mut input) {
+        let length = match read_line(input) {
             Ok(length) => length,
             Err(error) => {
                 write_error(b"sh: input error (errno ");
@@ -1262,7 +1290,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         }
 
         let command_count = match parse_pipeline(
-            &input, length, &mut command_buffers, &mut pipeline_arguments, &mut argument_counts,
+            input, length, command_buffers, pipeline_arguments, argument_counts,
         ) {
             Ok(count) => count,
             Err(error) => {
@@ -1279,7 +1307,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         };
         if command_count == 0 { continue; }
         if command_count > 1 {
-            execute_pipeline(&pipeline_arguments, &argument_counts, command_count, &mut path);
+            execute_pipeline(pipeline_arguments, argument_counts, command_count, path);
             continue;
         }
         let arguments = &pipeline_arguments[0];
@@ -1353,7 +1381,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             else if count == 1 { execute_lsof(b"."); }
             else { execute_lsof(command_argument(arguments, 1)); }
         } else {
-            execute_external(arguments, count, &mut path);
+            execute_external(arguments, count, path);
         }
     }
 }
