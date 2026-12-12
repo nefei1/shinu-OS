@@ -718,8 +718,8 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
             state.user_heap_pages >= heap_owned
                 && state.user_mapping_pages >= mapping_owned
                 && state.dynamic_user_pages >= owned
-                && state.tasks[slot].user_heap_page_count >= heap_owned
-                && state.tasks[slot].user_mapping_page_count >= mapping_owned
+                && state.tasks[slot].user_heap_page_count == heap_owned
+                && state.tasks[slot].user_mapping_page_count == mapping_owned
         });
 
     let mut released_heap_pages = 0usize;
@@ -763,11 +763,25 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
             if descriptor.state == MappingState::Free {
                 continue;
             }
+            let Some(virtual_end) = descriptor
+                .virtual_start_page
+                .checked_add(descriptor.page_count)
+            else {
+                descriptor.state = MappingState::Quarantined;
+                continue;
+            };
             let Some(owner_end) = descriptor.owner_start.checked_add(descriptor.owner_count) else {
                 descriptor.state = MappingState::Quarantined;
                 continue;
             };
-            if owner_end > task.user_mapping_page_owners.len() {
+            if descriptor.page_count == 0
+                || descriptor.owner_count == 0
+                || descriptor.owner_count > descriptor.page_count
+                || (descriptor.state == MappingState::Active
+                    && descriptor.owner_count != descriptor.page_count)
+                || virtual_end > crate::user_layout::USER_MAPPING_ARENA_PAGES
+                || owner_end > task.user_mapping_page_owners.len()
+            {
                 descriptor.state = MappingState::Quarantined;
                 continue;
             }
@@ -839,6 +853,7 @@ fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
         if task.user_heap_quarantined
             || task.user_heap_page_owners.iter().any(Option::is_some)
             || task.user_mapping_quarantined
+            || task.user_mapping_page_count != 0
             || task.user_mapping_page_owners.iter().any(Option::is_some)
             || task.user_mapping_descriptors.iter()
                 .any(|descriptor| descriptor.state != MappingState::Free)
