@@ -340,8 +340,11 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
         partition::find_first_jfs(&mut disk).unwrap(),
         Some(partition)
     );
-    assert!(partition_provision::inspect(&mut disk).is_ok());
-    let formatted = jfs::Volume::format(
+    assert_eq!(
+        partition_provision::inspect(&mut disk),
+        Err(ProvisionError::NoFreeExtent)
+    );
+    let mut formatted = jfs::Volume::format(
         &mut disk,
         partition.start_lba,
         partition.sector_count,
@@ -349,12 +352,21 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     )
     .unwrap();
     assert_eq!(formatted.superblock().uuid, [0x5A; 16]);
+    let mut file = formatted.create(&mut disk, b"/etc/provision.txt").unwrap();
+    assert_eq!(formatted.write(&mut disk, &mut file, b"native JFS"), Ok(10));
+    drop(file);
     drop(formatted);
     let mounted =
         jfs::Volume::mount(&mut disk, partition.start_lba, partition.sector_count).unwrap();
     assert_eq!(mounted.superblock().uuid, [0x5A; 16]);
-    let remaining = partition_provision::plan_maximum(&mut disk).unwrap();
-    assert!(remaining.start_lba < partition.start_lba);
+    let mut reopened = mounted.open(&mut disk, b"/etc/provision.txt").unwrap();
+    let mut contents = [0u8; 10];
+    assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents), Ok(10));
+    assert_eq!(&contents, b"native JFS");
+    assert_eq!(
+        partition_provision::plan_maximum(&mut disk),
+        Err(ProvisionError::NoFreeExtent)
+    );
 }
 
 #[test]
@@ -501,8 +513,13 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
 
     let plan = partition_provision::plan_maximum(&mut disk).unwrap();
     let partition = partition_provision::commit(&mut disk, plan).unwrap();
-    let volume = fat32::format(&mut disk, partition).unwrap();
-    assert!(volume.info().cluster_count >= 65_525);
+    let mut volume = jfs::Volume::format(
+        &mut disk,
+        partition.start_lba,
+        partition.sector_count,
+        [0x5A; 16],
+    )
+    .unwrap();
     assert_eq!(disk.sector(2048), first_sentinel);
     assert_eq!(disk.sector(4095), last_sentinel);
     assert!(disk.writes.iter().all(|lba| {
@@ -511,25 +528,17 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
     }));
     assert!(disk.flushes >= 2);
 
-    let discovered = partition::find_first_fat32(&mut disk).unwrap().unwrap();
-    let mounted = fat32::Volume::mount(&mut disk, discovered).unwrap();
-    assert_eq!(mounted.info().partition_start_lba, partition.start_lba);
-
-    let mut file = mounted.create(&mut disk, b"/PROVISION.TXT").unwrap();
+    let mut file = volume.create(&mut disk, b"/etc/PROVISION.TXT").unwrap();
     assert_eq!(
-        mounted
-            .write(&mut disk, &mut file, b"partition-safe")
-            .unwrap(),
-        14
+        volume.write(&mut disk, &mut file, b"partition-safe"),
+        Ok(14)
     );
-    let mut reopened = mounted.open(&mut disk, b"/PROVISION.TXT").unwrap();
+    drop(file);
+    drop(volume);
+    let mounted = jfs::Volume::mount(&mut disk, partition.start_lba, partition.sector_count).unwrap();
+    let mut reopened = mounted.open(&mut disk, b"/etc/PROVISION.TXT").unwrap();
     let mut contents = [0u8; 14];
-    assert_eq!(
-        mounted
-            .read(&mut disk, &mut reopened, &mut contents)
-            .unwrap(),
-        14
-    );
+    assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents), Ok(14));
     assert_eq!(&contents, b"partition-safe");
 }
 
@@ -594,10 +603,21 @@ fn failed_gpt_primary_write_leaves_degraded_table_without_formatting() {
 
 #[test]
 fn existing_fat32_mount_does_not_write_to_disk() {
-    let mut disk = MemoryDisk::mbr_with_partition(80_000);
-    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
-    let new_partition = partition_provision::commit(&mut disk, plan).unwrap();
-    let _volume = fat32::format(&mut disk, new_partition).unwrap();
+    let mut disk = MemoryDisk::new(80_000);
+    let mut mbr = [0u8; SECTOR_SIZE];
+    let offset = 446;
+    mbr[offset + 4] = partition::MBR_TYPE_FAT32_LBA;
+    mbr[offset + 8..offset + 12].copy_from_slice(&2048u32.to_le_bytes());
+    mbr[offset + 12..offset + 16].copy_from_slice(&70_000u32.to_le_bytes());
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    disk.set_sector(0, mbr);
+    let partition = partition::Partition {
+        start_lba: 2048,
+        sector_count: 70_000,
+        kind: partition::PartitionType::Mbr(partition::MBR_TYPE_FAT32_LBA),
+    };
+    let _volume = fat32::format(&mut disk, partition).unwrap();
     disk.writes.clear();
 
     let discovered = partition::find_first_fat32(&mut disk).unwrap().unwrap();
