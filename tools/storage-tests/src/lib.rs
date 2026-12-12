@@ -361,7 +361,10 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     assert_eq!(mounted.superblock().uuid, [0x5A; 16]);
     let mut reopened = mounted.open(&mut disk, b"/etc/provision.txt").unwrap();
     let mut contents = [0u8; 10];
-    assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents), Ok(10));
+    assert_eq!(
+        mounted.read(&mut disk, &mut reopened, &mut contents),
+        Ok(10)
+    );
     assert_eq!(&contents, b"native JFS");
     assert_eq!(
         partition_provision::plan_maximum(&mut disk),
@@ -535,10 +538,14 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
     );
     drop(file);
     drop(volume);
-    let mounted = jfs::Volume::mount(&mut disk, partition.start_lba, partition.sector_count).unwrap();
+    let mounted =
+        jfs::Volume::mount(&mut disk, partition.start_lba, partition.sector_count).unwrap();
     let mut reopened = mounted.open(&mut disk, b"/etc/PROVISION.TXT").unwrap();
     let mut contents = [0u8; 14];
-    assert_eq!(mounted.read(&mut disk, &mut reopened, &mut contents), Ok(14));
+    assert_eq!(
+        mounted.read(&mut disk, &mut reopened, &mut contents),
+        Ok(14)
+    );
     assert_eq!(&contents, b"partition-safe");
 }
 
