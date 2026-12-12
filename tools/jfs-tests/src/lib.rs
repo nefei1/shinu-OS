@@ -588,7 +588,7 @@ mod tests {
         );
         volume.remove_directory(&mut disk, b"/var/parent").unwrap();
 
-        let reused = volume.create(&mut disk, b"/etc/reused.txt").unwrap();
+        let _reused = volume.create(&mut disk, b"/etc/reused.txt").unwrap();
         let reused_identity = volume.file_identity(&mut disk, b"/etc/reused.txt").unwrap();
         assert_eq!(reused_identity.inode, old_identity.inode);
         assert!(reused_identity.generation > old_identity.generation);
@@ -629,7 +629,6 @@ mod tests {
             .unwrap();
         assert_eq!(volume.info().free_blocks_hint, initial_free - 10);
         drop(file);
-        drop(volume);
 
         let mut mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
         let mut reopened = mounted.open(&mut disk, b"/etc/fragmented.bin").unwrap();
