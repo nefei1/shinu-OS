@@ -262,7 +262,7 @@ impl Superblock {
         };
         g.validate()?;
         let total_blocks = get_u64(bytes,40)?;
-        if total_blocks != g.total_blocks { return Err(Error::InvalidSuperblock); }
+        if total_blocks != g.total_blocks || bytes[16..32].iter().all(|byte| *byte == 0) { return Err(Error::InvalidSuperblock); }
         let incompatible_features = get_u64(bytes,200)?;
         if incompatible_features & !FEATURE_INCOMPAT_MASK != 0 { return Err(Error::UnsupportedFeature); }
         let journal_head = get_u64(bytes,144)?;
@@ -318,6 +318,7 @@ impl Inode {
         if count > 4 { return Err(Error::CorruptMetadata); }
         let mut extents = [Extent::default();4];
         let mut previous_logical_end = 0u64;
+        let mut allocated = 0u64;
         for i in 0..count {
             let o = 64 + i * 24;
             let e = Extent { logical_start:get_u64(bytes,o)?, physical_start:get_u64(bytes,o+8)?, block_count:get_u32(bytes,o+16)? };
@@ -327,12 +328,24 @@ impl Inode {
             let physical_end = e.physical_start.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
             let logical_end = e.logical_start.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
             if physical_end > data_end { return Err(Error::CorruptMetadata); }
+            for previous in &extents[..i] {
+                let previous_end = previous.physical_start.checked_add(u64::from(previous.block_count)).ok_or(Error::ArithmeticOverflow)?;
+                if e.physical_start < previous_end && previous.physical_start < physical_end {
+                    return Err(Error::CorruptMetadata);
+                }
+            }
             previous_logical_end = logical_end;
+            allocated = allocated.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
             extents[i] = e;
         }
         if extents[count..].iter().any(|e| *e != Extent::default()) { return Err(Error::CorruptMetadata); }
+        let number = get_u64(bytes,8)?;
+        let generation = get_u64(bytes,16)?;
+        if number == 0 || generation == 0 || !matches!(bytes[24],1|2) || allocated != get_u64(bytes,40)? {
+            return Err(Error::CorruptMetadata);
+        }
         Ok(Self {
-            number:get_u64(bytes,8)?, generation:get_u64(bytes,16)?, kind:bytes[24],
+            number, generation, kind:bytes[24],
             flags:get_u32(bytes,28)?, size:get_u64(bytes,32)?, allocated_blocks:get_u64(bytes,40)?,
             parent:get_u64(bytes,48)?, extent_count:count as u16, extents,
         })
@@ -457,12 +470,12 @@ impl Volume {
         let primary = Superblock::decode(&primary_bytes);
         let backup = Superblock::decode(&backup_bytes);
         let superblock = match (primary,backup) {
+            (Err(Error::UnsupportedVersion),_) | (_,Err(Error::UnsupportedVersion)) => return Err(Error::UnsupportedVersion),
+            (Err(Error::UnsupportedFeature),_) | (_,Err(Error::UnsupportedFeature)) => return Err(Error::UnsupportedFeature),
             (Ok(a),Ok(b)) if a == b => a,
             (Ok(_),Ok(_)) => return Err(Error::ConflictingSuperblocks),
             (Ok(a),Err(_)) => a,
             (Err(_),Ok(b)) => b,
-            (Err(Error::UnsupportedVersion),_) | (_,Err(Error::UnsupportedVersion)) => return Err(Error::UnsupportedVersion),
-            (Err(Error::UnsupportedFeature),_) | (_,Err(Error::UnsupportedFeature)) => return Err(Error::UnsupportedFeature),
             _ => return Err(Error::InvalidSuperblock),
         };
         if superblock.total_blocks != total_blocks { return Err(Error::InvalidSuperblock); }
