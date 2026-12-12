@@ -1,145 +1,306 @@
 pub mod block {
     pub const SECTOR_SIZE: usize = 512;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub enum BlockError { InvalidBufferLength, OutOfRange, ReadOnly, UnsupportedOperation, Timeout, DeviceError, NotReady }
+    pub enum BlockError {
+        InvalidBufferLength,
+        OutOfRange,
+        ReadOnly,
+        UnsupportedOperation,
+        Timeout,
+        DeviceError,
+        NotReady,
+    }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub struct BlockDeviceInfo { pub capacity_sectors:u64, pub device_read_only:bool, pub flush_supported:bool }
+    pub struct BlockDeviceInfo {
+        pub capacity_sectors: u64,
+        pub device_read_only: bool,
+        pub flush_supported: bool,
+    }
     pub trait BlockDevice {
-        fn info(&self)->Result<BlockDeviceInfo,BlockError>;
-        fn read_sectors(&mut self, first_sector:u64, output:&mut[u8])->Result<(),BlockError>;
-        fn write_sectors(&mut self, first_sector:u64, input:&[u8])->Result<(),BlockError>;
-        fn flush(&mut self)->Result<(),BlockError>;
+        fn info(&self) -> Result<BlockDeviceInfo, BlockError>;
+        fn read_sectors(&mut self, first_sector: u64, output: &mut [u8]) -> Result<(), BlockError>;
+        fn write_sectors(&mut self, first_sector: u64, input: &[u8]) -> Result<(), BlockError>;
+        fn flush(&mut self) -> Result<(), BlockError>;
     }
 }
 
-#[path="../../../src/jfs.rs"] pub mod jfs;
+#[path = "../../../src/jfs.rs"]
+pub mod jfs;
 
 #[cfg(test)]
 mod tests {
-    use super::{block::*,jfs::*};
+    use super::{block::*, jfs::*};
     use std::vec;
-    struct Disk { bytes:Vec<u8>, flushes:usize, writes:usize, fail_write_at:Option<usize>, flush_supported:bool }
-    impl Disk { fn new(n:usize)->Self{Self{bytes:vec![0;n*SECTOR_SIZE],flushes:0,writes:0,fail_write_at:None,flush_supported:true}} }
+    struct Disk {
+        bytes: Vec<u8>,
+        flushes: usize,
+        writes: usize,
+        fail_write_at: Option<usize>,
+        flush_supported: bool,
+    }
+    impl Disk {
+        fn new(n: usize) -> Self {
+            Self {
+                bytes: vec![0; n * SECTOR_SIZE],
+                flushes: 0,
+                writes: 0,
+                fail_write_at: None,
+                flush_supported: true,
+            }
+        }
+    }
     impl BlockDevice for Disk {
-        fn info(&self)->Result<BlockDeviceInfo,BlockError>{Ok(BlockDeviceInfo{capacity_sectors:(self.bytes.len()/SECTOR_SIZE) as u64,device_read_only:false,flush_supported:self.flush_supported})}
-        fn read_sectors(&mut self,lba:u64,out:&mut[u8])->Result<(),BlockError>{
-            if out.len()%SECTOR_SIZE!=0{return Err(BlockError::InvalidBufferLength)}
-            let s=(lba as usize).checked_mul(SECTOR_SIZE).ok_or(BlockError::OutOfRange)?;
-            let e=s.checked_add(out.len()).ok_or(BlockError::OutOfRange)?;
-            out.copy_from_slice(self.bytes.get(s..e).ok_or(BlockError::OutOfRange)?);Ok(())
+        fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
+            Ok(BlockDeviceInfo {
+                capacity_sectors: (self.bytes.len() / SECTOR_SIZE) as u64,
+                device_read_only: false,
+                flush_supported: self.flush_supported,
+            })
         }
-        fn write_sectors(&mut self,lba:u64,input:&[u8])->Result<(),BlockError>{
-            if input.len()%SECTOR_SIZE!=0{return Err(BlockError::InvalidBufferLength)}
-            self.writes+=1;
-            if self.fail_write_at==Some(self.writes){self.fail_write_at=None;return Err(BlockError::DeviceError)}
-            let s=(lba as usize).checked_mul(SECTOR_SIZE).ok_or(BlockError::OutOfRange)?;
-            let e=s.checked_add(input.len()).ok_or(BlockError::OutOfRange)?;
-            self.bytes.get_mut(s..e).ok_or(BlockError::OutOfRange)?.copy_from_slice(input);Ok(())
+        fn read_sectors(&mut self, lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+            if out.len() % SECTOR_SIZE != 0 {
+                return Err(BlockError::InvalidBufferLength);
+            }
+            let s = (lba as usize)
+                .checked_mul(SECTOR_SIZE)
+                .ok_or(BlockError::OutOfRange)?;
+            let e = s.checked_add(out.len()).ok_or(BlockError::OutOfRange)?;
+            out.copy_from_slice(self.bytes.get(s..e).ok_or(BlockError::OutOfRange)?);
+            Ok(())
         }
-        fn flush(&mut self)->Result<(),BlockError>{if !self.flush_supported{return Err(BlockError::UnsupportedOperation)}self.flushes+=1;Ok(())}
-    }
-
-    #[test] fn geometry_is_checked_and_non_overlapping(){
-        for sectors in [66_600,131_072,262_144,2_097_152,16_777_216] {
-            let g=Geometry::calculate(sectors).unwrap();g.validate().unwrap();
-            assert_eq!(g.data_start+g.data_blocks,g.backup_superblock);
-            assert!(g.journal_blocks<=MAX_JOURNAL_BLOCKS);
+        fn write_sectors(&mut self, lba: u64, input: &[u8]) -> Result<(), BlockError> {
+            if input.len() % SECTOR_SIZE != 0 {
+                return Err(BlockError::InvalidBufferLength);
+            }
+            self.writes += 1;
+            if self.fail_write_at == Some(self.writes) {
+                self.fail_write_at = None;
+                return Err(BlockError::DeviceError);
+            }
+            let s = (lba as usize)
+                .checked_mul(SECTOR_SIZE)
+                .ok_or(BlockError::OutOfRange)?;
+            let e = s.checked_add(input.len()).ok_or(BlockError::OutOfRange)?;
+            self.bytes
+                .get_mut(s..e)
+                .ok_or(BlockError::OutOfRange)?
+                .copy_from_slice(input);
+            Ok(())
         }
-        assert_eq!(Geometry::calculate(66_601),Err(Error::InvalidPartition));
-        assert_eq!(Geometry::calculate(512),Err(Error::TooSmall));
+        fn flush(&mut self) -> Result<(), BlockError> {
+            if !self.flush_supported {
+                return Err(BlockError::UnsupportedOperation);
+            }
+            self.flushes += 1;
+            Ok(())
+        }
     }
 
-    #[test] fn superblock_round_trip_and_checksum(){
-        let g=Geometry::calculate(262_144).unwrap();
-        let sb=Superblock{uuid:[0x42;16],clean:true,total_blocks:g.total_blocks,geometry:g,journal_head:0,journal_tail:0,transaction_sequence:7,generation:3,compatible_features:0,read_only_features:0,incompatible_features:0};
-        let bytes=sb.encode().unwrap();assert_eq!(Superblock::decode(&bytes),Ok(sb));
-        let mut bad=bytes;bad[80]^=1;assert_eq!(Superblock::decode(&bad),Err(Error::InvalidSuperblock));
+    #[test]
+    fn geometry_is_checked_and_non_overlapping() {
+        for sectors in [66_600, 131_072, 262_144, 2_097_152, 16_777_216] {
+            let g = Geometry::calculate(sectors).unwrap();
+            g.validate().unwrap();
+            assert_eq!(g.data_start + g.data_blocks, g.backup_superblock);
+            assert!(g.journal_blocks <= MAX_JOURNAL_BLOCKS);
+        }
+        assert_eq!(Geometry::calculate(66_601), Err(Error::InvalidPartition));
+        assert_eq!(Geometry::calculate(512), Err(Error::TooSmall));
     }
 
-    #[test] fn inode_extent_bounds_are_validated(){
-        let inode=Inode{number:2,generation:9,kind:1,flags:0,size:4096,allocated_blocks:1,parent:1,extent_count:1,extents:[Extent{logical_start:0,physical_start:100,block_count:1},Extent::default(),Extent::default(),Extent::default()]};
-        let bytes=inode.encode().unwrap();assert_eq!(Inode::decode(&bytes,90,200),Ok(inode));
-        assert_eq!(Inode::decode(&bytes,101,200),Err(Error::CorruptMetadata));
+    #[test]
+    fn superblock_round_trip_and_checksum() {
+        let g = Geometry::calculate(262_144).unwrap();
+        let sb = Superblock {
+            uuid: [0x42; 16],
+            clean: true,
+            total_blocks: g.total_blocks,
+            geometry: g,
+            journal_head: 0,
+            journal_tail: 0,
+            transaction_sequence: 7,
+            generation: 3,
+            compatible_features: 0,
+            read_only_features: 0,
+            incompatible_features: 0,
+        };
+        let bytes = sb.encode().unwrap();
+        assert_eq!(Superblock::decode(&bytes), Ok(sb));
+        let mut bad = bytes;
+        bad[80] ^= 1;
+        assert_eq!(Superblock::decode(&bad), Err(Error::InvalidSuperblock));
     }
 
-    #[test] fn directory_records_validate_utf8_and_boundaries(){
-        let mut b=[0u8;BLOCK_SIZE];b[0..8].copy_from_slice(&2u64.to_le_bytes());b[8..12].copy_from_slice(&1u32.to_le_bytes());
-        b[12]=1;b[13..15].copy_from_slice(&24u16.to_le_bytes());b[15]=3;b[16..19].copy_from_slice(b"abc");
-        assert_eq!(parse_directory_record(&b,0).unwrap().unwrap().name,"abc");
-        b[16]=0xff;assert_eq!(parse_directory_record(&b,0),Err(Error::CorruptMetadata));
-        assert_eq!(parse_directory_record(&b,BLOCK_SIZE-8),Err(Error::CorruptMetadata));
+    #[test]
+    fn inode_extent_bounds_are_validated() {
+        let inode = Inode {
+            number: 2,
+            generation: 9,
+            kind: 1,
+            flags: 0,
+            size: 4096,
+            allocated_blocks: 1,
+            parent: 1,
+            extent_count: 1,
+            extents: [
+                Extent {
+                    logical_start: 0,
+                    physical_start: 100,
+                    block_count: 1,
+                },
+                Extent::default(),
+                Extent::default(),
+                Extent::default(),
+            ],
+        };
+        let bytes = inode.encode().unwrap();
+        assert_eq!(Inode::decode(&bytes, 90, 200), Ok(inode));
+        assert_eq!(Inode::decode(&bytes, 101, 200), Err(Error::CorruptMetadata));
     }
 
-    #[test] fn format_mount_and_backup_superblock_recovery(){
-        let mut d=Disk::new(66_600+64);
-        let v=Volume::format(&mut d,8,66_600,[7;16]).unwrap();
-        assert_eq!(v.info().partition_start_lba,8);assert_eq!(v.superblock().uuid,[7;16]);
+    #[test]
+    fn directory_records_validate_utf8_and_boundaries() {
+        let mut b = [0u8; BLOCK_SIZE];
+        b[0..8].copy_from_slice(&2u64.to_le_bytes());
+        b[8..12].copy_from_slice(&1u32.to_le_bytes());
+        b[12] = 1;
+        b[13..15].copy_from_slice(&24u16.to_le_bytes());
+        b[15] = 3;
+        b[16..19].copy_from_slice(b"abc");
+        assert_eq!(parse_directory_record(&b, 0).unwrap().unwrap().name, "abc");
+        b[16] = 0xff;
+        assert_eq!(parse_directory_record(&b, 0), Err(Error::CorruptMetadata));
+        assert_eq!(
+            parse_directory_record(&b, BLOCK_SIZE - 8),
+            Err(Error::CorruptMetadata)
+        );
+    }
+
+    #[test]
+    fn format_mount_and_backup_superblock_recovery() {
+        let mut d = Disk::new(66_600 + 64);
+        let v = Volume::format(&mut d, 8, 66_600, [7; 16]).unwrap();
+        assert_eq!(v.info().partition_start_lba, 8);
+        assert_eq!(v.superblock().uuid, [7; 16]);
         // Damage only the primary superblock; the independently checked backup remains usable.
-        d.bytes[8*SECTOR_SIZE]^=0x40;
-        let recovered=Volume::mount(&mut d,8,66_600).unwrap();
-        assert_eq!(recovered.superblock().uuid,[7;16]);
+        d.bytes[8 * SECTOR_SIZE] ^= 0x40;
+        let recovered = Volume::mount(&mut d, 8, 66_600).unwrap();
+        assert_eq!(recovered.superblock().uuid, [7; 16]);
     }
 
-    #[test] fn formatter_requires_flush_before_any_write(){
-        let mut d=Disk::new(66_600+32);d.flush_supported=false;
-        assert_eq!(Volume::format(&mut d,8,66_600,[1;16]),Err(Error::FlushUnsupported));
-        assert!(d.bytes.iter().all(|b|*b==0));
+    #[test]
+    fn formatter_requires_flush_before_any_write() {
+        let mut d = Disk::new(66_600 + 32);
+        d.flush_supported = false;
+        assert_eq!(
+            Volume::format(&mut d, 8, 66_600, [1; 16]),
+            Err(Error::FlushUnsupported)
+        );
+        assert!(d.bytes.iter().all(|b| *b == 0));
     }
-    #[test] fn committed_metadata_is_replayed_after_home_write_failure(){
-        let mut d=Disk::new(66_600+64);
-        let mut volume=Volume::format(&mut d,8,66_600,[3;16]).unwrap();
-        let target=volume.superblock().geometry.inode_bitmap_start;
-        let mut image=[0u8;BLOCK_SIZE];image[0]=0xA5;
-        let next_write=d.writes+4; // descriptor, image, commit, then the home write.
-        d.fail_write_at=Some(next_write);
-        let result=volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]);
-        assert_eq!(result,Err(Error::Block(BlockError::DeviceError)));
-        let recovered=Volume::mount(&mut d,8,66_600).unwrap();
-        assert_eq!(recovered.superblock().uuid,[3;16]);
-        let mut actual=[0u8;BLOCK_SIZE];
-        d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
-        assert_eq!(actual,image);
+    #[test]
+    fn committed_metadata_is_replayed_after_home_write_failure() {
+        let mut d = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut d, 8, 66_600, [3; 16]).unwrap();
+        let target = volume.superblock().geometry.inode_bitmap_start;
+        let mut image = [0u8; BLOCK_SIZE];
+        image[0] = 0xA5;
+        let next_write = d.writes + 4; // descriptor, image, commit, then the home write.
+        d.fail_write_at = Some(next_write);
+        let result = volume.commit_metadata(
+            &mut d,
+            &[MetadataImage {
+                target_block: target,
+                bytes: &image,
+            }],
+        );
+        assert_eq!(result, Err(Error::Block(BlockError::DeviceError)));
+        let recovered = Volume::mount(&mut d, 8, 66_600).unwrap();
+        assert_eq!(recovered.superblock().uuid, [3; 16]);
+        let mut actual = [0u8; BLOCK_SIZE];
+        d.read_sectors(8 + target * SECTORS_PER_BLOCK, &mut actual)
+            .unwrap();
+        assert_eq!(actual, image);
     }
 
-    #[test] fn metadata_transactions_reject_duplicate_and_reserved_targets(){
-        let mut d=Disk::new(66_600+64);
-        let mut volume=Volume::format(&mut d,8,66_600,[4;16]).unwrap();
-        let image=[0u8;BLOCK_SIZE];
-        assert_eq!(volume.commit_metadata(&mut d,&[
-            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
-            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
-        ]),Err(Error::CorruptMetadata));
-        assert_eq!(volume.commit_metadata(&mut d,&[
-            MetadataImage{target_block:0,bytes:&image},
-        ]),Err(Error::CorruptMetadata));
+    #[test]
+    fn metadata_transactions_reject_duplicate_and_reserved_targets() {
+        let mut d = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut d, 8, 66_600, [4; 16]).unwrap();
+        let image = [0u8; BLOCK_SIZE];
+        assert_eq!(
+            volume.commit_metadata(
+                &mut d,
+                &[
+                    MetadataImage {
+                        target_block: volume.superblock().geometry.data_start,
+                        bytes: &image
+                    },
+                    MetadataImage {
+                        target_block: volume.superblock().geometry.data_start,
+                        bytes: &image
+                    },
+                ]
+            ),
+            Err(Error::CorruptMetadata)
+        );
+        assert_eq!(
+            volume.commit_metadata(
+                &mut d,
+                &[MetadataImage {
+                    target_block: 0,
+                    bytes: &image
+                },]
+            ),
+            Err(Error::CorruptMetadata)
+        );
     }
 
-
-    #[test] fn formatter_creates_the_expected_unix_directory_tree(){
-        let mut d=Disk::new(66_600+64);
-        Volume::format(&mut d,8,66_600,[5;16]).unwrap();
-        let geometry=Geometry::calculate(66_600).unwrap();
-        let mut root=[0u8;BLOCK_SIZE];
-        d.read_sectors(8+geometry.data_start*SECTORS_PER_BLOCK,&mut root).unwrap();
-        let mut offset=0usize;let mut names=std::vec::Vec::new();
-        while let Some(record)=parse_directory_record(&root,offset).unwrap(){
-            names.push(record.name);offset+=record.record_length as usize;
+    #[test]
+    fn formatter_creates_the_expected_unix_directory_tree() {
+        let mut d = Disk::new(66_600 + 64);
+        Volume::format(&mut d, 8, 66_600, [5; 16]).unwrap();
+        let geometry = Geometry::calculate(66_600).unwrap();
+        let mut root = [0u8; BLOCK_SIZE];
+        d.read_sectors(8 + geometry.data_start * SECTORS_PER_BLOCK, &mut root)
+            .unwrap();
+        let mut offset = 0usize;
+        let mut names = std::vec::Vec::new();
+        while let Some(record) = parse_directory_record(&root, offset).unwrap() {
+            names.push(record.name);
+            offset += record.record_length as usize;
         }
-        assert_eq!(names,["bin","boot","dev","etc","home","lib","mnt","proc","sys","tmp","usr","var"]);
+        assert_eq!(
+            names,
+            [
+                "bin", "boot", "dev", "etc", "home", "lib", "mnt", "proc", "sys", "tmp", "usr",
+                "var"
+            ]
+        );
     }
 
-
-    #[test] fn incomplete_uncommitted_metadata_is_discarded(){
-        let mut d=Disk::new(66_600+64);
-        let mut volume=Volume::format(&mut d,8,66_600,[6;16]).unwrap();
-        let target=volume.superblock().geometry.inode_bitmap_start;
-        let mut image=[0u8;BLOCK_SIZE];image[0]=0xEE;
-        d.fail_write_at=Some(d.writes+3); // descriptor and image persist; commit marker does not.
-        assert_eq!(volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]),Err(Error::Block(BlockError::DeviceError)));
-        Volume::mount(&mut d,8,66_600).unwrap();
-        let mut actual=[0u8;BLOCK_SIZE];
-        d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
-        assert_ne!(actual,image);
+    #[test]
+    fn incomplete_uncommitted_metadata_is_discarded() {
+        let mut d = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut d, 8, 66_600, [6; 16]).unwrap();
+        let target = volume.superblock().geometry.inode_bitmap_start;
+        let mut image = [0u8; BLOCK_SIZE];
+        image[0] = 0xEE;
+        d.fail_write_at = Some(d.writes + 3); // descriptor and image persist; commit marker does not.
+        assert_eq!(
+            volume.commit_metadata(
+                &mut d,
+                &[MetadataImage {
+                    target_block: target,
+                    bytes: &image
+                }]
+            ),
+            Err(Error::Block(BlockError::DeviceError))
+        );
+        Volume::mount(&mut d, 8, 66_600).unwrap();
+        let mut actual = [0u8; BLOCK_SIZE];
+        d.read_sectors(8 + target * SECTORS_PER_BLOCK, &mut actual)
+            .unwrap();
+        assert_ne!(actual, image);
     }
-
 }
