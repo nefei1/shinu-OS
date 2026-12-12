@@ -10,6 +10,7 @@ pub mod block {
         fn write_sectors(&mut self, first_sector:u64, input:&[u8])->Result<(),BlockError>;
         fn flush(&mut self)->Result<(),BlockError>;
     }
+}
 
 #[path="../../../src/jfs.rs"] pub mod jfs;
 
