@@ -553,8 +553,7 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
                     .min(bits_per_block) as usize;
                 for bit in valid..jfs::BLOCK_SIZE * 8 {
                     if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
-                        first_invalid_bitmap_bit =
-                            Some(bitmap_index * bits_per_block + bit as u64);
+                        first_invalid_bitmap_bit = Some(bitmap_index * bits_per_block + bit as u64);
                         break;
                     }
                 }
