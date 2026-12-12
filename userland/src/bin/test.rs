@@ -1093,14 +1093,18 @@ fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
-    if !(argc == 3 || argc == 4) || argv.is_null() {
+    if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
         let _ = write_all(STDERR, b"test: invalid argc/argv\n");
         return 90;
     }
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
-    if argc == 2 && argument_equals(arguments[1], b"heap-limit-child") {
-        return heap_limit_child();
+    if argc == 2 {
+        if argument_equals(arguments[1], b"heap-limit-child") {
+            return heap_limit_child();
+        }
+        let _ = write_all(STDERR, b"test: unknown test mode\n");
+        return 90;
     }
     if argc == 3 && argument_equals(arguments[1], b"heap-child") {
         return parse_pid_argument(arguments[2]).map_or(173, |address| heap_child_process(address as usize));
