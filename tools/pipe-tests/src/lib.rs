@@ -114,12 +114,14 @@ fn syscall_abi_limits_and_spawn_options_are_fixed() {
     assert!(options.version_valid());
 }
 
-
 #[test]
 fn generation_exhaustion_quarantines_the_slot() {
     let mut lifecycle = PipeLifecycle::empty();
     lifecycle.generation = u64::MAX;
-    assert_eq!(lifecycle.begin_generation(), Err(PipeError::GenerationExhausted));
+    assert_eq!(
+        lifecycle.begin_generation(),
+        Err(PipeError::GenerationExhausted)
+    );
     assert_eq!(lifecycle.state, PipeSlotState::Quarantined);
     assert!(!lifecycle.reusable());
 }
