@@ -67,15 +67,25 @@ fn map_error(error: PipeError) -> PipeIoError {
 
 pub fn create() -> Result<PipeIdentity, PipeIoError> {
     with_interrupts_disabled(|pipes| {
-        let Some(slot) = pipes.iter().position(|pipe| pipe.lifecycle.reusable()) else {
-            return Err(PipeIoError::NoCapacity);
-        };
-        let generation = pipes[slot]
-            .lifecycle
-            .begin_generation()
-            .map_err(map_error)?;
-        pipes[slot].buffer = PipeBuffer::new();
-        Ok(PipeIdentity { slot, generation })
+        let mut generation_exhausted = false;
+        for (slot, pipe) in pipes.iter_mut().enumerate() {
+            if !pipe.lifecycle.reusable() {
+                continue;
+            }
+            match pipe.lifecycle.begin_generation() {
+                Ok(generation) => {
+                    pipe.buffer = PipeBuffer::new();
+                    return Ok(PipeIdentity { slot, generation });
+                }
+                Err(PipeError::GenerationExhausted) => generation_exhausted = true,
+                Err(error) => return Err(map_error(error)),
+            }
+        }
+        if generation_exhausted {
+            Err(PipeIoError::GenerationExhausted)
+        } else {
+            Err(PipeIoError::NoCapacity)
+        }
     })
 }
 
