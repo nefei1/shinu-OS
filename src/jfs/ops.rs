@@ -22,6 +22,9 @@ pub struct File {
 impl File {
     pub const fn size(&self) -> u64 { self.size }
     pub const fn position(&self) -> u64 { self.position }
+    pub const fn identity(&self, filesystem_uuid: [u8; 16]) -> ObjectIdentity {
+        ObjectIdentity { filesystem_uuid, inode: self.inode, generation: self.generation }
+    }
     pub fn rewind(&mut self) { self.position = 0; }
 }
 
@@ -34,6 +37,9 @@ pub struct DirectoryCursor {
 
 impl DirectoryCursor {
     pub const fn directory_identity(&self) -> (u64, u64) { (self.inode, self.generation) }
+    pub const fn identity(&self, filesystem_uuid: [u8; 16]) -> ObjectIdentity {
+        ObjectIdentity { filesystem_uuid, inode: self.inode, generation: self.generation }
+    }
     pub fn rewind(&mut self) { self.offset = 0; }
 }
 
