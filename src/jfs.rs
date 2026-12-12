@@ -221,6 +221,7 @@ impl Geometry {
 impl Superblock {
     pub fn encode(self) -> Result<[u8; BLOCK_SIZE], Error> {
         self.geometry.validate()?;
+        if self.uuid.iter().all(|byte|*byte==0) { return Err(Error::InvalidSuperblock); }
         if self.total_blocks != self.geometry.total_blocks
             || self.journal_head >= self.geometry.journal_blocks
             || self.journal_tail >= self.geometry.journal_blocks
@@ -370,6 +371,9 @@ pub fn parse_directory_record(block: &[u8; BLOCK_SIZE], offset: usize) -> Result
         || offset.checked_add(record_len).filter(|end| *end <= BLOCK_SIZE).is_none()
         || name_len == 0 || name_len > 255 || DIRECTORY_HEADER_SIZE + name_len > record_len
     { return Err(Error::CorruptMetadata); }
+    if get_u64(block,offset)? == 0 || get_u32(block,offset+8)? == 0 || !matches!(block[offset+12],1|2) {
+        return Err(Error::CorruptMetadata);
+    }
     let name_bytes = &block[offset+DIRECTORY_HEADER_SIZE..offset+DIRECTORY_HEADER_SIZE+name_len];
     let name = core::str::from_utf8(name_bytes).map_err(|_| Error::CorruptMetadata)?;
     if name.as_bytes().contains(&b'/') || name.as_bytes().contains(&0) || name == "." || name == ".." {
@@ -391,7 +395,7 @@ impl Volume {
         let info = device.info()?;
         let end = partition_start_lba.checked_add(partition_sectors).ok_or(Error::ArithmeticOverflow)?;
         if partition_start_lba == 0 || partition_sectors == 0 || end > info.capacity_sectors
-            || info.device_read_only { return Err(Error::InvalidPartition); }
+            || info.device_read_only { return Err(Error::ReadOnly); }
         if !info.flush_supported { return Err(Error::FlushUnsupported); }
         let geometry = Geometry::calculate(partition_sectors)?;
         let superblock = Superblock {
@@ -491,7 +495,7 @@ impl Volume {
         let (mut checkpoint_generation, mut journal_head) = load_checkpoint(device, partition_start_lba, superblock.geometry)?;
         let mut transaction_sequence = checkpoint_generation;
         recover_journal(device, partition_start_lba, superblock.geometry, &mut checkpoint_generation, &mut journal_head, &mut transaction_sequence, info.flush_supported)?;
-        let read_only = info.device_read_only || !info.flush_supported;
+        let read_only = info.device_read_only || !info.flush_supported || superblock.read_only_features != 0;
         if !superblock.clean { return Err(Error::JournalCorrupt); } // Recovery is fail-closed until replay completes.
         let mut inode_bitmap = [0u8;BLOCK_SIZE];
         read_block(device,partition_start_lba,superblock.geometry.inode_bitmap_start,&mut inode_bitmap)?;
@@ -511,7 +515,7 @@ impl Volume {
         VolumeInfo {
             partition_start_lba:self.partition_start_lba,
             total_bytes:self.partition_sectors.saturating_mul(SECTOR_SIZE as u64),
-            free_blocks_hint:self.superblock.geometry.data_blocks.saturating_sub(1),
+            free_blocks_hint:self.superblock.geometry.data_blocks.saturating_sub(15),
             read_only:self.read_only,
         }
     }
