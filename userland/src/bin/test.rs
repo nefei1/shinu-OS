@@ -236,6 +236,168 @@ fn vm_isolation_child(expected_base: u64) -> i64 {
     0
 }
 
+
+fn vm_wait_for_release() -> bool {
+    let mut message = [0u8; 16];
+    shinu_userland::ipc_receive(&mut message, None, 0) == 7
+        && &message[..7] == b"release"
+}
+
+fn vm_global_anonymous_child(parent_pid: u64) -> i64 {
+    let mapping = shinu_userland::vm_map(
+        4 * 1024 * 1024,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    );
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        let _ = shinu_userland::ipc_send(parent_pid, b"map-fail");
+        return 189;
+    }
+    match mapping {
+        Ok(_) => {
+            if shinu_userland::ipc_send(parent_pid, b"map-ready") != 9 {
+                return 190;
+            }
+            if vm_wait_for_release() { 0 } else { 191 }
+        }
+        Err(_) => {
+            let _ = shinu_userland::ipc_send(parent_pid, b"map-fail");
+            192
+        }
+    }
+}
+
+fn vm_aggregate_child(parent_pid: u64) -> i64 {
+    let heap = shinu_userland::heap_extend(2048);
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        let _ = shinu_userland::ipc_send(parent_pid, b"heap-fail");
+        return 193;
+    }
+    match heap {
+        Ok(_) => {
+            if shinu_userland::ipc_send(parent_pid, b"map-ready") != 9 {
+                return 194;
+            }
+            if vm_wait_for_release() { 0 } else { 195 }
+        }
+        Err(_) => {
+            let _ = shinu_userland::ipc_send(parent_pid, b"heap-fail");
+            196
+        }
+    }
+}
+
+fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], bool) {
+    let parent_pid = shinu_userland::getpid();
+    if parent_pid <= 0 || child_count > 4 {
+        return ([0; 4], false);
+    }
+    let mut parent_argument = [0u8; 21];
+    write_pid_argument(parent_pid as u64, &mut parent_argument);
+    let arguments = [
+        b"test.elf\0".as_ptr(),
+        child_mode.as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let mut process_ids = [0u64; 4];
+    let mut receive_allowed = [false; 4];
+    let mut all_ready = true;
+    for index in 0..child_count {
+        let process_id = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
+        if process_id <= 0 {
+            all_ready = false;
+            continue;
+        }
+        process_ids[index] = process_id as u64;
+        if shinu_userland::ipc_allow(process_ids[index]) == 0 {
+            receive_allowed[index] = true;
+        } else {
+            all_ready = false;
+        }
+    }
+
+    for index in 0..child_count {
+        if process_ids[index] == 0 || !receive_allowed[index] {
+            continue;
+        }
+        let mut message = [0u8; 16];
+        let mut sender = 0u64;
+        let received = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+        if sender != process_ids[index]
+            || received != 9
+            || &message[..9] != b"map-ready"
+        {
+            all_ready = false;
+        }
+    }
+    (process_ids, all_ready)
+}
+
+fn finish_mapping_children(process_ids: &[u64; 4], child_count: usize) -> bool {
+    for process_id in process_ids.iter().take(child_count).copied() {
+        if process_id != 0 {
+            let _ = shinu_userland::ipc_send(process_id, b"release");
+        }
+    }
+    let mut all_exited = true;
+    for process_id in process_ids.iter().take(child_count).copied() {
+        if process_id == 0 {
+            continue;
+        }
+        let mut status = -1i64;
+        if shinu_userland::wait(process_id, &mut status) != 0 || status != 0 {
+            all_exited = false;
+        }
+    }
+    all_exited
+}
+
+fn vm_global_anonymous_parent() -> i64 {
+    let parent_mapping = match shinu_userland::vm_map(
+        4 * 1024 * 1024,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    ) {
+        Ok(mapping) => mapping,
+        Err(_) => return 197,
+    };
+    let (children, ready) = spawn_mapping_children(b"vm-global-anon-child\0", 3);
+    let quota_enforced = ready
+        && shinu_userland::vm_map(1, shinu_userland::VM_READ) == Err(-12);
+    let children_exited = finish_mapping_children(&children, 3);
+    let parent_unmapped =
+        shinu_userland::vm_unmap(parent_mapping, 4 * 1024 * 1024) == Ok(());
+    if ready && quota_enforced && children_exited && parent_unmapped {
+        0
+    } else {
+        198
+    }
+}
+
+fn vm_aggregate_parent() -> i64 {
+    let (children, ready) = spawn_mapping_children(b"vm-aggregate-child\0", 4);
+    let first = if ready {
+        shinu_userland::shm_create(16 * 1024 * 1024)
+    } else {
+        -12
+    };
+    let second = if first > 0 {
+        shinu_userland::shm_create(16 * 1024 * 1024)
+    } else {
+        -12
+    };
+    let quota_enforced = second > 0
+        && shinu_userland::vm_map(1, shinu_userland::VM_READ) == Err(-12);
+    let children_exited = finish_mapping_children(&children, 4);
+    let first_closed = first <= 0 || shinu_userland::shm_close(first as u64) == 0;
+    let second_closed = second <= 0 || shinu_userland::shm_close(second as u64) == 0;
+    if ready && first > 0 && second > 0 && quota_enforced
+        && children_exited && first_closed && second_closed
+    {
+        0
+    } else {
+        199
+    }
+}
+
 fn run_user_mapping_self_test() -> bool {
     use core::ptr::NonNull;
 
@@ -291,6 +453,22 @@ fn run_user_mapping_self_test() -> bool {
         || shinu_userland::vm_unmap(second, 4097) != Ok(())
     {
         return false;
+    }
+
+    let mut descriptors = [None; 16];
+    for descriptor in &mut descriptors {
+        *descriptor = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
+            Ok(base) => Some(base),
+            Err(_) => return false,
+        };
+    }
+    if shinu_userland::vm_map(1, shinu_userland::VM_READ) != Err(-12) {
+        return false;
+    }
+    for descriptor in descriptors.into_iter().flatten() {
+        if shinu_userland::vm_unmap(descriptor, 4096) != Ok(()) {
+            return false;
+        }
     }
 
     let maximum = match shinu_userland::vm_map(
@@ -356,7 +534,37 @@ fn run_user_mapping_self_test() -> bool {
         return false;
     }
     let mut nx_status = 0i64;
-    shinu_userland::wait(nx_pid as u64, &mut nx_status) == 0 && nx_status == -15
+    if shinu_userland::wait(nx_pid as u64, &mut nx_status) != 0 || nx_status != -15 {
+        return false;
+    }
+
+    let global_anonymous_arguments = [
+        b"test.elf ".as_ptr(),
+        b"vm-global-anon-parent ".as_ptr(),
+    ];
+    let global_anonymous_pid =
+        shinu_userland::spawn(b"/BIN/TEST.ELF", &global_anonymous_arguments);
+    if global_anonymous_pid <= 0 {
+        return false;
+    }
+    let mut global_anonymous_status = -1i64;
+    if shinu_userland::wait(global_anonymous_pid as u64, &mut global_anonymous_status) != 0
+        || global_anonymous_status != 0
+    {
+        return false;
+    }
+
+    let aggregate_arguments = [
+        b"test.elf ".as_ptr(),
+        b"vm-aggregate-parent ".as_ptr(),
+    ];
+    let aggregate_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &aggregate_arguments);
+    if aggregate_pid <= 0 {
+        return false;
+    }
+    let mut aggregate_status = -1i64;
+    shinu_userland::wait(aggregate_pid as u64, &mut aggregate_status) == 0
+        && aggregate_status == 0
 }
 
 fn write_pid_argument(process_id: u64, output: &mut [u8; 21]) {
@@ -1267,6 +1475,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();
         }
+        if argument_equals(arguments[1], b"vm-global-anon-parent") {
+            return vm_global_anonymous_parent();
+        }
+        if argument_equals(arguments[1], b"vm-aggregate-parent") {
+            return vm_aggregate_parent();
+        }
         if argument_equals(arguments[1], b"vm-readonly-fault") {
             return vm_readonly_fault_child();
         }
@@ -1281,6 +1495,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 3 && argument_equals(arguments[1], b"vm-isolation-child") {
         return parse_pid_argument(arguments[2]).map_or(187, vm_isolation_child);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"vm-global-anon-child") {
+        return parse_pid_argument(arguments[2]).map_or(200, vm_global_anonymous_child);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"vm-aggregate-child") {
+        return parse_pid_argument(arguments[2]).map_or(201, vm_aggregate_child);
     }
     let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
     let is_ipc_hold = argc == 4 && argument_equals(arguments[1], b"ipc-hold");
@@ -1506,16 +1726,16 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 126;
         }
         let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
-        if !run_user_heap_self_test() {
-            let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
-            return 172;
-        }
-        let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
         if !run_user_mapping_self_test() {
             let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
             return 188;
         }
         let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
+        if !run_user_heap_self_test() {
+            let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
+            return 172;
+        }
+        let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
