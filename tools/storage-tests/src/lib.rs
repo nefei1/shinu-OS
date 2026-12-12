@@ -544,14 +544,9 @@ fn format_writes_only_inside_new_partition_and_preserves_existing_data() {
             )
             .unwrap();
             let mut root_bytes = [0u8; jfs::INODE_SIZE];
-            root_bytes.copy_from_slice(
-                &inode_table[jfs::INODE_SIZE..jfs::INODE_SIZE * 2],
-            );
-            let root = jfs::Inode::decode(
-                &root_bytes,
-                geometry.data_start,
-                geometry.backup_superblock,
-            );
+            root_bytes.copy_from_slice(&inode_table[jfs::INODE_SIZE..jfs::INODE_SIZE * 2]);
+            let root =
+                jfs::Inode::decode(&root_bytes, geometry.data_start, geometry.backup_superblock);
             panic!(
                 "JFS format failed: {error:?}; geometry={geometry:?}; inode_bitmap={:?}; block_bitmap={:?}; root={root:?}",
                 &inode_bitmap[..4],
