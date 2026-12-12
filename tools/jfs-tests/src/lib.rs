@@ -10,36 +10,7 @@ pub mod block {
         fn write_sectors(&mut self, first_sector:u64, input:&[u8])->Result<(),BlockError>;
         fn flush(&mut self)->Result<(),BlockError>;
     }
-    #[test] fn committed_metadata_is_replayed_after_home_write_failure(){
-        let mut d=Disk::new(262_144+64);
-        let mut volume=Volume::format(&mut d,8,262_144,[3;16]).unwrap();
-        let target=volume.superblock().geometry.inode_bitmap_start;
-        let mut image=[0u8;BLOCK_SIZE];image[0]=0xA5;
-        let next_write=d.writes+4; // descriptor, image, commit, then the home write.
-        d.fail_write_at=Some(next_write);
-        let result=volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]);
-        assert_eq!(result,Err(Error::Block(BlockError::DeviceError)));
-        let recovered=Volume::mount(&mut d,8,262_144).unwrap();
-        assert_eq!(recovered.superblock().uuid,[3;16]);
-        let mut actual=[0u8;BLOCK_SIZE];
-        d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
-        assert_eq!(actual,image);
-    }
 
-    #[test] fn metadata_transactions_reject_duplicate_and_reserved_targets(){
-        let mut d=Disk::new(262_144+64);
-        let mut volume=Volume::format(&mut d,8,262_144,[4;16]).unwrap();
-        let image=[0u8;BLOCK_SIZE];
-        assert_eq!(volume.commit_metadata(&mut d,&[
-            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
-            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
-        ]),Err(Error::CorruptMetadata));
-        assert_eq!(volume.commit_metadata(&mut d,&[
-            MetadataImage{target_block:0,bytes:&image},
-        ]),Err(Error::CorruptMetadata));
-    }
-
-}
 #[path="../../../src/jfs.rs"] pub mod jfs;
 
 #[cfg(test)]
@@ -113,4 +84,33 @@ mod tests {
         assert_eq!(Volume::format(&mut d,8,262_144,[1;16]),Err(Error::FlushUnsupported));
         assert!(d.bytes.iter().all(|b|*b==0));
     }
+    #[test] fn committed_metadata_is_replayed_after_home_write_failure(){
+        let mut d=Disk::new(262_144+64);
+        let mut volume=Volume::format(&mut d,8,262_144,[3;16]).unwrap();
+        let target=volume.superblock().geometry.inode_bitmap_start;
+        let mut image=[0u8;BLOCK_SIZE];image[0]=0xA5;
+        let next_write=d.writes+4; // descriptor, image, commit, then the home write.
+        d.fail_write_at=Some(next_write);
+        let result=volume.commit_metadata(&mut d,&[MetadataImage{target_block:target,bytes:&image}]);
+        assert_eq!(result,Err(Error::Block(BlockError::DeviceError)));
+        let recovered=Volume::mount(&mut d,8,262_144).unwrap();
+        assert_eq!(recovered.superblock().uuid,[3;16]);
+        let mut actual=[0u8;BLOCK_SIZE];
+        d.read_sectors(8+target*SECTORS_PER_BLOCK,&mut actual).unwrap();
+        assert_eq!(actual,image);
+    }
+
+    #[test] fn metadata_transactions_reject_duplicate_and_reserved_targets(){
+        let mut d=Disk::new(262_144+64);
+        let mut volume=Volume::format(&mut d,8,262_144,[4;16]).unwrap();
+        let image=[0u8;BLOCK_SIZE];
+        assert_eq!(volume.commit_metadata(&mut d,&[
+            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
+            MetadataImage{target_block:volume.superblock().geometry.data_start,bytes:&image},
+        ]),Err(Error::CorruptMetadata));
+        assert_eq!(volume.commit_metadata(&mut d,&[
+            MetadataImage{target_block:0,bytes:&image},
+        ]),Err(Error::CorruptMetadata));
+    }
+
 }
