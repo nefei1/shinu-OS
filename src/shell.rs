@@ -29,7 +29,7 @@ fn print_help() {
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file (quote paths containing spaces)\r\n");
     serial_write(
-        b"  exec     Load and run a static ELF64 executable from the mounted filesystemrn",
+        b"  exec     Load and run a static ELF64 executable from the mounted filesystem\r\n",
     );
     serial_write(b"  ls       List a directory (quote paths containing spaces)\r\n");
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
