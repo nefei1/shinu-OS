@@ -416,6 +416,7 @@ impl Drop for VfsLockGuard {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilesystemType { Fat32, Jfs }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MountInfo {
     pub filesystem: FilesystemType,
     pub partition_start_lba: u64,
@@ -638,14 +639,14 @@ pub fn open_directory_for_process(
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let cursor = volume.open_directory_cursor(&mut device, path)
-        .map_err(VfsError::Fat32)?;
+    let cursor = volume.open_directory(&mut device, path)?;
+    let identity = cursor.identity(volume);
     let slot = find_free_open_directory_slot()?;
-    Ok(register_open_directory(cursor, slot, owner_pid, access))
+    Ok(register_open_directory(cursor, identity, slot, owner_pid, access))
 }
 
 pub fn open(path: &[u8]) -> Result<File, VfsError> {
@@ -663,13 +664,14 @@ pub fn open_for_process(
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let inner = volume.open(&mut device, path).map_err(VfsError::Fat32)?;
+    let inner = volume.open(&mut device, path)?;
+    let identity = inner.identity(volume);
     let slot = find_free_open_file_slot()?;
-    Ok(register_open_file(inner, slot, owner_pid, access))
+    Ok(register_open_file(inner, identity, slot, owner_pid, access))
 }
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
@@ -678,13 +680,10 @@ pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .read(&mut device, &mut file.inner, output)
-        .map_err(VfsError::Fat32)
+    volume.read(&mut VirtioBlockDevice, &mut file.inner, output)
 }
 
 /// Creates an empty file with a VFAT long name and generated 8.3 alias when needed.
@@ -704,12 +703,12 @@ pub fn create_for_process(
     }
 
     let slot = find_free_open_file_slot()?;
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    let inner = volume.create(&mut device, path).map_err(VfsError::Fat32)?;
-    Ok(register_open_file(inner, slot, owner_pid, access))
+    let inner = volume.create(&mut VirtioBlockDevice, path)?;
+    let identity = inner.identity(volume);
+    Ok(register_open_file(inner, identity, slot, owner_pid, access))
 }
 
 /// Copies a file to a new path while holding the VFS operation lock.
@@ -720,55 +719,32 @@ pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let mut source = volume
-        .open(&mut device, source_path)
-        .map_err(VfsError::Fat32)?;
-    let mut destination = volume
-        .create(&mut device, destination_path)
-        .map_err(VfsError::Fat32)?;
+    let mut source = volume.open(&mut device, source_path)?;
+    let mut destination = volume.create(&mut device, destination_path)?;
 
     let result = (|| {
         let expected_size = source.size();
         let mut copied = 0u64;
         let mut buffer = [0u8; 512];
-
         while copied < expected_size {
             let count = usize::try_from((expected_size - copied).min(buffer.len() as u64))
-                .map_err(|_| VfsError::Fat32(Fat32Error::FileTooLarge))?;
-            let bytes_read = volume
-                .read(&mut device, &mut source, &mut buffer[..count])
-                .map_err(VfsError::Fat32)?;
-            if bytes_read == 0 {
-                return Err(VfsError::Fat32(Fat32Error::CorruptVolume));
-            }
-
-            let bytes_written = volume
-                .write(&mut device, &mut destination, &buffer[..bytes_read])
-                .map_err(VfsError::Fat32)?;
-            if bytes_written != bytes_read {
-                return Err(VfsError::Fat32(Fat32Error::CorruptVolume));
-            }
-
-            copied = copied
-                .checked_add(bytes_written as u64)
-                .ok_or(VfsError::Fat32(Fat32Error::FileTooLarge))?;
+                .map_err(|_| VfsError::CorruptVolume)?;
+            let bytes_read = volume.read(&mut device, &mut source, &mut buffer[..count])?;
+            if bytes_read == 0 { return Err(VfsError::CorruptVolume); }
+            let bytes_written = volume.write(&mut device, &mut destination, &buffer[..bytes_read])?;
+            if bytes_written != bytes_read { return Err(VfsError::CorruptVolume); }
+            copied = copied.checked_add(bytes_written as u64).ok_or(VfsError::CorruptVolume)?;
         }
-
         if copied != expected_size || destination.size() != expected_size {
-            return Err(VfsError::Fat32(Fat32Error::CorruptVolume));
+            return Err(VfsError::CorruptVolume);
         }
-
         Ok(copied)
     })();
-
-    if result.is_err() {
-        let _ = volume.remove_file(&mut device, destination_path);
-    }
-
+    if result.is_err() { let _ = volume.remove_file(&mut device, destination_path); }
     result
 }
 
@@ -779,13 +755,10 @@ pub fn append(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .append(&mut device, &mut file.inner, input)
-        .map_err(VfsError::Fat32)
+    volume.append(&mut VirtioBlockDevice, &mut file.inner, input)
 }
 
 /// Writes bytes at the file handle's current position and updates its FAT32
@@ -796,13 +769,10 @@ pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .write(&mut device, &mut file.inner, input)
-        .map_err(VfsError::Fat32)
+    volume.write(&mut VirtioBlockDevice, &mut file.inner, input)
 }
 
 
@@ -813,13 +783,10 @@ pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
-    let mut device = VirtioBlockDevice;
-    volume
-        .create_directory(&mut device, path)
-        .map_err(VfsError::Fat32)
+    volume.create_directory(&mut VirtioBlockDevice, path)
 }
 
 /// Renames a file or directory within its current parent directory.
@@ -829,28 +796,20 @@ pub fn rename(source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-
     match volume.file_identity(&mut device, source) {
         Ok(identity) if is_file_open(identity) => return Err(VfsError::Busy),
         Ok(_) => {}
-        Err(Fat32Error::IsDirectory) => {
-            let cluster = volume
-                .directory_identity(&mut device, source)
-                .map_err(VfsError::Fat32)?;
-            if is_directory_open(cluster) {
-                return Err(VfsError::Busy);
-            }
+        Err(VfsError::Fat32(Fat32Error::IsDirectory)) | Err(VfsError::Jfs(jfs::Error::IsDirectory)) => {
+            let identity = volume.directory_identity(&mut device, source)?;
+            if is_directory_open(identity) { return Err(VfsError::Busy); }
         }
-        Err(error) => return Err(VfsError::Fat32(error)),
+        Err(error) => return Err(error),
     }
-
-    volume
-        .rename(&mut device, source, destination)
-        .map_err(VfsError::Fat32)
+    volume.rename(&mut device, source, destination)
 }
 
 /// Removes a regular file. Directories are rejected.
@@ -860,19 +819,13 @@ pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let identity = volume
-        .file_identity(&mut device, path)
-        .map_err(VfsError::Fat32)?;
-    if is_file_open(identity) {
-        return Err(VfsError::Busy);
-    }
-    volume
-        .remove_file(&mut device, path)
-        .map_err(VfsError::Fat32)
+    let identity = volume.file_identity(&mut device, path)?;
+    if is_file_open(identity) { return Err(VfsError::Busy); }
+    volume.remove_file(&mut device, path)
 }
 
 /// Removes an empty directory. Non-empty directories are never recursively
@@ -883,19 +836,13 @@ pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
-    let volume = unsafe { &*MOUNT.0.get() }
-        .as_ref()
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let cluster = volume
-        .directory_identity(&mut device, path)
-        .map_err(VfsError::Fat32)?;
-    if is_directory_open(cluster) {
-        return Err(VfsError::Busy);
-    }
-    volume
-        .remove_directory(&mut device, path)
-        .map_err(VfsError::Fat32)
+    let identity = volume.directory_identity(&mut device, path)?;
+    if is_directory_open(identity) { return Err(VfsError::Busy); }
+    volume.remove_directory(&mut device, path)
 }
 
 
