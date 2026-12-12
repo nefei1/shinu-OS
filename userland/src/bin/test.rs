@@ -315,17 +315,21 @@ fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], b
         }
     }
 
-    for index in 0..child_count {
-        if process_ids[index] == 0 || !receive_allowed[index] {
-            continue;
-        }
+    let mut seen = [false; 4];
+    for _ in 0..receive_allowed.iter().take(child_count).filter(|allowed| **allowed).count() {
         let mut message = [0u8; 16];
         let mut sender = 0u64;
         let received = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-        if sender != process_ids[index]
-            || received != 9
-            || &message[..9] != b"map-ready"
-        {
+        let Some(index) = process_ids.iter().position(|process_id| *process_id == sender) else {
+            all_ready = false;
+            continue;
+        };
+        if seen[index] {
+            all_ready = false;
+            continue;
+        }
+        seen[index] = true;
+        if received != 9 || &message[..9] != b"map-ready" {
             all_ready = false;
         }
     }
@@ -373,7 +377,10 @@ fn vm_global_anonymous_parent() -> i64 {
 }
 
 fn vm_aggregate_parent() -> i64 {
-    let (children, ready) = spawn_mapping_children(b"vm-aggregate-child\0", 4);
+    if shinu_userland::heap_extend(2048).is_err() {
+        return 202;
+    }
+    let (children, ready) = spawn_mapping_children(b"vm-aggregate-child\0", 3);
     let first = if ready {
         shinu_userland::shm_create(16 * 1024 * 1024)
     } else {
@@ -386,7 +393,7 @@ fn vm_aggregate_parent() -> i64 {
     };
     let quota_enforced = second > 0
         && shinu_userland::vm_map(1, shinu_userland::VM_READ) == Err(-12);
-    let children_exited = finish_mapping_children(&children, 4);
+    let children_exited = finish_mapping_children(&children, 3);
     let first_closed = first <= 0 || shinu_userland::shm_close(first as u64) == 0;
     let second_closed = second <= 0 || shinu_userland::shm_close(second as u64) == 0;
     if ready && first > 0 && second > 0 && quota_enforced
