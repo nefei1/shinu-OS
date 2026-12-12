@@ -24,8 +24,8 @@ enum MountedVolume {
 
 struct MountCell(UnsafeCell<Option<MountedVolume>>);
 
-// The volume is written once during boot, then accessed immutably after the
-// release-store to MOUNTED. No code mutates it after publication.
+// The volume is stored behind UnsafeCell. Every post-publication access that can
+// touch it is serialized by VFS_LOCK.
 unsafe impl Sync for MountCell {}
 
 static MOUNT: MountCell = MountCell(UnsafeCell::new(None));
@@ -615,6 +615,7 @@ pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, Vfs
 }
 
 pub fn mounted_info() -> Option<MountInfo> {
+    let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return None;
     }
@@ -686,7 +687,7 @@ pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
     volume.read(&mut VirtioBlockDevice, &mut file.inner, output)
 }
 
-/// Creates an empty file with a VFAT long name and generated 8.3 alias when needed.
+/// Creates an empty regular file using the mounted filesystem's naming rules.
 pub fn create(path: &[u8]) -> Result<File, VfsError> {
     create_for_process(path, 0, 0)
 }
@@ -761,8 +762,7 @@ pub fn append(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
     volume.append(&mut VirtioBlockDevice, &mut file.inner, input)
 }
 
-/// Writes bytes at the file handle's current position and updates its FAT32
-/// allocation chain and directory entry.
+/// Writes bytes at the file handle's current position and updates filesystem metadata.
 pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
@@ -776,7 +776,7 @@ pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
 }
 
 
-/// Creates a new directory in the mounted FAT32 volume.
+/// Creates a new directory in the mounted filesystem.
 pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
@@ -848,7 +848,7 @@ pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
 
 
 /// Returns direct handles for exactly one file or directory object. Filesystem
-/// lookup completes before registry locks are acquired; no FAT I/O occurs while
+/// lookup completes before registry locks are acquired; no block I/O occurs while
 /// either registry is locked. The return value is the untruncated match count.
 pub fn list_open_handles(
     path: &[u8],
