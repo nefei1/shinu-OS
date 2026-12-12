@@ -377,6 +377,7 @@ impl Inode {
     pub fn encode(self) -> Result<[u8; INODE_SIZE], Error> {
         if self.number == 0
             || self.generation == 0
+            || self.generation > u32::MAX as u64
             || self.extent_count as usize > self.extents.len()
         {
             return Err(Error::CorruptMetadata);
@@ -472,6 +473,7 @@ impl Inode {
         let allocated_blocks = get_u64(bytes, 40)?;
         if number == 0
             || generation == 0
+            || generation > u32::MAX as u64
             || get_u64(bytes, 48)? == 0
             || !matches!(bytes[24], 1 | 2)
             || allocated != allocated_blocks

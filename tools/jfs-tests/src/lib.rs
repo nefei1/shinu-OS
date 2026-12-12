@@ -403,7 +403,9 @@ mod tests {
         let mut volume = Volume::format(&mut disk, 8, 66_600, [0x55; 16]).unwrap();
         let file = volume.create(&mut disk, b"/etc/config.txt").unwrap();
         assert_eq!(file.size(), 0);
+        assert_eq!(volume.create(&mut disk, b"/etc/config.txt").err(), Some(Error::AlreadyExists));
         volume.create_directory(&mut disk, b"/home/guest").unwrap();
+        assert_eq!(volume.create_directory(&mut disk, b"/home/guest"), Err(Error::AlreadyExists));
         let mut home = volume.open_directory_cursor(&mut disk, b"/home").unwrap();
         let entry = volume.next_directory_entry(&mut disk, &mut home).unwrap().unwrap();
         assert_eq!(entry.name, "guest");

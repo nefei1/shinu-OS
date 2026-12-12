@@ -133,8 +133,10 @@ impl Volume {
         directory: &Inode,
         name: &str,
     ) -> Result<(u64, [u8; BLOCK_SIZE], usize), Error> {
-        if self.lookup_child(device, directory, name).is_ok() {
-            return Err(Error::AlreadyExists);
+        match self.lookup_child(device, directory, name) {
+            Ok(_) => return Err(Error::AlreadyExists),
+            Err(Error::NotFound) => {}
+            Err(error) => return Err(error),
         }
         if directory.extent_count != 1 || directory.extents[0].block_count != 1 {
             return Err(Error::DirectoryFull);
