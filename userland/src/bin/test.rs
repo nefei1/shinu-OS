@@ -1636,10 +1636,27 @@ fn pipe_resource_self_test() -> i64 {
         || shinu_userland::close(read_fd) != 0
     { return 214; }
 
-    let first = match shinu_userland::pipe_create() { Ok(pair) => pair, Err(_) => return 215 };
-    let second = match shinu_userland::pipe_create() { Ok(pair) => pair, Err(_) => return 216 };
-    if shinu_userland::pipe_create() != Err(-12) { return 217; }
-    for (read_fd, write_fd) in [first, second] {
+    let mut full_pipe_set = [(0u64, 0u64); 4];
+    for index in 0..full_pipe_set.len() {
+        match shinu_userland::pipe_create() {
+            Ok(pair) => full_pipe_set[index] = pair,
+            Err(_) => {
+                for (read_fd, write_fd) in full_pipe_set.iter().copied() {
+                    if read_fd != 0 { let _ = shinu_userland::close(read_fd); }
+                    if write_fd != 0 { let _ = shinu_userland::close(write_fd); }
+                }
+                return 216;
+            }
+        }
+    }
+    if shinu_userland::pipe_create() != Err(-12) {
+        for (read_fd, write_fd) in full_pipe_set {
+            let _ = shinu_userland::close(read_fd);
+            let _ = shinu_userland::close(write_fd);
+        }
+        return 217;
+    }
+    for (read_fd, write_fd) in full_pipe_set {
         if shinu_userland::close(read_fd) != 0 || shinu_userland::close(write_fd) != 0 {
             return 218;
         }
