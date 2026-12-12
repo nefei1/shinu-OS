@@ -49,7 +49,7 @@ fn quarantined_ranges_remain_reserved_and_freed_holes_are_reused() {
     let quarantined = MappingDescriptor::new(MappingState::Quarantined, 8, 4, 4, 4, false);
     assert_eq!(find_virtual_range(&[active, quarantined], 16, 4), Some(4));
     assert_eq!(find_virtual_range(&[quarantined], 16, 4), Some(0));
-    assert_eq!(find_virtual_range(&[active, quarantined], 16, 5), Some(12));
+    assert_eq!(find_virtual_range(&[active, quarantined], 16, 5), None);
 }
 
 #[test]
