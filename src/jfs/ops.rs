@@ -944,6 +944,102 @@ impl Volume {
     }
 
 
+
+    fn allocate_data_extents<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        logical_start: u64,
+        count: u64,
+        bitmap_updates: &mut Vec<(u64, [u8; BLOCK_SIZE])>,
+    ) -> Result<Vec<Extent>, Error> {
+        let bits_per_bitmap = (BLOCK_SIZE * 8) as u64;
+        let mut remaining = count;
+        let mut logical = logical_start;
+        let mut extents: Vec<Extent> = Vec::new();
+        for bitmap_index in 0..self.superblock.geometry.block_bitmap_blocks {
+            if remaining == 0 { break; }
+            let first_data_block = bitmap_index.checked_mul(bits_per_bitmap).ok_or(Error::ArithmeticOverflow)?;
+            let valid = self.superblock.geometry.data_blocks.saturating_sub(first_data_block).min(bits_per_bitmap) as usize;
+            if valid == 0 { continue; }
+            let target = self.superblock.geometry.block_bitmap_start + bitmap_index;
+            let existing = bitmap_updates.iter().position(|item| item.0 == target);
+            let mut bitmap = if let Some(index) = existing {
+                bitmap_updates[index].1
+            } else {
+                let mut bytes = [0u8; BLOCK_SIZE];
+                read_block(device, self.partition_start_lba, target, &mut bytes)?;
+                bytes
+            };
+            let mut changed = false;
+            let mut bit = 0usize;
+            while bit < valid && remaining != 0 {
+                if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
+                    bit += 1;
+                    continue;
+                }
+                let run_start = bit;
+                let mut run_count = 0u64;
+                while bit < valid && remaining != 0
+                    && bitmap[bit / 8] & (1 << (bit % 8)) == 0
+                {
+                    bitmap[bit / 8] |= 1 << (bit % 8);
+                    run_count += 1;
+                    bit += 1;
+                    remaining -= 1;
+                    changed = true;
+                }
+                let physical = self.superblock.geometry.data_start
+                    .checked_add(first_data_block)
+                    .and_then(|value| value.checked_add(run_start as u64))
+                    .ok_or(Error::ArithmeticOverflow)?;
+                if let Some(last) = extents.last_mut() {
+                    if last.logical_start + u64::from(last.block_count) == logical
+                        && last.physical_start + u64::from(last.block_count) == physical
+                    {
+                        last.block_count = last.block_count.checked_add(
+                            u32::try_from(run_count).map_err(|_| Error::FileTooLarge)?
+                        ).ok_or(Error::FileTooLarge)?;
+                    } else {
+                        extents.push(Extent {
+                            logical_start: logical,
+                            physical_start: physical,
+                            block_count: u32::try_from(run_count).map_err(|_| Error::FileTooLarge)?,
+                        });
+                    }
+                } else {
+                    extents.push(Extent {
+                        logical_start: logical,
+                        physical_start: physical,
+                        block_count: u32::try_from(run_count).map_err(|_| Error::FileTooLarge)?,
+                    });
+                }
+                if extents.len() > 4 + MAX_EXTENT_TREE_EXTENTS { return Err(Error::TooFragmented); }
+                logical = logical.checked_add(run_count).ok_or(Error::ArithmeticOverflow)?;
+            }
+            if changed {
+                if let Some(index) = existing {
+                    bitmap_updates[index].1 = bitmap;
+                } else {
+                    bitmap_updates.push((target, bitmap));
+                }
+                if bitmap_updates.len() + 2 > MAX_TRANSACTION_BLOCKS {
+                    return Err(Error::TransactionTooLarge);
+                }
+            }
+        }
+        if remaining != 0 { return Err(Error::NoSpace); }
+        Ok(extents)
+    }
+
+    fn allocate_metadata_block<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        bitmap_updates: &mut Vec<(u64, [u8; BLOCK_SIZE])>,
+    ) -> Result<u64, Error> {
+        let mut allocated = self.allocate_data_extents(device, 0, 1, bitmap_updates)?;
+        Ok(allocated.pop().ok_or(Error::NoSpace)?.physical_start)
+    }
+
     fn load_extents<B: BlockDevice>(
         &self,
         device: &mut B,
