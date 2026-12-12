@@ -129,7 +129,7 @@ impl Volume {
     }
 
     fn find_directory_append_block<B: BlockDevice>(
-        &self,
+        &mut self,
         device: &mut B,
         directory: &Inode,
         name: &str,
@@ -139,20 +139,136 @@ impl Volume {
             Err(Error::NotFound) => {}
             Err(error) => return Err(error),
         }
-        if directory.extent_count != 1 || directory.extents[0].block_count != 1 {
-            return Err(Error::DirectoryFull);
-        }
-        let physical = directory.extents[0].physical_start;
-        let mut block = [0u8; BLOCK_SIZE];
-        read_block(device, self.partition_start_lba, physical, &mut block)?;
-        let mut offset = 0usize;
-        while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
-            match parse_directory_record(&block, offset)? {
-                Some(record) => offset += record.record_length as usize,
-                None => break,
+        let extents = self.load_extents(device, directory)?;
+        let required = align_up(DIRECTORY_HEADER_SIZE.checked_add(name.len()).ok_or(Error::ArithmeticOverflow)?, 8)?;
+        let block_count = div_ceil(directory.size, BLOCK_SIZE as u64)?;
+        for logical in 0..block_count {
+            let physical = Self::physical_block_in_extents(&extents, logical)?;
+            let mut block = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, physical, &mut block)?;
+            let mut offset = 0usize;
+            while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
+                match parse_directory_record(&block, offset)? {
+                    Some(record) => offset += record.record_length as usize,
+                    None => break,
+                }
+            }
+            if offset.checked_add(required).ok_or(Error::ArithmeticOverflow)? <= BLOCK_SIZE {
+                return Ok((physical, block, offset));
             }
         }
-        Ok((physical, block, offset))
+
+        if self.read_only { return Err(Error::ReadOnly); }
+        if self.free_blocks_hint == 0 { return Err(Error::NoSpace); }
+        let old_blocks = block_count;
+        let wants_tree_reserve = extents.len() == 4 && directory.extent_tree_root == 0;
+        let requested = 1 + if wants_tree_reserve { 1 } else { 0 };
+        let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, requested)?;
+        let can_merge = extents.last().is_some_and(|last| {
+            last.logical_start + u64::from(last.block_count) == old_blocks
+                && last.physical_start + u64::from(last.block_count) == start
+        });
+        let needs_tree = extents.len() == 4 && directory.extent_tree_root == 0 && !can_merge;
+        let allocation_count = 1 + if needs_tree { 1 } else { 0 };
+        if allocation_count > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
+        let bit_start = start - self.superblock.geometry.data_start;
+        for index in 0..allocation_count {
+            let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
+            bitmap[bit / 8] |= 1 << (bit % 8);
+        }
+        let mut updated = *directory;
+        if can_merge {
+            let last = extents.last().ok_or(Error::CorruptMetadata)?;
+            let mut changed = extents.clone();
+            let last = changed.last_mut().ok_or(Error::CorruptMetadata)?;
+            last.block_count = last.block_count.checked_add(1).ok_or(Error::FileTooLarge)?;
+            let root = if changed.len() > 4 {
+                if updated.extent_tree_root != 0 { updated.extent_tree_root } else { start + 1 }
+            } else { 0 };
+            let node = self.set_extent_list(&mut updated, &changed, root)?;
+            self.persist_directory_growth(
+                device, updated, changed, start, bitmap_target, bitmap, node,
+                allocation_count,
+            )?;
+        } else {
+            let mut changed = extents.clone();
+            changed.push(Extent { logical_start: old_blocks, physical_start: start, block_count: 1 });
+            if changed.len() > 4 + MAX_EXTENT_TREE_EXTENTS { return Err(Error::TooFragmented); }
+            let root = if changed.len() > 4 {
+                if updated.extent_tree_root != 0 { updated.extent_tree_root } else { start + 1 }
+            } else { 0 };
+            let node = self.set_extent_list(&mut updated, &changed, root)?;
+            self.persist_directory_growth(
+                device, updated, changed, start, bitmap_target, bitmap, node,
+                allocation_count,
+            )?;
+        }
+        Ok((start, [0u8; BLOCK_SIZE], 0))
+    }
+
+    fn persist_directory_growth<B: BlockDevice>(
+        &mut self,
+        device: &mut B,
+        mut directory: Inode,
+        extents: Vec<Extent>,
+        new_block: u64,
+        bitmap_target: u64,
+        bitmap: [u8; BLOCK_SIZE],
+        tree_node: Option<[u8; BLOCK_SIZE]>,
+        allocated_delta: u64,
+    ) -> Result<(), Error> {
+        directory.allocated_blocks = directory.allocated_blocks.checked_add(1).ok_or(Error::FileTooLarge)?;
+        directory.size = directory.size.checked_add(BLOCK_SIZE as u64).ok_or(Error::FileTooLarge)?;
+        let zero = [0u8; BLOCK_SIZE];
+        write_block(device, self.partition_start_lba, new_block, &zero)?;
+        let byte_offset = directory.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
+        let table_block = byte_offset / BLOCK_SIZE as u64;
+        let within = (byte_offset % BLOCK_SIZE as u64) as usize;
+        let table_target = self.superblock.geometry.inode_table_start + table_block;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, table_target, &mut inode_table)?;
+        inode_table[within..within + INODE_SIZE].copy_from_slice(&directory.encode()?);
+        let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(3);
+        images.push(MetadataImage { target_block: bitmap_target, bytes: &bitmap });
+        if let Some(node) = &tree_node {
+            images.push(MetadataImage { target_block: directory.extent_tree_root, bytes: node });
+        }
+        images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
+        if images.len() > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
+        self.commit_metadata(device, &images)?;
+        self.free_blocks_hint = self.free_blocks_hint.checked_sub(allocated_delta).ok_or(Error::CorruptMetadata)?;
+        let _ = extents;
+        Ok(())
+    }
+
+    fn find_directory_record<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory: &Inode,
+        name: &str,
+        inode_number: u64,
+        generation: u64,
+    ) -> Result<(u64, [u8; BLOCK_SIZE]), Error> {
+        let extents = self.load_extents(device, directory)?;
+        let block_count = div_ceil(directory.size, BLOCK_SIZE as u64)?;
+        for logical in 0..block_count {
+            let physical = Self::physical_block_in_extents(&extents, logical)?;
+            let mut block = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, physical, &mut block)?;
+            let mut offset = 0usize;
+            while offset + DIRECTORY_HEADER_SIZE <= BLOCK_SIZE {
+                match parse_directory_record(&block, offset)? {
+                    Some(record) => {
+                        if record.name == name && record.inode == inode_number && record.generation == generation {
+                            return Ok((physical, block));
+                        }
+                        offset += record.record_length as usize;
+                    }
+                    None => break,
+                }
+            }
+        }
+        Err(Error::NotFound)
     }
 
     fn next_inode_generation(
@@ -184,20 +300,6 @@ impl Volume {
 
 
 
-
-    fn read_single_directory_block<B: BlockDevice>(
-        &self,
-        device: &mut B,
-        directory: &Inode,
-    ) -> Result<(u64, [u8; BLOCK_SIZE]), Error> {
-        if directory.kind != 2 || directory.extent_count != 1 || directory.extents[0].block_count != 1 {
-            return Err(Error::DirectoryFull);
-        }
-        let physical = directory.extents[0].physical_start;
-        let mut bytes = [0u8; BLOCK_SIZE];
-        read_block(device, self.partition_start_lba, physical, &mut bytes)?;
-        Ok((physical, bytes))
-    }
 
     fn release_inode_bit<B: BlockDevice>(
         &self,
@@ -342,7 +444,7 @@ impl Volume {
                 return Err(Error::DirectoryNotEmpty);
             }
         }
-        let (parent_block, parent_bytes) = self.read_single_directory_block(device, &parent)?;
+        let (parent_block, parent_bytes) = self.find_directory_record(device, &parent, name, inode.number, inode.generation)?;
         let parent_bytes = self.remove_directory_record(&parent_bytes, name, inode.number, inode.generation)?;
         let (inode_bitmap_target, inode_bitmap) = self.release_inode_bit(device, inode.number)?;
         let mut bitmap_updates = self.release_data_bitmaps(device, &inode)?;
@@ -388,7 +490,7 @@ impl Volume {
         if inode.kind == 2 && self.directory_is_ancestor_or_equal(device, source, destination_parent_path(destination)?)? {
             return Err(Error::InvalidPath);
         }
-        let (source_block, source_bytes) = self.read_single_directory_block(device, &source_parent)?;
+        let (source_block, source_bytes) = self.find_directory_record(device, &source_parent, source_name, inode.number, inode.generation)?;
         let source_bytes = self.remove_directory_record(&source_bytes, source_name, inode.number, inode.generation)?;
         let same_parent = source_parent.number == destination_parent.number;
         let (destination_block, mut destination_bytes, destination_offset) = if same_parent {
