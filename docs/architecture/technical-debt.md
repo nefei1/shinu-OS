@@ -1,0 +1,23 @@
+# Technical debt register
+
+This register contains concrete liabilities that create a measurable maintenance cost, reliability risk, or constraint on planned work. It is not a general TODO list.
+
+## TD-001 — No aggregate quota across dynamic user-memory subsystems
+
+- **Location:** `src/scheduler.rs` (`SchedulerState.user_heap_pages`, `shared_pages`); `src/user_layout.rs`; `abi/shared_memory.rs`.
+- **Cause:** The heap and shared-memory object systems enforce separate global page ceilings. Each subsystem is bounded, but there is no aggregate counter covering all dynamic user backing pages.
+- **Impact:** Their category limits can be consumed simultaneously. Adding another independently-quotaed subsystem would increase the total physical-memory commitment without a single system-wide ceiling. This makes resource-pressure behavior harder to reason about and can starve unrelated kernel allocations.
+- **Priority:** medium.
+- **Dependencies:** Anonymous user mappings (Architecture Brief 015).
+- **Remediation direction:** Introduce one aggregate 64 MiB dynamic-user-page quota covering heap pages, anonymous mapping pages, and shared-object backing frames. Keep category-specific ceilings as additional limits. Count shared backing frames once per object, and update accounting only for frames actually retained or released.
+- **Status:** planned — remediation is part of Architecture Brief 015.
+
+## TD-002 — Userland runtime overview contradicts allocator documentation
+
+- **Location:** `README.md`, Initial userland runtime overview.
+- **Cause:** Brief 014 added the `alloc` crate and a process-local global allocator, but the overview still stated that no allocator was required.
+- **Impact:** The README described mutually contradictory runtime capabilities and could mislead contributors about available APIs.
+- **Priority:** low.
+- **Dependencies:** None.
+- **Remediation direction:** Keep the runtime overview consistent with the bounded userland heap section.
+- **Status:** resolved — the overview now documents `alloc` and the per-process heap allocator.
