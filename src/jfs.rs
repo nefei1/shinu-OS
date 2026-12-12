@@ -6,6 +6,7 @@
 
 use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
 
+#[path = "jfs/ops.rs"]
 mod ops;
 pub use ops::{DirectoryCursor, DirectoryEntryInfo, File, ObjectIdentity};
 
