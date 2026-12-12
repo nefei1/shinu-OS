@@ -2365,87 +2365,70 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
     }
 
     let writable = flags & user_mapping_abi::VM_WRITE != 0;
-    let mut allocated = 0usize;
-    let mut mapped = 0usize;
-    let mut failure = None;
-
-    while allocated < page_count {
-        let Some(page) = UserPage::allocate() else {
-            failure = Some(UserMappingError::OutOfMemory);
-            break;
+    let transaction = {
+        let (owners, address_space_slot) =
+            (&mut task.user_mapping_page_owners, &mut task.address_space);
+        let Some(address_space) = address_space_slot.as_mut() else {
+            return Err(UserMappingError::MappingFailed);
         };
-        let physical_address = page.physical_address();
-        task.user_mapping_page_owners[owner_start + allocated] = Some(page);
-        let page_index = allocated;
-        allocated += 1;
-
-        let Some(physical_address) = physical_address else {
-            failure = Some(UserMappingError::MappingFailed);
-            break;
-        };
-        let virtual_address = virtual_base + page_index as u64 * memory::PAGE_SIZE;
-        let mapping_result = task.address_space.as_mut().map_or(
-            Err(paging::PagingError::AddressSpaceCreationFailed),
-            |space| space.map_user_page_with_permissions(
-                virtual_address,
-                physical_address,
-                writable,
-                false,
-            ),
-        );
-        match mapping_result {
-            Ok(()) => mapped += 1,
-            Err(paging::PagingError::OutOfMemory | paging::PagingError::NoVirtualRegion) => {
-                failure = Some(UserMappingError::OutOfMemory);
-                break;
-            }
-            Err(_) => {
-                failure = Some(UserMappingError::MappingFailed);
-                break;
-            }
-        }
-    }
-
-    if let Some(error) = failure {
-        let mut unmap_failed = false;
-        let mut released = 0usize;
-        for offset in 0..allocated {
-            if offset < mapped {
-                let virtual_address = virtual_base + offset as u64 * memory::PAGE_SIZE;
-                let unmap_result = task.address_space.as_mut().map_or(
-                    Err(paging::PagingError::AddressSpaceCreationFailed),
-                    |space| space.unmap_user_page(virtual_address),
-                );
-                if unmap_result.is_err() {
-                    unmap_failed = true;
-                    continue;
+        crate::user_mapping::map_transaction(
+            owners,
+            owner_start,
+            page_count,
+            || UserPage::allocate().ok_or(UserMappingError::OutOfMemory),
+            |operation, offset, owner| {
+                let virtual_address =
+                    virtual_base + offset as u64 * memory::PAGE_SIZE;
+                match operation {
+                    crate::user_mapping::MapOperation::Map => {
+                        let physical_address = owner
+                            .and_then(UserPage::physical_address)
+                            .ok_or(UserMappingError::MappingFailed)?;
+                        address_space
+                            .map_user_page_with_permissions(
+                                virtual_address,
+                                physical_address,
+                                writable,
+                                false,
+                            )
+                            .map_err(|error| match error {
+                                paging::PagingError::OutOfMemory
+                                | paging::PagingError::NoVirtualRegion => {
+                                    UserMappingError::OutOfMemory
+                                }
+                                _ => UserMappingError::MappingFailed,
+                            })
+                    }
+                    crate::user_mapping::MapOperation::Unmap => address_space
+                        .unmap_user_page(virtual_address)
+                        .map_err(|_| UserMappingError::MappingFailed),
                 }
-            }
-            if let Some(owner) = task.user_mapping_page_owners[owner_start + offset].take() {
-                match owner.try_release() {
-                    Ok(()) => released += 1,
-                    Err(owner) => task.user_mapping_page_owners[owner_start + offset] = Some(owner),
-                }
-            }
-        }
+            },
+            |owner| owner.try_release(),
+        )
+    };
 
-        let retained = allocated - released;
-        if retained != 0 || unmap_failed {
+    let outcome = transaction.map_err(|_| UserMappingError::MappingFailed)?;
+    if let Some(failure) = outcome.failure {
+        if outcome.quarantined || outcome.retained_pages != 0 {
             task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::new(
                 MappingState::Quarantined,
                 virtual_start_page,
                 page_count,
                 owner_start,
-                allocated,
+                outcome.allocated_pages,
                 writable,
             );
-            task.user_mapping_page_count += retained;
-            state.user_mapping_pages += retained;
-            state.dynamic_user_pages += retained;
+            task.user_mapping_page_count += outcome.retained_pages;
+            state.user_mapping_pages += outcome.retained_pages;
+            state.dynamic_user_pages += outcome.retained_pages;
             task.user_mapping_quarantined = true;
             return Err(UserMappingError::MappingFailed);
         }
-        return Err(error);
+        return Err(match failure {
+            crate::user_mapping::MapFailure::Allocation(error)
+            | crate::user_mapping::MapFailure::Mapping(error) => error,
+        });
     }
 
     task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::new(
@@ -2522,43 +2505,45 @@ pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappin
         return Err(UserMappingError::MappingFailed);
     }
 
-    let Some(address_space) = task.address_space.as_mut() else {
-        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
-        task.user_mapping_quarantined = true;
-        return Err(UserMappingError::MappingFailed);
-    };
-    for offset in 0..page_count {
-        let virtual_address = base + offset as u64 * memory::PAGE_SIZE;
-        if address_space.unmap_user_page(virtual_address).is_err() {
+    let transaction = {
+        let (owners, address_space_slot) =
+            (&mut task.user_mapping_page_owners, &mut task.address_space);
+        let Some(address_space) = address_space_slot.as_mut() else {
             task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
             task.user_mapping_quarantined = true;
             return Err(UserMappingError::MappingFailed);
-        }
-    }
+        };
+        crate::user_mapping::unmap_transaction(
+            owners,
+            descriptor.owner_start,
+            descriptor.owner_count,
+            |page_offset| {
+                let virtual_address =
+                    base + page_offset as u64 * memory::PAGE_SIZE;
+                address_space.unmap_user_page(virtual_address)
+            },
+            |owner| owner.try_release(),
+        )
+    };
+    let outcome = transaction.map_err(|_| {
+        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
+        task.user_mapping_quarantined = true;
+        UserMappingError::MappingFailed
+    })?;
 
-    let mut released = 0usize;
-    for offset in 0..descriptor.owner_count {
-        let owner_slot = descriptor.owner_start + offset;
-        if let Some(owner) = task.user_mapping_page_owners[owner_slot].take() {
-            match owner.try_release() {
-                Ok(()) => released += 1,
-                Err(owner) => task.user_mapping_page_owners[owner_slot] = Some(owner),
-            }
-        }
-    }
-    task.user_mapping_page_count -= released;
-    state.user_mapping_pages -= released;
-    state.dynamic_user_pages -= released;
+    task.user_mapping_page_count -= outcome.released_pages;
+    state.user_mapping_pages -= outcome.released_pages;
+    state.dynamic_user_pages -= outcome.released_pages;
 
-    if released == descriptor.page_count {
+    if outcome.failure.is_some() || outcome.quarantined {
+        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
+        task.user_mapping_quarantined = true;
+        Err(UserMappingError::MappingFailed)
+    } else {
         task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::empty();
         task.user_mapping_quarantined = task.user_mapping_descriptors.iter()
             .any(|entry| entry.state == MappingState::Quarantined);
         Ok(())
-    } else {
-        task.user_mapping_descriptors[descriptor_slot].state = MappingState::Quarantined;
-        task.user_mapping_quarantined = true;
-        Err(UserMappingError::MappingFailed)
     }
 }
 
