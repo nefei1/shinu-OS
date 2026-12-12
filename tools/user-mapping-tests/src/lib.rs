@@ -80,7 +80,7 @@ fn process_category_and_aggregate_quotas_enforce_boundaries() {
     assert_eq!(MAX_GLOBAL_DYNAMIC_PAGES, 16384);
     let heap_pages = 8 * 1024;
     let anonymous_pages = MAX_GLOBAL_PAGES;
-    let shared_pages = 8 * 1024;
+    let shared_pages = 4 * 1024;
     let combined_pages = heap_pages + anonymous_pages + shared_pages;
     assert_eq!(combined_pages, MAX_GLOBAL_DYNAMIC_PAGES);
     assert!(aggregate_quota_allows(combined_pages - 1, 1));
