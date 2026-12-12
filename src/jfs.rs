@@ -852,9 +852,8 @@ impl Volume {
             &mut inode_block,
         )?;
         let mut inode_bytes = [0u8; INODE_SIZE];
-        inode_bytes.copy_from_slice(
-            &inode_block[root_within_block..root_within_block + INODE_SIZE],
-        );
+        inode_bytes
+            .copy_from_slice(&inode_block[root_within_block..root_within_block + INODE_SIZE]);
         let root = Inode::decode(
             &inode_bytes,
             superblock.geometry.data_start,
