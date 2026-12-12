@@ -119,3 +119,246 @@ fn anonymous_arena_and_guards_are_reserved_from_elf_segments() {
         USER_MAPPING_TRAILING_GUARD_END + PAGE_SIZE as u64
     ));
 }
+
+
+#[path = "../../../src/user_mapping.rs"]
+mod user_mapping;
+
+use user_mapping::{
+    MapFailure, MapOperation, OwnerRangeError, UnmapFailure, map_transaction,
+    unmap_transaction,
+};
+
+#[derive(Debug, Eq, PartialEq)]
+struct FakePage(usize);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Fault {
+    Allocation,
+    Mapping,
+    Unmapping,
+    Release,
+}
+
+#[test]
+fn allocation_failure_rolls_back_the_allocated_prefix() {
+    let mut owners = [None, None, None];
+    let mut next = 0usize;
+    let mut released = Vec::new();
+    let outcome = map_transaction(
+        &mut owners,
+        0,
+        3,
+        || {
+            if next == 1 { return Err(Fault::Allocation); }
+            let page = FakePage(next);
+            next += 1;
+            Ok(page)
+        },
+        |operation, _, _| {
+            assert_eq!(operation, MapOperation::Map);
+            Ok(())
+        },
+        |page| {
+            released.push(page.0);
+            Ok(())
+        },
+    ).unwrap();
+
+    assert_eq!(outcome.failure, Some(MapFailure::Allocation(Fault::Allocation)));
+    assert_eq!(outcome.allocated_pages, 1);
+    assert_eq!(outcome.mapped_pages, 1);
+    assert_eq!(outcome.released_pages, 1);
+    assert_eq!(outcome.retained_pages, 0);
+    assert!(!outcome.quarantined);
+    assert_eq!(released, [0]);
+    assert!(owners.iter().all(Option::is_none));
+}
+
+#[test]
+fn mapping_failure_rolls_back_every_installed_page() {
+    let mut owners = [None, None, None];
+    let mut next = 0usize;
+    let mut operations = Vec::new();
+    let mut released = Vec::new();
+    let outcome = map_transaction(
+        &mut owners,
+        0,
+        3,
+        || {
+            let page = FakePage(next);
+            next += 1;
+            Ok::<_, Fault>(page)
+        },
+        |operation, offset, _| {
+            operations.push((operation, offset));
+            if operation == MapOperation::Map && offset == 1 {
+                Err(Fault::Mapping)
+            } else {
+                Ok(())
+            }
+        },
+        |page| {
+            released.push(page.0);
+            Ok(())
+        },
+    ).unwrap();
+
+    assert_eq!(outcome.failure, Some(MapFailure::Mapping(Fault::Mapping)));
+    assert_eq!(operations, [
+        (MapOperation::Map, 0),
+        (MapOperation::Map, 1),
+        (MapOperation::Unmap, 0),
+    ]);
+    assert_eq!(released, [0, 1]);
+    assert_eq!(outcome.released_pages, 2);
+    assert_eq!(outcome.retained_pages, 0);
+    assert!(!outcome.quarantined);
+    assert!(owners.iter().all(Option::is_none));
+}
+
+#[test]
+fn rollback_unmap_failure_retains_the_owner_and_quarantines() {
+    let mut owners = [None, None];
+    let mut next = 0usize;
+    let outcome = map_transaction(
+        &mut owners,
+        0,
+        2,
+        || {
+            let page = FakePage(next);
+            next += 1;
+            Ok::<_, Fault>(page)
+        },
+        |operation, offset, _| match (operation, offset) {
+            (MapOperation::Map, 0) => Ok(()),
+            (MapOperation::Map, 1) => Err(Fault::Mapping),
+            (MapOperation::Unmap, 0) => Err(Fault::Unmapping),
+            _ => Ok(()),
+        },
+        |page| if page.0 == 0 { Err(page) } else { Ok(()) },
+    ).unwrap();
+
+    assert_eq!(outcome.failure, Some(MapFailure::Mapping(Fault::Mapping)));
+    assert_eq!(outcome.retained_pages, 1);
+    assert_eq!(outcome.released_pages, 1);
+    assert!(outcome.quarantined);
+    assert_eq!(owners[0], Some(FakePage(0)));
+    assert_eq!(owners[1], None);
+}
+
+#[test]
+fn frame_release_failure_restores_owner_and_quarantines() {
+    let mut owners = [None, None];
+    let mut next = 0usize;
+    let outcome = map_transaction(
+        &mut owners,
+        0,
+        2,
+        || {
+            let page = FakePage(next);
+            next += 1;
+            Ok::<_, Fault>(page)
+        },
+        |operation, offset, _| {
+            if operation == MapOperation::Map && offset == 1 {
+                Err(Fault::Mapping)
+            } else {
+                Ok(())
+            }
+        },
+        |page| if page.0 == 0 { Err(page) } else { Ok(()) },
+    ).unwrap();
+
+    assert_eq!(outcome.retained_pages, 1);
+    assert_eq!(outcome.released_pages, 1);
+    assert!(outcome.quarantined);
+    assert_eq!(owners[0], Some(FakePage(0)));
+    assert_eq!(owners[1], None);
+}
+
+#[test]
+fn unmap_pte_failure_releases_no_frames() {
+    let mut owners = [Some(FakePage(0)), Some(FakePage(1))];
+    let mut release_calls = 0usize;
+    let outcome = unmap_transaction(
+        &mut owners,
+        0,
+        2,
+        |offset| if offset == 1 { Err(Fault::Unmapping) } else { Ok(()) },
+        |page| {
+            release_calls += 1;
+            Ok::<_, FakePage>(page)
+        },
+    ).unwrap();
+
+    assert_eq!(outcome.failure, Some(UnmapFailure::PageTable(Fault::Unmapping)));
+    assert_eq!(outcome.unmapped_pages, 1);
+    assert_eq!(outcome.released_pages, 0);
+    assert_eq!(outcome.retained_pages, 2);
+    assert!(outcome.quarantined);
+    assert_eq!(release_calls, 0);
+    assert_eq!(owners, [Some(FakePage(0)), Some(FakePage(1))]);
+}
+
+#[test]
+fn unmap_release_failure_retains_only_the_failed_owner() {
+    let mut owners = [Some(FakePage(0)), Some(FakePage(1))];
+    let mut unmapped = Vec::new();
+    let outcome = unmap_transaction(
+        &mut owners,
+        0,
+        2,
+        |offset| {
+            unmapped.push(offset);
+            Ok::<_, Fault>(())
+        },
+        |page| if page.0 == 1 { Err(page) } else { Ok(()) },
+    ).unwrap();
+
+    assert_eq!(unmapped, [0, 1]);
+    assert_eq!(outcome.failure, Some(UnmapFailure::FrameRelease));
+    assert_eq!(outcome.unmapped_pages, 2);
+    assert_eq!(outcome.released_pages, 1);
+    assert_eq!(outcome.retained_pages, 1);
+    assert!(outcome.quarantined);
+    assert_eq!(owners, [None, Some(FakePage(1))]);
+}
+
+#[test]
+fn invalid_or_missing_owner_ranges_are_rejected_without_mutation() {
+    let mut owners = [Some(FakePage(0)), None];
+    assert_eq!(
+        map_transaction(
+            &mut owners,
+            0,
+            1,
+            || Ok::<_, Fault>(FakePage(1)),
+            |_, _, _| Ok(()),
+            |_| Ok(()),
+        ),
+        Err(OwnerRangeError::Occupied),
+    );
+    assert_eq!(
+        unmap_transaction(
+            &mut owners,
+            0,
+            2,
+            |_| Ok::<_, Fault>(()),
+            |page| Ok::<_, FakePage>(page),
+        ),
+        Err(OwnerRangeError::MissingOwner),
+    );
+    assert_eq!(owners, [Some(FakePage(0)), None]);
+    assert_eq!(
+        map_transaction(
+            &mut owners,
+            usize::MAX,
+            2,
+            || Ok::<_, Fault>(FakePage(1)),
+            |_, _, _| Ok(()),
+            |_| Ok(()),
+        ),
+        Err(OwnerRangeError::InvalidRange),
+    );
+}
