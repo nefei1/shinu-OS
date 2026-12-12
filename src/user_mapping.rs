@@ -93,9 +93,7 @@ where
 
     if outcome.failure.is_some() {
         for offset in 0..outcome.allocated_pages {
-            if offset < outcome.mapped_pages
-                && operate(MapOperation::Unmap, offset, None).is_err()
-            {
+            if offset < outcome.mapped_pages && operate(MapOperation::Unmap, offset, None).is_err() {
                 outcome.retained_pages += 1;
                 outcome.quarantined = true;
                 continue;
