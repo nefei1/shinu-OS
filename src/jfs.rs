@@ -302,6 +302,7 @@ impl Superblock {
         }
         if bytes[32] > 1
             || bytes[33..40].iter().any(|byte| *byte != 0)
+            || bytes[164..168].iter().any(|byte| *byte != 0)
             || bytes[208..].iter().any(|byte| *byte != 0)
         {
             return Err(Error::InvalidSuperblock);
@@ -556,8 +557,10 @@ impl Volume {
         if partition_start_lba == 0
             || partition_sectors == 0
             || end > info.capacity_sectors
-            || info.device_read_only
         {
+            return Err(Error::InvalidPartition);
+        }
+        if info.device_read_only {
             return Err(Error::ReadOnly);
         }
         if !info.flush_supported {
