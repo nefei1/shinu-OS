@@ -435,4 +435,33 @@ mod tests {
         assert_eq!(&persisted[..11], b"durable jfs");
     }
 
+
+    #[test]
+    fn jfs_file_resize_zero_fills_growth_and_reclaims_truncated_blocks() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0x77; 16]).unwrap();
+        let mut file = volume.create(&mut disk, b"/etc/data.bin").unwrap();
+        volume.write(&mut disk, &mut file, b"hello").unwrap();
+        volume.set_len(&mut disk, &mut file, 10).unwrap();
+        assert_eq!(file.size(), 10);
+        volume.seek(&mut disk, &mut file, 0).unwrap();
+        let mut data = [0xFF; 10];
+        assert_eq!(volume.read(&mut disk, &mut file, &mut data).unwrap(), 10);
+        assert_eq!(&data, b"hello\0\0\0\0\0");
+
+        volume.set_len(&mut disk, &mut file, 2).unwrap();
+        assert_eq!(file.size(), 2);
+        volume.set_len(&mut disk, &mut file, 5).unwrap();
+        volume.seek(&mut disk, &mut file, 0).unwrap();
+        let mut regrown = [0xFF; 5];
+        assert_eq!(volume.read(&mut disk, &mut file, &mut regrown).unwrap(), 5);
+        assert_eq!(&regrown, b"he\0\0\0");
+
+        volume.set_len(&mut disk, &mut file, 0).unwrap();
+        assert_eq!(file.size(), 0);
+        let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
+        let reopened = mounted.open(&mut disk, b"/etc/data.bin").unwrap();
+        assert_eq!(reopened.size(), 0);
+    }
+
 }

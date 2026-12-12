@@ -202,6 +202,7 @@ impl Volume {
         let old_blocks = div_ceil(inode.size, BLOCK_SIZE as u64)?;
         let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
         let mut bitmap_updates: Vec<(u64, [u8; BLOCK_SIZE])> = Vec::new();
+        let mut tail_after_commit: Option<(u64, [u8; BLOCK_SIZE])> = None;
 
         if new_size > inode.size {
             let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
