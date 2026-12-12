@@ -418,19 +418,31 @@ fn parse_provisioning_gib(input: &[u8]) -> Option<u64> {
 }
 
 fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
-    if provisioned {
-        serial_write(b"New FAT32 partition formatted and mounted at /: LBA ");
-    } else {
-        serial_write(b"FAT32 root mounted at /: partition LBA ");
+    match info.filesystem {
+        vfs::FilesystemType::Jfs => {
+            if provisioned { serial_write(b"New JFS partition formatted and mounted at /: LBA "); }
+            else { serial_write(b"JFS root mounted at /: partition LBA "); }
+        }
+        vfs::FilesystemType::Fat32 => {
+            if provisioned { serial_write(b"New FAT32 compatibility partition formatted and mounted at /: LBA "); }
+            else { serial_write(b"FAT32 compatibility root mounted at /: partition LBA "); }
+        }
     }
     serial_write_u64(info.partition_start_lba);
     serial_write(b", ");
-    serial_write_u64(info.total_sectors as u64);
+    serial_write_u64(info.total_sectors);
     serial_write(b" sectors, ");
-    serial_write_u64(info.cluster_count as u64);
-    serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
+    serial_write_u64(info.cluster_count);
+    serial_write(b" allocation units\r\n");
+    match info.filesystem {
+        vfs::FilesystemType::Jfs => serial_write(b"SHINU_VFS_JFS_READY\r\n"),
+        vfs::FilesystemType::Fat32 => serial_write(b"SHINU_VFS_FAT32_READY\r\n"),
+    }
     if provisioned {
-        serial_write(b"SHINU_VFS_FAT32_PROVISIONED\r\n");
+        match info.filesystem {
+            vfs::FilesystemType::Jfs => serial_write(b"SHINU_VFS_JFS_PROVISIONED\r\n"),
+            vfs::FilesystemType::Fat32 => serial_write(b"SHINU_VFS_FAT32_PROVISIONED\r\n"),
+        }
     }
 }
 
@@ -450,14 +462,14 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             report_mounted_root(info, true);
         }
         Ok(None) if vfs_test => {
-            fail_storage_self_test(b"requested FAT32 VFS volume was not found");
+            fail_storage_self_test(b"requested root filesystem was not found");
         }
         Ok(None) => {
-            serial_write(b"No mountable FAT32 root volume found. Inspecting partition table without writing.\r\n");
+            serial_write(b"No mountable JFS root volume found. Inspecting partition table without writing.\r\n");
             let info = match vfs::provisioning_info() {
                 Ok(info) => info,
                 Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ExistingFat32Damaged)) => {
-                    serial_write(b"An existing GPT FAT32 volume appears damaged; disk left unchanged.\r\n");
+                    serial_write(b"An existing FAT32 compatibility volume appears damaged; disk left unchanged.\r\n");
                     return;
                 }
                 Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ReadOnly)) => {
@@ -465,7 +477,7 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
                     return;
                 }
                 Err(_) => {
-                    serial_write(b"Safe FAT32 provisioning is unavailable; disk left unchanged.\r\n");
+                    serial_write(b"Safe JFS provisioning is unavailable; disk left unchanged.\r\n");
                     return;
                 }
             };
@@ -514,7 +526,7 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
                 }
             };
 
-            serial_write(b"Proposed FAT32 partition: LBA ");
+            serial_write(b"Proposed JFS partition: LBA ");
             serial_write_u64(plan.start_lba);
             serial_write(b" through ");
             serial_write_u64(plan.end_lba_inclusive());
@@ -534,13 +546,13 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             }
             match vfs::commit_root_provisioning(plan) {
                 Ok(info) => report_mounted_root(info, true),
-                Err(_) => serial_write(b"FAT32 provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
+                Err(_) => serial_write(b"JFS provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
             }
         }
         Err(vfs::VfsError::Fat32(_)) => {
-            serial_write(b"An existing FAT32-typed partition appears damaged or unsupported; disk left unchanged.\r\n");
+            serial_write(b"An existing FAT32 compatibility partition appears damaged or unsupported; disk left unchanged.\r\n");
             if vfs_test {
-                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+                fail_storage_self_test(b"requested root filesystem could not be mounted");
             }
         }
         Err(vfs::VfsError::Partition(_)) => {
@@ -550,12 +562,140 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             }
         }
         Err(_) => {
-            serial_write(b"WARNING: FAT32 VFS initialization failed; disk left unchanged.\r\n");
+            serial_write(b"WARNING: root filesystem initialization failed; disk left unchanged.\r\n");
             if vfs_test {
                 fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
             }
         }
     }
+}
+
+fn run_jfs_vfs_self_test() {
+    serial_write(b"SHINU_VFS_JFS_TEST_BEGIN\r\n");
+    let mut a = match vfs::create(b"/tmp/jfs-a.bin") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the first fragmented test file"),
+    };
+    let mut b = match vfs::create(b"/tmp/jfs-b.bin") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the second fragmented test file"),
+    };
+    let a_block = alloc::vec![0xA5; crate::jfs::BLOCK_SIZE];
+    let b_block = alloc::vec![0x5A; crate::jfs::BLOCK_SIZE];
+    if vfs::write(&mut a, &a_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+        || vfs::write(&mut b, &b_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+    {
+        fail_storage_self_test(b"JFS initial file writes failed");
+    }
+    for _ in 0..3 {
+        if vfs::write(&mut a, &a_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+            || vfs::write(&mut b, &b_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+        {
+            fail_storage_self_test(b"JFS fragmented allocation failed");
+        }
+    }
+    if vfs::write(&mut a, &a_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+        || a.size() != (5 * crate::jfs::BLOCK_SIZE) as u64
+    {
+        fail_storage_self_test(b"JFS external extent-tree allocation failed");
+    }
+    if a.seek(0).is_err() {
+        fail_storage_self_test(b"JFS fragmented file seek failed");
+    }
+    let mut contents = alloc::vec![0u8; 5 * crate::jfs::BLOCK_SIZE];
+    if vfs::read(&mut a, &mut contents).ok() != Some(contents.len())
+        || contents.chunks_exact(crate::jfs::BLOCK_SIZE).any(|block| block.iter().any(|byte| *byte != 0xA5))
+    {
+        fail_storage_self_test(b"JFS external extent-tree read-back failed");
+    }
+    if a.set_len((4 * crate::jfs::BLOCK_SIZE) as u64).is_err() {
+        fail_storage_self_test(b"JFS extent-tree truncation failed");
+    }
+    drop(a);
+    drop(b);
+
+    if vfs::rename(b"/tmp/jfs-a.bin", b"/tmp/jfs-renamed.bin").is_err() {
+        fail_storage_self_test(b"JFS file rename failed");
+    }
+    if vfs::copy(b"/tmp/jfs-b.bin", b"/tmp/jfs-copy.bin").ok() != Some((4 * crate::jfs::BLOCK_SIZE) as u64) {
+        fail_storage_self_test(b"JFS file copy failed");
+    }
+    if vfs::remove_file(b"/tmp/jfs-renamed.bin").is_err()
+        || vfs::remove_file(b"/tmp/jfs-b.bin").is_err()
+        || vfs::remove_file(b"/tmp/jfs-copy.bin").is_err()
+    {
+        fail_storage_self_test(b"JFS file removal failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_EXTENT_TREE_OK\r\n");
+
+    if vfs::create_directory(b"/tmp/jfs-dir").is_err() {
+        fail_storage_self_test(b"JFS directory creation failed");
+    }
+    for index in 0..190 {
+        let path = alloc::format!("/tmp/jfs-dir/f{index:03}.txt");
+        let file = match vfs::create(path.as_bytes()) {
+            Ok(file) => file,
+            Err(_) => fail_storage_self_test(b"JFS multi-block directory entry creation failed"),
+        };
+        drop(file);
+    }
+    let mut entries = 0usize;
+    if vfs::list_directory(b"/tmp/jfs-dir", |_| entries += 1).is_err() || entries != 190 {
+        fail_storage_self_test(b"JFS multi-block directory iteration failed");
+    }
+    let mut directory = match vfs::open_directory(b"/tmp/jfs-dir") {
+        Ok(directory) => directory,
+        Err(_) => fail_storage_self_test(b"JFS directory handle open failed"),
+    };
+    if vfs::remove_directory(b"/tmp/jfs-dir") != Err(vfs::VfsError::Busy) {
+        fail_storage_self_test(b"JFS removed a directory with a live handle");
+    }
+    drop(directory);
+    for index in 0..190 {
+        let path = alloc::format!("/tmp/jfs-dir/f{index:03}.txt");
+        if vfs::remove_file(path.as_bytes()).is_err() {
+            fail_storage_self_test(b"JFS multi-block directory file cleanup failed");
+        }
+    }
+    if vfs::remove_directory(b"/tmp/jfs-dir").is_err() {
+        fail_storage_self_test(b"JFS empty multi-block directory removal failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_DIRECTORY_GROWTH_OK\r\n");
+
+    if vfs::create_directory(b"/tmp/jfs-from").is_err()
+        || vfs::create_directory(b"/tmp/jfs-to").is_err()
+    {
+        fail_storage_self_test(b"JFS cross-directory setup failed");
+    }
+    let mut nested = match vfs::create(b"/tmp/jfs-from/nested.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS nested file creation failed"),
+    };
+    if vfs::write(&mut nested, b"Jidaifs filesystem test").is_err() {
+        fail_storage_self_test(b"JFS nested file write failed");
+    }
+    drop(nested);
+    if vfs::rename(b"/tmp/jfs-from/nested.txt", b"/tmp/jfs-to/nested.txt").is_err()
+        || vfs::remove_directory(b"/tmp/jfs-from").is_err()
+    {
+        fail_storage_self_test(b"JFS cross-directory move failed");
+    }
+    let mut nested = match vfs::open(b"/tmp/jfs-to/nested.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS moved file could not be reopened"),
+    };
+    let mut moved = [0u8; 32];
+    let expected = b"Jidaifs filesystem test";
+    if vfs::read(&mut nested, &mut moved).ok() != Some(expected.len()) || &moved[..expected.len()] != expected {
+        fail_storage_self_test(b"JFS cross-directory move changed file contents");
+    }
+    drop(nested);
+    if vfs::remove_file(b"/tmp/jfs-to/nested.txt").is_err()
+        || vfs::remove_directory(b"/tmp/jfs-to").is_err()
+    {
+        fail_storage_self_test(b"JFS nested file cleanup failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_MUTATIONS_OK\r\nSHINU_VFS_JFS_TEST_OK\r\n");
 }
 
 fn run_vfs_self_test() {
@@ -1701,7 +1841,7 @@ fn execute_cat(argument: &[u8]) {
     let mut file = match vfs::open(path) {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"Unable to open file on the mounted FAT32 volume\r\n");
+            serial_write(b"Unable to open file on the mounted root volume\r\n");
             return;
         }
     };
@@ -1734,7 +1874,7 @@ fn execute_exec(argument: &[u8]) {
     let mut file = match vfs::open(path) {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"Unable to open executable from the mounted FAT32 volume.\r\n");
+            serial_write(b"Unable to open executable from the mounted root volume.\r\n");
             return;
         }
     };
@@ -1913,8 +2053,8 @@ fn execute_truncate(argument: &[u8]) {
     };
     match file.set_len(new_size) {
         Ok(()) => serial_write(b"File length updated.\r\nSHINU_SHELL_TRUNCATE_OK\r\n"),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge)) => {
-            serial_write(b"Requested file length exceeds the FAT32 limit.\r\n");
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge)) | Err(crate::vfs::VfsError::Jfs(crate::jfs::Error::FileTooLarge)) => {
+            serial_write(b"Requested file length exceeds the filesystem limit.\r\n");
         }
         Err(_) => serial_write(b"Unable to change file length.\r\n"),
     }
@@ -1934,7 +2074,7 @@ fn execute_cp(argument: &[u8]) {
             serial_write_u64(bytes);
             serial_write(b" bytes.\r\nSHINU_SHELL_CP_OK\r\n");
         }
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) => {
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) | Err(crate::vfs::VfsError::Jfs(crate::jfs::Error::AlreadyExists)) => {
             serial_write(b"Copy destination already exists; it was not overwritten.\r\n");
         }
         Err(_) => serial_write(b"Unable to copy the file. Check the source, destination, and free space.\r\n"),
@@ -2230,7 +2370,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         run_block_self_test();
     }
     if vfs_test {
-        run_vfs_self_test();
+        match vfs::mounted_info().map(|info| info.filesystem) {
+            Some(vfs::FilesystemType::Jfs) => run_jfs_vfs_self_test(),
+            Some(vfs::FilesystemType::Fat32) => run_vfs_self_test(),
+            None => fail_storage_self_test(b"VFS test requested without a mounted filesystem"),
+        }
     }
 
     run_user_shell_if_available();
