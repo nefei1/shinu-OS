@@ -464,4 +464,35 @@ mod tests {
         assert_eq!(reopened.size(), 0);
     }
 
+
+    #[test]
+    fn jfs_rename_remove_and_inode_generation_reuse_are_consistent() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0x88; 16]).unwrap();
+
+        let mut old = volume.create(&mut disk, b"/etc/old.txt").unwrap();
+        volume.write(&mut disk, &mut old, b"data").unwrap();
+        let old_identity = volume.file_identity(&mut disk, b"/etc/old.txt").unwrap();
+        volume.rename(&mut disk, b"/etc/old.txt", b"/var/new.txt").unwrap();
+        let new_identity = volume.file_identity(&mut disk, b"/var/new.txt").unwrap();
+        assert_eq!(old_identity, new_identity);
+        assert_eq!(volume.open(&mut disk, b"/etc/old.txt").err(), Some(Error::NotFound));
+        drop(old);
+        volume.remove_file(&mut disk, b"/var/new.txt").unwrap();
+        assert_eq!(volume.open(&mut disk, b"/var/new.txt").err(), Some(Error::NotFound));
+
+        volume.create_directory(&mut disk, b"/home/parent").unwrap();
+        volume.create(&mut disk, b"/home/parent/child.txt").unwrap();
+        assert_eq!(volume.remove_directory(&mut disk, b"/home/parent"), Err(Error::DirectoryNotEmpty));
+        volume.remove_file(&mut disk, b"/home/parent/child.txt").unwrap();
+        volume.rename(&mut disk, b"/home/parent", b"/var/parent").unwrap();
+        assert!(volume.directory_is_ancestor_or_equal(&mut disk, b"/var/parent", b"/var/parent").unwrap());
+        volume.remove_directory(&mut disk, b"/var/parent").unwrap();
+
+        let reused = volume.create(&mut disk, b"/etc/reused.txt").unwrap();
+        let reused_identity = volume.file_identity(&mut disk, b"/etc/reused.txt").unwrap();
+        assert_eq!(reused_identity.inode, old_identity.inode);
+        assert!(reused_identity.generation > old_identity.generation);
+    }
+
 }

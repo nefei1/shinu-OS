@@ -394,7 +394,7 @@ impl Volume {
             destination_name,
         )?;
         let mut table_update: Option<(u64, [u8; BLOCK_SIZE])> = None;
-        if inode.kind == 2 && !same_parent {
+        if !same_parent {
             let byte_offset = inode.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
             let table_block = byte_offset / BLOCK_SIZE as u64;
             let within = (byte_offset % BLOCK_SIZE as u64) as usize;
