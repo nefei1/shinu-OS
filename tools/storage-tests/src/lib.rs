@@ -8,6 +8,8 @@ mod directory_abi;
 mod fat32;
 #[path = "../../../src/fat32_lfn.rs"]
 mod fat32_lfn;
+#[path = "../../../src/jfs.rs"]
+mod jfs;
 #[path = "../../../src/partition.rs"]
 mod partition;
 #[path = "../../../src/partition_provision.rs"]
@@ -332,10 +334,12 @@ fn gpt_commit_updates_both_copies_and_preserves_existing_entry() {
     assert_eq!(disk.flushes, 2);
     assert_eq!(
         partition_provision::inspect(&mut disk),
-        Err(ProvisionError::ExistingFat32Damaged)
+        Err(ProvisionError::NoFreeExtent)
     );
-    let volume = fat32::format(&mut disk, partition).unwrap();
-    assert!(volume.info().cluster_count >= 65_525);
+    assert_eq!(partition.kind, partition::PartitionType::Gpt(partition::GPT_TYPE_SHINU_JFS));
+    assert_eq!(partition::find_first_jfs(&mut disk).unwrap(), Some(partition));
+    let volume = jfs::Volume::format(&mut disk, partition.start_lba, partition.sector_count, [0x5A; 16]).unwrap();
+    assert_eq!(volume.superblock().uuid, [0x5A; 16]);
     assert_eq!(
         partition_provision::inspect(&mut disk),
         Err(ProvisionError::NoFreeExtent)
