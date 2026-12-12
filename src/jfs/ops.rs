@@ -766,51 +766,49 @@ impl Volume {
         let new_blocks = div_ceil(new_size, BLOCK_SIZE as u64)?;
         let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
         let mut extents = self.load_extents(device, &inode)?;
-        let mut block_bitmap_update: Option<(u64, [u8; BLOCK_SIZE])> = None;
+        let mut bitmap_updates: Vec<(u64, [u8; BLOCK_SIZE])> = Vec::new();
         let mut tree_node_image: Option<[u8; BLOCK_SIZE]> = None;
-        let mut tree_blocks_allocated = 0u64;
+        let mut allocated_delta = 0u64;
 
         if extra != 0 {
-            let wants_tree_reserve = extents.len() == 4 && inode.extent_tree_root == 0;
-            let requested = extra.checked_add(if wants_tree_reserve { 1 } else { 0 }).ok_or(Error::FileTooLarge)?;
-            let requested_u32 = u32::try_from(requested).map_err(|_| Error::FileTooLarge)?;
-            let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, requested_u32)?;
-            let can_merge = extents.last().is_some_and(|last| {
-                last.logical_start + u64::from(last.block_count) == old_blocks
-                    && last.physical_start + u64::from(last.block_count) == start
-            });
-            let needs_tree = extents.len() == 4 && inode.extent_tree_root == 0 && !can_merge;
-            let allocation_count = extra + if needs_tree { 1 } else { 0 };
-            if allocation_count > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
-            let bit_start = start - self.superblock.geometry.data_start;
-            for index in 0..allocation_count {
-                let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
-                bitmap[bit / 8] |= 1 << (bit % 8);
+            if extra > self.free_blocks_hint { return Err(Error::NoSpace); }
+            let mut allocated_extents = self.allocate_data_extents(device, old_blocks, extra, &mut bitmap_updates)?;
+            let mut merged_extents = allocated_extents.clone();
+            if let (Some(last), Some(first)) = (extents.last_mut(), merged_extents.first()) {
+                if last.logical_start + u64::from(last.block_count) == first.logical_start
+                    && last.physical_start + u64::from(last.block_count) == first.physical_start
+                {
+                    last.block_count = last.block_count.checked_add(first.block_count).ok_or(Error::FileTooLarge)?;
+                    merged_extents.remove(0);
+                }
             }
-            if can_merge {
-                let last = extents.last_mut().ok_or(Error::CorruptMetadata)?;
-                last.block_count = last.block_count.checked_add(u32::try_from(extra).map_err(|_| Error::FileTooLarge)?)
-                    .ok_or(Error::FileTooLarge)?;
-            } else {
-                extents.push(Extent {
-                    logical_start: old_blocks,
-                    physical_start: start,
-                    block_count: u32::try_from(extra).map_err(|_| Error::FileTooLarge)?,
-                });
-            }
+            extents.extend(merged_extents);
             if extents.len() > 4 + MAX_EXTENT_TREE_EXTENTS { return Err(Error::TooFragmented); }
             inode.allocated_blocks = inode.allocated_blocks.checked_add(extra).ok_or(Error::FileTooLarge)?;
+            let needs_tree = extents.len() > 4 && inode.extent_tree_root == 0;
             let tree_root = if extents.len() > 4 {
-                if inode.extent_tree_root != 0 { inode.extent_tree_root } else { start + extra }
+                if needs_tree {
+                    let root = self.allocate_metadata_block(device, &mut bitmap_updates)?;
+                    allocated_delta = allocated_delta.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+                    root
+                } else {
+                    inode.extent_tree_root
+                }
             } else {
                 0
             };
             tree_node_image = self.set_extent_list(&mut inode, &extents, tree_root)?;
-            if needs_tree { tree_blocks_allocated = 1; }
-            for index in 0..extra {
-                write_block(device, self.partition_start_lba, start + index, &[0u8; BLOCK_SIZE])?;
+            allocated_delta = allocated_delta.checked_add(extra).ok_or(Error::ArithmeticOverflow)?;
+            for extent in &allocated_extents {
+                for offset in 0..u64::from(extent.block_count) {
+                    write_block(
+                        device,
+                        self.partition_start_lba,
+                        extent.physical_start + offset,
+                        &[0u8; BLOCK_SIZE],
+                    )?;
+                }
             }
-            block_bitmap_update = Some((bitmap_target, bitmap));
         }
 
         let mut consumed = 0usize;
@@ -839,20 +837,20 @@ impl Volume {
             let mut inode_table = [0u8; BLOCK_SIZE];
             read_block(device, self.partition_start_lba, table_target, &mut inode_table)?;
             inode_table[within..within + INODE_SIZE].copy_from_slice(&inode.encode()?);
-            let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(3);
-            if let Some((bitmap_target, bitmap)) = &block_bitmap_update {
-                images.push(MetadataImage { target_block: *bitmap_target, bytes: bitmap });
+            let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(bitmap_updates.len() + 2);
+            for (target, bytes) in &bitmap_updates {
+                images.push(MetadataImage { target_block: *target, bytes });
             }
             if let Some(node) = &tree_node_image {
                 images.push(MetadataImage { target_block: inode.extent_tree_root, bytes: node });
             }
             images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
+            if images.len() > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
             self.commit_metadata(device, &images)?;
         } else if let Err(error) = device.flush() {
             self.read_only = true;
             return Err(Error::Block(error));
         }
-        let allocated_delta = extra.checked_add(tree_blocks_allocated).ok_or(Error::ArithmeticOverflow)?;
         if allocated_delta != 0 {
             self.free_blocks_hint = self.free_blocks_hint.checked_sub(allocated_delta).ok_or(Error::CorruptMetadata)?;
         }
