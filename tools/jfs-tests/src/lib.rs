@@ -263,7 +263,9 @@ mod tests {
     fn file_write_recovers_at_every_data_journal_home_and_checkpoint_boundary() {
         let mut base = Disk::new(66_600 + 64);
         let mut volume = Volume::format(&mut base, 8, 66_600, [0xA7; 16]).unwrap();
-        let file = volume.create(&mut base, b"/etc/fault-boundary.bin").unwrap();
+        let file = volume
+            .create(&mut base, b"/etc/fault-boundary.bin")
+            .unwrap();
         drop(file);
         let base_free_blocks = volume.info().free_blocks_hint;
 
