@@ -513,11 +513,11 @@ impl Drop for File {
 impl File {
     /// Returns the most recently synchronized size. Call refresh to observe changes
     /// made through another handle.
-    pub const fn size(&self) -> u64 {
+    pub fn size(&self) -> u64 {
         self.inner.size()
     }
 
-    pub const fn position(&self) -> u64 {
+    pub fn position(&self) -> u64 {
         self.inner.position()
     }
 
