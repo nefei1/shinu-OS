@@ -2263,6 +2263,9 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
 
                             let retained = state.tasks[current].user_heap_page_owners[start_page..end_page]
                                 .iter().filter(|owner| owner.is_some()).count();
+                            let owned_pages = state.tasks[current].user_heap_page_owners
+                                .iter().filter(|owner| owner.is_some()).count();
+                            state.tasks[current].user_heap_page_count = owned_pages;
                             state.user_heap_pages += retained;
                             state.dynamic_user_pages += retained;
                             state.tasks[current].user_heap_quarantined = retained != 0;
