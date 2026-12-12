@@ -20,7 +20,7 @@ pub struct File {
 }
 
 impl File {
-    pub const fn size(&self, inode: &Inode) -> u64 { inode.size }
+    pub const fn size(&self) -> u64 { self.size }
     pub const fn position(&self) -> u64 { self.position }
     pub fn rewind(&mut self) { self.position = 0; }
 }
@@ -136,7 +136,7 @@ impl Volume {
     pub fn open<B: BlockDevice>(&self, device: &mut B, path: &[u8]) -> Result<File, Error> {
         let inode = self.resolve_path(device, path)?;
         if inode.kind == 2 { return Err(Error::IsDirectory); }
-        Ok(File { inode: inode.number, generation: inode.generation, position: 0 })
+        Ok(File { inode: inode.number, generation: inode.generation, position: 0, size: inode.size })
     }
 
     pub fn open_directory_cursor<B: BlockDevice>(
