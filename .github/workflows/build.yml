@@ -3951,7 +3951,7 @@ jobs:
           PY
 
             echo "Verified $kind JFS partition metadata and preserved existing sectors"
-            sync "build/provision-$kind-disk.img"
+            sync
             echo "Synchronized $kind JFS disk image"
             cp "$vars" "build/vars-$kind-reboot.fd"
             echo "Starting $kind JFS reboot verification"
