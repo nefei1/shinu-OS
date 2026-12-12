@@ -207,7 +207,7 @@ mod tests {
     fn committed_metadata_is_replayed_after_home_write_failure() {
         let mut d = Disk::new(66_600 + 64);
         let mut volume = Volume::format(&mut d, 8, 66_600, [3; 16]).unwrap();
-        let target = volume.superblock().geometry.inode_bitmap_start;
+        let target = volume.superblock().geometry.inode_table_start + 1;
         let mut image = [0u8; BLOCK_SIZE];
         image[0] = 0xA5;
         let next_write = d.writes + 4; // descriptor, image, commit, then the home write.
