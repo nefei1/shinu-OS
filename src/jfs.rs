@@ -331,7 +331,7 @@ impl Inode {
             let o = 64 + i * 24;
             let e = Extent { logical_start:get_u64(bytes,o)?, physical_start:get_u64(bytes,o+8)?, block_count:get_u32(bytes,o+16)? };
             if bytes[o+20..o+24].iter().any(|b| *b != 0) || e.block_count == 0
-                || e.logical_start < previous_logical_end || e.physical_start < data_start
+                || e.logical_start != previous_logical_end || e.physical_start < data_start
             { return Err(Error::CorruptMetadata); }
             let physical_end = e.physical_start.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
             let logical_end = e.logical_start.checked_add(u64::from(e.block_count)).ok_or(Error::ArithmeticOverflow)?;
@@ -349,12 +349,15 @@ impl Inode {
         if extents[count..].iter().any(|e| *e != Extent::default()) { return Err(Error::CorruptMetadata); }
         let number = get_u64(bytes,8)?;
         let generation = get_u64(bytes,16)?;
-        if number == 0 || generation == 0 || !matches!(bytes[24],1|2) || allocated != get_u64(bytes,40)? {
-            return Err(Error::CorruptMetadata);
-        }
+        let size=get_u64(bytes,32)?;
+        let allocated_blocks=get_u64(bytes,40)?;
+        if number == 0 || generation == 0 || get_u64(bytes,48)? == 0
+            || !matches!(bytes[24],1|2) || allocated != allocated_blocks
+            || size > allocated_blocks.checked_mul(BLOCK_SIZE as u64).ok_or(Error::ArithmeticOverflow)?
+        { return Err(Error::CorruptMetadata); }
         Ok(Self {
             number, generation, kind:bytes[24],
-            flags:get_u32(bytes,28)?, size:get_u64(bytes,32)?, allocated_blocks:get_u64(bytes,40)?,
+            flags:get_u32(bytes,28)?, size, allocated_blocks,
             parent:get_u64(bytes,48)?, extent_count:count as u16, extents,
         })
     }
@@ -365,7 +368,10 @@ pub fn parse_directory_record(block: &[u8; BLOCK_SIZE], offset: usize) -> Result
         return Err(Error::CorruptMetadata);
     }
     let record_len = get_u16(block,offset+13)? as usize;
-    if record_len == 0 { return Ok(None); }
+    if record_len == 0 {
+        if block[offset..].iter().any(|byte|*byte!=0){return Err(Error::CorruptMetadata);}
+        return Ok(None);
+    }
     let name_len = block[offset+15] as usize;
     if record_len < DIRECTORY_HEADER_SIZE || record_len % 8 != 0
         || offset.checked_add(record_len).filter(|end| *end <= BLOCK_SIZE).is_none()
