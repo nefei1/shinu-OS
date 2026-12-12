@@ -94,6 +94,21 @@ The intended language split is:
 The kernel architecture (for example, monolithic versus microkernel) remains an explicit design decision rather than an accidental consequence of the first boot milestone.
 
 
+## Bounded userland heap
+
+Each ring-3 process owns a private, append-only heap arena. The userland runtime registers one Rust global allocator and exposes `Box`, `Vec`, and `String` without linking `std`.
+
+- The heap starts empty and grows in contiguous 4 KiB pages through syscall 29, `heap_extend(page_count)`.
+- Each process is limited to 8 MiB of mapped heap pages; all processes share a 32 MiB physical-page quota.
+- Heap pages are user-readable, writable, and non-executable. Every process uses the same virtual heap range in its independent address space.
+- The allocator uses an in-band first-fit free list, splits suitable blocks, coalesces adjacent freed blocks, and requests a minimum four-page growth chunk to reduce syscall frequency.
+- Freed allocations are reused inside the process. The initial implementation does not shrink the mapped heap; all heap frames are returned when the process exits.
+- Children start with an empty heap. Heap page ownership is separate from ELF and stack pages, and is released only after the process address space is dropped.
+- Allocation requests with alignment greater than 4 KiB fail. Allocation failure follows Rust's normal allocation-error path; applications needing recoverable OOM should use fallible collection APIs.
+
+Syscall 29 accepts a positive page count in RDI and returns the base of the newly mapped contiguous range. It returns `-EPERM` for non-user callers, `-EINVAL` for zero or overflowing requests, `-ENOMEM` when either quota or physical memory is exhausted, and `-EIO` for an internal mapping/rollback inconsistency. The syscall accepts no user pointers.
+
+
 ## User-process IPC
 
 Ring-3 processes exchange short messages through PID-addressed kernel mailboxes with receiver-controlled sender authorization:

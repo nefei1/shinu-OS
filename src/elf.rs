@@ -195,7 +195,10 @@ pub fn parse(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         let page_start = virtual_address & !(PAGE_SIZE - 1);
         let page_end = align_up(virtual_end, PAGE_SIZE)
             .ok_or(ElfError::IntegerOverflow)?;
-        if page_start < USER_ADDRESS_MIN || page_end > USER_ADDRESS_END {
+        if page_start < USER_ADDRESS_MIN
+            || page_end > USER_ADDRESS_END
+            || crate::user_layout::overlaps_reserved(page_start, page_end)
+        {
             return Err(ElfError::SegmentOutsideUserRange);
         }
         if page_start < previous_page_end {
@@ -336,6 +339,22 @@ pub fn self_test() -> bool {
         || MAX_LOAD_PAGES < image.page_count
     {
         return false;
+    }
+
+    for reserved_address in [
+        crate::user_layout::SHARED_ARENA_BASE,
+        crate::user_layout::SHARED_ARENA_END,
+        crate::user_layout::USER_HEAP_BASE,
+        crate::user_layout::USER_HEAP_END,
+        crate::user_layout::USER_STACK_BASE,
+    ] {
+        let mut reserved_image = valid.clone();
+        reserved_image[24..32].copy_from_slice(&reserved_address.to_le_bytes());
+        reserved_image[header + 16..header + 24]
+            .copy_from_slice(&reserved_address.to_le_bytes());
+        if !matches!(parse(&reserved_image), Err(ElfError::SegmentOutsideUserRange)) {
+            return false;
+        }
     }
 
     let mut invalid_magic = valid.clone();

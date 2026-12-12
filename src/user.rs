@@ -36,6 +36,13 @@ shinu_user_program_start:
     cmpq $-1, %rax
     jne shinu_user_program_write_failed
 
+    // Kernel-owned ring-3 tasks cannot grow a user process heap.
+    movq $29, %rax
+    movq $1, %rdi
+    int $0x80
+    cmpq $-1, %rax
+    jne shinu_user_program_write_failed
+
     // Kernel-owned ring-3 tasks cannot send or receive through user IPC.
     movq $19, %rax
     movq $1, %rdi
