@@ -183,6 +183,21 @@ impl Volume {
 
 
 
+
+    fn read_single_directory_block<B: BlockDevice>(
+        &self,
+        device: &mut B,
+        directory: &Inode,
+    ) -> Result<(u64, [u8; BLOCK_SIZE]), Error> {
+        if directory.kind != 2 || directory.extent_count != 1 || directory.extents[0].block_count != 1 {
+            return Err(Error::DirectoryFull);
+        }
+        let physical = directory.extents[0].physical_start;
+        let mut bytes = [0u8; BLOCK_SIZE];
+        read_block(device, self.partition_start_lba, physical, &mut bytes)?;
+        Ok((physical, bytes))
+    }
+
     fn release_inode_bit<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -307,7 +322,7 @@ impl Volume {
                 return Err(Error::DirectoryNotEmpty);
             }
         }
-        let (parent_block, parent_bytes, _) = self.find_directory_append_block(device, &parent, name)?;
+        let (parent_block, parent_bytes) = self.read_single_directory_block(device, &parent)?;
         let parent_bytes = self.remove_directory_record(&parent_bytes, name, inode.number, inode.generation)?;
         let (inode_bitmap_target, inode_bitmap) = self.release_inode_bit(device, inode.number)?;
         let mut bitmap_updates = self.release_data_bitmaps(device, &inode)?;
@@ -326,7 +341,6 @@ impl Volume {
         images.push(MetadataImage { target_block: table_target, bytes: &inode_table });
         images.push(MetadataImage { target_block: parent_block, bytes: &parent_bytes });
         self.commit_metadata(device, &images)?;
-        bitmap_updates.clear();
         Ok(())
     }
 
@@ -343,14 +357,15 @@ impl Volume {
             return Ok(());
         }
         let inode = self.lookup_child(device, &source_parent, source_name)?;
-        if self.lookup_child(device, &destination_parent, destination_name).is_ok() {
-            return Err(Error::AlreadyExists);
+        match self.lookup_child(device, &destination_parent, destination_name) {
+            Ok(_) => return Err(Error::AlreadyExists),
+            Err(Error::NotFound) => {}
+            Err(error) => return Err(error),
         }
         if inode.kind == 2 && self.directory_is_ancestor_or_equal(device, source, destination_parent_path(destination)?)? {
             return Err(Error::InvalidPath);
         }
-        let (source_block, source_bytes, _) =
-            self.find_directory_append_block(device, &source_parent, source_name)?;
+        let (source_block, source_bytes) = self.read_single_directory_block(device, &source_parent)?;
         let source_bytes = self.remove_directory_record(&source_bytes, source_name, inode.number, inode.generation)?;
         let same_parent = source_parent.number == destination_parent.number;
         let (destination_block, mut destination_bytes, destination_offset) = if same_parent {
@@ -953,5 +968,17 @@ impl Volume {
     pub fn inode_info<B: BlockDevice>(&self, device: &mut B, path: &[u8]) -> Result<(u64, u64, u8), Error> {
         let inode = self.resolve_path(device, path)?;
         Ok((inode.number, inode.size, inode.kind))
+    }
+}
+
+fn destination_parent_path(destination: &[u8]) -> Result<&[u8], Error> {
+    if destination.is_empty() || destination.len() > 255 || destination.contains(&0) {
+        return Err(Error::InvalidPath);
+    }
+    let text = core::str::from_utf8(destination).map_err(|_| Error::InvalidPath)?;
+    match text.rsplit_once('/') {
+        Some(("", _)) => Ok(b"/"),
+        Some((parent, _)) => Ok(parent.as_bytes()),
+        None => Ok(b"/"),
     }
 }
