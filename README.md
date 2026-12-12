@@ -112,7 +112,7 @@ Syscall 29 accepts a positive page count in RDI and returns the base of the newl
 
 ## Private anonymous mappings
 
-Ring-3 processes can reserve bounded private anonymous mappings through \`vm_map(length, flags)\` and release them through \`vm_unmap(base, length)\`.
+Ring-3 processes can reserve bounded private anonymous mappings through `vm_map(length, flags)` and release them through `vm_unmap(base, length)`.
 
 - Each process has a 1 GiB lower-half virtual arena, placed after the heap and separated from adjacent regions by unmapped guard space. ELF loading rejects the arena and both guards as reserved ranges.
 - A mapping is eagerly backed by zero-filled 4 KiB pages. READ is required; WRITE is optional. Every page is user-accessible and non-executable.
@@ -122,9 +122,9 @@ Ring-3 processes can reserve bounded private anonymous mappings through \`vm_map
 - Failed mapping transactions remove installed PTEs before returning frames. If rollback or frame release fails, the descriptor and remaining owners are quarantined; their frames remain charged and the task slot cannot be reused until cleanup succeeds.
 - Children start with independent empty anonymous-mapping metadata and physical backing. Termination drops the address space before returning owned frames.
 
-Syscalls 30 and 31 accept no user pointers. \`vm_map\` takes the byte length in RDI and flags in RSI and returns the selected base. \`vm_unmap\` takes the exact base in RDI and byte length in RSI. Lengths are rounded up to pages with checked arithmetic.
+Syscalls 30 and 31 accept no user pointers. `vm_map` takes the byte length in RDI and flags in RSI and returns the selected base. `vm_unmap` takes the exact base in RDI and byte length in RSI. Lengths are rounded up to pages with checked arithmetic.
 
-Both calls use the negative errno convention: \`-EPERM\` for a non-user caller, \`-EINVAL\` for invalid flags, lengths, bases, or descriptor mismatches, \`-ENOMEM\` for descriptor, quota, physical-frame, or page-table exhaustion, and \`-EIO\` for an internal mapping or cleanup inconsistency. A quarantined descriptor returns \`-EIO\` and remains unavailable for reuse.
+Both calls use the negative errno convention: `-EPERM` for a non-user caller, `-EINVAL` for invalid flags, lengths, bases, or descriptor mismatches, `-ENOMEM` for descriptor, quota, physical-frame, or page-table exhaustion, and `-EIO` for an internal mapping or cleanup inconsistency. A quarantined descriptor returns `-EIO` and remains unavailable for reuse.
 
 ## User-process IPC
 

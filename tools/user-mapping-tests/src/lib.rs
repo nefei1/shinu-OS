@@ -78,6 +78,13 @@ fn process_category_and_aggregate_quotas_enforce_boundaries() {
     assert_eq!(MAX_MAPPING_PAGE_TABLES, 18);
     assert_eq!(MAX_GLOBAL_PAGES, 4096);
     assert_eq!(MAX_GLOBAL_DYNAMIC_PAGES, 16384);
+    let heap_pages = 8 * 1024;
+    let anonymous_pages = MAX_GLOBAL_PAGES;
+    let shared_pages = 8 * 1024;
+    let combined_pages = heap_pages + anonymous_pages + shared_pages;
+    assert_eq!(combined_pages, MAX_GLOBAL_DYNAMIC_PAGES);
+    assert!(aggregate_quota_allows(combined_pages - 1, 1));
+    assert!(!aggregate_quota_allows(combined_pages, 1));
     assert!(quota_allows(0, MAX_PROCESS_PAGES, MAX_PROCESS_PAGES));
     assert!(!quota_allows(MAX_PROCESS_PAGES, 1, MAX_PROCESS_PAGES));
     assert!(quota_allows(MAX_GLOBAL_PAGES - 1, 1, MAX_GLOBAL_PAGES));
