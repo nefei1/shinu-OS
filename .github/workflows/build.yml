@@ -98,7 +98,7 @@ jobs:
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
-            src/partition_provision.rs tools/storage-tests/src/lib.rs \
+            src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
             src/user_layout.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs src/pipes.rs \
@@ -119,8 +119,11 @@ jobs:
       - name: Test shared-memory ABI limits and rights
         run: cargo +nightly-2026-06-07 test --manifest-path tools/shared-memory-tests/Cargo.toml
 
-      - name: Test safe partition provisioning and FAT32 formatting
+      - name: Test safe partition provisioning and JFS formatting
         run: cargo +nightly-2026-06-07 test --manifest-path tools/storage-tests/Cargo.toml
+
+      - name: Test JFS v1 disk format and geometry
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/jfs-tests/Cargo.toml
 
       - name: Test bounded userland heap allocator
         run: cargo +nightly-2026-06-07 test --manifest-path tools/user-heap-tests/Cargo.toml
@@ -3846,7 +3849,7 @@ jobs:
           if-no-files-found: ignore
 
   partition-provisioning-tests:
-    name: Safe FAT32 provisioning in QEMU (MBR and GPT)
+    name: Safe JFS provisioning in QEMU (MBR and GPT)
     needs: [changes, ci-image, qemu-fixtures]
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
     runs-on: ubuntu-latest
@@ -3864,13 +3867,40 @@ jobs:
       - name: Boot both fixtures and verify partition preservation
         run: |
           set -euo pipefail
+          run_qemu_until_marker() {
+            local log_file="$1" marker="$2" max_seconds="$3"
+            shift 3
+            rm -f "$log_file"
+            echo "Starting QEMU: $log_file (waiting for $marker)"
+            "$@" -serial "file:$log_file" -monitor none -display none -no-reboot -no-shutdown &
+            local qemu_pid=$!
+            local deadline=$((SECONDS + max_seconds))
+            while kill -0 "$qemu_pid" 2>/dev/null; do
+              if grep -Fq "$marker" "$log_file" 2>/dev/null; then
+                echo "Observed QEMU marker: $marker"
+                kill -TERM "$qemu_pid" 2>/dev/null || true
+                wait "$qemu_pid" || true
+                return 0
+              fi
+              if (( SECONDS >= deadline )); then
+                echo "Timed out waiting for $marker in $log_file"
+                kill -TERM "$qemu_pid" 2>/dev/null || true
+                wait "$qemu_pid" || true
+                return 1
+              fi
+              sleep 1
+            done
+            echo "QEMU exited before emitting $marker"
+            wait "$qemu_pid" || true
+            return 1
+          }
           code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
           suffix="${code##*/OVMF_CODE}"
           vars="/usr/share/OVMF/OVMF_VARS${suffix}"
           for kind in mbr gpt; do
             cp "$vars" "build/vars-$kind.fd"
-            set +e
-            timeout --signal=TERM --kill-after=2s 240s qemu-system-x86_64 \
+            run_qemu_until_marker "build/provision-$kind.log" SHINU_USER_SHELL_EXIT_STATUS=0 240 \
+              qemu-system-x86_64 \
               -machine q35 \
               -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
               -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
@@ -3880,13 +3910,10 @@ jobs:
               -netdev user,id=net1 -device e1000e,netdev=net1,bus=rp1,addr=0x0 \
               -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
               -drive "if=pflash,format=raw,file=build/vars-$kind.fd" \
-              -cdrom build/shinu-provision-test.iso -boot order=d \
-              -serial "file:build/provision-$kind.log" -monitor none -display none -no-reboot -no-shutdown
-            status=$?
-            set -e
-            test "$status" -eq 124
-            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_FAT32_FORMAT_VERIFIED SHINU_VFS_FAT32_READY SHINU_VFS_FAT32_PROVISIONED; do
+              -cdrom build/shinu-provision-test.iso -boot order=d
+            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_JFS_READY SHINU_VFS_JFS_PROVISIONED SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_NAMES_OK SHINU_VFS_JFS_REBOOT_MARKER_CREATED SHINU_VFS_JFS_EXEC_FIXTURE_CREATED SHINU_VFS_JFS_TEST_OK SHINU_JFS_EXEC_OK SHINU_USER_SHELL_STARTED SHINU_USER_SHELL_EXIT_STATUS=0; do
               grep -Fq "$marker" "build/provision-$kind.log"
+              echo "Verified first-boot marker: $marker"
             done
             PROVISION_KIND="$kind" python3 - <<'PY'
           import os, struct
@@ -3896,7 +3923,7 @@ jobs:
           with open(path,"rb") as f:
               m=sector(f,0)
               if kind=="mbr":
-                  assert m[450]==0x07 and m[466]==0x0C
+                  assert m[450]==0x07 and m[466]==0xDA
                   assert struct.unpack_from("<II",m,470)==(4096,2097152)
               else:
                   p=sector(f,1); b=sector(f,2199999)
@@ -3906,17 +3933,58 @@ jobs:
                   z=b"".join(sector(f,blba+i) for i in range(32))[:16384]
                   assert a==z
                   e=a[128:256]
+                  assert e[:16]==bytes([0x80,0x53,0x27,0x9D,0xAD,0x40,0x32,0x4A,0x9A,0x2F,0x53,0x48,0x4A,0x46,0x53,0x31])
                   assert struct.unpack_from("<QQ",e,32)==(4096,4096+2097152-1)
+                  assert "SHINU JFS".encode("utf-16le") in e[56:128]
               for lba,mark in ((2048,b"SHINU-EXISTING-FIRST"),(3072,b"SHINU-EXISTING-MIDDLE"),(4095,b"SHINU-EXISTING-LAST")):
                   assert sector(f,lba).startswith(mark)
-              boot=sector(f,4096)
-              assert boot[510:512]==bytes([85,170]) and boot[82:90]==b"FAT32   "
-              assert sector(f,4102)==boot
-              fs=sector(f,4097)
-              assert struct.unpack_from("<I",fs,0)[0]==0x41615252
-              assert sector(f,4103)==fs
+              def block(f,lba):
+                  f.seek(lba*512); return f.read(4096)
+              boot=block(f,4096)
+              assert boot[:8]==b"JIDAIFS1"
+              assert struct.unpack_from("<II",boot,8)==(1,4096)
+              total_blocks=struct.unpack_from("<Q",boot,40)[0]
+              assert total_blocks==2097152//8
+              backup_lba=4096+(total_blocks-1)*8
+              assert block(f,backup_lba)==boot
+              assert any(boot[16:32])
+              assert struct.unpack_from("<Q",boot,128)[0]==total_blocks-1
           PY
+
+            echo "Verified $kind JFS partition metadata and preserved existing sectors"
+            sync
+            echo "Synchronized $kind JFS disk image"
+            cp "$vars" "build/vars-$kind-reboot.fd"
+            echo "Starting $kind JFS reboot verification"
+            run_qemu_until_marker "build/provision-$kind-reboot.log" SHINU_USER_SHELL_EXIT_STATUS=0 120 \
+              qemu-system-x86_64 \
+              -machine q35 \
+              -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+              -device virtio-blk-pci,drive=disk,bus=pci.1,addr=0x0,disable-legacy=on \
+              -netdev user,id=net1 -device e1000e,netdev=net1,bus=rp1,addr=0x0 \
+              -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
+              -drive "if=pflash,format=raw,file=build/vars-$kind-reboot.fd" \
+              -cdrom build/shinu-provision-test.iso -boot order=d
+            for marker in SHINU_VFS_JFS_READY SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_NAMES_OK SHINU_VFS_JFS_REBOOT_MOUNT_OK SHINU_VFS_JFS_EXEC_FIXTURE_PERSISTED SHINU_VFS_JFS_TEST_OK SHINU_JFS_EXEC_OK SHINU_USER_SHELL_STARTED SHINU_USER_SHELL_EXIT_STATUS=0; do
+              grep -Fq "$marker" "build/provision-$kind-reboot.log"
+            done
+            echo "Verified $kind JFS reboot markers"
+            if grep -Fq "SHINU_VFS_JFS_PROVISIONED" "build/provision-$kind-reboot.log"; then
+              echo "JFS reboot unexpectedly entered first-run provisioning mode"
+              exit 1
+            fi
           done
+
+      - name: Upload JFS provisioning diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-jfs-provisioning-diagnostics
+          path: build/provision-*.log
+          if-no-files-found: ignore
 
   userland-integration-tests:
     name: Ring-3 userland integration tests

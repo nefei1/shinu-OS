@@ -46,6 +46,7 @@ mod i8042;
 mod input;
 mod interrupts;
 mod ipc;
+mod jfs;
 mod keyboard;
 mod memory;
 mod mouse;
@@ -1400,7 +1401,14 @@ fn allocation_error(layout: Layout) -> ! {
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
+fn panic(info: &PanicInfo<'_>) -> ! {
     serial_write(b"\r\nSHINU KERNEL PANIC\r\n");
+    if let Some(location) = info.location() {
+        serial_write(b"  at ");
+        serial_write(location.file().as_bytes());
+        serial_write(b":");
+        serial_write_u64(location.line() as u64);
+        serial_write(b"\r\n");
+    }
     halt()
 }

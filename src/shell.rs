@@ -3,19 +3,8 @@ use core::arch::asm;
 
 use crate::{
     block::{BlockError, SECTOR_SIZE},
-    cpu,
-    interrupts,
-    clock,
-    memory,
-    scheduler,
-    pci,
-    serial_write,
-    serial_write_hex,
-    serial_write_u64,
-    terminal,
-    tty,
-    vfs,
-    virtio_blk,
+    clock, cpu, interrupts, memory, pci, scheduler, serial_write, serial_write_hex,
+    serial_write_u64, terminal, tty, vfs, virtio_blk,
 };
 
 const INPUT_CAPACITY: usize = tty::LINE_CAPACITY;
@@ -39,7 +28,9 @@ fn print_help() {
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file (quote paths containing spaces)\r\n");
-    serial_write(b"  exec     Load and run a static ELF64 executable from FAT32\r\n");
+    serial_write(
+        b"  exec     Load and run a static ELF64 executable from the mounted filesystem\r\n",
+    );
     serial_write(b"  ls       List a directory (quote paths containing spaces)\r\n");
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
@@ -131,9 +122,11 @@ fn print_pci_devices() {
         serial_write(b" device=0x");
         serial_write_hex(device.device_id as u64);
         serial_write(b" class=0x");
-        serial_write_hex(((device.class_code as u64) << 16)
-            | ((device.subclass as u64) << 8)
-            | device.programming_interface as u64);
+        serial_write_hex(
+            ((device.class_code as u64) << 16)
+                | ((device.subclass as u64) << 8)
+                | device.programming_interface as u64,
+        );
         serial_write(b"\r\n");
 
         if device.capabilities.count > 0 {
@@ -314,9 +307,7 @@ fn run_block_self_test() {
     }
 
     let mut unaligned_buffer = [0u8; 1];
-    if virtio_blk::read_sectors(0, &mut unaligned_buffer)
-        != Err(BlockError::InvalidBufferLength)
-    {
+    if virtio_blk::read_sectors(0, &mut unaligned_buffer) != Err(BlockError::InvalidBufferLength) {
         fail_storage_self_test(b"non-sector-aligned read buffer was not rejected");
     }
 
@@ -334,8 +325,7 @@ fn run_block_self_test() {
     if virtio_blk::write_sectors(3, &batch_data).is_err() {
         fail_storage_self_test(b"VirtIO block multi-sector write failed");
     }
-    let write_requests =
-        virtio_blk::submitted_requests().wrapping_sub(requests_before_write);
+    let write_requests = virtio_blk::submitted_requests().wrapping_sub(requests_before_write);
     if write_requests != expected_batch_requests {
         fail_storage_self_test(b"VirtIO block write did not use the expected number of batches");
     }
@@ -355,8 +345,7 @@ fn run_block_self_test() {
     if virtio_blk::read_sectors(3, &mut batch_data).is_err() {
         fail_storage_self_test(b"VirtIO block multi-sector read failed");
     }
-    let read_requests =
-        virtio_blk::submitted_requests().wrapping_sub(requests_before_batch_read);
+    let read_requests = virtio_blk::submitted_requests().wrapping_sub(requests_before_batch_read);
     if read_requests != expected_batch_requests {
         fail_storage_self_test(b"VirtIO block read did not use the expected number of batches");
     }
@@ -412,25 +401,64 @@ fn parse_provisioning_gib(input: &[u8]) -> Option<u64> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+        value = value
+            .checked_mul(10)?
+            .checked_add(u64::from(*byte - b'0'))?;
     }
     (value > 0).then_some(value)
 }
 
 fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
-    if provisioned {
-        serial_write(b"New FAT32 partition formatted and mounted at /: LBA ");
-    } else {
-        serial_write(b"FAT32 root mounted at /: partition LBA ");
+    match info.filesystem {
+        vfs::FilesystemType::Jfs => {
+            if provisioned {
+                serial_write(b"New JFS partition formatted and mounted at /: LBA ");
+            } else {
+                serial_write(b"JFS root mounted at /: partition LBA ");
+            }
+        }
+        vfs::FilesystemType::Fat32 => {
+            if provisioned {
+                serial_write(b"New FAT32 compatibility partition formatted and mounted at /: LBA ");
+            } else {
+                serial_write(b"FAT32 compatibility root mounted at /: partition LBA ");
+            }
+        }
     }
     serial_write_u64(info.partition_start_lba);
     serial_write(b", ");
-    serial_write_u64(info.total_sectors as u64);
+    serial_write_u64(info.total_sectors);
     serial_write(b" sectors, ");
-    serial_write_u64(info.cluster_count as u64);
-    serial_write(b" clusters\r\nSHINU_VFS_FAT32_READY\r\n");
+    serial_write_u64(info.cluster_count);
+    serial_write(b" allocation units\r\n");
+    serial_write(b"Volume capacity: ");
+    serial_write_u64(info.total_bytes);
+    serial_write(b" bytes\r\n");
+    match info.filesystem {
+        vfs::FilesystemType::Jfs => {
+            serial_write(b"Available space: ");
+            serial_write_u64(info.free_bytes);
+            serial_write(b" bytes\r\n");
+        }
+        vfs::FilesystemType::Fat32 => {
+            serial_write(b"Available space: not reported by the FAT32 compatibility backend\r\n");
+        }
+    }
+    serial_write(b"Filesystem access: ");
+    serial_write(if info.read_only {
+        b"read-only\r\n"
+    } else {
+        b"read-write\r\n"
+    });
+    match info.filesystem {
+        vfs::FilesystemType::Jfs => serial_write(b"SHINU_VFS_JFS_READY\r\n"),
+        vfs::FilesystemType::Fat32 => serial_write(b"SHINU_VFS_FAT32_READY\r\n"),
+    }
     if provisioned {
-        serial_write(b"SHINU_VFS_FAT32_PROVISIONED\r\n");
+        match info.filesystem {
+            vfs::FilesystemType::Jfs => serial_write(b"SHINU_VFS_JFS_PROVISIONED\r\n"),
+            vfs::FilesystemType::Fat32 => serial_write(b"SHINU_VFS_FAT32_PROVISIONED\r\n"),
+        }
     }
 }
 
@@ -450,22 +478,26 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             report_mounted_root(info, true);
         }
         Ok(None) if vfs_test => {
-            fail_storage_self_test(b"requested FAT32 VFS volume was not found");
+            fail_storage_self_test(b"requested root filesystem was not found");
         }
         Ok(None) => {
-            serial_write(b"No mountable FAT32 root volume found. Inspecting partition table without writing.\r\n");
+            serial_write(b"No mountable JFS root volume found. Inspecting partition table without writing.\r\n");
             let info = match vfs::provisioning_info() {
                 Ok(info) => info,
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ExistingFat32Damaged)) => {
-                    serial_write(b"An existing GPT FAT32 volume appears damaged; disk left unchanged.\r\n");
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::ExistingFat32Damaged,
+                )) => {
+                    serial_write(b"An existing FAT32 compatibility volume appears damaged; disk left unchanged.\r\n");
                     return;
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ReadOnly)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::ReadOnly,
+                )) => {
                     serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
                     return;
                 }
                 Err(_) => {
-                    serial_write(b"Safe FAT32 provisioning is unavailable; disk left unchanged.\r\n");
+                    serial_write(b"Safe JFS provisioning is unavailable; disk left unchanged.\r\n");
                     return;
                 }
             };
@@ -509,12 +541,14 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(_) => {
-                    serial_write(b"Requested size is unavailable or invalid; disk left unchanged.\r\n");
+                    serial_write(
+                        b"Requested size is unavailable or invalid; disk left unchanged.\r\n",
+                    );
                     return;
                 }
             };
 
-            serial_write(b"Proposed FAT32 partition: LBA ");
+            serial_write(b"Proposed JFS partition: LBA ");
             serial_write_u64(plan.start_lba);
             serial_write(b" through ");
             serial_write_u64(plan.end_lba_inclusive());
@@ -534,23 +568,25 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             }
             match vfs::commit_root_provisioning(plan) {
                 Ok(info) => report_mounted_root(info, true),
-                Err(_) => serial_write(b"FAT32 provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
+                Err(_) => serial_write(b"JFS provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
             }
         }
         Err(vfs::VfsError::Fat32(_)) => {
-            serial_write(b"An existing FAT32-typed partition appears damaged or unsupported; disk left unchanged.\r\n");
+            serial_write(b"An existing FAT32 compatibility partition appears damaged or unsupported; disk left unchanged.\r\n");
             if vfs_test {
-                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+                fail_storage_self_test(b"requested root filesystem could not be mounted");
             }
         }
         Err(vfs::VfsError::Partition(_)) => {
             serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
             if vfs_test {
-                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
+                fail_storage_self_test(b"requested root filesystem could not be mounted");
             }
         }
         Err(_) => {
-            serial_write(b"WARNING: FAT32 VFS initialization failed; disk left unchanged.\r\n");
+            serial_write(
+                b"WARNING: root filesystem initialization failed; disk left unchanged.\r\n",
+            );
             if vfs_test {
                 fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
             }
@@ -558,13 +594,327 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
     }
 }
 
-fn run_vfs_self_test() {
+fn run_jfs_vfs_self_test() {
+    serial_write(b"SHINU_VFS_JFS_TEST_BEGIN\r\n");
+    let mut a = match vfs::create(b"/tmp/jfs-a.bin") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the first fragmented test file"),
+    };
+    let mut b = match vfs::create(b"/tmp/jfs-b.bin") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the second fragmented test file"),
+    };
+    let a_block = alloc::vec![0xA5; crate::jfs::BLOCK_SIZE];
+    let b_block = alloc::vec![0x5A; crate::jfs::BLOCK_SIZE];
+    if vfs::write(&mut a, &a_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+        || vfs::write(&mut b, &b_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+    {
+        fail_storage_self_test(b"JFS initial file writes failed");
+    }
+    for _ in 0..3 {
+        if vfs::write(&mut a, &a_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+            || vfs::write(&mut b, &b_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+        {
+            fail_storage_self_test(b"JFS fragmented allocation failed");
+        }
+    }
+    if vfs::write(&mut a, &a_block).ok() != Some(crate::jfs::BLOCK_SIZE)
+        || a.size() != (5 * crate::jfs::BLOCK_SIZE) as u64
+    {
+        fail_storage_self_test(b"JFS external extent-tree allocation failed");
+    }
+    if a.seek(0).is_err() {
+        fail_storage_self_test(b"JFS fragmented file seek failed");
+    }
+    let mut contents = alloc::vec![0u8; 5 * crate::jfs::BLOCK_SIZE];
+    if vfs::read(&mut a, &mut contents).ok() != Some(contents.len())
+        || contents
+            .chunks_exact(crate::jfs::BLOCK_SIZE)
+            .any(|block| block.iter().any(|byte| *byte != 0xA5))
+    {
+        fail_storage_self_test(b"JFS external extent-tree read-back failed");
+    }
+    if a.set_len((4 * crate::jfs::BLOCK_SIZE) as u64).is_err() {
+        fail_storage_self_test(b"JFS extent-tree truncation failed");
+    }
+    drop(a);
+    drop(b);
 
-    if split_two_paths(b"\"old long name.txt\" \"new long name.txt\"")
-        .is_none_or(|(source, destination)| {
+    if vfs::rename(b"/tmp/jfs-a.bin", b"/tmp/jfs-renamed.bin").is_err() {
+        fail_storage_self_test(b"JFS file rename failed");
+    }
+    if vfs::copy(b"/tmp/jfs-b.bin", b"/tmp/jfs-copy.bin").ok()
+        != Some((4 * crate::jfs::BLOCK_SIZE) as u64)
+    {
+        fail_storage_self_test(b"JFS file copy failed");
+    }
+    if vfs::remove_file(b"/tmp/jfs-renamed.bin").is_err()
+        || vfs::remove_file(b"/tmp/jfs-b.bin").is_err()
+        || vfs::remove_file(b"/tmp/jfs-copy.bin").is_err()
+    {
+        fail_storage_self_test(b"JFS file removal failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_EXTENT_TREE_OK\r\n");
+
+    if vfs::create_directory(b"/tmp/jfs-dir").is_err() {
+        fail_storage_self_test(b"JFS directory creation failed");
+    }
+    for index in 0..190 {
+        let path = alloc::format!("/tmp/jfs-dir/f{index:03}.txt");
+        let file = match vfs::create(path.as_bytes()) {
+            Ok(file) => file,
+            Err(_) => fail_storage_self_test(b"JFS multi-block directory entry creation failed"),
+        };
+        drop(file);
+    }
+    let mut entries = 0usize;
+    if vfs::list_directory(b"/tmp/jfs-dir", |_| entries += 1).is_err() || entries != 190 {
+        fail_storage_self_test(b"JFS multi-block directory iteration failed");
+    }
+    let directory = match vfs::open_directory(b"/tmp/jfs-dir") {
+        Ok(directory) => directory,
+        Err(_) => fail_storage_self_test(b"JFS directory handle open failed"),
+    };
+    if vfs::remove_directory(b"/tmp/jfs-dir") != Err(vfs::VfsError::Busy) {
+        fail_storage_self_test(b"JFS removed a directory with a live handle");
+    }
+    drop(directory);
+    for index in 0..190 {
+        let path = alloc::format!("/tmp/jfs-dir/f{index:03}.txt");
+        if vfs::remove_file(path.as_bytes()).is_err() {
+            fail_storage_self_test(b"JFS multi-block directory file cleanup failed");
+        }
+    }
+    if vfs::remove_directory(b"/tmp/jfs-dir").is_err() {
+        fail_storage_self_test(b"JFS empty multi-block directory removal failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_DIRECTORY_GROWTH_OK\r\n");
+
+    if vfs::create_directory(b"/tmp/jfs-from").is_err()
+        || vfs::create_directory(b"/tmp/jfs-to").is_err()
+    {
+        fail_storage_self_test(b"JFS cross-directory setup failed");
+    }
+    let mut nested = match vfs::create(b"/tmp/jfs-from/nested.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS nested file creation failed"),
+    };
+    if vfs::write(&mut nested, b"Jidaifs filesystem test").is_err() {
+        fail_storage_self_test(b"JFS nested file write failed");
+    }
+    drop(nested);
+    if vfs::rename(b"/tmp/jfs-from/nested.txt", b"/tmp/jfs-to/nested.txt").is_err()
+        || vfs::remove_directory(b"/tmp/jfs-from").is_err()
+    {
+        fail_storage_self_test(b"JFS cross-directory move failed");
+    }
+    let mut nested = match vfs::open(b"/tmp/jfs-to/nested.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS moved file could not be reopened"),
+    };
+    let mut moved = [0u8; 32];
+    let expected = b"Jidaifs filesystem test";
+    if vfs::read(&mut nested, &mut moved).ok() != Some(expected.len())
+        || &moved[..expected.len()] != expected
+    {
+        fail_storage_self_test(b"JFS cross-directory move changed file contents");
+    }
+    drop(nested);
+    if vfs::remove_file(b"/tmp/jfs-to/nested.txt").is_err()
+        || vfs::remove_directory(b"/tmp/jfs-to").is_err()
+    {
+        fail_storage_self_test(b"JFS nested file cleanup failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_MUTATIONS_OK\r\n");
+
+    let unicode_path = "/tmp/résumé-資料.txt".as_bytes();
+    let mut upper = match vfs::create(b"/tmp/Jfs-Case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the uppercase case-test name"),
+    };
+    let mut lower = match vfs::create(b"/tmp/jfs-case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create the lowercase case-test name"),
+    };
+    let mut unicode = match vfs::create(unicode_path) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS could not create a UTF-8 filename"),
+    };
+    if vfs::write(&mut upper, b"UPPER").ok() != Some(5)
+        || vfs::write(&mut lower, b"lower").ok() != Some(5)
+        || vfs::write(&mut unicode, b"UTF-8").ok() != Some(5)
+    {
+        fail_storage_self_test(b"JFS case-sensitive or UTF-8 file writes failed");
+    }
+    drop(upper);
+    drop(lower);
+    drop(unicode);
+
+    let mut upper = match vfs::open(b"/tmp/Jfs-Case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS uppercase filename lookup failed"),
+    };
+    let mut lower = match vfs::open(b"/tmp/jfs-case.txt") {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS lowercase filename lookup failed"),
+    };
+    let mut unicode = match vfs::open(unicode_path) {
+        Ok(file) => file,
+        Err(_) => fail_storage_self_test(b"JFS UTF-8 filename lookup failed"),
+    };
+    let mut upper_bytes = [0u8; 5];
+    let mut lower_bytes = [0u8; 5];
+    let mut unicode_bytes = [0u8; 5];
+    if vfs::read(&mut upper, &mut upper_bytes).ok() != Some(5)
+        || vfs::read(&mut lower, &mut lower_bytes).ok() != Some(5)
+        || vfs::read(&mut unicode, &mut unicode_bytes).ok() != Some(5)
+        || &upper_bytes != b"UPPER"
+        || &lower_bytes != b"lower"
+        || &unicode_bytes != b"UTF-8"
+    {
+        fail_storage_self_test(b"JFS case-sensitive or UTF-8 file read-back failed");
+    }
+    drop(upper);
+    drop(lower);
+    drop(unicode);
+    if !matches!(
+        vfs::open(b"/tmp/JFS-CASE.txt"),
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound))
+    ) {
+        fail_storage_self_test(b"JFS incorrectly folded case during path lookup");
+    }
+    if vfs::remove_file(b"/tmp/Jfs-Case.txt").is_err()
+        || vfs::remove_file(b"/tmp/jfs-case.txt").is_err()
+        || vfs::remove_file(unicode_path).is_err()
+    {
+        fail_storage_self_test(b"JFS case-sensitive and UTF-8 test cleanup failed");
+    }
+    serial_write(b"SHINU_VFS_JFS_NAMES_OK\r\n");
+
+    run_jfs_reboot_persistence_self_test();
+    run_jfs_exec_fixture_self_test();
+    serial_write(b"SHINU_VFS_JFS_TEST_OK\r\n");
+}
+
+fn build_jfs_exec_test_elf() -> Vec<u8> {
+    const CODE: [u8; 35] = [
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, SYS_WRITE
+        0xBF, 0x01, 0x00, 0x00, 0x00, // mov edi, STDOUT
+        0x48, 0x8D, 0x35, 0x12, 0x00, 0x00, 0x00, // lea rsi, [rip + message]
+        0xBA, 0x13, 0x00, 0x00, 0x00, // mov edx, message length
+        0xCD, 0x80, // int 0x80
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, SYS_EXIT
+        0x31, 0xFF, // xor edi, edi
+        0xCD, 0x80, // int 0x80
+        0x0F, 0x0B, // ud2 if exit unexpectedly returns
+    ];
+    const MESSAGE: &[u8] = b"SHINU_JFS_EXEC_OK\r\n";
+    fn put_u16(image: &mut [u8], offset: usize, value: u16) {
+        image[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(image: &mut [u8], offset: usize, value: u32) {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u64(image: &mut [u8], offset: usize, value: u64) {
+        image[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    let segment_size = (CODE.len() + MESSAGE.len()) as u64;
+    let mut image = alloc::vec![0u8; 0x1000 + segment_size as usize];
+    image[..4].copy_from_slice(b"\x7FELF");
+    image[4] = 2;
+    image[5] = 1;
+    image[6] = 1;
+    put_u16(&mut image, 16, 2);
+    put_u16(&mut image, 18, 0x3E);
+    put_u32(&mut image, 20, 1);
+    put_u64(&mut image, 24, 0x0040_0000);
+    put_u64(&mut image, 32, 64);
+    put_u32(&mut image, 48, 0);
+    put_u16(&mut image, 52, 64);
+    put_u16(&mut image, 54, 56);
+    put_u16(&mut image, 56, 1);
+    put_u16(&mut image, 58, 64);
+
+    put_u32(&mut image, 64, 1);
+    put_u32(&mut image, 68, 5);
+    put_u64(&mut image, 72, 0x1000);
+    put_u64(&mut image, 80, 0x0040_0000);
+    put_u64(&mut image, 88, 0);
+    put_u64(&mut image, 96, segment_size);
+    put_u64(&mut image, 104, segment_size);
+    put_u64(&mut image, 112, 4096);
+
+    image[0x1000..0x1000 + CODE.len()].copy_from_slice(&CODE);
+    image[0x1000 + CODE.len()..].copy_from_slice(MESSAGE);
+    image
+}
+
+fn run_jfs_exec_fixture_self_test() {
+    const PATH: &[u8] = b"/bin/sh.elf";
+    let expected = build_jfs_exec_test_elf();
+    match vfs::open(PATH) {
+        Ok(mut file) => {
+            if file.size() != expected.len() as u64 {
+                fail_storage_self_test(b"JFS executable fixture size changed across reboot");
+            }
+            let mut actual = alloc::vec![0u8; expected.len()];
+            if vfs::read(&mut file, &mut actual).ok() != Some(expected.len()) || actual != expected
+            {
+                fail_storage_self_test(b"JFS executable fixture changed across reboot");
+            }
+            serial_write(b"SHINU_VFS_JFS_EXEC_FIXTURE_PERSISTED\r\n");
+        }
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
+            let mut file = match vfs::create(PATH) {
+                Ok(file) => file,
+                Err(_) => fail_storage_self_test(b"JFS executable fixture creation failed"),
+            };
+            if vfs::write(&mut file, &expected).ok() != Some(expected.len()) {
+                fail_storage_self_test(b"JFS executable fixture write failed");
+            }
+            drop(file);
+            serial_write(b"SHINU_VFS_JFS_EXEC_FIXTURE_CREATED\r\n");
+        }
+        Err(_) => fail_storage_self_test(b"JFS executable fixture lookup failed"),
+    }
+}
+
+fn run_jfs_reboot_persistence_self_test() {
+    const PATH: &[u8] = b"/var/.shinu-jfs-reboot-marker";
+    const CONTENT: &[u8] = b"SHINU-JFS-REBOOT-PERSISTENCE-V1";
+    match vfs::open(PATH) {
+        Ok(mut file) => {
+            let mut actual = [0u8; CONTENT.len()];
+            if file.size() != CONTENT.len() as u64
+                || vfs::read(&mut file, &mut actual).ok() != Some(CONTENT.len())
+                || actual.as_slice() != CONTENT
+            {
+                fail_storage_self_test(b"JFS reboot persistence marker is invalid");
+            }
+            serial_write(b"SHINU_VFS_JFS_REBOOT_MOUNT_OK\r\n");
+        }
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
+            let mut file = match vfs::create(PATH) {
+                Ok(file) => file,
+                Err(_) => fail_storage_self_test(b"JFS reboot persistence marker creation failed"),
+            };
+            if vfs::write(&mut file, CONTENT).ok() != Some(CONTENT.len()) {
+                fail_storage_self_test(b"JFS reboot persistence marker write failed");
+            }
+            drop(file);
+            serial_write(b"SHINU_VFS_JFS_REBOOT_MARKER_CREATED\r\n");
+        }
+        Err(_) => fail_storage_self_test(b"JFS reboot persistence marker lookup failed"),
+    }
+}
+
+fn run_vfs_self_test() {
+    if split_two_paths(b"\"old long name.txt\" \"new long name.txt\"").is_none_or(
+        |(source, destination)| {
             source != b"old long name.txt" || destination != b"new long name.txt"
-        })
-        || split_two_paths(b"old.txt new.txt extra").is_some()
+        },
+    ) || split_two_paths(b"old.txt new.txt extra").is_some()
     {
         fail_storage_self_test(b"shell two-path parser mishandled quoted or trailing arguments");
     }
@@ -633,7 +983,6 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"FAT32 cursor was incorrect after the rewound read");
     }
 
-
     serial_write(b"SHINU_VFS_TEST_LFN_OPEN_BEGIN\r\n");
     let mut existing_long_file = match vfs::open("Existing long filename.txt".as_bytes()) {
         Ok(file) => file,
@@ -643,7 +992,8 @@ fn run_vfs_self_test() {
     const EXISTING_LONG_CONTENT: &[u8] = b"Pre-existing VFAT long filename is readable.\n";
     let mut existing_long_contents = [0u8; 64];
     serial_write(b"SHINU_VFS_TEST_LFN_READ_BEGIN\r\n");
-    let existing_long_length = match vfs::read(&mut existing_long_file, &mut existing_long_contents) {
+    let existing_long_length = match vfs::read(&mut existing_long_file, &mut existing_long_contents)
+    {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read a pre-existing VFAT long filename"),
     };
@@ -749,7 +1099,9 @@ fn run_vfs_self_test() {
 
     let recreated = match vfs::create(b"/WRITE.TXT") {
         Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"VFS did not permit a new file after releasing old handles"),
+        Err(_) => {
+            fail_storage_self_test(b"VFS did not permit a new file after releasing old handles")
+        }
     };
     drop(recreated);
     if vfs::remove_file(b"/WRITE.TXT").is_err() {
@@ -762,9 +1114,7 @@ fn run_vfs_self_test() {
         Err(_) => fail_storage_self_test(b"could not create a file-size test file"),
     };
     const TRUNCATE_INITIAL: [u8; 700] = [b'R'; 700];
-    if vfs::write(&mut truncate_file, &TRUNCATE_INITIAL).ok()
-        != Some(TRUNCATE_INITIAL.len())
-    {
+    if vfs::write(&mut truncate_file, &TRUNCATE_INITIAL).ok() != Some(TRUNCATE_INITIAL.len()) {
         fail_storage_self_test(b"could not write the initial file-size test contents");
     }
     let mut stale_truncate_handle = match vfs::open(TRUNCATE_PATH) {
@@ -785,9 +1135,7 @@ fn run_vfs_self_test() {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read a shrunken FAT32 file"),
     };
-    if truncated_prefix_length != 100
-        || truncated_prefix[..100] != [b'R'; 100]
-    {
+    if truncated_prefix_length != 100 || truncated_prefix[..100] != [b'R'; 100] {
         fail_storage_self_test(b"FAT32 shrinking changed data before the new EOF");
     }
 
@@ -828,7 +1176,9 @@ fn run_vfs_self_test() {
         Err(_) => fail_storage_self_test(b"could not read a zero-extended empty file"),
     };
     if zero_extended_length != 700 || zero_extended_file != [0u8; 700] {
-        fail_storage_self_test(b"FAT32 extending an empty file did not allocate zero-filled clusters");
+        fail_storage_self_test(
+            b"FAT32 extending an empty file did not allocate zero-filled clusters",
+        );
     }
 
     if truncate_file.seek(0).is_err()
@@ -853,7 +1203,9 @@ fn run_vfs_self_test() {
 
     if !matches!(
         truncate_file.set_len(u64::from(u32::MAX) + 1),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge))
+        Err(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::FileTooLarge
+        ))
     ) {
         fail_storage_self_test(b"FAT32 accepted a file length beyond the 32-bit size field");
     }
@@ -891,16 +1243,12 @@ fn run_vfs_self_test() {
     }
 
     const SHARED_EXTENSION_A: [u8; 100] = [b'A'; 100];
-    if vfs::write(&mut shared_writer, &SHARED_EXTENSION_A).ok()
-        != Some(SHARED_EXTENSION_A.len())
-    {
+    if vfs::write(&mut shared_writer, &SHARED_EXTENSION_A).ok() != Some(SHARED_EXTENSION_A.len()) {
         fail_storage_self_test(b"first open handle could not extend the file");
     }
 
     const SHARED_EXTENSION_B: [u8; 50] = [b'B'; 50];
-    if vfs::write(&mut stale_writer, &SHARED_EXTENSION_B).ok()
-        != Some(SHARED_EXTENSION_B.len())
-    {
+    if vfs::write(&mut stale_writer, &SHARED_EXTENSION_B).ok() != Some(SHARED_EXTENSION_B.len()) {
         fail_storage_self_test(b"second open handle could not use the refreshed cluster chain");
     }
     if stale_writer.size() != 800 {
@@ -923,7 +1271,9 @@ fn run_vfs_self_test() {
     let mut shared_tail = [0u8; 100];
     let shared_tail_length = match vfs::read(&mut stale_reader, &mut shared_tail) {
         Ok(length) => length,
-        Err(_) => fail_storage_self_test(b"third open handle could not read the extended cluster chain"),
+        Err(_) => {
+            fail_storage_self_test(b"third open handle could not read the extended cluster chain")
+        }
     };
     let mut expected_shared_tail = [b'A'; 100];
     expected_shared_tail[..50].fill(b'B');
@@ -971,7 +1321,10 @@ fn run_vfs_self_test() {
         if entry.name == "TESTDIR" && entry.is_directory() {
             saw_nested_directory = true;
         }
-    }).is_err() || !saw_nested_directory {
+    })
+    .is_err()
+        || !saw_nested_directory
+    {
         fail_storage_self_test(b"FAT32 directory listing omitted a created directory");
     }
     let mut nested = match vfs::create(b"/TESTDIR/CHILD.TXT") {
@@ -984,10 +1337,16 @@ fn run_vfs_self_test() {
     }
     let mut saw_nested_file = false;
     if vfs::list_directory(b"/TESTDIR", |entry| {
-        if entry.name == "CHILD.TXT" && !entry.is_directory() && entry.size == NESTED_CONTENT.len() as u32 {
+        if entry.name == "CHILD.TXT"
+            && !entry.is_directory()
+            && entry.size == NESTED_CONTENT.len() as u32
+        {
             saw_nested_file = true;
         }
-    }).is_err() || !saw_nested_file {
+    })
+    .is_err()
+        || !saw_nested_file
+    {
         fail_storage_self_test(b"FAT32 subdirectory listing omitted its file");
     }
     if vfs::remove_directory(b"/TESTDIR").is_ok() {
@@ -1031,7 +1390,8 @@ fn run_vfs_self_test() {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read a file by its VFAT long name"),
     };
-    if long_length != LONG_FILE_CONTENT.len() || &long_contents[..long_length] != LONG_FILE_CONTENT {
+    if long_length != LONG_FILE_CONTENT.len() || &long_contents[..long_length] != LONG_FILE_CONTENT
+    {
         fail_storage_self_test(b"VFAT long-name file read-back did not match");
     }
     serial_write(b"SHINU_VFS_LFN_READ_OK\r\n");
@@ -1041,7 +1401,10 @@ fn run_vfs_self_test() {
         if entry.name == "Long file name with spaces.txt" && !entry.is_directory() {
             saw_long_file = true;
         }
-    }).is_err() || !saw_long_file {
+    })
+    .is_err()
+        || !saw_long_file
+    {
         fail_storage_self_test(b"directory listing did not expose a VFAT long filename");
     }
     serial_write(b"SHINU_VFS_LFN_LIST_OK\r\n");
@@ -1056,7 +1419,9 @@ fn run_vfs_self_test() {
     };
     serial_write(b"SHINU_VFS_LFN_ALIAS_CREATE_OK\r\n");
     const SECOND_LONG_CONTENT: &[u8] = b"Alias collision test.";
-    if vfs::write(&mut second_long_file, SECOND_LONG_CONTENT).ok() != Some(SECOND_LONG_CONTENT.len()) {
+    if vfs::write(&mut second_long_file, SECOND_LONG_CONTENT).ok()
+        != Some(SECOND_LONG_CONTENT.len())
+    {
         fail_storage_self_test(b"could not write a second colliding long-name alias");
     }
     serial_write(b"SHINU_VFS_LFN_ALIAS_WRITE_OK\r\n");
@@ -1070,7 +1435,10 @@ fn run_vfs_self_test() {
         if entry.name == "Long file name other.txt" && entry.short_name == *b"LONGFI~2TXT" {
             saw_second_long_file = true;
         }
-    }).is_err() || !saw_second_long_file {
+    })
+    .is_err()
+        || !saw_second_long_file
+    {
         fail_storage_self_test(b"directory listing lost the generated VFAT short-name alias");
     }
     serial_write(b"SHINU_VFS_LFN_ALIAS_LIST_OK\r\n");
@@ -1081,7 +1449,9 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_LFN_CROSS_CREATE_BEGIN\r\n");
     let mut cross_cluster_file = match vfs::create(CROSS_CLUSTER_FILE_PATH) {
         Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"could not create an LFN sequence across directory clusters"),
+        Err(_) => {
+            fail_storage_self_test(b"could not create an LFN sequence across directory clusters")
+        }
     };
     serial_write(b"SHINU_VFS_LFN_CROSS_CREATE_OK\r\n");
     if vfs::write(&mut cross_cluster_file, CROSS_CLUSTER_CONTENT).ok()
@@ -1092,7 +1462,9 @@ fn run_vfs_self_test() {
     serial_write(b"SHINU_VFS_LFN_CROSS_WRITE_OK\r\n");
     let mut reopened_cross_cluster_file = match vfs::open(CROSS_CLUSTER_FILE_PATH) {
         Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"could not reopen an LFN sequence across directory clusters"),
+        Err(_) => {
+            fail_storage_self_test(b"could not reopen an LFN sequence across directory clusters")
+        }
     };
     serial_write(b"SHINU_VFS_LFN_CROSS_OPEN_OK\r\n");
     let mut cross_cluster_contents = [0u8; 64];
@@ -1101,7 +1473,9 @@ fn run_vfs_self_test() {
         &mut cross_cluster_contents,
     ) {
         Ok(length) => length,
-        Err(_) => fail_storage_self_test(b"could not read an LFN sequence across directory clusters"),
+        Err(_) => {
+            fail_storage_self_test(b"could not read an LFN sequence across directory clusters")
+        }
     };
     if cross_cluster_length != CROSS_CLUSTER_CONTENT.len()
         || &cross_cluster_contents[..cross_cluster_length] != CROSS_CLUSTER_CONTENT
@@ -1124,8 +1498,7 @@ fn run_vfs_self_test() {
     drop(cross_cluster_file);
     drop(reopened_cross_cluster_file);
 
-    const RENAMED_CROSS_CLUSTER_PATH: &[u8] =
-        b"/Renamed boundary fixture long filename.txt";
+    const RENAMED_CROSS_CLUSTER_PATH: &[u8] = b"/Renamed boundary fixture long filename.txt";
     if vfs::rename(CROSS_CLUSTER_FILE_PATH, RENAMED_CROSS_CLUSTER_PATH).is_err()
         || vfs::open(CROSS_CLUSTER_FILE_PATH).is_ok()
     {
@@ -1137,10 +1510,8 @@ fn run_vfs_self_test() {
         Err(_) => fail_storage_self_test(b"could not reopen a renamed cross-cluster LFN file"),
     };
     let mut renamed_cross_contents = [0u8; 64];
-    let renamed_cross_length = match vfs::read(
-        &mut renamed_cross_file,
-        &mut renamed_cross_contents,
-    ) {
+    let renamed_cross_length = match vfs::read(&mut renamed_cross_file, &mut renamed_cross_contents)
+    {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read a renamed cross-cluster LFN file"),
     };
@@ -1166,7 +1537,8 @@ fn run_vfs_self_test() {
         Err(_) => fail_storage_self_test(b"could not create a Unicode VFAT filename"),
     };
     serial_write(b"SHINU_VFS_UNICODE_CREATE_OK\r\n");
-    if vfs::write(&mut unicode_file, UNICODE_FILE_CONTENT).ok() != Some(UNICODE_FILE_CONTENT.len()) {
+    if vfs::write(&mut unicode_file, UNICODE_FILE_CONTENT).ok() != Some(UNICODE_FILE_CONTENT.len())
+    {
         fail_storage_self_test(b"could not write a Unicode VFAT filename");
     }
     serial_write(b"SHINU_VFS_UNICODE_WRITE_OK\r\n");
@@ -1193,7 +1565,10 @@ fn run_vfs_self_test() {
         if entry.name == "Пример документа.txt" && !entry.is_directory() {
             saw_unicode_file = true;
         }
-    }).is_err() || !saw_unicode_file {
+    })
+    .is_err()
+        || !saw_unicode_file
+    {
         fail_storage_self_test(b"directory listing did not expose a Unicode VFAT filename");
     }
     serial_write(b"SHINU_VFS_UNICODE_LIST_OK\r\n");
@@ -1241,7 +1616,9 @@ fn run_vfs_self_test() {
     drop(rename_conflict);
     if !matches!(
         vfs::rename(RENAME_SOURCE_PATH, RENAME_CONFLICT_PATH),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
+        Err(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::AlreadyExists
+        ))
     ) {
         fail_storage_self_test(b"VFS allowed renaming over an existing entry");
     }
@@ -1275,10 +1652,8 @@ fn run_vfs_self_test() {
         Err(_) => fail_storage_self_test(b"could not open the renamed 8.3 short-name file"),
     };
     let mut renamed_short_contents = [0u8; 64];
-    let renamed_short_length = match vfs::read(
-        &mut renamed_short_file,
-        &mut renamed_short_contents,
-    ) {
+    let renamed_short_length = match vfs::read(&mut renamed_short_file, &mut renamed_short_contents)
+    {
         Ok(length) => length,
         Err(_) => fail_storage_self_test(b"could not read the renamed 8.3 short-name file"),
     };
@@ -1288,8 +1663,7 @@ fn run_vfs_self_test() {
         fail_storage_self_test(b"renaming to an 8.3 name changed file contents");
     }
     drop(renamed_short_file);
-    if vfs::remove_file(b"/RENAMED.TXT").is_err()
-        || vfs::remove_file(RENAME_CONFLICT_PATH).is_err()
+    if vfs::remove_file(b"/RENAMED.TXT").is_err() || vfs::remove_file(RENAME_CONFLICT_PATH).is_err()
     {
         fail_storage_self_test(b"could not remove the file-rename test entries");
     }
@@ -1319,20 +1693,18 @@ fn run_vfs_self_test() {
 
     let mut saw_alias_safe_rename = false;
     if vfs::list_directory(b"/", |entry| {
-        if entry.name == "Collision second file.txt"
-            && entry.short_name == *b"COLLIS~3TXT"
-        {
+        if entry.name == "Collision second file.txt" && entry.short_name == *b"COLLIS~3TXT" {
             saw_alias_safe_rename = true;
         }
     })
     .is_err()
         || !saw_alias_safe_rename
     {
-        fail_storage_self_test(b"rename generated a short alias colliding with an existing long name");
+        fail_storage_self_test(
+            b"rename generated a short alias colliding with an existing long name",
+        );
     }
-    if vfs::remove_file(ALIAS_LFN_PATH).is_err()
-        || vfs::remove_file(ALIAS_RENAME_TARGET).is_err()
-    {
+    if vfs::remove_file(ALIAS_LFN_PATH).is_err() || vfs::remove_file(ALIAS_RENAME_TARGET).is_err() {
         fail_storage_self_test(b"could not remove the short-alias collision fixtures");
     }
 
@@ -1350,8 +1722,7 @@ fn run_vfs_self_test() {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create a child in the directory-rename test"),
     };
-    if vfs::write(&mut rename_child, RENAME_CHILD_CONTENT).ok()
-        != Some(RENAME_CHILD_CONTENT.len())
+    if vfs::write(&mut rename_child, RENAME_CHILD_CONTENT).ok() != Some(RENAME_CHILD_CONTENT.len())
     {
         fail_storage_self_test(b"could not write the directory-rename test child");
     }
@@ -1369,18 +1740,24 @@ fn run_vfs_self_test() {
     let mut open_child_contents = [0u8; 64];
     let open_child_length = match vfs::read(&mut open_rename_child, &mut open_child_contents) {
         Ok(length) => length,
-        Err(_) => fail_storage_self_test(b"open child handle stopped working after directory rename"),
+        Err(_) => {
+            fail_storage_self_test(b"open child handle stopped working after directory rename")
+        }
     };
     if open_child_length != RENAME_CHILD_CONTENT.len()
         || &open_child_contents[..open_child_length] != RENAME_CHILD_CONTENT
     {
-        fail_storage_self_test(b"directory rename changed data accessed through an open child handle");
+        fail_storage_self_test(
+            b"directory rename changed data accessed through an open child handle",
+        );
     }
     drop(open_rename_child);
 
     let renamed_child = match vfs::open(RENAME_CHILD_DESTINATION) {
         Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"could not open a child through the renamed directory path"),
+        Err(_) => {
+            fail_storage_self_test(b"could not open a child through the renamed directory path")
+        }
     };
     drop(renamed_child);
     serial_write(b"SHINU_VFS_CROSS_MOVE_STAGE_BEGIN\r\n");
@@ -1389,7 +1766,9 @@ fn run_vfs_self_test() {
     const MOVED_CHILD_PATH: &[u8] = b"/Rename other parent/Renamed folder/Inside file.txt";
     const NESTED_DIRECTORY_PATH: &[u8] = b"/Rename other parent/Renamed folder/Nested";
     if vfs::create_directory(RENAME_OTHER_PARENT).is_err() {
-        fail_storage_self_test(b"could not create the second parent for a cross-directory move test");
+        fail_storage_self_test(
+            b"could not create the second parent for a cross-directory move test",
+        );
     }
 
     // Existing child handles point into the moved directory's unchanged data
@@ -1407,17 +1786,23 @@ fn run_vfs_self_test() {
     let mut moved_child_contents = [0u8; 64];
     let moved_child_length = match vfs::read(&mut open_before_move, &mut moved_child_contents) {
         Ok(length) => length,
-        Err(_) => fail_storage_self_test(b"an open child handle stopped working after a directory move"),
+        Err(_) => {
+            fail_storage_self_test(b"an open child handle stopped working after a directory move")
+        }
     };
     if moved_child_length != RENAME_CHILD_CONTENT.len()
         || &moved_child_contents[..moved_child_length] != RENAME_CHILD_CONTENT
     {
-        fail_storage_self_test(b"moving a directory changed data accessed through an open child handle");
+        fail_storage_self_test(
+            b"moving a directory changed data accessed through an open child handle",
+        );
     }
     drop(open_before_move);
     let moved_child = match vfs::open(MOVED_CHILD_PATH) {
         Ok(file) => file,
-        Err(_) => fail_storage_self_test(b"could not open a child through the moved directory path"),
+        Err(_) => {
+            fail_storage_self_test(b"could not open a child through the moved directory path")
+        }
     };
     drop(moved_child);
 
@@ -1431,9 +1816,13 @@ fn run_vfs_self_test() {
             RENAME_OTHER_PARENT,
             b"/Rename other parent/Renamed folder/Nested/Parent"
         ),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath))
+        Err(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::InvalidPath
+        ))
     ) {
-        fail_storage_self_test(b"directory move did not reject a destination inside its own subtree");
+        fail_storage_self_test(
+            b"directory move did not reject a destination inside its own subtree",
+        );
     }
     if vfs::open(MOVED_CHILD_PATH).is_err() {
         fail_storage_self_test(b"cycle rejection changed the existing moved directory");
@@ -1444,7 +1833,8 @@ fn run_vfs_self_test() {
     const MOVE_FILE_SOURCE: &[u8] = b"/Rename other parent/Move source.txt";
     const MOVE_FILE_DESTINATION: &[u8] =
         b"/Rename other parent/Renamed folder/Moved file with long name.txt";
-    const MOVE_FILE_CONTENT: &[u8] = b"Cross-directory FAT32 file move preserves the cluster chain.";
+    const MOVE_FILE_CONTENT: &[u8] =
+        b"Cross-directory FAT32 file move preserves the cluster chain.";
     let mut move_file = match vfs::create(MOVE_FILE_SOURCE) {
         Ok(file) => file,
         Err(_) => fail_storage_self_test(b"could not create the cross-directory file-move source"),
@@ -1516,14 +1906,14 @@ fn run_vfs_self_test() {
 
     if !matches!(
         vfs::copy(COPY_SOURCE_PATH, COPY_EXISTING_PATH),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
+        Err(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::AlreadyExists
+        ))
     ) {
         fail_storage_self_test(b"file copy overwrote an existing destination");
     }
 
-    if vfs::copy(COPY_SOURCE_PATH, COPY_DESTINATION_PATH).ok()
-        != Some(COPY_CONTENT.len() as u64)
-    {
+    if vfs::copy(COPY_SOURCE_PATH, COPY_DESTINATION_PATH).ok() != Some(COPY_CONTENT.len() as u64) {
         fail_storage_self_test(b"could not copy a multi-cluster file to a long destination name");
     }
 
@@ -1537,10 +1927,7 @@ fn run_vfs_self_test() {
     let mut copied_contents = [0u8; 1300];
     let mut copied_total = 0usize;
     while copied_total < copied_contents.len() {
-        let bytes_read = match vfs::read(
-            &mut copied_file,
-            &mut copied_contents[copied_total..],
-        ) {
+        let bytes_read = match vfs::read(&mut copied_file, &mut copied_contents[copied_total..]) {
             Ok(length) => length,
             Err(_) => fail_storage_self_test(b"could not read back the copied file"),
         };
@@ -1701,7 +2088,7 @@ fn execute_cat(argument: &[u8]) {
     let mut file = match vfs::open(path) {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"Unable to open file on the mounted FAT32 volume\r\n");
+            serial_write(b"Unable to open file on the mounted root volume\r\n");
             return;
         }
     };
@@ -1734,7 +2121,7 @@ fn execute_exec(argument: &[u8]) {
     let mut file = match vfs::open(path) {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"Unable to open executable from the mounted FAT32 volume.\r\n");
+            serial_write(b"Unable to open executable from the mounted root volume.\r\n");
             return;
         }
     };
@@ -1827,7 +2214,9 @@ fn execute_touch(argument: &[u8]) {
 
     match vfs::create(path) {
         Ok(_) => serial_write(b"File created.\r\nSHINU_SHELL_TOUCH_OK\r\n"),
-        Err(_) => serial_write(b"Unable to create file. Check the path, name, and mounted volume.\r\n"),
+        Err(_) => {
+            serial_write(b"Unable to create file. Check the path, name, and mounted volume.\r\n")
+        }
     }
 }
 
@@ -1836,15 +2225,23 @@ fn split_path_and_text(argument: &[u8]) -> Option<(&[u8], &[u8])> {
         let closing_quote = argument[1..].iter().position(|byte| *byte == b'"')? + 1;
         let path = &argument[1..closing_quote];
         let mut content = &argument[closing_quote + 1..];
-        while content.first().is_some_and(|byte| *byte == b' ' || *byte == b'\t') {
+        while content
+            .first()
+            .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+        {
             content = &content[1..];
         }
         (!path.is_empty() && !content.is_empty()).then_some((path, content))
     } else {
-        let separator = argument.iter().position(|byte| *byte == b' ' || *byte == b'\t')?;
+        let separator = argument
+            .iter()
+            .position(|byte| *byte == b' ' || *byte == b'\t')?;
         let path = &argument[..separator];
         let mut content = &argument[separator + 1..];
-        while content.first().is_some_and(|byte| *byte == b' ' || *byte == b'\t') {
+        while content
+            .first()
+            .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+        {
             content = &content[1..];
         }
         (!path.is_empty() && !content.is_empty()).then_some((path, content))
@@ -1860,7 +2257,9 @@ fn execute_write(argument: &[u8]) {
     let mut file = match vfs::create(path) {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"Unable to create file; it may already exist or the path is invalid.\r\n");
+            serial_write(
+                b"Unable to create file; it may already exist or the path is invalid.\r\n",
+            );
             return;
         }
     };
@@ -1893,7 +2292,6 @@ fn execute_append(argument: &[u8]) {
     }
 }
 
-
 fn execute_truncate(argument: &[u8]) {
     let Some((path, length)) = split_path_and_text(argument) else {
         serial_write(b"Usage: truncate <path> <size>\r\n");
@@ -1913,14 +2311,13 @@ fn execute_truncate(argument: &[u8]) {
     };
     match file.set_len(new_size) {
         Ok(()) => serial_write(b"File length updated.\r\nSHINU_SHELL_TRUNCATE_OK\r\n"),
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge)) => {
-            serial_write(b"Requested file length exceeds the FAT32 limit.\r\n");
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge))
+        | Err(crate::vfs::VfsError::Jfs(crate::jfs::Error::FileTooLarge)) => {
+            serial_write(b"Requested file length exceeds the filesystem limit.\r\n");
         }
         Err(_) => serial_write(b"Unable to change file length.\r\n"),
     }
 }
-
-
 
 fn execute_cp(argument: &[u8]) {
     let Some((source, destination)) = split_two_paths(argument) else {
@@ -1934,10 +2331,13 @@ fn execute_cp(argument: &[u8]) {
             serial_write_u64(bytes);
             serial_write(b" bytes.\r\nSHINU_SHELL_CP_OK\r\n");
         }
-        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) => {
+        Err(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
+        | Err(crate::vfs::VfsError::Jfs(crate::jfs::Error::AlreadyExists)) => {
             serial_write(b"Copy destination already exists; it was not overwritten.\r\n");
         }
-        Err(_) => serial_write(b"Unable to copy the file. Check the source, destination, and free space.\r\n"),
+        Err(_) => serial_write(
+            b"Unable to copy the file. Check the source, destination, and free space.\r\n",
+        ),
     }
 }
 
@@ -1952,7 +2352,9 @@ fn execute_mv(argument: &[u8]) {
         Err(crate::vfs::VfsError::Busy) => {
             serial_write(b"Close all open handles before renaming a file.\r\n");
         }
-        Err(_) => serial_write(b"Unable to rename the entry. Check the source and destination.\r\n"),
+        Err(_) => {
+            serial_write(b"Unable to rename the entry. Check the source and destination.\r\n")
+        }
     }
 }
 
@@ -1968,7 +2370,9 @@ fn execute_mkdir(argument: &[u8]) {
 
     match vfs::create_directory(path) {
         Ok(()) => serial_write(b"Directory created.\r\nSHINU_SHELL_MKDIR_OK\r\n"),
-        Err(_) => serial_write(b"Unable to create directory. Check its path, name, and the mounted volume.\r\n"),
+        Err(_) => serial_write(
+            b"Unable to create directory. Check its path, name, and the mounted volume.\r\n",
+        ),
     }
 }
 
@@ -2030,9 +2434,7 @@ fn parse_decimal_u64(value: &[u8]) -> Option<u64> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        result = result
-            .checked_mul(10)?
-            .checked_add((byte - b'0') as u64)?;
+        result = result.checked_mul(10)?.checked_add((byte - b'0') as u64)?;
     }
 
     Some(result)
@@ -2137,10 +2539,10 @@ fn serial_write_i64(value: i64) {
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
 fn run_user_shell_if_available() {
-    let mut file = match vfs::open(b"/BIN/SH.ELF") {
+    let mut file = match vfs::open(b"/bin/sh.elf") {
         Ok(file) => file,
         Err(_) => {
-            serial_write(b"User shell /BIN/SH.ELF is unavailable; using kernel shell.\r\n");
+            serial_write(b"User shell /bin/sh.elf is unavailable; using kernel shell.\r\n");
             return;
         }
     };
@@ -2179,7 +2581,7 @@ fn run_user_shell_if_available() {
 
     scheduler::reset_input_wait_verification();
     scheduler::reset_ipc_wait_verification();
-    let arguments: [&[u8]; 1] = [b"/BIN/SH.ELF"];
+    let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
     let task = match scheduler::spawn_elf(&image, &arguments) {
         Ok(task) => task,
         Err(_) => {
@@ -2230,7 +2632,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         run_block_self_test();
     }
     if vfs_test {
-        run_vfs_self_test();
+        match vfs::mounted_info().map(|info| info.filesystem) {
+            Some(vfs::FilesystemType::Jfs) => run_jfs_vfs_self_test(),
+            Some(vfs::FilesystemType::Fat32) => run_vfs_self_test(),
+            None => fail_storage_self_test(b"VFS test requested without a mounted filesystem"),
+        }
     }
 
     run_user_shell_if_available();
