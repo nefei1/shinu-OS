@@ -478,8 +478,7 @@ impl Volume {
         if new_size > inode.size {
             let extra = new_blocks.checked_sub(old_blocks).ok_or(Error::CorruptMetadata)?;
             let wants_tree_reserve = extra != 0 && extents.len() == 4 && inode.extent_tree_root == 0;
-            let requested = extra.checked_add(u64::from(wants_tree_reserve)).ok_or(Error::FileTooLarge)?;
-            let mut allocated_start = 0;
+            let requested = extra.checked_add(if wants_tree_reserve { 1 } else { 0 }).ok_or(Error::FileTooLarge)?;
             if extra != 0 {
                 let (start, bitmap_target, mut bitmap) = self.find_free_data_run(
                     device,
@@ -490,9 +489,8 @@ impl Volume {
                         && last.physical_start + u64::from(last.block_count) == start
                 });
                 let needs_tree = extents.len() == 4 && inode.extent_tree_root == 0 && !can_merge;
-                let allocation_count = extra + u64::from(needs_tree);
+                let allocation_count = extra + if needs_tree { 1 } else { 0 };
                 if allocation_count > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
-                allocated_start = start;
                 let bit_start = start - self.superblock.geometry.data_start;
                 for index in 0..allocation_count {
                     let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
@@ -533,7 +531,7 @@ impl Volume {
         } else {
             let freed_data = old_blocks - new_blocks;
             let mut kept = Vec::with_capacity(extents.len());
-            let mut freed_physical: Vec<u64> = Vec::new();
+            let mut freed_ranges: Vec<(u64, u64)> = Vec::with_capacity(extents.len() + 1);
             for extent in &extents {
                 let logical_end = extent.logical_start.checked_add(u64::from(extent.block_count)).ok_or(Error::ArithmeticOverflow)?;
                 let keep = new_blocks.saturating_sub(extent.logical_start).min(u64::from(extent.block_count));
@@ -542,20 +540,24 @@ impl Volume {
                 }
                 let first_free_logical = extent.logical_start + keep;
                 if first_free_logical < logical_end {
-                    let first_physical = extent.physical_start + keep;
-                    for offset in 0..(logical_end - first_free_logical) {
-                        freed_physical.push(first_physical + offset);
-                    }
+                    freed_ranges.push((extent.physical_start + keep, logical_end - first_free_logical));
                 }
             }
             let free_tree = inode.extent_tree_root != 0 && kept.len() <= 4;
-            if free_tree { freed_physical.push(inode.extent_tree_root); }
+            if free_tree { freed_ranges.push((inode.extent_tree_root, 1)); }
             let bits_per_block = (BLOCK_SIZE * 8) as u64;
             let mut bitmap_indices: Vec<u64> = Vec::new();
-            for physical in &freed_physical {
-                let relative = physical.checked_sub(self.superblock.geometry.data_start).ok_or(Error::CorruptMetadata)?;
-                let index = relative / bits_per_block;
-                if !bitmap_indices.contains(&index) { bitmap_indices.push(index); }
+            for (start, count) in &freed_ranges {
+                let first = start.checked_sub(self.superblock.geometry.data_start).ok_or(Error::CorruptMetadata)?;
+                let last = first.checked_add(*count - 1).ok_or(Error::ArithmeticOverflow)?;
+                for index in first / bits_per_block..=last / bits_per_block {
+                    if !bitmap_indices.contains(&index) {
+                        bitmap_indices.push(index);
+                        if bitmap_indices.len() + 2 > MAX_TRANSACTION_BLOCKS {
+                            return Err(Error::TransactionTooLarge);
+                        }
+                    }
+                }
             }
             if bitmap_indices.len() + 2 > MAX_TRANSACTION_BLOCKS { return Err(Error::TransactionTooLarge); }
             for index in bitmap_indices {
@@ -564,20 +566,22 @@ impl Volume {
                 read_block(device, self.partition_start_lba, target, &mut bitmap)?;
                 bitmap_updates.push((target, bitmap));
             }
-            for physical in freed_physical {
-                let relative = physical - self.superblock.geometry.data_start;
-                let index = relative / bits_per_block;
-                let bit = (relative % bits_per_block) as usize;
-                let bitmap = &mut bitmap_updates.iter_mut()
-                    .find(|item| item.0 == self.superblock.geometry.block_bitmap_start + index)
-                    .ok_or(Error::CorruptMetadata)?.1;
-                if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
-                bitmap[bit / 8] &= !(1 << (bit % 8));
+            for (start, count) in freed_ranges {
+                for offset in 0..count {
+                    let relative = start + offset - self.superblock.geometry.data_start;
+                    let index = relative / bits_per_block;
+                    let bit = (relative % bits_per_block) as usize;
+                    let bitmap = &mut bitmap_updates.iter_mut()
+                        .find(|item| item.0 == self.superblock.geometry.block_bitmap_start + index)
+                        .ok_or(Error::CorruptMetadata)?.1;
+                    if bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
+                    bitmap[bit / 8] &= !(1 << (bit % 8));
+                }
             }
             inode.allocated_blocks = new_blocks;
             let tree_root = if kept.len() > 4 { inode.extent_tree_root } else { 0 };
             tree_node_image = self.set_extent_list(&mut inode, &kept, tree_root)?;
-            freed_delta = freed_data + u64::from(free_tree);
+            freed_delta = freed_data + if free_tree { 1 } else { 0 };
             extents = kept;
             if new_size != 0 && new_size % BLOCK_SIZE as u64 != 0 {
                 let logical = (new_size - 1) / BLOCK_SIZE as u64;
@@ -621,7 +625,6 @@ impl Volume {
                 return Err(Error::Block(error));
             }
         }
-        let _ = allocated_start;
         Ok(())
     }
 
@@ -860,6 +863,12 @@ impl Volume {
             if count == 0 || count > MAX_EXTENT_TREE_EXTENTS {
                 return Err(Error::CorruptMetadata);
             }
+            let relative = inode.extent_tree_root.checked_sub(self.superblock.geometry.data_start).ok_or(Error::CorruptMetadata)?;
+            let bitmap_index = relative / (BLOCK_SIZE * 8) as u64;
+            let bit = (relative % (BLOCK_SIZE * 8) as u64) as usize;
+            let mut allocation_bitmap = [0u8; BLOCK_SIZE];
+            read_block(device, self.partition_start_lba, self.superblock.geometry.block_bitmap_start + bitmap_index, &mut allocation_bitmap)?;
+            if allocation_bitmap[bit / 8] & (1 << (bit % 8)) == 0 { return Err(Error::CorruptMetadata); }
             let stored = get_u32(&node, BLOCK_SIZE - 4)?;
             let mut checked = node;
             checked[BLOCK_SIZE - 4..].fill(0);

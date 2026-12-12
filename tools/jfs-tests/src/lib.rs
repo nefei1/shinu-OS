@@ -504,4 +504,39 @@ mod tests {
         assert!(reused_identity.generation > old_identity.generation);
     }
 
+
+    #[test]
+    fn jfs_external_extent_tree_maps_fragmented_file_data() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0x99; 16]).unwrap();
+        let initial_free = volume.info().free_blocks_hint;
+        let mut a = volume.create(&mut disk, b"/etc/a.bin").unwrap();
+        let mut b = volume.create(&mut disk, b"/etc/b.bin").unwrap();
+        let a_block = [0xA5; BLOCK_SIZE];
+        let b_block = [0x5A; BLOCK_SIZE];
+
+        volume.write(&mut disk, &mut a, &a_block).unwrap();
+        volume.write(&mut disk, &mut b, &b_block).unwrap();
+        for _ in 0..3 {
+            volume.write(&mut disk, &mut a, &a_block).unwrap();
+            volume.write(&mut disk, &mut b, &b_block).unwrap();
+        }
+        volume.write(&mut disk, &mut a, &a_block).unwrap();
+        assert_eq!(a.size(), (5 * BLOCK_SIZE) as u64);
+        assert_eq!(volume.info().free_blocks_hint, initial_free - 10);
+
+        volume.seek(&mut disk, &mut a, 0).unwrap();
+        let mut contents = alloc::vec![0u8; 5 * BLOCK_SIZE];
+        assert_eq!(volume.read(&mut disk, &mut a, &mut contents).unwrap(), contents.len());
+        for block in contents.chunks_exact(BLOCK_SIZE) {
+            assert!(block.iter().all(|byte| *byte == 0xA5));
+        }
+
+        volume.set_len(&mut disk, &mut a, (4 * BLOCK_SIZE) as u64).unwrap();
+        assert_eq!(volume.info().free_blocks_hint, initial_free - 8);
+        let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
+        let reopened = mounted.open(&mut disk, b"/etc/a.bin").unwrap();
+        assert_eq!(reopened.size(), (4 * BLOCK_SIZE) as u64);
+    }
+
 }
