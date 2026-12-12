@@ -101,6 +101,8 @@ enum TaskState {
     Waiting,
     WaitingInput,
     WaitingIpc,
+    WaitingPipeRead,
+    WaitingPipeWrite,
     Terminated,
 }
 
@@ -152,6 +154,8 @@ struct UserFile {
 enum UserDescriptor {
     File(UserFile),
     Directory(vfs::Directory),
+    PipeRead(crate::pipe_abi::PipeIdentity),
+    PipeWrite(crate::pipe_abi::PipeIdentity),
 }
 
 impl UserPage {
@@ -180,6 +184,10 @@ impl Drop for UserPage {
     }
 }
 
+#[derive(Clone, Copy)]
+struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity> }
+impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None } } }
+
 struct Task {
     stack: ThreadStack,
     fx_state: FxState,
@@ -187,6 +195,9 @@ struct Task {
     wake_at_tick: u64,
     generation: u64,
     waiting_for: Option<TaskId>,
+    waiting_pipe: Option<crate::pipe_abi::PipeIdentity>,
+    stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
+    stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
     parent: Option<TaskId>,
     process_id: u64,
     completion_consumed: bool,
@@ -219,6 +230,9 @@ impl Task {
             wake_at_tick: 0,
             generation: 0,
             waiting_for: None,
+            waiting_pipe: None,
+            stdin_pipe: None,
+            stdout_pipe: None,
             parent: None,
             process_id: 0,
             completion_consumed: true,
@@ -366,6 +380,9 @@ pub enum SchedulerError {
     TaskGenerationExhausted,
     ProcessIdExhausted,
     IpcPermissionCapacity,
+    PipeInvariant,
+    InvalidPipeDescriptor,
+    PipeDirectionMismatch,
     NotUserTask,
     SchedulerInactive,
     InvalidUserProgram,
@@ -388,6 +405,11 @@ pub enum UserFileError {
     IsDirectory,
     NotDirectory,
     DirectoryBufferTooSmall,
+    BrokenPipe,
+    PipeInvariant,
+    PipeTableFull,
+    PipeGenerationExhausted,
+    PipeDirectionMismatch,
     Vfs(vfs::VfsError),
 }
 
@@ -509,6 +531,9 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.user_mapping_quarantined = false;
     task.wake_at_tick = 0;
     task.waiting_for = None;
+    task.waiting_pipe = None;
+    task.stdin_pipe = None;
+    task.stdout_pipe = None;
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
@@ -681,6 +706,9 @@ fn prepare_user_task(
     task.saved_stack_pointer = frame_address;
     task.wake_at_tick = 0;
     task.waiting_for = None;
+    task.waiting_pipe = None;
+    task.stdin_pipe = None;
+    task.stdout_pipe = None;
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
@@ -692,9 +720,46 @@ fn prepare_user_task(
     true
 }
 
-fn close_user_files(task: &mut Task) {
-    for file in &mut task.user_files {
-        drop(file.take());
+fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::PipeIdentity) {
+    for task in state.tasks.iter_mut().take(state.task_count) {
+        if task.waiting_pipe == Some(identity)
+            && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
+        { task.state = TaskState::Ready; }
+    }
+}
+
+fn close_user_files(state: &mut SchedulerState, slot: usize) {
+    for index in 0..MAX_USER_FILES {
+        let descriptor = state.tasks[slot].user_files[index].take();
+        match descriptor {
+            Some(UserDescriptor::PipeRead(identity)) => {
+                if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
+                    crate::pipes::quarantine(identity);
+                }
+                wake_pipe_waiters(state, identity);
+            }
+            Some(UserDescriptor::PipeWrite(identity)) => {
+                if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Write).is_err() {
+                    crate::pipes::quarantine(identity);
+                }
+                wake_pipe_waiters(state, identity);
+            }
+            other => drop(other),
+        }
+    }
+    let stdin = state.tasks[slot].stdin_pipe.take();
+    let stdout = state.tasks[slot].stdout_pipe.take();
+    if let Some(identity) = stdin {
+        if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
+            crate::pipes::quarantine(identity);
+        }
+        wake_pipe_waiters(state, identity);
+    }
+    if let Some(identity) = stdout {
+        if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Write).is_err() {
+            crate::pipes::quarantine(identity);
+        }
+        wake_pipe_waiters(state, identity);
     }
 }
 
@@ -724,9 +789,9 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
 
     let mut released_heap_pages = 0usize;
     let mut released_mapping_pages = 0usize;
+    close_user_files(state, slot);
     let handles = {
         let task = &mut state.tasks[slot];
-        close_user_files(task);
         // Drop the address space before releasing private frames. No stale PTE
         // can retain access when the final physical frame is returned.
         drop(task.address_space.take());
@@ -925,7 +990,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 }
             }
 
-            close_user_files(&mut state.tasks[current]);
+            close_user_files(state, current);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
@@ -1219,6 +1284,69 @@ pub fn notify_input_ready() {
     }
 }
 
+
+/// Exposes the current interrupt state to the pipe subsystem.
+pub(crate) fn interrupts_are_disabled_for_pipe() -> bool { interrupts_are_disabled() }
+
+/// Wakes tasks waiting on either condition for this exact pipe generation.
+pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if state.active {
+        for task in state.tasks.iter_mut().take(state.task_count) {
+            if task.waiting_pipe == Some(identity)
+                && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
+            { task.state = TaskState::Ready; }
+        }
+    }
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+}
+
+/// Parks the current ring-3 task until the pipe predicate becomes true.
+/// Predicate checks and publication of the wait state share the CLI boundary.
+pub fn wait_for_pipe(
+    identity: crate::pipe_abi::PipeIdentity,
+    writing: bool,
+    ready: fn(crate::pipe_abi::PipeIdentity) -> bool,
+) -> Result<(), ()> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let setup = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if !state.active || current >= state.task_count
+            || !state.tasks[current].user_mode
+            || state.tasks[current].state != TaskState::Running
+        { Err(()) }
+        else if ready(identity) { Ok(None) }
+        else {
+            state.tasks[current].waiting_pipe = Some(identity);
+            state.tasks[current].state = if writing { TaskState::WaitingPipeWrite } else { TaskState::WaitingPipeRead };
+            Ok(Some(current))
+        }
+    };
+    let current = match setup {
+        Err(()) => { if restore_interrupts { unsafe { asm!("sti", options(nostack)); } } return Err(()); }
+        Ok(None) => { if restore_interrupts { unsafe { asm!("sti", options(nostack)); } } return Ok(()); }
+        Ok(Some(current)) => current,
+    };
+    loop {
+        unsafe { asm!("sti", "hlt", options(nostack)); }
+        unsafe { asm!("cli", options(nostack)); }
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if state.current_task == current && ready(identity) {
+            state.tasks[current].state = TaskState::Running;
+            state.tasks[current].waiting_pipe = None;
+            if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+            return Ok(());
+        }
+        if state.current_task == current && state.tasks[current].state == TaskState::Running {
+            state.tasks[current].state = if writing { TaskState::WaitingPipeWrite } else { TaskState::WaitingPipeRead };
+        }
+    }
+}
+
 /// Sleeps for at least the requested number of milliseconds.
 ///
 /// Durations are rounded up to the scheduler's 100 Hz tick interval.
@@ -1357,6 +1485,7 @@ fn enqueue_user_task(
     user_stack_pointer: u64,
     parent: Option<TaskId>,
     expose_process_identity: bool,
+    stdio: StdioBindings,
 ) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
     let mut address_space = Some(address_space);
     let restore_interrupts = !interrupts_are_disabled();
@@ -1427,23 +1556,46 @@ fn enqueue_user_task(
                                     // Preserve every completion until wait consumes it
                                     // or a user parent explicitly detaches the child.
                                     task.completion_consumed = false;
-                                    let task_id = TaskId { slot, generation };
+                                    let retain_result = (|| {
+                                        if let Some(identity) = stdio.stdin {
+                                            crate::pipes::retain(identity, crate::pipe_abi::EndpointDirection::Read)
+                                                .map_err(map_pipe_spawn_error)?;
+                                        }
+                                        if let Some(identity) = stdio.stdout {
+                                            if let Err(error) = crate::pipes::retain(identity, crate::pipe_abi::EndpointDirection::Write) {
+                                                if let Some(stdin) = stdio.stdin {
+                                                    let _ = crate::pipes::close(stdin, crate::pipe_abi::EndpointDirection::Read);
+                                                }
+                                                return Err(map_pipe_spawn_error(error));
+                                            }
+                                        }
+                                        Ok(())
+                                    })();
+                                    if let Err(error) = retain_result {
+                                        release_user_resources(state, slot);
+                                        state.tasks[slot].state = TaskState::Empty;
+                                        Err(error)
+                                    } else {
+                                        state.tasks[slot].stdin_pipe = stdio.stdin;
+                                        state.tasks[slot].stdout_pipe = stdio.stdout;
+                                        let task_id = TaskId { slot, generation };
 
-                                    // Grant child-to-parent messaging before interrupts
-                                    // are restored and the new Ready task can be scheduled.
-                                    let grant_result = match (parent, process_id) {
-                                        (Some(parent_id), Some(child_pid)) => state.tasks[parent_id.slot]
-                                            .ipc_senders
-                                            .allow(child_pid.as_raw())
-                                            .map_err(|_| SchedulerError::IpcPermissionCapacity),
-                                        _ => Ok(()),
-                                    };
-                                    match grant_result {
-                                        Ok(()) => Ok((task_id, process_id)),
-                                        Err(error) => {
-                                            release_user_resources(state, slot);
-                                            state.tasks[slot].state = TaskState::Empty;
-                                            Err(error)
+                                        // Grant child-to-parent messaging before interrupts
+                                        // are restored and the new Ready task can be scheduled.
+                                        let grant_result = match (parent, process_id) {
+                                            (Some(parent_id), Some(child_pid)) => state.tasks[parent_id.slot]
+                                                .ipc_senders
+                                                .allow(child_pid.as_raw())
+                                                .map_err(|_| SchedulerError::IpcPermissionCapacity),
+                                            _ => Ok(()),
+                                        };
+                                        match grant_result {
+                                            Ok(()) => Ok((task_id, process_id)),
+                                            Err(error) => {
+                                                release_user_resources(state, slot);
+                                                state.tasks[slot].state = TaskState::Empty;
+                                                Err(error)
+                                            }
                                         }
                                     }
                                 } else {
@@ -1507,7 +1659,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     let mut user_pages = core::array::from_fn(|_| None);
     user_pages[0] = Some(code_page);
     user_pages[1] = Some(stack_page);
-    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None, false)
+    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None, false, StdioBindings::empty())
         .map(|(task_id, _)| task_id)
 }
 
@@ -1518,13 +1670,65 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
-    spawn_elf_with_parent(bytes, argv, None).map(|(task_id, _)| task_id)
+    spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty()).map(|(task_id, _)| task_id)
 }
 
 /// Starts a child for the currently running user process and returns its opaque PID.
 pub fn spawn_child_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<ProcessId, SchedulerError> {
     let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
-    spawn_elf_with_parent(bytes, argv, Some(parent))
+    spawn_elf_with_parent(bytes, argv, Some(parent), StdioBindings::empty())
+        .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
+}
+
+/// Starts a child while retaining validated pipe endpoints as its stdin/stdout.
+pub fn spawn_child_elf_with_stdio(
+    bytes: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+) -> Result<ProcessId, SchedulerError> {
+    let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let bindings_result = (|| {
+        let state = unsafe { &*SCHEDULER.0.get() };
+        if parent.slot >= state.task_count
+            || state.tasks[parent.slot].generation != parent.generation
+            || state.current_task != parent.slot
+            || state.tasks[parent.slot].state != TaskState::Running
+        { return Err(SchedulerError::NotUserTask); }
+        let task = &state.tasks[parent.slot];
+        let stdin = if stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+            None
+        } else {
+            let slot = usize::try_from(stdin_read_fd).ok()
+                .and_then(|fd| fd.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+                .filter(|&slot| slot < MAX_USER_FILES)
+                .ok_or(SchedulerError::InvalidPipeDescriptor)?;
+            match task.user_files[slot].as_ref() {
+                Some(UserDescriptor::PipeRead(identity)) => Some(*identity),
+                Some(UserDescriptor::PipeWrite(_)) => return Err(SchedulerError::PipeDirectionMismatch),
+                _ => return Err(SchedulerError::InvalidPipeDescriptor),
+            }
+        };
+        let stdout = if stdout_write_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+            None
+        } else {
+            let slot = usize::try_from(stdout_write_fd).ok()
+                .and_then(|fd| fd.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+                .filter(|&slot| slot < MAX_USER_FILES)
+                .ok_or(SchedulerError::InvalidPipeDescriptor)?;
+            match task.user_files[slot].as_ref() {
+                Some(UserDescriptor::PipeWrite(identity)) => Some(*identity),
+                Some(UserDescriptor::PipeRead(_)) => return Err(SchedulerError::PipeDirectionMismatch),
+                _ => return Err(SchedulerError::InvalidPipeDescriptor),
+            }
+        };
+        Ok(StdioBindings { stdin, stdout })
+    })();
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    let bindings = bindings_result?;
+    spawn_elf_with_parent(bytes, argv, Some(parent), bindings)
         .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
 }
 
@@ -1532,6 +1736,7 @@ fn spawn_elf_with_parent(
     bytes: &[u8],
     argv: &[&[u8]],
     parent: Option<TaskId>,
+    stdio: StdioBindings,
 ) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
     let image = elf::parse(bytes).map_err(SchedulerError::Elf)?;
     let mut address_space =
@@ -1616,6 +1821,7 @@ fn spawn_elf_with_parent(
         user_stack_pointer,
         parent,
         true,
+        stdio,
     )
 }
 
@@ -1930,6 +2136,50 @@ pub fn list_user_open_handles(
     Ok(())
 }
 
+fn map_pipe_spawn_error(error: crate::pipes::PipeIoError) -> SchedulerError {
+    match error {
+        crate::pipes::PipeIoError::InvalidDescriptor => SchedulerError::InvalidPipeDescriptor,
+        crate::pipes::PipeIoError::DirectionMismatch => SchedulerError::PipeDirectionMismatch,
+        crate::pipes::PipeIoError::Invariant
+        | crate::pipes::PipeIoError::SchedulerUnavailable
+        | crate::pipes::PipeIoError::NoCapacity
+        | crate::pipes::PipeIoError::GenerationExhausted
+        | crate::pipes::PipeIoError::InvalidWriteSize
+        | crate::pipes::PipeIoError::BrokenPipe => SchedulerError::PipeInvariant,
+    }
+}
+
+fn map_pipe_io_error(error: crate::pipes::PipeIoError) -> UserFileError {
+    match error {
+        crate::pipes::PipeIoError::InvalidDescriptor => UserFileError::InvalidDescriptor,
+        crate::pipes::PipeIoError::DirectionMismatch => UserFileError::PipeDirectionMismatch,
+        crate::pipes::PipeIoError::InvalidWriteSize => UserFileError::InvalidFlags,
+        crate::pipes::PipeIoError::BrokenPipe => UserFileError::BrokenPipe,
+        crate::pipes::PipeIoError::Invariant | crate::pipes::PipeIoError::SchedulerUnavailable => UserFileError::PipeInvariant,
+        crate::pipes::PipeIoError::NoCapacity => UserFileError::PipeTableFull,
+        crate::pipes::PipeIoError::GenerationExhausted => UserFileError::PipeGenerationExhausted,
+    }
+}
+
+/// Creates one anonymous pipe and installs its read and write endpoints in two
+/// free process-local descriptor slots.
+pub fn create_user_pipe() -> Result<(u64, u64), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_task;
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut free = state.tasks[current].user_files.iter().enumerate()
+        .filter_map(|(index, descriptor)| descriptor.is_none().then_some(index));
+    let read_slot = free.next().ok_or(UserFileError::PipeTableFull)?;
+    let write_slot = free.next().ok_or(UserFileError::PipeTableFull)?;
+    let identity = crate::pipes::create().map_err(map_pipe_io_error)?;
+    state.tasks[current].user_files[read_slot] = Some(UserDescriptor::PipeRead(identity));
+    state.tasks[current].user_files[write_slot] = Some(UserDescriptor::PipeWrite(identity));
+    Ok(((read_slot + USER_FILE_DESCRIPTOR_BASE) as u64, (write_slot + USER_FILE_DESCRIPTOR_BASE) as u64))
+}
+
 /// Opens a file or directory in the current user process and returns a
 /// process-local descriptor. Directory descriptors share the same four slots.
 pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
@@ -1998,13 +2248,31 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
     Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
 
-/// Reads from a readable regular-file descriptor owned by the current process.
+/// Reads from a readable file or pipe descriptor owned by the current process.
 pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
         .ok()
         .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
         .filter(|&slot| slot < MAX_USER_FILES)
         .ok_or(UserFileError::InvalidDescriptor)?;
+
+    let pipe_identity = {
+        let _preemption = PreemptionGuard::new();
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if current >= state.task_count || !state.tasks[current].user_mode {
+            return Err(UserFileError::NotUserTask);
+        }
+        match state.tasks[current].user_files[descriptor].as_ref()
+            .ok_or(UserFileError::InvalidDescriptor)? {
+            UserDescriptor::PipeRead(identity) => Some(*identity),
+            UserDescriptor::PipeWrite(_) => return Err(UserFileError::PipeDirectionMismatch),
+            _ => None,
+        }
+    };
+    if let Some(identity) = pipe_identity {
+        return crate::pipes::read(identity, output).map_err(map_pipe_io_error);
+    }
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -2027,13 +2295,31 @@ pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserF
     vfs::read(&mut file.file, output).map_err(UserFileError::Vfs)
 }
 
-/// Writes to a writable regular-file descriptor owned by the current process.
+/// Writes to a writable file or pipe descriptor owned by the current process.
 pub fn write_user_file(descriptor: u64, input: &[u8]) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
         .ok()
         .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
         .filter(|&slot| slot < MAX_USER_FILES)
         .ok_or(UserFileError::InvalidDescriptor)?;
+
+    let pipe_identity = {
+        let _preemption = PreemptionGuard::new();
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_task;
+        if current >= state.task_count || !state.tasks[current].user_mode {
+            return Err(UserFileError::NotUserTask);
+        }
+        match state.tasks[current].user_files[descriptor].as_ref()
+            .ok_or(UserFileError::InvalidDescriptor)? {
+            UserDescriptor::PipeWrite(identity) => Some(*identity),
+            UserDescriptor::PipeRead(_) => return Err(UserFileError::PipeDirectionMismatch),
+            _ => None,
+        }
+    };
+    if let Some(identity) = pipe_identity {
+        return crate::pipes::write(identity, input).map_err(map_pipe_io_error);
+    }
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -2110,8 +2396,54 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     let descriptor = state.tasks[current].user_files[descriptor_slot]
         .take()
         .ok_or(UserFileError::InvalidDescriptor)?;
-    drop(descriptor);
-    Ok(())
+    let result = match descriptor {
+        UserDescriptor::PipeRead(identity) => {
+            let result = crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read)
+                .map_err(map_pipe_io_error);
+            if result.is_err() { crate::pipes::quarantine(identity); }
+            wake_pipe_waiters(state, identity);
+            result
+        }
+        UserDescriptor::PipeWrite(identity) => {
+            let result = crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Write)
+                .map_err(map_pipe_io_error);
+            if result.is_err() { crate::pipes::quarantine(identity); }
+            wake_pipe_waiters(state, identity);
+            result
+        }
+        other => { drop(other); Ok(()) }
+    };
+    result
+}
+
+/// Returns the redirected stdin endpoint for the current process, if any.
+pub fn current_stdin_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    let result = if current < state.task_count && state.tasks[current].user_mode {
+        state.tasks[current].stdin_pipe
+    } else {
+        None
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    result
+}
+
+/// Returns the redirected stdout endpoint for the current process, if any.
+pub fn current_stdout_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_task;
+    let result = if current < state.task_count && state.tasks[current].user_mode {
+        state.tasks[current].stdout_pipe
+    } else {
+        None
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    result
 }
 
 /// Returns the current user task's generation-safe internal identity.
@@ -3439,7 +3771,9 @@ pub fn task_counts() -> (usize, usize, usize) {
             | TaskState::Sleeping
             | TaskState::Waiting
             | TaskState::WaitingInput
-            | TaskState::WaitingIpc => {
+            | TaskState::WaitingIpc
+            | TaskState::WaitingPipeRead
+            | TaskState::WaitingPipeWrite => {
                 active += 1;
             }
         }

@@ -42,6 +42,17 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
 /// The caller must have copied the path and every argument into kernel-owned memory.
 /// No user pointer or parent VFS descriptor is retained after this function returns.
 pub fn spawn(path: &[u8], argv: &[&[u8]]) -> Result<ProcessId, ProcessError> {
+    spawn_with_stdio(path, argv, crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR)
+}
+
+/// Loads and starts a child with optional pipe-backed standard streams. A
+/// descriptor sentinel preserves the existing TTY/console binding.
+pub fn spawn_with_stdio(
+    path: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+) -> Result<ProcessId, ProcessError> {
     if scheduler::current_user_task_id().is_none() {
         return Err(ProcessError::NotUserTask);
     }
@@ -111,5 +122,6 @@ pub fn spawn(path: &[u8], argv: &[&[u8]]) -> Result<ProcessId, ProcessError> {
     }
     drop(file);
 
-    scheduler::spawn_child_elf(&image, argv).map_err(ProcessError::Scheduler)
+    scheduler::spawn_child_elf_with_stdio(&image, argv, stdin_read_fd, stdout_write_fd)
+        .map_err(ProcessError::Scheduler)
 }

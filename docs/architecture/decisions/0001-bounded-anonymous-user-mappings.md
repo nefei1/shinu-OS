@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-12
-- **Implementation status:** In progress on `feat/bounded-anonymous-user-mappings`; implementation and integration tests are present, with CI verification pending.
+- **Implementation status:** Implemented on `main` through PR #32 (`7cfa000f3b1bcf45b84cbd58b56f1dee8e99b567`). CI runs #741, #742, and #743 passed; independent review was completed before merge.
 
 ## Context
 
@@ -80,5 +80,5 @@ Selected. It provides independent region lifetimes while keeping the first imple
 ## Implementation tracking
 
 - Implementation branch: `feat/bounded-anonymous-user-mappings`.
-- Current state: virtual layout, descriptor policy helpers, scheduler ownership lifecycle, aggregate dynamic-page accounting, syscalls 30–31, userland wrappers, host policy tests, and QEMU integration coverage are implemented on this branch.
-- CI run #719 is the current verification run; earlier runs exposed and drove fixes to formatting and test integration. The decision is not considered delivered until the latest revision passes all affected checks and receives independent review.
+- Current state: virtual layout, descriptor policy helpers, scheduler ownership lifecycle, aggregate dynamic-page accounting, syscalls 30–31, userland wrappers, host policy tests, and QEMU integration coverage are integrated into `main`.
+- PR #32 was merged at `7cfa000f3b1bcf45b84cbd58b56f1dee8e99b567`; CI runs #741, #742, and #743 passed, and independent review was completed before merge.

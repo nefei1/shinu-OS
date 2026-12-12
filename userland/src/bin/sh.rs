@@ -16,6 +16,8 @@ enum ParseError {
     TooManyArguments,
     UnmatchedQuote,
     OverlongToken,
+    EmptyPipelineCommand,
+    TooManyPipelineCommands,
 }
 
 fn is_space(byte: u8) -> bool {
@@ -154,6 +156,35 @@ fn parse_arguments(
     Ok(count)
 }
 
+fn parse_pipeline(
+    input: &[u8; INPUT_CAPACITY],
+    length: usize,
+    command_buffers: &mut [[u8; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS],
+    arguments: &mut [[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
+    argument_counts: &mut [usize; runtime::MAX_PIPE_COMMANDS],
+) -> Result<usize, ParseError> {
+    let mut segments = [(0usize, 0usize); runtime::MAX_PIPE_COMMANDS];
+    let command_count = runtime::split_pipeline(&input[..length], &mut segments)
+        .map_err(|error| match error {
+            runtime::PipelineSplitError::EmptyCommand => ParseError::EmptyPipelineCommand,
+            runtime::PipelineSplitError::TooManyCommands => ParseError::TooManyPipelineCommands,
+            runtime::PipelineSplitError::UnmatchedQuote => ParseError::UnmatchedQuote,
+        })?;
+
+    for command in 0..command_count {
+        let (start, end) = segments[command];
+        let segment_length = end - start;
+        command_buffers[command][..segment_length].copy_from_slice(&input[start..end]);
+        argument_counts[command] = parse_arguments(
+            &mut command_buffers[command],
+            segment_length,
+            &mut arguments[command],
+        )?;
+        if argument_counts[command] == 0 { return Err(ParseError::EmptyPipelineCommand); }
+    }
+    Ok(command_count)
+}
+
 fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
     let actual = unsafe { c_string_slice(pointer) };
     if actual.len() != expected.len() {
@@ -172,7 +203,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /BIN/<name>.ELF\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /BIN/<name>.ELF\nPipelines: command | command (up to four external commands)\n",
     );
 }
 
@@ -590,6 +621,119 @@ fn build_executable_path(
     path[prefix.len()..prefix.len() + command.len()].copy_from_slice(command);
     path[prefix.len() + command.len()..length].copy_from_slice(suffix);
     Ok(length)
+}
+
+fn is_builtin_command(command: *const u8) -> bool {
+    [
+        b"help".as_slice(), b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
+        b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
+        b"mv", b"cp", b"lsof",
+    ].iter().any(|name| argument_equals(command, name))
+}
+
+fn wait_for_pipeline_children(
+    process_ids: &[u64; runtime::MAX_PIPE_COMMANDS],
+    count: usize,
+    final_stage: usize,
+    report_status: bool,
+) {
+    let mut final_status = 0i64;
+    let mut wait_failed = false;
+    for index in 0..count {
+        let mut status = 0i64;
+        let result = runtime::wait(process_ids[index], &mut status);
+        if result < 0 {
+            wait_failed = true;
+            write_error(b"sh: pipeline wait failed (errno ");
+            write_signed(result);
+            write_error(b")\n");
+        } else if index == final_stage {
+            final_status = status;
+        }
+    }
+    if report_status && !wait_failed {
+        let _ = runtime::write_all(STDOUT, b"exit status: ");
+        write_signed(final_status);
+        let _ = runtime::write_all(STDOUT, b"\n");
+    }
+}
+
+fn execute_pipeline(
+    arguments: &[[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
+    argument_counts: &[usize; runtime::MAX_PIPE_COMMANDS],
+    command_count: usize,
+    path: &mut [u8; PATH_CAPACITY],
+) {
+    for stage in 0..command_count {
+        if is_builtin_command(arguments[stage][0]) {
+            write_error(b"sh: built-ins cannot be used in pipelines\n");
+            return;
+        }
+    }
+
+    let mut process_ids = [0u64; runtime::MAX_PIPE_COMMANDS];
+    let mut started = 0usize;
+    let mut previous_read = None;
+
+    for stage in 0..command_count {
+        let command = command_argument(&arguments[stage], 0);
+        let path_length = match build_executable_path(command, path) {
+            Ok(length) => length,
+            Err(()) => {
+                write_error(b"sh: executable path is too long\n");
+                if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+                wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
+                return;
+            }
+        };
+
+        let next_pipe = if stage + 1 < command_count {
+            match runtime::pipe_create() {
+                Ok(pair) => Some(pair),
+                Err(error) => {
+                    write_error(b"sh: pipe creation failed (errno ");
+                    write_signed(error);
+                    write_error(b")\n");
+                    if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+                    wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
+                    return;
+                }
+            }
+        } else { None };
+
+        let stdin_fd = previous_read;
+        let stdout_fd = next_pipe.map(|(_, write_fd)| write_fd);
+        let process_id = runtime::spawn_with_stdio(
+            &path[..path_length],
+            &arguments[stage][..argument_counts[stage]],
+            stdin_fd,
+            stdout_fd,
+        );
+
+        if process_id < 0 {
+            write_error(b"sh: pipeline spawn failed (errno ");
+            write_signed(process_id);
+            write_error(b")\n");
+            if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+            if let Some((read_fd, write_fd)) = next_pipe {
+                let _ = runtime::close(read_fd);
+                let _ = runtime::close(write_fd);
+            }
+            wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
+            return;
+        }
+
+        process_ids[started] = process_id as u64;
+        started += 1;
+
+        if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+        previous_read = if let Some((read_fd, write_fd)) = next_pipe {
+            let _ = runtime::close(write_fd);
+            Some(read_fd)
+        } else { None };
+    }
+
+    wait_for_pipeline_children(&process_ids, started, command_count - 1, true);
 }
 
 fn execute_external(
@@ -1087,7 +1231,9 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
 
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
     let mut input = [0u8; INPUT_CAPACITY];
-    let mut arguments = [core::ptr::null(); MAX_ARGUMENTS];
+    let mut command_buffers = [[0u8; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS];
+    let mut pipeline_arguments = [[core::ptr::null(); MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS];
+    let mut argument_counts = [0usize; runtime::MAX_PIPE_COMMANDS];
     let mut path = [0u8; PATH_CAPACITY];
 
     loop {
@@ -1105,22 +1251,30 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             continue;
         }
 
-        let count = match parse_arguments(&mut input, length, &mut arguments) {
+        let command_count = match parse_pipeline(
+            &input, length, &mut command_buffers, &mut pipeline_arguments, &mut argument_counts,
+        ) {
             Ok(count) => count,
             Err(error) => {
                 let message = match error {
                     ParseError::TooManyArguments => b"sh: too many arguments\n" as &[u8],
                     ParseError::UnmatchedQuote => b"sh: unmatched quote\n",
                     ParseError::OverlongToken => b"sh: argument is too long\n",
+                    ParseError::EmptyPipelineCommand => b"sh: empty pipeline command\n",
+                    ParseError::TooManyPipelineCommands => b"sh: pipelines support at most four commands\n",
                 };
                 write_error(message);
                 continue;
             }
         };
-        if count == 0 {
+        if command_count == 0 { continue; }
+        if command_count > 1 {
+            execute_pipeline(&pipeline_arguments, &argument_counts, command_count, &mut path);
             continue;
         }
-        if command_argument(&arguments, 0).is_empty() {
+        let arguments = &pipeline_arguments[0];
+        let count = argument_counts[0];
+        if command_argument(arguments, 0).is_empty() {
             write_error(b"sh: empty command\n");
             continue;
         }
@@ -1130,7 +1284,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         } else if argument_equals(arguments[0], b"exit") {
             return 0;
         } else if argument_equals(arguments[0], b"echo") {
-            execute_echo(&arguments, count);
+            execute_echo(arguments, count);
         } else if argument_equals(arguments[0], b"pwd") {
             if count != 1 {
                 write_error(b"Usage: pwd\n");
@@ -1141,13 +1295,13 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             if count != 2 {
                 write_error(b"Usage: cd <path>\n");
             } else {
-                execute_cd(command_argument(&arguments, 1));
+                execute_cd(command_argument(arguments, 1));
             }
         } else if argument_equals(arguments[0], b"cat") {
             if count != 2 {
                 write_error(b"Usage: cat <path>\n");
             } else {
-                execute_cat(command_argument(&arguments, 1));
+                execute_cat(command_argument(arguments, 1));
             }
         } else if argument_equals(arguments[0], b"ls") {
             if count > 2 {
@@ -1155,41 +1309,41 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             } else if count == 1 {
                 execute_ls(b".");
             } else {
-                execute_ls(command_argument(&arguments, 1));
+                execute_ls(command_argument(arguments, 1));
             }
         } else if argument_equals(arguments[0], b"touch") {
             if count != 2 { write_error(b"Usage: touch <path>\n"); }
-            else { execute_touch(command_argument(&arguments, 1)); }
+            else { execute_touch(command_argument(arguments, 1)); }
         } else if argument_equals(arguments[0], b"write") {
             if count != 3 { write_error(b"Usage: write <path> <text>\n"); }
-            else { execute_write(command_argument(&arguments, 1), command_argument(&arguments, 2), false); }
+            else { execute_write(command_argument(arguments, 1), command_argument(arguments, 2), false); }
         } else if argument_equals(arguments[0], b"append") {
             if count != 3 { write_error(b"Usage: append <path> <text>\n"); }
-            else { execute_write(command_argument(&arguments, 1), command_argument(&arguments, 2), true); }
+            else { execute_write(command_argument(arguments, 1), command_argument(arguments, 2), true); }
         } else if argument_equals(arguments[0], b"truncate") {
             if count != 3 { write_error(b"Usage: truncate <path> <size>\n"); }
-            else { execute_truncate(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+            else { execute_truncate(command_argument(arguments, 1), command_argument(arguments, 2)); }
         } else if argument_equals(arguments[0], b"mkdir") {
             if count != 2 { write_error(b"Usage: mkdir <path>\n"); }
-            else { execute_mkdir(command_argument(&arguments, 1)); }
+            else { execute_mkdir(command_argument(arguments, 1)); }
         } else if argument_equals(arguments[0], b"rm") {
             if count != 2 { write_error(b"Usage: rm <path>\n"); }
-            else { execute_unlink(command_argument(&arguments, 1)); }
+            else { execute_unlink(command_argument(arguments, 1)); }
         } else if argument_equals(arguments[0], b"rmdir") {
             if count != 2 { write_error(b"Usage: rmdir <path>\n"); }
-            else { execute_rmdir(command_argument(&arguments, 1)); }
+            else { execute_rmdir(command_argument(arguments, 1)); }
         } else if argument_equals(arguments[0], b"mv") {
             if count != 3 { write_error(b"Usage: mv <source> <destination>\n"); }
-            else { execute_rename(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+            else { execute_rename(command_argument(arguments, 1), command_argument(arguments, 2)); }
         } else if argument_equals(arguments[0], b"cp") {
             if count != 3 { write_error(b"Usage: cp <source> <destination>\n"); }
-            else { execute_copy(command_argument(&arguments, 1), command_argument(&arguments, 2)); }
+            else { execute_copy(command_argument(arguments, 1), command_argument(arguments, 2)); }
         } else if argument_equals(arguments[0], b"lsof") {
             if count > 2 { write_error(b"Usage: lsof [path]\n"); }
             else if count == 1 { execute_lsof(b"."); }
-            else { execute_lsof(command_argument(&arguments, 1)); }
+            else { execute_lsof(command_argument(arguments, 1)); }
         } else {
-            execute_external(&arguments, count, &mut path);
+            execute_external(arguments, count, &mut path);
         }
     }
 }

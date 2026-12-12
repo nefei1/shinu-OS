@@ -66,6 +66,13 @@ def press_key(stream, key: str) -> None:
 def type_text(stream, text: str) -> None:
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     for character in text:
+        if character == "|":
+            qmp_command(
+                stream,
+                "send-key",
+                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": "backslash"}], "hold-time": 80},
+            )
+            continue
         key = mapping.get(character, character)
         press_key(stream, key)
 
@@ -245,6 +252,31 @@ def main() -> int:
             ("SHINU_USERLAND_CAPACITY_LIMIT_OK", "exit status: 0"),
             args.timeout,
         )
+
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test pipe-resource-selftest")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_PIPE_RESOURCE_SELFTEST_OK",), args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test pipe-epipe-producer | test pipe-early-consumer")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_PIPE_EPIPE_OK", "SHINU_PIPE_EARLY_CLOSE_OK"), args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test pipe-producer | test pipe-copy | test pipe-consumer")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "SHINU_PIPELINE_CONSUMER_OK", 1, args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test pipe-producer | test pipe-copy | test pipe-copy | test pipe-consumer")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "SHINU_PIPELINE_CONSUMER_OK", 2, args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+
 
         type_text(stream, "echo 'unmatched")
         press_key(stream, "ret")

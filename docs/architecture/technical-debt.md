@@ -10,7 +10,7 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Priority:** medium.
 - **Dependencies:** Anonymous user mappings (Architecture Brief 015).
 - **Remediation direction:** Introduce one aggregate 64 MiB dynamic-user-page quota covering heap pages, anonymous mapping pages, and shared-object backing frames. Keep category-specific ceilings as additional limits. Count shared backing frames once per object, and update accounting only for frames actually retained or released.
-- **Status:** in progress — aggregate accounting is implemented on `feat/bounded-anonymous-user-mappings`; awaiting CI and independent review before merge.
+- **Status:** resolved — aggregate accounting was integrated into `main` by PR #32 at `7cfa000f3b1bcf45b84cbd58b56f1dee8e99b567`. CI runs #741, #742, and #743 passed; the project owner confirmed independent review was completed before merge.
 
 ## TD-002 — Userland runtime overview contradicts allocator documentation
 

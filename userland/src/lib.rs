@@ -15,6 +15,11 @@ mod directory_abi;
 mod open_handle_abi;
 #[path = "../../abi/user_mapping.rs"]
 mod user_mapping_abi;
+#[path = "../../abi/pipe.rs"]
+mod pipe_abi;
+#[path = "../../abi/shell_pipeline.rs"]
+mod shell_pipeline_abi;
+pub use shell_pipeline_abi::{split as split_pipeline, SplitError as PipelineSplitError};
 
 pub use open_handle_abi::{
     OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
@@ -110,6 +115,7 @@ pub const DIRECTORY_ENTRY_TYPE_DIRECTORY: u8 = directory_abi::TYPE_DIRECTORY;
 pub const MAX_SYSCALL_IO: usize = 256;
 pub const MAX_PATH_LENGTH: usize = 255;
 pub const MAX_ARGUMENTS: usize = 16;
+pub const MAX_PIPE_COMMANDS: usize = pipe_abi::MAX_PIPE_COMMANDS;
 pub const MAX_ARGUMENT_LENGTH: usize = 255;
 pub const IPC_MAX_MESSAGE_LENGTH: usize = 64;
 pub const IPC_RECEIVE_NONBLOCK: u64 = 1;
@@ -338,6 +344,18 @@ pub fn directory_entries(bytes: &[u8]) -> DirectoryEntries<'_> {
     DirectoryEntries { bytes, offset: 0, failed: false }
 }
 
+/// Creates an anonymous pipe and writes its read/write descriptors to output.
+pub fn pipe(output: &mut [u64; 2]) -> i64 {
+    syscall4(32, output.as_mut_ptr() as u64, 0, 0, 0)
+}
+
+/// Creates an anonymous pipe and returns its (read descriptor, write descriptor).
+pub fn pipe_create() -> Result<(u64, u64), i64> {
+    let mut descriptors = [0u64; 2];
+    let result = pipe(&mut descriptors);
+    if result < 0 { Err(result) } else { Ok((descriptors[0], descriptors[1])) }
+}
+
 /// Closes a process-owned descriptor (3–6).
 pub fn close(descriptor: u64) -> i64 {
     syscall4(4, descriptor, 0, 0, 0)
@@ -427,9 +445,13 @@ pub fn lsof(path: &[u8], output: &mut OpenHandleList) -> i64 {
     )
 }
 
-/// Starts a direct child. Every argv pointer must refer to a readable,
-/// NUL-terminated string that remains valid for the duration of this call.
-pub fn spawn(path: &[u8], argv: &[*const u8]) -> i64 {
+/// Starts a direct child with optional pipe-backed stdin and stdout.
+pub fn spawn_with_stdio(
+    path: &[u8],
+    argv: &[*const u8],
+    stdin_read_fd: Option<u64>,
+    stdout_write_fd: Option<u64>,
+) -> i64 {
     if path.is_empty()
         || path.len() > MAX_PATH_LENGTH
         || path.contains(&0)
@@ -439,13 +461,21 @@ pub fn spawn(path: &[u8], argv: &[*const u8]) -> i64 {
     {
         return -22;
     }
-    syscall4(
-        6,
-        path.as_ptr() as u64,
-        path.len() as u64,
-        argv.as_ptr() as u64,
-        argv.len() as u64,
-    )
+    let options = pipe_abi::SpawnWithStdioOptions {
+        version: pipe_abi::PIPE_OPTIONS_VERSION,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv.as_ptr() as u64,
+        argc: argv.len() as u64,
+        stdin_read_fd: stdin_read_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+        stdout_write_fd: stdout_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+    };
+    syscall4(33, &options as *const _ as u64, 0, 0, 0)
+}
+
+/// Starts a direct child with the existing TTY/console standard streams.
+pub fn spawn(path: &[u8], argv: &[*const u8]) -> i64 {
+    spawn_with_stdio(path, argv, None, None)
 }
 
 /// Waits for one direct child and stores its signed exit status on success.
