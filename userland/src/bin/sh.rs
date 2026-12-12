@@ -925,6 +925,13 @@ fn run_directory_syscall_self_test() {
             break;
         }
         if opened < 0 || extra_count == extra_descriptors.len() {
+            if opened < 0 {
+                write_error(b"SHINU_DIRECTORY_OPEN_ERROR=");
+                write_signed_to(STDERR, opened);
+                write_error(b"\n");
+            } else {
+                write_error(b"SHINU_DIRECTORY_EXTRA_CAPACITY_EXCEEDED\n");
+            }
             write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-allocation\n");
             let _ = runtime::close(directory as u64);
             for descriptor in extra_descriptors.iter().copied() {
