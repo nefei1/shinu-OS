@@ -191,7 +191,7 @@ impl Volume {
         if inode.kind != 1 { return Err(Error::IsDirectory); }
         if file.position >= inode.size || output.is_empty() { return Ok(0); }
         let available = inode.size - file.position;
-        let mut remaining = output.len().min(usize::try_from(available).unwrap_or(usize::MAX));
+        let mut remaining = available.min(output.len() as u64) as usize;
         let mut written = 0usize;
         while remaining != 0 {
             let logical = file.position / BLOCK_SIZE as u64;
@@ -210,12 +210,12 @@ impl Volume {
     pub fn seek<B: BlockDevice>(&self, device: &mut B, file: &mut File, position: u64) -> Result<(), Error> {
         let inode = self.read_inode(device, file.inode)?;
         if inode.generation != file.generation { return Err(Error::NotFound); }
-        if position > inode.size { return Err(Error::InvalidPath); }
+        if position > inode.size { return Err(Error::InvalidSeek); }
         file.position = position;
         Ok(())
     }
 
-    pub fn refresh_file<B: BlockDevice>(&self, device: &mut B, file: &mut File) -> Result<u64, Error> {
+    pub fn refresh_file<B: BlockDevice>(&self, device: &mut B, file: &mut File) -> Result<(), Error> {
         let inode = self.read_inode(device, file.inode)?;
         if inode.generation != file.generation { return Err(Error::NotFound); }
         file.size = inode.size;
