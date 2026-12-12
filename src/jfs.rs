@@ -6,6 +6,8 @@
 
 use crate::block::{BlockDevice, BlockError, SECTOR_SIZE};
 
+mod ops;
+
 pub const BLOCK_SIZE: usize = 4096;
 pub const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;
 pub const FORMAT_VERSION: u32 = 1;
@@ -41,6 +43,11 @@ pub enum Error {
     FlushUnsupported,
     TransactionTooLarge,
     JournalCorrupt,
+    InvalidPath,
+    NotFound,
+    NotDirectory,
+    IsDirectory,
+    FileTooLarge,
 }
 
 impl From<BlockError> for Error {
