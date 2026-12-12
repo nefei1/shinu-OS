@@ -63,6 +63,7 @@ const USER_CODE_BASE: u64 = 0x0040_0000;
 const USER_STACK_BASE: u64 = crate::user_layout::USER_STACK_BASE;
 const USER_STACK_TOP: u64 = crate::user_layout::USER_STACK_END;
 const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
+const MAX_USER_HEAP_PAGES: usize = crate::user_layout::MAX_USER_HEAP_PAGES;
 const MAX_USER_FILES: usize = 4;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
@@ -2052,9 +2053,7 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
             Err(UserHeapError::InvalidArgument)
         } else {
             let start_page = state.tasks[current].user_heap_page_count;
-            if page_count == 0 {
-                Err(UserHeapError::InvalidArgument)
-            } else if state.tasks[current].user_heap_quarantined {
+            if state.tasks[current].user_heap_quarantined {
                 Err(UserHeapError::MappingFailed)
             } else {
                 match crate::user_layout::validate_heap_growth(

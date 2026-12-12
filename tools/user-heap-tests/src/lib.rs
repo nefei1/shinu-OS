@@ -5,7 +5,10 @@ mod user_layout;
 
 use core::{alloc::Layout, ptr::NonNull};
 use user_heap::{FreeList, MAX_ALIGNMENT, MIN_GROWTH_PAGES, PAGE_SIZE};
-use user_layout::{validate_heap_growth, HeapGrowthLimitError, MAX_GLOBAL_USER_HEAP_PAGES, MAX_USER_HEAP_PAGES};
+use user_layout::{
+    validate_heap_growth, HeapGrowthLimitError, MAX_GLOBAL_USER_HEAP_PAGES,
+    MAX_USER_HEAP_PAGES,
+};
 
 #[repr(align(4096))]
 struct Arena([u8; 16 * PAGE_SIZE]);

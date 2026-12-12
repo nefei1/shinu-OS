@@ -8,6 +8,8 @@ pub const USER_HEAP_GUARD_SIZE: u64 = 2 * 1024 * 1024;
 pub const USER_HEAP_GUARD_BASE: u64 = SHARED_ARENA_END;
 pub const USER_HEAP_BASE: u64 = USER_HEAP_GUARD_BASE + USER_HEAP_GUARD_SIZE;
 pub const USER_HEAP_SIZE: u64 = 8 * 1024 * 1024;
+pub const USER_HEAP_END: u64 = USER_HEAP_BASE + USER_HEAP_SIZE;
+pub const USER_HEAP_TRAILING_GUARD_END: u64 = USER_HEAP_END + PAGE_SIZE;
 pub const MAX_USER_HEAP_PAGES: usize = (USER_HEAP_SIZE / PAGE_SIZE) as usize;
 pub const MAX_GLOBAL_USER_HEAP_PAGES: usize = (32 * 1024 * 1024) / PAGE_SIZE as usize;
 
@@ -40,7 +42,6 @@ pub const fn validate_heap_growth(
     }
     Ok(process_end)
 }
-pub const USER_HEAP_END: u64 = USER_HEAP_BASE + USER_HEAP_SIZE;
 pub const USER_HEAP_TRAILING_GUARD_END: u64 = USER_HEAP_END + PAGE_SIZE;
 pub const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
 pub const USER_STACK_END: u64 = USER_STACK_BASE + PAGE_SIZE;
