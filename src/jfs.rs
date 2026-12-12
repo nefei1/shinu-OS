@@ -147,6 +147,7 @@ pub struct Volume {
     journal_head: u64,
     transaction_sequence: u64,
     checkpoint_generation: u64,
+    free_blocks_hint: u64,
 }
 
 impl Geometry {
@@ -790,6 +791,7 @@ impl Volume {
         )?;
         superblock.transaction_sequence = transaction_sequence;
         superblock.journal_head = journal_head;
+        let free_blocks_hint = count_free_blocks(device, partition_start_lba, superblock.geometry)?;
         let read_only =
             info.device_read_only || !info.flush_supported || superblock.read_only_features != 0;
         if !superblock.clean {
@@ -830,6 +832,7 @@ impl Volume {
             journal_head,
             transaction_sequence,
             checkpoint_generation,
+            free_blocks_hint: geometry.data_blocks.saturating_sub(15),
         })
     }
 
@@ -837,7 +840,7 @@ impl Volume {
         VolumeInfo {
             partition_start_lba: self.partition_start_lba,
             total_bytes: self.partition_sectors.saturating_mul(SECTOR_SIZE as u64),
-            free_blocks_hint: self.superblock.geometry.data_blocks.saturating_sub(15),
+            free_blocks_hint: self.free_blocks_hint,
             read_only: self.read_only,
         }
     }
@@ -979,6 +982,38 @@ fn decode_checkpoint(b: &[u8; BLOCK_SIZE], slots: u64) -> Result<(u64, u64), Err
     }
     Ok((generation, head))
 }
+
+fn count_free_blocks<B: BlockDevice>(
+    device: &mut B,
+    partition_start_lba: u64,
+    geometry: Geometry,
+) -> Result<u64, Error> {
+    let bits_per_block = (BLOCK_SIZE * 8) as u64;
+    let mut free = 0u64;
+    for bitmap_index in 0..geometry.block_bitmap_blocks {
+        let mut bitmap = [0u8; BLOCK_SIZE];
+        read_block(
+            device,
+            partition_start_lba,
+            geometry.block_bitmap_start + bitmap_index,
+            &mut bitmap,
+        )?;
+        let first = bitmap_index * bits_per_block;
+        let valid = geometry.data_blocks.saturating_sub(first).min(bits_per_block) as usize;
+        for bit in 0..valid {
+            if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                free = free.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+            }
+        }
+        for bit in valid..bits_per_block as usize {
+            if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
+                return Err(Error::CorruptMetadata);
+            }
+        }
+    }
+    Ok(free)
+}
+
 fn load_checkpoint<B: BlockDevice>(
     device: &mut B,
     start: u64,
