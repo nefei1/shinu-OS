@@ -166,49 +166,38 @@ impl Volume {
 
         if self.read_only { return Err(Error::ReadOnly); }
         if self.free_blocks_hint == 0 { return Err(Error::NoSpace); }
-        let old_blocks = block_count;
-        let wants_tree_reserve = extents.len() == 4 && directory.extent_tree_root == 0;
-        let requested = 1 + if wants_tree_reserve { 1 } else { 0 };
-        let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, requested)?;
-        let can_merge = extents.last().is_some_and(|last| {
-            last.logical_start + u64::from(last.block_count) == old_blocks
-                && last.physical_start + u64::from(last.block_count) == start
+        let mut bitmap_updates: Vec<(u64, [u8; BLOCK_SIZE])> = Vec::new();
+        let mut allocated = self.allocate_data_extents(device, block_count, 1, &mut bitmap_updates)?;
+        let new_block = allocated.pop().ok_or(Error::NoSpace)?.physical_start;
+        let mut changed = extents.clone();
+        let can_merge = changed.last().is_some_and(|last| {
+            last.logical_start + u64::from(last.block_count) == block_count
+                && last.physical_start + u64::from(last.block_count) == new_block
         });
-        let needs_tree = extents.len() == 4 && directory.extent_tree_root == 0 && !can_merge;
-        let allocation_count = 1 + if needs_tree { 1 } else { 0 };
-        if allocation_count > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
-        let bit_start = start - self.superblock.geometry.data_start;
-        for index in 0..allocation_count {
-            let bit = ((bit_start + index) % (BLOCK_SIZE * 8) as u64) as usize;
-            bitmap[bit / 8] |= 1 << (bit % 8);
-        }
-        let mut updated = *directory;
         if can_merge {
-            let mut changed = extents.clone();
             let last = changed.last_mut().ok_or(Error::CorruptMetadata)?;
             last.block_count = last.block_count.checked_add(1).ok_or(Error::FileTooLarge)?;
-            let root = if changed.len() > 4 {
-                if updated.extent_tree_root != 0 { updated.extent_tree_root } else { start + 1 }
-            } else { 0 };
-            let node = self.set_extent_list(&mut updated, &changed, root)?;
-            self.persist_directory_growth(
-                device, updated, start, bitmap_target, bitmap, node,
-                allocation_count,
-            )?;
         } else {
-            let mut changed = extents.clone();
-            changed.push(Extent { logical_start: old_blocks, physical_start: start, block_count: 1 });
-            if changed.len() > 4 + MAX_EXTENT_TREE_EXTENTS { return Err(Error::TooFragmented); }
-            let root = if changed.len() > 4 {
-                if updated.extent_tree_root != 0 { updated.extent_tree_root } else { start + 1 }
-            } else { 0 };
-            let node = self.set_extent_list(&mut updated, &changed, root)?;
-            self.persist_directory_growth(
-                device, updated, start, bitmap_target, bitmap, node,
-                allocation_count,
-            )?;
+            changed.push(Extent { logical_start: block_count, physical_start: new_block, block_count: 1 });
         }
-        Ok((start, [0u8; BLOCK_SIZE], 0))
+        if changed.len() > 4 + MAX_EXTENT_TREE_EXTENTS { return Err(Error::TooFragmented); }
+        let mut updated = *directory;
+        let needs_tree = changed.len() > 4 && updated.extent_tree_root == 0;
+        let tree_root = if changed.len() > 4 {
+            if needs_tree {
+                self.allocate_metadata_block(device, &mut bitmap_updates)?
+            } else {
+                updated.extent_tree_root
+            }
+        } else {
+            0
+        };
+        let tree_node = self.set_extent_list(&mut updated, &changed, tree_root)?;
+        let allocated_delta = 1 + if needs_tree { 1 } else { 0 };
+        self.persist_directory_growth(
+            device, updated, new_block, bitmap_updates, tree_node, allocated_delta,
+        )?;
+        Ok((new_block, [0u8; BLOCK_SIZE], 0))
     }
 
     fn persist_directory_growth<B: BlockDevice>(
@@ -216,15 +205,13 @@ impl Volume {
         device: &mut B,
         mut directory: Inode,
         new_block: u64,
-        bitmap_target: u64,
-        bitmap: [u8; BLOCK_SIZE],
+        bitmap_updates: Vec<(u64, [u8; BLOCK_SIZE])>,
         tree_node: Option<[u8; BLOCK_SIZE]>,
         allocated_delta: u64,
     ) -> Result<(), Error> {
         directory.allocated_blocks = directory.allocated_blocks.checked_add(1).ok_or(Error::FileTooLarge)?;
         directory.size = directory.size.checked_add(BLOCK_SIZE as u64).ok_or(Error::FileTooLarge)?;
-        let zero = [0u8; BLOCK_SIZE];
-        write_block(device, self.partition_start_lba, new_block, &zero)?;
+        write_block(device, self.partition_start_lba, new_block, &[0u8; BLOCK_SIZE])?;
         let byte_offset = directory.number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
         let table_block = byte_offset / BLOCK_SIZE as u64;
         let within = (byte_offset % BLOCK_SIZE as u64) as usize;
@@ -232,8 +219,10 @@ impl Volume {
         let mut inode_table = [0u8; BLOCK_SIZE];
         read_block(device, self.partition_start_lba, table_target, &mut inode_table)?;
         inode_table[within..within + INODE_SIZE].copy_from_slice(&directory.encode()?);
-        let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(3);
-        images.push(MetadataImage { target_block: bitmap_target, bytes: &bitmap });
+        let mut images: Vec<MetadataImage<'_>> = Vec::with_capacity(bitmap_updates.len() + 2);
+        for (target, bytes) in &bitmap_updates {
+            images.push(MetadataImage { target_block: *target, bytes });
+        }
         if let Some(node) = &tree_node {
             images.push(MetadataImage { target_block: directory.extent_tree_root, bytes: node });
         }
