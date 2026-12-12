@@ -860,18 +860,34 @@ fn run_directory_syscall_self_test() {
         let _ = runtime::close(directory as u64);
         return;
     }
+
+    // Only one descriptor is held at a time: earlier integration checks may
+    // legitimately leave most of this process's small descriptor table busy.
+    if runtime::close(directory as u64) != 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-close-before-file\n");
+        return;
+    }
     let file = runtime::open(b"/readme.txt", OPEN_READ);
     if file < 0 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-open\n");
-        let _ = runtime::close(directory as u64);
         return;
     }
     if runtime::getdents(file as u64, &mut buffer) != -20 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-kind\n");
         let _ = runtime::close(file as u64);
-        let _ = runtime::close(directory as u64);
         return;
     }
+    if runtime::close(file as u64) != 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED file-close\n");
+        return;
+    }
+
+    let directory = runtime::open(b"/BIN", OPEN_READ | runtime::OPEN_DIRECTORY);
+    if directory < 0 {
+        write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-reopen\n");
+        return;
+    }
+
     // Fill the process-wide descriptor table rather than assuming a fixed
     // number of slots are free after earlier self-tests have run.
     let mut extra_descriptors = [-1i64; 4];
@@ -883,7 +899,6 @@ fn run_directory_syscall_self_test() {
         }
         if opened < 0 || extra_count == extra_descriptors.len() {
             write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-allocation\n");
-            let _ = runtime::close(file as u64);
             let _ = runtime::close(directory as u64);
             for descriptor in extra_descriptors.iter().copied() {
                 if descriptor >= 0 {
@@ -898,12 +913,9 @@ fn run_directory_syscall_self_test() {
         extra_descriptors[extra_count] = opened;
         extra_count += 1;
     }
-    // The shell may already own descriptors from earlier setup. Reaching
-    // EMFILE is the invariant; requiring this test to allocate at least one
-    // additional descriptor makes it depend on unrelated descriptor usage.
+
     if runtime::close(directory as u64) != 0 {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED directory-close\n");
-        let _ = runtime::close(file as u64);
         for descriptor in extra_descriptors.iter().copied() {
             if descriptor >= 0 { let _ = runtime::close(descriptor as u64); }
         }
@@ -912,20 +924,18 @@ fn run_directory_syscall_self_test() {
     let reused = runtime::open(b"/readme.txt", OPEN_READ);
     if reused != directory {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-reuse\n");
-        let _ = runtime::close(file as u64);
         for descriptor in extra_descriptors.iter().copied() {
             if descriptor >= 0 { let _ = runtime::close(descriptor as u64); }
         }
         if reused >= 0 { let _ = runtime::close(reused as u64); }
         return;
     }
-    let file_close = runtime::close(file as u64);
     let mut extra_closes_succeeded = true;
     for descriptor in extra_descriptors.iter().take(extra_count).copied() {
         extra_closes_succeeded &= runtime::close(descriptor as u64) == 0;
     }
     let reused_close = runtime::close(reused as u64);
-    if file_close == 0 && extra_closes_succeeded && reused_close == 0 {
+    if extra_closes_succeeded && reused_close == 0 {
         let _ = runtime::write_all(STDOUT, b"SHINU_DIRECTORY_SYSCALL_SELFTEST_OK\n");
     } else {
         write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED close\n");
