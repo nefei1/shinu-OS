@@ -834,15 +834,27 @@ impl Volume {
         if inode_bitmap[0] & 0b10 == 0 {
             return Err(Error::CorruptMetadata);
         }
+        let root_byte_offset = usize::try_from(ROOT_INODE)
+            .map_err(|_| Error::ArithmeticOverflow)?
+            .checked_mul(INODE_SIZE)
+            .ok_or(Error::ArithmeticOverflow)?;
+        let root_table_block = (root_byte_offset / BLOCK_SIZE) as u64;
+        let root_within_block = root_byte_offset % BLOCK_SIZE;
         let mut inode_block = [0u8; BLOCK_SIZE];
         read_block(
             device,
             partition_start_lba,
-            superblock.geometry.inode_table_start,
+            superblock
+                .geometry
+                .inode_table_start
+                .checked_add(root_table_block)
+                .ok_or(Error::ArithmeticOverflow)?,
             &mut inode_block,
         )?;
         let mut inode_bytes = [0u8; INODE_SIZE];
-        inode_bytes.copy_from_slice(&inode_block[..INODE_SIZE]);
+        inode_bytes.copy_from_slice(
+            &inode_block[root_within_block..root_within_block + INODE_SIZE],
+        );
         let root = Inode::decode(
             &inode_bytes,
             superblock.geometry.data_start,
