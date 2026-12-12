@@ -749,6 +749,7 @@ impl Volume {
         let (directory_block, mut directory_bytes, directory_offset) =
             self.find_directory_append_block(device, &parent, name)?;
         let (number, inode_bitmap_target, mut inode_bitmap, _) = self.find_free_inode(device)?;
+        if self.free_blocks_hint == 0 { return Err(Error::NoSpace); }
         let (data_block, block_bitmap_target, mut block_bitmap) = self.find_free_data_run(device, 1)?;
         let byte_offset = number.checked_mul(INODE_SIZE as u64).ok_or(Error::ArithmeticOverflow)?;
         let table_block = byte_offset / BLOCK_SIZE as u64;
@@ -776,6 +777,7 @@ impl Volume {
             MetadataImage { target_block: directory_block, bytes: &directory_bytes },
         ];
         self.commit_metadata(device, &images)?;
+        self.free_blocks_hint = self.free_blocks_hint.checked_sub(1).ok_or(Error::CorruptMetadata)?;
         Ok(())
     }
 

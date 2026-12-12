@@ -440,8 +440,10 @@ mod tests {
     fn jfs_file_resize_zero_fills_growth_and_reclaims_truncated_blocks() {
         let mut disk = Disk::new(66_600 + 64);
         let mut volume = Volume::format(&mut disk, 8, 66_600, [0x77; 16]).unwrap();
+        let initial_free = volume.info().free_blocks_hint;
         let mut file = volume.create(&mut disk, b"/etc/data.bin").unwrap();
         volume.write(&mut disk, &mut file, b"hello").unwrap();
+        assert_eq!(volume.info().free_blocks_hint, initial_free - 1);
         volume.set_len(&mut disk, &mut file, 10).unwrap();
         assert_eq!(file.size(), 10);
         volume.seek(&mut disk, &mut file, 0).unwrap();
@@ -459,6 +461,7 @@ mod tests {
 
         volume.set_len(&mut disk, &mut file, 0).unwrap();
         assert_eq!(file.size(), 0);
+        assert_eq!(volume.info().free_blocks_hint, initial_free);
         let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
         let reopened = mounted.open(&mut disk, b"/etc/data.bin").unwrap();
         assert_eq!(reopened.size(), 0);
