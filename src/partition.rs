@@ -7,6 +7,7 @@ pub(crate) const MBR_PARTITION_ENTRY_SIZE: usize = 16;
 pub(crate) const MBR_SIGNATURE_OFFSET: usize = 510;
 const MBR_TYPE_FAT32_CHS: u8 = 0x0B;
 const MBR_TYPE_FAT32_LBA: u8 = 0x0C;
+pub const MBR_TYPE_SHINU_JFS: u8 = 0xDA;
 pub(crate) const MBR_TYPE_PROTECTIVE_GPT: u8 = 0xEE;
 
 const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
@@ -26,6 +27,10 @@ pub const GPT_TYPE_BASIC_DATA: [u8; 16] = [
     0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26,
     0x99, 0xC7,
 ];
+pub const GPT_TYPE_SHINU_JFS: [u8; 16] = [
+    0x80, 0x53, 0x27, 0x9D, 0xAD, 0x40, 0x32, 0x4A, 0x9A, 0x2F, 0x53, 0x48, 0x4A, 0x46,
+    0x53, 0x31,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PartitionType {
@@ -34,6 +39,10 @@ pub enum PartitionType {
 }
 
 impl PartitionType {
+    pub fn supports_jfs(self) -> bool {
+        matches!(self, Self::Mbr(MBR_TYPE_SHINU_JFS)) || matches!(self, Self::Gpt(guid) if guid == GPT_TYPE_SHINU_JFS)
+    }
+
     pub fn supports_fat32(self) -> bool {
         match self {
             Self::Mbr(MBR_TYPE_FAT32_CHS | MBR_TYPE_FAT32_LBA) => true,
@@ -120,6 +129,93 @@ pub fn find_first_fat32<B: BlockDevice>(
     } else {
         find_first_mbr_fat32(&sector, info.capacity_sectors)
     }
+}
+
+
+/// Finds a partition carrying the Shinu JFS type hint. The returned partition is
+/// not trusted until the JFS superblock and all filesystem geometry are validated.
+pub fn find_first_jfs<B: BlockDevice>(device: &mut B) -> Result<Option<Partition>, PartitionError> {
+    let info = device.info().map_err(PartitionError::Block)?;
+    if info.capacity_sectors < 2 {
+        return Err(PartitionError::InvalidMbrSignature);
+    }
+    let sector = read_mbr_sector(device, info.capacity_sectors)?;
+    let protective = (0..4).any(|index| {
+        let offset = MBR_PARTITION_TABLE_OFFSET + index * MBR_PARTITION_ENTRY_SIZE;
+        sector[offset + 4] == MBR_TYPE_PROTECTIVE_GPT
+    });
+    if protective {
+        find_first_gpt_jfs(device, info.capacity_sectors)
+    } else {
+        find_first_mbr_jfs(&sector, info.capacity_sectors)
+    }
+}
+
+fn find_first_mbr_jfs(
+    sector: &[u8; SECTOR_SIZE],
+    capacity_sectors: u64,
+) -> Result<Option<Partition>, PartitionError> {
+    for index in 0..4 {
+        let offset = MBR_PARTITION_TABLE_OFFSET + index * MBR_PARTITION_ENTRY_SIZE;
+        let entry = &sector[offset..offset + MBR_PARTITION_ENTRY_SIZE];
+        if entry[4] != MBR_TYPE_SHINU_JFS {
+            continue;
+        }
+        if entry[0] != 0 && entry[0] != 0x80 {
+            return Err(PartitionError::InvalidPartitionEntry);
+        }
+        let start_lba = u64::from(u32::from_le_bytes(entry[8..12].try_into().map_err(|_| PartitionError::InvalidPartitionEntry)?));
+        let sector_count = u64::from(u32::from_le_bytes(entry[12..16].try_into().map_err(|_| PartitionError::InvalidPartitionEntry)?));
+        let end = start_lba.checked_add(sector_count).ok_or(PartitionError::InvalidPartitionEntry)?;
+        if start_lba == 0 || sector_count == 0 || end > capacity_sectors {
+            return Err(PartitionError::InvalidPartitionEntry);
+        }
+        return Ok(Some(Partition { start_lba, sector_count, kind: PartitionType::Mbr(MBR_TYPE_SHINU_JFS) }));
+    }
+    Ok(None)
+}
+
+fn find_first_gpt_jfs<B: BlockDevice>(
+    device: &mut B,
+    capacity_sectors: u64,
+) -> Result<Option<Partition>, PartitionError> {
+    let backup_lba = capacity_sectors.checked_sub(1).ok_or(PartitionError::InvalidGptHeader)?;
+    let primary = read_gpt_copy(device, capacity_sectors, 1, backup_lba, true)
+        .and_then(|copy| find_first_gpt_jfs_in_copy(&copy));
+    match primary {
+        Ok(partition) => Ok(partition),
+        Err(PartitionError::Block(error)) => Err(PartitionError::Block(error)),
+        Err(primary_error) => {
+            let backup = read_gpt_copy(device, capacity_sectors, backup_lba, 1, false)
+                .and_then(|copy| find_first_gpt_jfs_in_copy(&copy));
+            match backup {
+                Ok(partition) => Ok(partition),
+                Err(PartitionError::Block(error)) => Err(PartitionError::Block(error)),
+                Err(_) => Err(primary_error),
+            }
+        }
+    }
+}
+
+fn find_first_gpt_jfs_in_copy(copy: &GptCopy) -> Result<Option<Partition>, PartitionError> {
+    for entry in copy.entries.chunks_exact(copy.entry_size) {
+        let guid: [u8; 16] = entry[..16].try_into().map_err(|_| PartitionError::InvalidGptPartitionArray)?;
+        if guid != GPT_TYPE_SHINU_JFS {
+            continue;
+        }
+        if entry[16..32].iter().all(|byte| *byte == 0) {
+            return Err(PartitionError::InvalidGptPartitionArray);
+        }
+        let start_lba = read_u64(entry, 32)?;
+        let last_lba = read_u64(entry, 40)?;
+        if start_lba < copy.first_usable || last_lba > copy.last_usable || start_lba > last_lba {
+            return Err(PartitionError::InvalidGptPartitionArray);
+        }
+        let sector_count = last_lba.checked_sub(start_lba).and_then(|v| v.checked_add(1))
+            .ok_or(PartitionError::InvalidGptPartitionArray)?;
+        return Ok(Some(Partition { start_lba, sector_count, kind: PartitionType::Gpt(guid) }));
+    }
+    Ok(None)
 }
 
 fn find_first_mbr_fat32(
