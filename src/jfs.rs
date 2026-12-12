@@ -48,6 +48,7 @@ pub enum Error {
     NotDirectory,
     IsDirectory,
     FileTooLarge,
+    InvalidSeek,
 }
 
 impl From<BlockError> for Error {

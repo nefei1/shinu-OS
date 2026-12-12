@@ -1,3 +1,5 @@
+extern crate alloc;
+
 pub mod block {
     pub const SECTOR_SIZE: usize = 512;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]

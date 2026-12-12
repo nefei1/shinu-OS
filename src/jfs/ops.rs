@@ -16,6 +16,7 @@ pub struct File {
     inode: u64,
     generation: u64,
     position: u64,
+    size: u64,
 }
 
 impl File {
@@ -217,7 +218,9 @@ impl Volume {
     pub fn refresh_file<B: BlockDevice>(&self, device: &mut B, file: &mut File) -> Result<u64, Error> {
         let inode = self.read_inode(device, file.inode)?;
         if inode.generation != file.generation { return Err(Error::NotFound); }
-        Ok(inode.size)
+        file.size = inode.size;
+        if file.position > inode.size { file.position = inode.size; }
+        Ok(())
     }
 
     pub fn file_identity<B: BlockDevice>(&self, device: &mut B, path: &[u8]) -> Result<ObjectIdentity, Error> {
