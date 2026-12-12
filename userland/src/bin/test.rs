@@ -195,6 +195,170 @@ fn run_user_heap_self_test() -> bool {
         && black_box(parent_box_address) == parent_box_address
 }
 
+
+fn vm_readonly_fault_child() -> i64 {
+    let base = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
+        Ok(base) => base,
+        Err(_) => return 181,
+    };
+    unsafe { base.as_ptr().write_volatile(0xA5); }
+    182
+}
+
+fn vm_nx_fault_child() -> i64 {
+    let base = match shinu_userland::vm_map(
+        4096,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    ) {
+        Ok(base) => base,
+        Err(_) => return 183,
+    };
+    unsafe {
+        base.as_ptr().write_volatile(0xC3);
+        let entry: unsafe extern "C" fn() = core::mem::transmute(base.as_ptr());
+        entry();
+    }
+    184
+}
+
+fn vm_isolation_child(expected_base: u64) -> i64 {
+    let base = match shinu_userland::vm_map(
+        4096,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    ) {
+        Ok(base) => base,
+        Err(_) => return 185,
+    };
+    if base.as_ptr() as u64 != expected_base {
+        return 186;
+    }
+    unsafe { base.as_ptr().write_volatile(0x22); }
+    0
+}
+
+fn run_user_mapping_self_test() -> bool {
+    use core::ptr::NonNull;
+
+    if shinu_userland::vm_map(0, shinu_userland::VM_READ) != Err(-22)
+        || shinu_userland::vm_map(1, 0) != Err(-22)
+        || shinu_userland::vm_map(1, shinu_userland::VM_WRITE) != Err(-22)
+        || shinu_userland::vm_map(1, shinu_userland::VM_READ | 4) != Err(-22)
+        || shinu_userland::vm_map(usize::MAX, shinu_userland::VM_READ) != Err(-22)
+    {
+        return false;
+    }
+
+    let first = match shinu_userland::vm_map(
+        1,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    ) {
+        Ok(base) => base,
+        Err(_) => return false,
+    };
+    if first.as_ptr() as usize & 4095 != 0
+        || unsafe { first.as_ptr().read_volatile() != 0 }
+    {
+        return false;
+    }
+    unsafe { first.as_ptr().write_volatile(0x11); }
+
+    let second = match shinu_userland::vm_map(4097, shinu_userland::VM_READ) {
+        Ok(base) => base,
+        Err(_) => return false,
+    };
+    if second.as_ptr() as usize != first.as_ptr() as usize + 4096
+        || unsafe {
+            second.as_ptr().read_volatile() != 0
+                || second.as_ptr().add(8191).read_volatile() != 0
+        }
+        || shinu_userland::vm_unmap(first, 4097) != Err(-22)
+        || shinu_userland::vm_unmap(
+            unsafe { NonNull::new_unchecked(first.as_ptr().add(1)) },
+            1,
+        ) != Err(-22)
+        || shinu_userland::vm_unmap(first, 1) != Ok(())
+        || shinu_userland::vm_unmap(first, 1) != Err(-22)
+    {
+        return false;
+    }
+
+    let reused = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
+        Ok(base) => base,
+        Err(_) => return false,
+    };
+    if reused != first
+        || shinu_userland::vm_unmap(reused, 4096) != Ok(())
+        || shinu_userland::vm_unmap(second, 4097) != Ok(())
+    {
+        return false;
+    }
+
+    let maximum = match shinu_userland::vm_map(
+        4 * 1024 * 1024,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    ) {
+        Ok(base) => base,
+        Err(_) => return false,
+    };
+    if shinu_userland::vm_map(1, shinu_userland::VM_READ) != Err(-12)
+        || shinu_userland::vm_unmap(maximum, 4 * 1024 * 1024) != Ok(())
+    {
+        return false;
+    }
+
+    let parent = match shinu_userland::vm_map(
+        4096,
+        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
+    ) {
+        Ok(base) => base,
+        Err(_) => return false,
+    };
+    unsafe { parent.as_ptr().write_volatile(0x11); }
+    let mut expected_address = [0u8; 21];
+    write_pid_argument(parent.as_ptr() as u64, &mut expected_address);
+    let isolation_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"vm-isolation-child\0".as_ptr(),
+        expected_address.as_ptr(),
+    ];
+    for _ in 0..4 {
+        let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &isolation_arguments);
+        if child_pid <= 0 {
+            return false;
+        }
+        let mut child_status = -1i64;
+        if shinu_userland::wait(child_pid as u64, &mut child_status) != 0
+            || child_status != 0
+            || unsafe { parent.as_ptr().read_volatile() != 0x11 }
+        {
+            return false;
+        }
+    }
+    if shinu_userland::vm_unmap(parent, 4096) != Ok(()) {
+        return false;
+    }
+
+    let readonly_arguments = [b"test.elf\0".as_ptr(), b"vm-readonly-fault\0".as_ptr()];
+    let readonly_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &readonly_arguments);
+    if readonly_pid <= 0 {
+        return false;
+    }
+    let mut readonly_status = 0i64;
+    if shinu_userland::wait(readonly_pid as u64, &mut readonly_status) != 0
+        || readonly_status != -15
+    {
+        return false;
+    }
+
+    let nx_arguments = [b"test.elf\0".as_ptr(), b"vm-nx-fault\0".as_ptr()];
+    let nx_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &nx_arguments);
+    if nx_pid <= 0 {
+        return false;
+    }
+    let mut nx_status = 0i64;
+    shinu_userland::wait(nx_pid as u64, &mut nx_status) == 0 && nx_status == -15
+}
+
 fn write_pid_argument(process_id: u64, output: &mut [u8; 21]) {
     let mut value = process_id;
     let mut reverse = [0u8; 20];
@@ -1103,11 +1267,20 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();
         }
+        if argument_equals(arguments[1], b"vm-readonly-fault") {
+            return vm_readonly_fault_child();
+        }
+        if argument_equals(arguments[1], b"vm-nx-fault") {
+            return vm_nx_fault_child();
+        }
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
     }
     if argc == 3 && argument_equals(arguments[1], b"heap-child") {
         return parse_pid_argument(arguments[2]).map_or(173, |address| heap_child_process(address as usize));
+    }
+    if argc == 3 && argument_equals(arguments[1], b"vm-isolation-child") {
+        return parse_pid_argument(arguments[2]).map_or(187, vm_isolation_child);
     }
     let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
     let is_ipc_hold = argc == 4 && argument_equals(arguments[1], b"ipc-hold");
@@ -1338,6 +1511,11 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 172;
         }
         let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
+        if !run_user_mapping_self_test() {
+            let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
+            return 188;
+        }
+        let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
