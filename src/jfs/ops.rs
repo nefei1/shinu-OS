@@ -766,7 +766,7 @@ impl Volume {
 
         if extra != 0 {
             let wants_tree_reserve = extents.len() == 4 && inode.extent_tree_root == 0;
-            let requested = extra.checked_add(u64::from(wants_tree_reserve)).ok_or(Error::FileTooLarge)?;
+            let requested = extra.checked_add(if wants_tree_reserve { 1 } else { 0 }).ok_or(Error::FileTooLarge)?;
             let requested_u32 = u32::try_from(requested).map_err(|_| Error::FileTooLarge)?;
             let (start, bitmap_target, mut bitmap) = self.find_free_data_run(device, requested_u32)?;
             let can_merge = extents.last().is_some_and(|last| {
@@ -774,7 +774,7 @@ impl Volume {
                     && last.physical_start + u64::from(last.block_count) == start
             });
             let needs_tree = extents.len() == 4 && inode.extent_tree_root == 0 && !can_merge;
-            let allocation_count = extra + u64::from(needs_tree);
+            let allocation_count = extra + if needs_tree { 1 } else { 0 };
             if allocation_count > self.free_blocks_hint { return Err(Error::CorruptMetadata); }
             let bit_start = start - self.superblock.geometry.data_start;
             for index in 0..allocation_count {
