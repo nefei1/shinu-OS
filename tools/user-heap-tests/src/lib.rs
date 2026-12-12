@@ -6,8 +6,7 @@ mod user_layout;
 use core::{alloc::Layout, ptr::NonNull};
 use user_heap::{FreeList, MAX_ALIGNMENT, MIN_GROWTH_PAGES, PAGE_SIZE};
 use user_layout::{
-    validate_heap_growth, HeapGrowthLimitError, MAX_GLOBAL_USER_HEAP_PAGES,
-    MAX_USER_HEAP_PAGES,
+    HeapGrowthLimitError, MAX_GLOBAL_USER_HEAP_PAGES, MAX_USER_HEAP_PAGES, validate_heap_growth,
 };
 
 #[repr(align(4096))]
