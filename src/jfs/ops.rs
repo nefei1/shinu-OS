@@ -686,11 +686,18 @@ impl Volume {
                 .and_then(|length| length.checked_add(7))
                 .map(|length| length & !7)
                 .ok_or(Error::ArithmeticOverflow)?;
-            if offset.checked_add(required).ok_or(Error::ArithmeticOverflow)? <= BLOCK_SIZE {
+            if offset
+                .checked_add(required)
+                .ok_or(Error::ArithmeticOverflow)?
+                <= BLOCK_SIZE
+            {
                 (source_block, removed_source, offset)
             } else {
-                let (block, bytes, append_offset) =
-                    self.find_directory_append_block(device, &destination_parent, destination_name)?;
+                let (block, bytes, append_offset) = self.find_directory_append_block(
+                    device,
+                    &destination_parent,
+                    destination_name,
+                )?;
                 if block == source_block {
                     (block, removed_source, offset)
                 } else {
