@@ -28,7 +28,9 @@ fn print_help() {
     serial_write(b"  pci      List PCI/PCIe devices discovered through ACPI MCFG\r\n");
     serial_write(b"  block    Show detected block storage devices\r\n");
     serial_write(b"  cat      Print a file (quote paths containing spaces)\r\n");
-    serial_write(b"  exec     Load and run a static ELF64 executable from the mounted filesystem\r\n");
+    serial_write(
+        b"  exec     Load and run a static ELF64 executable from the mounted filesystemrn",
+    );
     serial_write(b"  ls       List a directory (quote paths containing spaces)\r\n");
     serial_write(b"  touch    Create an empty file (quote paths containing spaces)\r\n");
     serial_write(b"  write    Create a file and write text: write <path> <text>\r\n");
