@@ -3888,7 +3888,7 @@ jobs:
             status=$?
             set -e
             test "$status" -eq 124
-            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_JFS_READY SHINU_VFS_JFS_PROVISIONED SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_TEST_OK; do
+            for marker in SHINU_VFS_PROVISION_TEST_MODE SHINU_VFS_PARTITION_ENTRY_VERIFIED SHINU_VFS_JFS_FORMAT_VERIFIED SHINU_VFS_JFS_READY SHINU_VFS_JFS_PROVISIONED SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MARKER_CREATED SHINU_VFS_JFS_TEST_OK; do
               grep -Fq "$marker" "build/provision-$kind.log"
             done
             PROVISION_KIND="$kind" python3 - <<'PY'
@@ -3926,6 +3926,31 @@ jobs:
               assert any(boot[16:32])
               assert struct.unpack_from("<Q",boot,128)[0]==total_blocks-1
           PY
+
+            cp "$vars" "build/vars-$kind-reboot.fd"
+            set +e
+            timeout --signal=TERM --kill-after=2s 90s qemu-system-x86_64 \
+              -machine q35 \
+              -drive "id=disk,file=build/provision-$kind-disk.img,if=none,format=raw" \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+              -device virtio-blk-pci,drive=disk,bus=pci.1,addr=0x0,disable-legacy=on \
+              -netdev user,id=net1 -device e1000e,netdev=net1,bus=rp1,addr=0x0 \
+              -m 512M -drive "if=pflash,format=raw,readonly=on,file=$code" \
+              -drive "if=pflash,format=raw,file=build/vars-$kind-reboot.fd" \
+              -cdrom build/shinu-provision-test.iso -boot order=d \
+              -serial "file:build/provision-$kind-reboot.log" -monitor none -display none -no-reboot -no-shutdown
+            reboot_status=$?
+            set -e
+            test "$reboot_status" -eq 124
+            for marker in SHINU_VFS_JFS_READY SHINU_VFS_JFS_EXTENT_TREE_OK SHINU_VFS_JFS_DIRECTORY_GROWTH_OK SHINU_VFS_JFS_MUTATIONS_OK SHINU_VFS_JFS_REBOOT_MOUNT_OK SHINU_VFS_JFS_TEST_OK; do
+              grep -Fq "$marker" "build/provision-$kind-reboot.log"
+            done
+            if grep -Fq "SHINU_VFS_JFS_PROVISIONED" "build/provision-$kind-reboot.log"; then
+              echo "JFS reboot unexpectedly entered first-run provisioning mode"
+              exit 1
+            fi
           done
 
       - name: Upload JFS provisioning diagnostics
