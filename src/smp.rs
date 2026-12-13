@@ -180,6 +180,12 @@ fn initialize_local(index: usize, processor_uid: u32, lapic_id: u32, state: CpuS
             .reschedule_pending
             .store(false, Ordering::Relaxed);
         (*pointer)
+            .reschedule_request_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer)
+            .reschedule_ack_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer)
             .tlb_request_generation
             .store(0, Ordering::Relaxed);
         (*pointer).tlb_ack_generation.store(0, Ordering::Relaxed);
