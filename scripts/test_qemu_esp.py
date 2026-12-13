@@ -77,6 +77,11 @@ class QemuEspTests(unittest.TestCase):
             unrelated = root / "unrelated.txt"
             unrelated.write_bytes(b"keep-this-file")
             esp.put(unrelated, "::/EFI/UNRELATED.TXT")
+            esp.mkdir("::/EFI/SHINU")
+            esp.mkdir("::/EFI/SHINU/STAGE")
+            stale_stage = root / "stale-stage"
+            stale_stage.write_bytes(b"partial interrupted staging file")
+            esp.put(stale_stage, "::/EFI/SHINU/STAGE/pending-kernel")
 
             with image.open("r+b") as stream:
                 stream.seek(700 * 1024**2)
@@ -100,6 +105,9 @@ class QemuEspTests(unittest.TestCase):
                 installed = verify / "kernel"
                 self.assertTrue(esp.get("::/boot/shinu-kernel", installed))
                 self.assertEqual(installed.read_bytes(), kernel.read_bytes())
+                staged_kernel = verify / "staged-kernel"
+                self.assertTrue(esp.get("::/EFI/SHINU/STAGE/pending-kernel", staged_kernel))
+                self.assertEqual(staged_kernel.read_bytes(), kernel.read_bytes())
                 manifest_file = verify / "manifest"
                 self.assertTrue(esp.get("::/EFI/SHINU/boot-manifest.json", manifest_file))
                 import json
@@ -120,6 +128,58 @@ class QemuEspTests(unittest.TestCase):
                 self.assertEqual(stream.read(33 * 512), gpt_backup_before)
                 stream.seek(700 * 1024**2)
                 self.assertEqual(stream.read(len(jfs_before)), jfs_before)
+
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("mcopy", "mmd", "mdir", "mdel")),
+        "mtools is required for ESP transaction recovery",
+    )
+    def test_recovers_interrupted_publication_from_verified_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = self.make_disk(directory)
+            loader = root / "BOOTX64.EFI"
+            kernel = root / "shinu-kernel"
+            config = root / "limine.conf"
+            loader.write_bytes(b"EFI-LOADER-RECOVERY")
+            kernel.write_bytes(b"KERNEL-RECOVERY" * 100)
+            config.write_text("timeout: 3\n/Shinu OS\nprotocol: limine\nkernel_path: boot():/boot/shinu-kernel\n")
+            offset, _, _ = qemu_esp._read_gpt(image)
+            esp = qemu_esp.Esp(image, offset)
+            for path in (
+                "::/EFI/SHINU", "::/EFI/SHINU/STAGE", "::/EFI/SHINU/BACKUP",
+                "::/EFI/BOOT", "::/boot", "::/boot/limine",
+            ):
+                esp.mkdir(path)
+
+            staged = {}
+            for name, source in (("loader", loader), ("kernel", kernel), ("config", config)):
+                path = f"{qemu_esp.STAGE}/pending-{name}"
+                esp.put(source, "::" + path)
+                staged[name] = {
+                    "path": path,
+                    "size": source.stat().st_size,
+                    "sha256": qemu_esp._digest(source),
+                }
+            journal = root / "transaction.json"
+            journal.write_bytes(qemu_esp._json_bytes({
+                "schema": qemu_esp.SCHEMA,
+                "staged": staged,
+                "backups": {"loader": None, "kernel": None, "config": None},
+            }))
+            esp.put(journal, "::" + qemu_esp.TRANSACTION)
+
+            # Simulate a crash after the loader was published but before kernel/config.
+            esp.put(loader, "::" + qemu_esp.FILES["loader"])
+            self.assertTrue(qemu_esp.install(image, loader, kernel, config))
+
+            with tempfile.TemporaryDirectory() as verify_dir:
+                verify = Path(verify_dir)
+                for name, source in (("loader", loader), ("kernel", kernel), ("config", config)):
+                    installed = verify / name
+                    self.assertTrue(esp.get("::" + qemu_esp.FILES[name], installed))
+                    self.assertEqual(installed.read_bytes(), source.read_bytes())
+            self.assertFalse(esp.exists("::" + qemu_esp.TRANSACTION))
 
 
 if __name__ == "__main__":

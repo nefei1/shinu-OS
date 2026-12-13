@@ -289,6 +289,8 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
             },
         }
 
+        requested_files = desired["files"]
+        resuming_transaction = transaction is not None
         if transaction is not None:
             staged = transaction.get("staged")
             if not isinstance(staged, dict) or set(staged) != set(FILES):
@@ -331,7 +333,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                 print("Shinu UEFI boot files are already current.")
                 return False
 
-            transaction_id = uuid.uuid4().hex
+            transaction_id = "pending"
             staged_paths = {}
             backup_paths = {}
             for name, source in sources.items():
@@ -341,7 +343,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                     **desired["files"][name],
                     "path": stage_path,
                 }
-                backup_path = f"{BACKUP}/{transaction_id}-{name}"
+                backup_path = f"{BACKUP}/previous-{name}"
                 if manifest is not None and esp.exists(f"::{FILES[name]}"):
                     with tempfile.TemporaryDirectory(prefix="shinu-backup-") as backup_temp:
                         local = Path(backup_temp) / name
@@ -400,6 +402,12 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         esp.put(manifest_file, f"::{MANIFEST}")
         esp.delete(f"::{TRANSACTION}")
         print("Installed and verified Shinu UEFI boot files in the ESP.")
+        if resuming_transaction and any(
+            requested_files[name]["size"] != desired["files"][name]["size"] or
+            requested_files[name]["sha256"] != desired["files"][name]["sha256"]
+            for name in FILES
+        ):
+            return install(image, loader, kernel, config)
         return True
 
 
