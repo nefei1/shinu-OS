@@ -188,6 +188,10 @@ impl Drop for UserPage {
 struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity> }
 impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None } } }
 
+// The kernel stack grows downward inside this struct. Keep it physically
+// first so stack exhaustion cannot overwrite the task's descriptors and state.
+// Rust's default representation may reorder fields by size/alignment.
+#[repr(C)]
 struct Task {
     stack: ThreadStack,
     fx_state: FxState,
