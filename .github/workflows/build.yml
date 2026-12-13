@@ -299,7 +299,9 @@ jobs:
             grep -Fq "SHINU_SMP_ONLINE_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
             expected_acks=$((cpus - 1))
             grep -Fq "SHINU_SMP_IPI_ACKS=${expected_acks}" "build/qemu-smp-${cpus}.log"
+            grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
             grep -Fq "SHINU_KERNEL_READY" "build/qemu-smp-${cpus}.log"
+            grep -Fq "SHINU_SHELL_READY" "build/qemu-smp-${cpus}.log"
           done
 
       - name: Build exception self-test image
