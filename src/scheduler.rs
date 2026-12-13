@@ -1332,7 +1332,12 @@ pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.waiting_pipe == Some(identity)
                 && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
-            { task.state = TaskState::Ready; }
+            {
+                task.state = TaskState::Ready;
+                if task.owner_cpu != current_cpu_index() {
+                    let _ = crate::smp::send_reschedule_ipi(task.owner_cpu);
+                }
+            }
         }
     }
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
@@ -3324,6 +3329,10 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
                         Ok(()) => {
                             if target.state == TaskState::WaitingIpc {
                                 target.state = TaskState::Ready;
+                                let owner = target.owner_cpu;
+                                if owner != current_cpu_index() {
+                                    let _ = crate::smp::send_reschedule_ipi(owner);
+                                }
                             }
                             Ok(())
                         }

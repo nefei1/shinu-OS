@@ -878,6 +878,22 @@ pub fn initialize_ap(info: &AcpiInfo, expected_id: u8) -> Result<(), ApicError> 
     Ok(())
 }
 
+/// Attempts to send one fixed IPI without waiting for delivery completion.
+/// Intended for timer/wakeup paths that must remain bounded and non-blocking.
+pub fn try_send_fixed_ipi(destination: u8, vector: u8) -> bool {
+    if vector < 32 || vector == SPURIOUS_VECTOR as u8 || !APIC_ACTIVE.load(Ordering::Acquire) {
+        return false;
+    }
+    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
+    if base.is_null() || read_local_register(base, LOCAL_APIC_ICR_LOW) & LOCAL_APIC_ICR_DELIVERY_PENDING != 0 {
+        return false;
+    }
+    write_local_register(base, LOCAL_APIC_ICR_HIGH, (destination as u32) << 24);
+    compiler_fence(Ordering::Release);
+    write_local_register(base, LOCAL_APIC_ICR_LOW, LOCAL_APIC_ICR_LEVEL_ASSERT | vector as u32);
+    true
+}
+
 /// Calibrates this AP's masked Local APIC timer against BSP-owned 100 Hz ticks.
 /// It never touches PIT channel 2, which is reserved for BSP clock calibration.
 pub fn calibrate_ap_scheduler_timer() -> Result<u32, ApicError> {

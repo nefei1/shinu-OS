@@ -484,7 +484,7 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
     if !local.scheduler_online.load(Ordering::Acquire) { return false; }
     local.reschedule_pending.store(true, Ordering::Release);
     if current_cpu_index() == Some(index) { return true; }
-    apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_ok()
+    apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
 }
 
 pub fn mark_current_reschedule_pending() {
