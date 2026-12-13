@@ -694,6 +694,10 @@ pub struct File {
 }
 
 impl Directory {
+    pub(crate) fn registry_slot_for_debug(&self) -> usize {
+        self.registry_slot
+    }
+
     /// Returns the next owned directory entry. The VFS lock is held only for
     /// this operation, never for the lifetime of the handle.
     pub fn next_entry(&mut self) -> Result<Option<DirectoryEntryInfo>, VfsError> {
