@@ -34,9 +34,8 @@ pub(crate) fn in_interrupt_context() -> bool {
     crate::smp::current_cpu().is_some_and(|cpu| cpu.in_interrupt_context())
 }
 
-/// Assembly entry point returning the current CPU's private FXSAVE image.
-#[unsafe(no_mangle)]
-pub extern "C" fn shinu_irq_fx_scratch_ptr() -> *const FxState {
+/// Returns the current CPU's private FXSAVE image for the Rust dispatcher.
+pub fn irq_fx_scratch_ptr() -> *const FxState {
     crate::smp::irq_fx_scratch_ptr()
 }
 
@@ -470,13 +469,10 @@ shinu_irq_common:
     pushq %r15
 
     // The scratch image belongs to this CPU. Maskable IRQs are disabled
-    // here; the fatal NMI path never touches or overwrites this slot.
-    movq %rsp, %r13
-    andq $-16, %rsp
-    call shinu_irq_fx_scratch_ptr
-    movq %rax, %r12
-    fxsave64 (%r12)
-    movq %r13, %rdi
+    // here; the terminal NMI path never touches or overwrites this slot.
+    movq %gs:0, %rax
+    fxsave64 {irq_fx_offset}(%rax)
+    movq %rsp, %rdi
     andq $-16, %rsp
     call shinu_irq_dispatch
     movq %rax, %rsp
@@ -498,14 +494,15 @@ shinu_irq_common:
     popq %rbx
     popq %rax
 
-    addq $16, %rsp
     testb $3, 24(%rsp)
     jz 3f
     swapgs
 3:
+    addq $16, %rsp
     iretq
 
     "#,
+    irq_fx_offset = const crate::smp::IRQ_FX_SCRATCH_OFFSET,
     options(att_syntax)
 );
 
