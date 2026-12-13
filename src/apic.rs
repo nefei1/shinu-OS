@@ -30,6 +30,11 @@ const LOCAL_APIC_SPURIOUS_VECTOR: usize = 0x0F0;
 const LOCAL_APIC_LVT_TIMER: usize = 0x320;
 const LOCAL_APIC_TIMER_INITIAL_COUNT: usize = 0x380;
 const LOCAL_APIC_TIMER_CURRENT_COUNT: usize = 0x390;
+const LOCAL_APIC_ICR_LOW: usize = 0x300;
+const LOCAL_APIC_ICR_HIGH: usize = 0x310;
+const LOCAL_APIC_ICR_DELIVERY_PENDING: u32 = 1 << 12;
+const LOCAL_APIC_ICR_LEVEL_ASSERT: u32 = 1 << 14;
+const IPI_DELIVERY_TIMEOUT: usize = 100_000_000;
 const LOCAL_APIC_TIMER_DIVIDE_CONFIG: usize = 0x3E0;
 const LOCAL_APIC_LVT_LINT0: usize = 0x350;
 const LOCAL_APIC_LVT_LINT1: usize = 0x360;
@@ -78,6 +83,9 @@ pub enum ApicError {
     UnsupportedX2ApicNmi,
     ProcessorIdentityMissing,
     LocalApicTimerCalibrationFailed,
+    LocalApicIdMismatch,
+    InvalidIpiVector,
+    IpiDeliveryTimeout,
     AlreadyInitialized,
 }
 
@@ -789,6 +797,137 @@ pub fn initialize(
         mouse_gsi: mouse_route.map(|route| route.gsi),
         local_nmi_lint_mask,
     })
+}
+
+/// Initializes the current AP's Local APIC without enabling its timer or
+/// changing I/O APIC routes. The BSP remains the sole owner of device routing.
+pub fn initialize_ap(info: &AcpiInfo, expected_id: u8) -> Result<(), ApicError> {
+    if !APIC_ACTIVE.load(Ordering::Acquire) {
+        return Err(ApicError::LocalApicDisabled);
+    }
+
+    let apic_base = read_msr(IA32_APIC_BASE_MSR);
+    if apic_base & APIC_GLOBAL_ENABLE == 0 {
+        return Err(ApicError::LocalApicDisabled);
+    }
+    if apic_base & APIC_X2APIC_ENABLE != 0 {
+        return Err(ApicError::X2ApicModeUnsupported);
+    }
+    if apic_base & APIC_BASE_ADDRESS_MASK != info.local_apic_address {
+        return Err(ApicError::LocalApicAddressMismatch);
+    }
+
+    let local_base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
+    if local_base.is_null() {
+        return Err(ApicError::PagingUnavailable);
+    }
+
+    let local_id = (read_local_register(local_base, LOCAL_APIC_ID) >> 24) as u8;
+    let version = read_local_register(local_base, LOCAL_APIC_VERSION);
+    let local_max_lvt = ((version >> 16) & 0xFF) as u8;
+    if local_id != expected_id {
+        return Err(ApicError::LocalApicIdMismatch);
+    }
+    if (version & 0xFF) == 0 || local_max_lvt < 2 {
+        return Err(ApicError::InvalidLocalApicVersion);
+    }
+
+    let local_nmi_config = resolve_local_apic_nmis(info, local_id)?;
+
+    write_local_register(local_base, LOCAL_APIC_TASK_PRIORITY, 0);
+    write_local_register(local_base, LOCAL_APIC_LVT_TIMER, LOCAL_APIC_LVT_MASKED);
+    write_local_register(local_base, LOCAL_APIC_LVT_LINT0, LOCAL_APIC_LVT_MASKED);
+    write_local_register(local_base, LOCAL_APIC_LVT_LINT1, LOCAL_APIC_LVT_MASKED);
+
+    for (lint, configuration) in local_nmi_config.iter().enumerate() {
+        if let Some(value) = configuration {
+            let register = if lint == 0 {
+                LOCAL_APIC_LVT_LINT0
+            } else {
+                LOCAL_APIC_LVT_LINT1
+            };
+            write_local_register(local_base, register, *value);
+            let observed = read_local_register(local_base, register);
+            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK
+                != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK
+            {
+                return Err(ApicError::InvalidLocalApicVersion);
+            }
+        }
+    }
+
+    if local_max_lvt >= 1 {
+        write_local_register(local_base, LOCAL_APIC_LVT_THERMAL, LOCAL_APIC_LVT_MASKED);
+    }
+    if local_max_lvt >= 2 {
+        write_local_register(
+            local_base,
+            LOCAL_APIC_LVT_PERFORMANCE,
+            LOCAL_APIC_LVT_MASKED,
+        );
+    }
+    if local_max_lvt >= 5 {
+        write_local_register(local_base, LOCAL_APIC_LVT_ERROR, LOCAL_APIC_LVT_MASKED);
+    }
+
+    let spurious = read_local_register(local_base, LOCAL_APIC_SPURIOUS_VECTOR);
+    write_local_register(
+        local_base,
+        LOCAL_APIC_SPURIOUS_VECTOR,
+        (spurious & !0x1FF) | (1 << 8) | SPURIOUS_VECTOR,
+    );
+
+    Ok(())
+}
+
+/// Sends one physical-destination, edge-triggered fixed IPI from the BSP.
+pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
+    if vector < 32 || vector == SPURIOUS_VECTOR as u8 {
+        return Err(ApicError::InvalidIpiVector);
+    }
+    if !APIC_ACTIVE.load(Ordering::Acquire) {
+        return Err(ApicError::LocalApicDisabled);
+    }
+
+    let local_base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
+    if local_base.is_null() {
+        return Err(ApicError::PagingUnavailable);
+    }
+
+    let mut idle = false;
+    for _ in 0..IPI_DELIVERY_TIMEOUT {
+        if read_local_register(local_base, LOCAL_APIC_ICR_LOW)
+            & LOCAL_APIC_ICR_DELIVERY_PENDING
+            == 0
+        {
+            idle = true;
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    if !idle {
+        return Err(ApicError::IpiDeliveryTimeout);
+    }
+
+    write_local_register(local_base, LOCAL_APIC_ICR_HIGH, (destination as u32) << 24);
+    compiler_fence(Ordering::SeqCst);
+    write_local_register(
+        local_base,
+        LOCAL_APIC_ICR_LOW,
+        LOCAL_APIC_ICR_LEVEL_ASSERT | vector as u32,
+    );
+
+    for _ in 0..IPI_DELIVERY_TIMEOUT {
+        if read_local_register(local_base, LOCAL_APIC_ICR_LOW)
+            & LOCAL_APIC_ICR_DELIVERY_PENDING
+            == 0
+        {
+            return Ok(());
+        }
+        core::hint::spin_loop();
+    }
+
+    Err(ApicError::IpiDeliveryTimeout)
 }
 
 /// True once timer/device IRQs are delivered through the Local APIC.
