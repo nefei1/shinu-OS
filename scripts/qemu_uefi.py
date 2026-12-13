@@ -103,11 +103,14 @@ def prepare_vars(template: Path, writable: Path) -> None:
 
 def build_command(
     qemu: str, disk: Path, code: Path, vars_image: Path, memory: str,
-    serial: str = "stdio", qmp: Path | None = None,
+    serial: str = "stdio", qmp: Path | None = None, cpus: int = 1,
 ) -> list[str]:
+    if not 1 <= cpus <= 16:
+        raise FirmwareError("CPU count must be between 1 and 16")
     command = [
         qemu,
         "-machine", "q35",
+        "-smp", str(cpus),
         "-m", memory,
         "-drive", f"id=shinu-disk,file={disk},if=none,format=raw",
         "-device", "pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5,addr=0x5",
@@ -135,6 +138,7 @@ def main() -> int:
     parser.add_argument("--vars-template", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--memory", default="512M")
+    parser.add_argument("--cpus", type=int, default=1)
     args = parser.parse_args()
     try:
         if args.disk.is_symlink() or not args.disk.is_file():
@@ -147,7 +151,12 @@ def main() -> int:
     except (OSError, FirmwareError) as error:
         parser.exit(2, f"UEFI QEMU: {error}\n")
 
-    command = build_command(args.qemu, args.disk, code, args.vars_image, args.memory)
+    try:
+        command = build_command(
+            args.qemu, args.disk, code, args.vars_image, args.memory, cpus=args.cpus
+        )
+    except FirmwareError as error:
+        parser.exit(2, f"UEFI QEMU: {error}\n")
     print(f"OVMF CODE: {code}", flush=True)
     print(f"OVMF VARS template: {template}", flush=True)
     print(f"Writable OVMF VARS: {args.vars_image}", flush=True)
