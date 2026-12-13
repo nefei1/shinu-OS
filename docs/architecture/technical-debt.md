@@ -30,4 +30,4 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Priority:** high.
 - **Dependencies:** JFS v1 implementation (Architecture Brief 017).
 - **Remediation direction:** Introduce a typed FAT32/JFS mounted-volume enum and backend-neutral file, directory, identity, and directory-entry contracts while preserving the existing syscall and userland ABI.
-- **Status:** implementation integrated on `jfs-native-filesystem`; host/QEMU verification is pending. The VFS now dispatches FAT32 and JFS handles through a mounted-volume enum while preserving process ownership, open-handle protection, CWD checks, and directory cursor behavior.
+- **Status:** resolved on `jfs-native-filesystem`. Host-side JFS/VFS suites and the full QEMU regression workflow pass, including safe MBR/GPT provisioning, ring-3 filesystem operations, process teardown, CWD safety, and directory-handle lifecycle. A scheduler stack-layout/size defect that corrupted directory descriptors under deep filesystem calls was fixed by placing the embedded stack first with `#[repr(C)]` and increasing per-task kernel stack capacity to 64 KiB.
