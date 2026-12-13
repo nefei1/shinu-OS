@@ -1268,7 +1268,7 @@ pub extern "C" fn kernel_main() -> ! {
     let smp_ap_timer_failure_test = smp_ap_timer_failure_test_requested();
     smp::set_ap_timer_failure_test_requested(smp_ap_timer_failure_test);
     if smp_ap_timer_failure_test {
-        serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_TEST_REQUESTED=1\\r\\n");
+        serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_TEST_REQUESTED=1\r\n");
     }
     if smp_timeout_test {
         serial_write(b"SHINU_SMP_FAULT_INJECTION_REQUESTED=1\r\n");

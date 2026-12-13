@@ -912,7 +912,7 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         let _kernel_lock = match crate::kernel_lock::acquire() {
             Ok(guard) => guard,
             Err(_) => {
-                exception_raw_write(b"Unable to acquire kernel lock during user exception.\\r\\n");
+                exception_raw_write(b"Unable to acquire kernel lock during user exception.\r\n");
                 halt();
             }
         };
@@ -927,14 +927,14 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
                     options(nomem, nostack, preserves_flags),
                 );
             }
-            serial_write(b"\\r\\nSHINU_USER_EXCEPTION_CR2=0x");
+            serial_write(b"\r\nSHINU_USER_EXCEPTION_CR2=0x");
             serial_write_hex(fault_address);
-            serial_write(b"\\r\\nSHINU_USER_EXCEPTION_ERROR=");
+            serial_write(b"\r\nSHINU_USER_EXCEPTION_ERROR=");
             serial_write_u64(error_code);
         }
-        serial_write(b"\\r\\nSHINU_USER_EXCEPTION_RIP=0x");
+        serial_write(b"\r\nSHINU_USER_EXCEPTION_RIP=0x");
         serial_write_hex(instruction_pointer);
-        serial_write(b"\\r\\n");
+        serial_write(b"\r\n");
         crate::scheduler::exit_current_with_code(-((vector + 1) as i64));
     }
 

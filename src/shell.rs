@@ -2069,7 +2069,7 @@ fn execute_ls(argument: &[u8]) {
 
 fn execute_cat(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: cat <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: cat <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2196,7 +2196,7 @@ fn execute_exec(argument: &[u8]) {
 
 fn execute_touch(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: touch <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: touch <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2352,7 +2352,7 @@ fn execute_mv(argument: &[u8]) {
 
 fn execute_mkdir(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2370,7 +2370,7 @@ fn execute_mkdir(argument: &[u8]) {
 
 fn execute_rm(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: rm <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: rm <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2389,7 +2389,7 @@ fn execute_rm(argument: &[u8]) {
 
 fn execute_rmdir(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: rmdir <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: rmdir <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2534,7 +2534,7 @@ fn run_user_shell_if_available() {
     let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
         Err(_) => {
-            serial_write(b"Unable to acquire kernel lock for user-shell startup.\\r\\n");
+            serial_write(b"Unable to acquire kernel lock for user-shell startup.\r\n");
             return;
         }
     };
@@ -2615,14 +2615,14 @@ fn run_user_shell_if_available() {
             serial_write_u64(cpu as u64);
             serial_write(b"=");
             serial_write_u64(count);
-            serial_write(b"\\r\\n");
+            serial_write(b"\r\n");
         }
     }
     serial_write(b"SHINU_SMP_USER_EXECUTION_AP=");
     serial_write_u64(u64::from(ap_user_execution));
-    serial_write(b"\\r\\nSHINU_SMP_TLB_SHOOTDOWN_ACKS=");
+    serial_write(b"\r\nSHINU_SMP_TLB_SHOOTDOWN_ACKS=");
     serial_write_u64(crate::smp::tlb_shootdown_acknowledgements());
-    serial_write(b"\\r\\n");
+    serial_write(b"\r\n");
 
     if scheduler::ipc_wait_spurious_resumes() == 0 {
         serial_write(b"SHINU_IPC_WAIT_WAKEUP_OK\r\n");
@@ -2702,13 +2702,13 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     serial_write_u64(scheduler_online_cpus as u64);
     serial_write(b" (AP timer-calibrated CPUs including BSP: ");
     serial_write_u64(calibrated_aps as u64);
-    serial_write(b")\\r\\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
+    serial_write(b")\r\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
     serial_write_u64(scheduler_online_cpus as u64);
-    serial_write(b"\\r\\n");
+    serial_write(b"\r\n");
     if let Some(passed) = crate::smp::finish_ap_timer_failure_test() {
         serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_RESULT=");
         serial_write(if passed { b"PASS" } else { b"FAIL" });
-        serial_write(b"\\r\\n");
+        serial_write(b"\r\n");
     }
 
     run_user_shell_if_available();
@@ -2730,7 +2730,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 }
                 match crate::kernel_lock::acquire() {
                     Ok(_kernel_lock) => execute_command(&input[..command_length]),
-                    Err(_) => serial_write(b"ERROR: kernel command lock unavailable.\\r\\n"),
+                    Err(_) => serial_write(b"ERROR: kernel command lock unavailable.\r\n"),
                 }
                 print_prompt();
             }
