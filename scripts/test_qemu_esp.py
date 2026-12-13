@@ -8,6 +8,8 @@ import shutil
 import struct
 import tempfile
 import unittest
+import zlib
+from unittest import mock
 from pathlib import Path
 
 import qemu_disk
@@ -20,12 +22,167 @@ class QemuEspTests(unittest.TestCase):
         qemu_disk.ensure_disk_image(path, 2, 128)
         return path
 
+    def rewrite_gpt_entries(self, image: Path, transform) -> None:
+        sectors = image.stat().st_size // qemu_disk.SECTOR_SIZE
+        with image.open("r+b") as stream:
+            stream.seek(qemu_disk.SECTOR_SIZE)
+            primary = bytearray(stream.read(qemu_disk.SECTOR_SIZE))
+            backup_lba = struct.unpack_from("<Q", primary, 32)[0]
+            primary_entries_lba = struct.unpack_from("<Q", primary, 72)[0]
+            entry_count, entry_size = struct.unpack_from("<II", primary, 80)
+            entries_size = entry_count * entry_size
+            stream.seek(primary_entries_lba * qemu_disk.SECTOR_SIZE)
+            entries = bytearray(stream.read(entries_size))
+            transform(entries, sectors)
+            entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+            stream.seek(primary_entries_lba * qemu_disk.SECTOR_SIZE)
+            stream.write(entries)
+            stream.seek(backup_lba * qemu_disk.SECTOR_SIZE)
+            backup = bytearray(stream.read(qemu_disk.SECTOR_SIZE))
+            backup_entries_lba = struct.unpack_from("<Q", backup, 72)[0]
+            stream.seek(backup_entries_lba * qemu_disk.SECTOR_SIZE)
+            stream.write(entries)
+            for lba in (1, backup_lba):
+                stream.seek(lba * qemu_disk.SECTOR_SIZE)
+                header = bytearray(stream.read(qemu_disk.SECTOR_SIZE))
+                header_size = struct.unpack_from("<I", header, 12)[0]
+                struct.pack_into("<I", header, 88, entries_crc)
+                struct.pack_into("<I", header, 16, 0)
+                struct.pack_into("<I", header, 16, zlib.crc32(header[:header_size]) & 0xFFFFFFFF)
+                stream.seek(lba * qemu_disk.SECTOR_SIZE)
+                stream.write(header)
+
     def test_discovers_esp_from_gpt_and_validates_fat32(self):
         with tempfile.TemporaryDirectory() as directory:
             image = self.make_disk(directory)
             offset, size, _ = qemu_esp._read_gpt(image)
             self.assertEqual(offset, qemu_disk.ESP_START_LBA * qemu_disk.SECTOR_SIZE)
             self.assertEqual(size, 128 * 1024**2)
+
+
+    def test_rejects_missing_esp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            self.rewrite_gpt_entries(image, lambda entries, _: entries.__setitem__(slice(0, 128), bytes(128)))
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp._read_gpt(image)
+
+    def test_rejects_duplicate_esp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+
+            def duplicate(entries, _):
+                second = bytearray(entries[:128])
+                second[16:32] = b"\x11" * 16
+                struct.pack_into("<QQ", second, 32, 1_200_128, 1_462_271)
+                entries[128:256] = second
+
+            self.rewrite_gpt_entries(image, duplicate)
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp._read_gpt(image)
+
+    def test_rejects_out_of_bounds_esp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            self.rewrite_gpt_entries(
+                image,
+                lambda entries, sectors: struct.pack_into("<Q", entries, 40, sectors + 10),
+            )
+            with self.assertRaises(qemu_disk.ImageError):
+                qemu_esp._read_gpt(image)
+
+    def test_rejects_truncated_disk_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            with image.open("r+b") as stream:
+                stream.truncate(image.stat().st_size - qemu_disk.SECTOR_SIZE)
+            with self.assertRaises(qemu_disk.ImageError):
+                qemu_esp._read_gpt(image)
+
+    def test_rejects_invalid_fat32_geometry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            with image.open("r+b") as stream:
+                stream.seek(qemu_disk.ESP_START_LBA * qemu_disk.SECTOR_SIZE + 13)
+                stream.write(b"\x03")
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp._read_gpt(image)
+
+
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("mcopy", "mmd", "mdir", "mdel")),
+        "mtools is required for ESP manifest validation",
+    )
+    def test_malformed_manifest_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = self.make_disk(directory)
+            loader = root / "BOOTX64.EFI"
+            kernel = root / "shinu-kernel"
+            config = root / "limine.conf"
+            loader.write_bytes(b"EFI-LOADER")
+            kernel.write_bytes(b"KERNEL")
+            config.write_text("timeout: 3\n/Shinu OS\nprotocol: limine\nkernel_path: boot():/boot/shinu-kernel\n")
+            offset, _, _ = qemu_esp._read_gpt(image)
+            esp = qemu_esp.Esp(image, offset)
+            esp.mkdir("::/EFI/SHINU")
+            malformed = root / "malformed-manifest"
+            malformed.write_bytes(b"{not-json")
+            esp.put(malformed, "::" + qemu_esp.MANIFEST)
+
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp.install(image, loader, kernel, config)
+            for target in qemu_esp.FILES.values():
+                self.assertFalse(esp.exists("::" + target))
+
+    def test_refuses_unmanaged_active_boot_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = self.make_disk(directory)
+            loader = root / "BOOTX64.EFI"
+            kernel = root / "shinu-kernel"
+            config = root / "limine.conf"
+            loader.write_bytes(b"EFI-LOADER")
+            kernel.write_bytes(b"KERNEL")
+            config.write_text("timeout: 3\n/Shinu OS\nprotocol: limine\nkernel_path: boot():/boot/shinu-kernel\n")
+            offset, _, _ = qemu_esp._read_gpt(image)
+            esp = qemu_esp.Esp(image, offset)
+            esp.mkdir("::/boot")
+            unknown = root / "unmanaged-kernel"
+            unknown.write_bytes(b"user-owned-kernel")
+            esp.put(unknown, "::/boot/shinu-kernel")
+
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp.install(image, loader, kernel, config)
+            with tempfile.TemporaryDirectory() as verify_dir:
+                preserved = Path(verify_dir) / "kernel"
+                self.assertTrue(esp.get("::/boot/shinu-kernel", preserved))
+                self.assertEqual(preserved.read_bytes(), b"user-owned-kernel")
+
+    def test_missing_mtools_fails_before_disk_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = self.make_disk(directory)
+            loader = root / "BOOTX64.EFI"
+            kernel = root / "shinu-kernel"
+            config = root / "limine.conf"
+            loader.write_bytes(b"EFI-LOADER")
+            kernel.write_bytes(b"KERNEL")
+            config.write_text("timeout: 3\n/Shinu OS\nprotocol: limine\nkernel_path: boot():/boot/shinu-kernel\n")
+            offsets = (0, qemu_disk.SECTOR_SIZE, qemu_disk.ESP_START_LBA * qemu_disk.SECTOR_SIZE)
+            with image.open("rb") as stream:
+                before = []
+                for offset in offsets:
+                    stream.seek(offset)
+                    before.append(stream.read(qemu_disk.SECTOR_SIZE))
+            with mock.patch("qemu_esp.shutil.which", return_value=None):
+                with self.assertRaises(qemu_esp.InstallError):
+                    qemu_esp.install(image, loader, kernel, config)
+            with image.open("rb") as stream:
+                for offset, expected in zip(offsets, before, strict=True):
+                    stream.seek(offset)
+                    self.assertEqual(stream.read(qemu_disk.SECTOR_SIZE), expected)
 
     def test_rejects_symlink_disk_images(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -134,6 +291,15 @@ class QemuEspTests(unittest.TestCase):
                 self.assertTrue(esp.get("::" + backup_path, backup))
                 self.assertEqual(hashlib.sha256(backup.read_bytes()).hexdigest(),
                                  hashlib.sha256(b"KERNEL-v1" * 1000).hexdigest())
+                kernel.write_bytes(b"KERNEL-v3" * 1000)
+                self.assertTrue(qemu_esp.install(image, loader, kernel, config))
+                next_manifest = verify / "next-manifest"
+                self.assertTrue(esp.get("::/EFI/SHINU/boot-manifest.json", next_manifest))
+                next_backup_path = json.loads(next_manifest.read_text())["previous"]["kernel"]
+                next_backup = verify / "next-previous-kernel"
+                self.assertTrue(esp.get("::" + next_backup_path, next_backup))
+                self.assertEqual(next_backup.read_bytes(), b"KERNEL-v2" * 1000)
+                self.assertFalse(esp.exists("::" + backup_path))
                 unrelated_after = verify / "unrelated"
                 self.assertTrue(esp.get("::/EFI/UNRELATED.TXT", unrelated_after))
                 self.assertEqual(unrelated_after.read_bytes(), b"keep-this-file")

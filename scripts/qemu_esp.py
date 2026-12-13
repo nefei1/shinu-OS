@@ -411,6 +411,8 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
             if transaction is None:
                 raise
             marker_record = None
+        if transaction is not None and marker_record is not None and transaction != marker_record:
+            raise InstallError("ESP staging marker and transaction journal disagree")
         try:
             manifest = _read_json(esp, f"::{MANIFEST}", temp)
         except InstallError:
