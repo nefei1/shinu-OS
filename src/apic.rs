@@ -828,7 +828,7 @@ pub fn initialize_ap(info: &AcpiInfo, expected_id: u8) -> Result<(), ApicError> 
     if local_id != expected_id {
         return Err(ApicError::LocalApicIdMismatch);
     }
-    if (version & 0xFF) == 0 || local_max_lvt < 2 {
+    if (version & 0xFF) == 0 {
         return Err(ApicError::InvalidLocalApicVersion);
     }
 
