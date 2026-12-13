@@ -208,9 +208,6 @@ fn register_open_directory(
         owner_pid,
         access,
     };
-    crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTER_SLOT=");
-    crate::serial_write_u64(slot as u64);
-    crate::serial_write(b"\r\n");
     Directory {
         cursor,
         registry_slot: slot,
@@ -694,10 +691,6 @@ pub struct File {
 }
 
 impl Directory {
-    pub(crate) fn registry_slot_for_debug(&self) -> usize {
-        self.registry_slot
-    }
-
     /// Returns the next owned directory entry. The VFS lock is held only for
     /// this operation, never for the lifetime of the handle.
     pub fn next_entry(&mut self) -> Result<Option<DirectoryEntryInfo>, VfsError> {
@@ -709,37 +702,15 @@ impl Directory {
             .as_mut()
             .ok_or(VfsError::NotMounted)?;
         let mut device = VirtioBlockDevice;
-        let registry_slot = self.registry_slot;
-        let result = volume.next_directory_entry(&mut device, &mut self.cursor);
-        if self.registry_slot != registry_slot {
-            crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_NEXT_ENTRY=");
-            crate::serial_write_u64(self.registry_slot as u64);
-            crate::serial_write(b"\r\n");
-        }
-        result
+        volume.next_directory_entry(&mut device, &mut self.cursor)
     }
 }
 
 impl Drop for Directory {
     fn drop(&mut self) {
         let _guard = OpenDirectoriesLockGuard::acquire();
-        crate::serial_write(b"SHINU_VFS_DIRECTORY_DROP_SLOT=");
-        crate::serial_write_u64(self.registry_slot as u64);
-        crate::serial_write(b"\r\n");
         let entries = unsafe { &mut *OPEN_DIRECTORIES.0.get() };
-        let Some(entry) = entries.get_mut(self.registry_slot) else {
-            // A corrupted handle must not turn process exit into a kernel panic.
-            // Keep the invariant violation visible for the QEMU diagnostics.
-            crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTRY_SLOT_INVALID=");
-            crate::serial_write_u64(self.registry_slot as u64);
-            crate::serial_write(b"\r\n");
-            return;
-        };
-        if !entry.active {
-            crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTRY_ENTRY_INACTIVE\r\n");
-            return;
-        }
-        *entry = OpenDirectoryEntry::EMPTY;
+        entries[self.registry_slot] = OpenDirectoryEntry::EMPTY;
     }
 }
 
@@ -1247,7 +1218,6 @@ pub fn read_directory_batch(
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
-    let registry_slot = directory.registry_slot;
     let mut cursor = directory.cursor.clone();
     let mut written = 0usize;
 
@@ -1256,19 +1226,9 @@ pub fn read_directory_batch(
         // leave the committed cursor before that entry for the next syscall.
         let mut next_cursor = cursor.clone();
         let Some(entry) = volume.next_directory_entry(&mut device, &mut next_cursor)? else {
-            if directory.registry_slot != registry_slot {
-                crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_BATCH_END=");
-                crate::serial_write_u64(directory.registry_slot as u64);
-                crate::serial_write(b"\r\n");
-            }
             cursor = next_cursor;
             break;
         };
-        if directory.registry_slot != registry_slot {
-            crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_BATCH_READ=");
-            crate::serial_write_u64(directory.registry_slot as u64);
-            crate::serial_write(b"\r\n");
-        }
         let name = entry.name.as_bytes();
         let record_length = directory_abi::aligned_record_length(name.len())
             .ok_or(VfsError::DirectoryBufferTooSmall)?;
@@ -1300,11 +1260,6 @@ pub fn read_directory_batch(
     }
 
     directory.cursor = cursor;
-    if directory.registry_slot != registry_slot {
-        crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_BATCH_ASSIGN=");
-        crate::serial_write_u64(directory.registry_slot as u64);
-        crate::serial_write(b"\r\n");
-    }
     Ok(written)
 }
 
