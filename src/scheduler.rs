@@ -312,9 +312,9 @@ impl SchedulerState {
 
 struct SchedulerCell(UnsafeCell<SchedulerState>);
 
-// SAFETY: Shinu currently runs on one CPU. Bootstrap and runtime task-table
-// operations disable local interrupts, and timer scheduling runs through an
-// interrupt gate with IF cleared. SMP synchronization is not implemented yet.
+// SAFETY: Process-context scheduler mutations are serialized by kernel_lock.
+// Timer/IRQ mutations use one bounded try-acquire; AP idle state is published
+// before its scheduler-online flag becomes visible.
 unsafe impl Sync for SchedulerCell {}
 
 static SCHEDULER: SchedulerCell = SchedulerCell(UnsafeCell::new(SchedulerState::new()));
@@ -330,6 +330,7 @@ static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: [AtomicUsize; crate::smp::MAX_CPUS] =
     [const { AtomicUsize::new(0) }; crate::smp::MAX_CPUS];
 static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
@@ -362,7 +363,7 @@ fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
 }
 
 
-/// Prevents the single-CPU scheduler from switching tasks while a short,
+/// Prevents the local CPU scheduler from switching tasks while a short,
 /// non-sleeping critical section is active. Hardware interrupts and clock ticks
 /// remain enabled; only context switching is deferred.
 #[must_use = "preemption is re-enabled when the guard is dropped"]
@@ -758,7 +759,12 @@ fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::Pipe
     for task in state.tasks.iter_mut().take(state.task_count) {
         if task.waiting_pipe == Some(identity)
             && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
-        { task.state = TaskState::Ready; }
+        {
+            task.state = TaskState::Ready;
+            if task.owner_cpu != current_cpu_index() {
+                let _ = crate::smp::send_reschedule_ipi(task.owner_cpu);
+            }
+        }
     }
 }
 
@@ -1672,10 +1678,15 @@ fn enqueue_user_task(
         }
     };
 
-    if restore_interrupts {
-        unsafe {
-            asm!("sti", options(nostack));
+    if let Ok((task_id, _)) = &result {
+        let owner = unsafe { (*SCHEDULER.0.get()).tasks[task_id.slot].owner_cpu };
+        if owner != current_cpu_index() {
+            let _ = crate::smp::send_reschedule_ipi(owner);
         }
+    }
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
     }
 
     result
@@ -3247,6 +3258,24 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                     state.shared_objects[source.object_slot].quarantined = true;
                     return Err(SharedMemoryError::MappingInconsistent);
                 }
+                let owner = state.tasks[slot].owner_cpu;
+                if owner != current_cpu_index()
+                    && state.current_tasks.get(owner).is_some_and(|&running| running == slot)
+                {
+                    let generation = NEXT_TLB_GENERATION.fetch_update(
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                        |current| current.checked_add(1),
+                    );
+                    let Ok(generation) = generation else {
+                        state.shared_objects[source.object_slot].quarantined = true;
+                        return Err(SharedMemoryError::MappingInconsistent);
+                    };
+                    if !crate::smp::send_tlb_shootdown(owner, generation) {
+                        state.shared_objects[source.object_slot].quarantined = true;
+                        return Err(SharedMemoryError::MappingInconsistent);
+                    }
+                }
             }
             state.tasks[slot].shared_handles[handle_index] = None;
             release_shared_handle_reference(state, handle);
@@ -3872,6 +3901,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         return unchanged();
     }
 
+    let _ = crate::smp::take_reschedule_pending();
     let current = state.current_tasks[cpu];
     if current < state.task_count {
         state.tasks[current].fx_state = *saved_fx_state;

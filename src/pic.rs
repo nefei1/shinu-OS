@@ -221,7 +221,11 @@ fn handle_irq(vector: u64) {
             // Only the BSP's PIT/PIC clock source advances global time.
             clock::on_timer_interrupt();
         }
-        LOCAL_APIC_TIMER_VECTOR => {}
+        LOCAL_APIC_TIMER_VECTOR => {
+            if crate::smp::current_cpu_index() == Some(0) {
+                clock::on_timer_interrupt();
+            }
+        }
         vector if vector == IRQ_BASE + 1 => {
             if keyboard::handle_interrupt() {
                 crate::scheduler::notify_input_ready();
