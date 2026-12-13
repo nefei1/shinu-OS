@@ -182,6 +182,21 @@ fn initialize_local(index: usize, processor_uid: u32, lapic_id: u32, state: CpuS
     }
 }
 
+fn read_msr(index: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") index,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    ((high as u64) << 32) | low as u64
+}
+
 fn write_msr(index: u32, value: u64) {
     unsafe {
         core::arch::asm!(
@@ -214,14 +229,10 @@ fn install_current_cpu(index: usize) -> bool {
 
 /// Returns the current CPU-local record after validating the GS anchor.
 pub fn current_cpu() -> Option<&'static CpuLocal> {
-    let pointer: usize;
-    unsafe {
-        core::arch::asm!(
-            "mov {}, gs:[0]",
-            out(reg) pointer,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
+    // Read GS_BASE before dereferencing it. Early boot and AP entry can run
+    // before this CPU has installed its private GS anchor; blindly loading
+    // GS:[0] in that state could fault on an unrelated bootloader base.
+    let pointer = read_msr(IA32_GS_BASE) as usize;
     if pointer == 0 {
         return None;
     }
