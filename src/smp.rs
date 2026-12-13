@@ -112,6 +112,9 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
+// Limine's MP records reside in bootloader-reclaimable memory. The physical
+// allocator currently admits only MEMMAP_USABLE ranges, so these pointers stay
+// reserved while APs are released through the original MpInfo records.
 static MP_INFO_POINTERS: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
 struct AcpiInfoStorage(UnsafeCell<MaybeUninit<AcpiInfo>>);
 unsafe impl Sync for AcpiInfoStorage {}
