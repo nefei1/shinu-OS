@@ -120,10 +120,8 @@ static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 static TASK_LIFECYCLE_PROGRESS: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn task_lifecycle_test(_argument: usize) {
-    crate::serial_write_irq_safe(b"SHINU_LIFECYCLE_TASK_STARTED\\r\\n");
     for _ in 0..2 {
         TASK_LIFECYCLE_PROGRESS.fetch_add(1, Ordering::Release);
-        crate::serial_write_irq_safe(b"SHINU_LIFECYCLE_TASK_PROGRESS\\r\\n");
         unsafe {
             asm!("hlt", options(nomem, nostack));
         }
@@ -195,28 +193,6 @@ pub(crate) fn serial_write(message: &[u8]) {
     }
 
     terminal::write_bytes(message);
-}
-
-/// Writes directly to UART without touching terminal state; safe for IRQ diagnostics.
-pub(crate) fn serial_write_irq_safe(message: &[u8]) {
-    for &byte in message {
-        serial_write_byte(byte);
-    }
-}
-
-pub(crate) fn serial_write_u64_irq_safe(mut value: u64) {
-    let mut buffer = [0u8; 20];
-    let mut cursor = buffer.len();
-    if value == 0 {
-        serial_write_irq_safe(b"0");
-        return;
-    }
-    while value != 0 {
-        cursor -= 1;
-        buffer[cursor] = b'0' + (value % 10) as u8;
-        value /= 10;
-    }
-    serial_write_irq_safe(&buffer[cursor..]);
 }
 
 pub(crate) fn serial_write_u64(mut value: u64) {

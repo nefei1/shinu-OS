@@ -99,7 +99,7 @@ pub fn try_acquire_irq() -> Option<KernelLockGuard> {
     OWNER
         .compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed)
         .ok()
-        .map(|owner| KernelLockGuard { owner })
+        .map(|_| KernelLockGuard { owner })
 }
 
 /// Releases the current task's lock ownership before it blocks.
@@ -139,9 +139,4 @@ impl Drop for KernelLockGuard {
     fn drop(&mut self) {
         let _ = release_raw(self.owner);
     }
-}
-
-/// Returns the current raw owner for bounded boot diagnostics.
-pub(crate) fn diagnostic_owner() -> usize {
-    OWNER.load(Ordering::Acquire)
 }

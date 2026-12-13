@@ -265,6 +265,8 @@ struct SchedulerState {
     initialized: bool,
     active: bool,
     current_tasks: [usize; crate::smp::MAX_CPUS],
+    current_generations: [u64; crate::smp::MAX_CPUS],
+    runnable_sets: [u64; crate::smp::MAX_CPUS],
     idle_frames: [usize; crate::smp::MAX_CPUS],
     idle_fx_states: [FxState; crate::smp::MAX_CPUS],
     next_cpu_assignment: usize,
@@ -285,6 +287,8 @@ impl SchedulerState {
             initialized: false,
             active: false,
             current_tasks: [MAX_TASKS; crate::smp::MAX_CPUS],
+            current_generations: [0; crate::smp::MAX_CPUS],
+            runnable_sets: [0; crate::smp::MAX_CPUS],
             idle_frames: [0; crate::smp::MAX_CPUS],
             idle_fx_states: [const { FxState::initial() }; crate::smp::MAX_CPUS],
             next_cpu_assignment: 0,
@@ -332,30 +336,6 @@ static PREEMPTION_DISABLE_DEPTH: [AtomicUsize; crate::smp::MAX_CPUS] =
 static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
-static SCHEDULER_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
-static SCHEDULER_TIMER_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-fn task_state_code(state: TaskState) -> u64 {
-    match state {
-        TaskState::Empty => 0,
-        TaskState::Ready => 1,
-        TaskState::Running => 2,
-        TaskState::Sleeping => 3,
-        TaskState::Waiting => 4,
-        TaskState::WaitingInput => 5,
-        TaskState::WaitingIpc => 6,
-        TaskState::WaitingPipeRead => 7,
-        TaskState::WaitingPipeWrite => 8,
-        TaskState::Terminated => 9,
-    }
-}
-static SLEEP_DIAGNOSTIC_STAGE: AtomicUsize = AtomicUsize::new(0);
-
-fn sleep_diagnostic(stage: usize, marker: &[u8]) {
-    if SLEEP_DIAGNOSTIC_STAGE.swap(stage, Ordering::AcqRel) != stage {
-        crate::serial_write_irq_safe(marker);
-    }
-}
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn current_cpu_index() -> usize {
@@ -381,6 +361,20 @@ fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
     selected
 }
 
+/// Rebuilds the bounded per-CPU runnable set from authoritative task states.
+/// The global kernel lock is held by every caller; pinned ownership prevents
+/// a task from appearing in more than one CPU's set.
+fn refresh_runnable_set(state: &mut SchedulerState, cpu: usize) -> u64 {
+    let mut runnable = 0u64;
+    for (slot, task) in state.tasks.iter().take(state.task_count).enumerate() {
+        if task.owner_cpu == cpu && task.state == TaskState::Ready && task.saved_stack_pointer != 0 {
+            runnable |= 1u64 << slot;
+        }
+    }
+    state.runnable_sets[cpu] = runnable;
+    runnable
+}
+
 fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
     state.user_heap_pages
         .checked_add(state.user_mapping_pages)
@@ -393,10 +387,6 @@ fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
 /// non-sleeping critical section is active. Hardware interrupts and clock ticks
 /// remain enabled; only context switching is deferred.
 #[must_use = "preemption is re-enabled when the guard is dropped"]
-pub fn preemption_disable_depth() -> usize {
-    PREEMPTION_DISABLE_DEPTH[current_cpu_index()].load(Ordering::Acquire)
-}
-
 pub struct PreemptionGuard;
 
 impl PreemptionGuard {
@@ -820,7 +810,6 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     let stdin = state.tasks[slot].stdin_pipe.take();
     let stdout = state.tasks[slot].stdout_pipe.take();
     if let Some(identity) = stdin {
-        crate::serial_write_irq_safe(b"SHINU_PIPE_STDIO_READER_CLOSED\n");
         if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
             crate::pipes::quarantine(identity);
         }
@@ -1082,7 +1071,6 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
 }
 
 extern "C" fn worker_task(argument: usize) {
-    crate::serial_write_irq_safe(b"SHINU_WORKER_TASK_STARTED\\r\\n");
     let (progress, xmm0_marker) = match argument {
         0 => (&WORKER_PROGRESS[0], 0x1357_9BDF_2468_ACE0u64),
         1 => (&WORKER_PROGRESS[1], 0xFEDC_BA98_7654_3210u64),
@@ -1129,9 +1117,7 @@ extern "C" fn worker_task(argument: usize) {
 /// current implementation uses the shared 100 Hz clock and scans its fixed task
 /// table during each timer interrupt; it does not allocate or use a wait queue.
 pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
-    sleep_diagnostic(1, b"SHINU_SLEEP_TICKS_ENTER\\r\\n");
     let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
-    sleep_diagnostic(2, b"SHINU_SLEEP_TICKS_LOCKED\\r\\n");
     if ticks == 0 {
         return Ok(());
     }
@@ -1167,7 +1153,6 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     };
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
-    sleep_diagnostic(3, b"SHINU_SLEEP_TICKS_SUSPENDED\\r\\n");
 
     // Keep the state check and the STI; HLT pair atomic with respect to IRQs:
     // this prevents a timer tick from being lost between checking and sleeping.
@@ -1183,7 +1168,6 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
         };
 
         if is_running {
-            sleep_diagnostic(4, b"SHINU_SLEEP_TICKS_RESUMED\\r\\n");
             unsafe {
                 asm!("sti", options(nostack));
             }
@@ -1477,6 +1461,7 @@ pub fn initialize() -> Result<(), SchedulerError> {
     state.tasks[0].state = TaskState::Running;
     state.tasks[0].owner_cpu = 0;
     state.current_tasks[0] = 0;
+    state.current_generations[0] = state.tasks[0].generation;
     state.task_count = MAX_TASKS;
     state.kernel_root_physical = kernel_root_physical;
     state.active = false;
@@ -2342,7 +2327,6 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         })
     };
     let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
-        crate::serial_write_irq_safe(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
         return Err(UserFileError::DescriptorTableFull);
     };
     state.tasks[current].user_files[descriptor] = Some(opened);
@@ -3930,24 +3914,11 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     if frame.is_null() { return unchanged(); }
     let cpu = current_cpu_index();
     if PREEMPTION_DISABLE_DEPTH[cpu].load(Ordering::Acquire) != 0 {
-        if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_BLOCKED=PREEMPTION\\r\\n");
-        }
         return unchanged();
     }
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if !state.active || state.task_count < 2 || !crate::smp::scheduler_online(cpu) {
-        if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_BLOCKED=STATE\\r\\n");
-            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_ACTIVE=");
-            crate::serial_write_u64_irq_safe(state.active as u64);
-            crate::serial_write_irq_safe(b"\\r\\nSHINU_SCHEDULER_TASK_COUNT=");
-            crate::serial_write_u64_irq_safe(state.task_count as u64);
-            crate::serial_write_irq_safe(b"\\r\\nSHINU_SCHEDULER_CPU_ONLINE=");
-            crate::serial_write_u64_irq_safe(crate::smp::scheduler_online(cpu) as u64);
-            crate::serial_write_irq_safe(b"\\r\\n");
-        }
         return unchanged();
     }
 
@@ -3959,6 +3930,8 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         if crate::smp::cpu_failed(failed_cpu) {
             failed_cpus[failed_cpu] = true;
             state.current_tasks[failed_cpu] = MAX_TASKS;
+            state.current_generations[failed_cpu] = 0;
+            state.runnable_sets[failed_cpu] = 0;
         }
     }
 
@@ -4004,23 +3977,6 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     let current = state.current_tasks[cpu];
-    let trace = SCHEDULER_TIMER_TRACE_COUNT.fetch_add(1, Ordering::AcqRel);
-    if trace < 16 {
-        crate::serial_write_irq_safe(b"SHINU_SCHED_TRACE tick=");
-        crate::serial_write_u64_irq_safe(clock::ticks());
-        crate::serial_write_irq_safe(b" cpu=");
-        crate::serial_write_u64_irq_safe(cpu as u64);
-        crate::serial_write_irq_safe(b" current=");
-        crate::serial_write_u64_irq_safe(current as u64);
-        crate::serial_write_irq_safe(b" states=");
-        for slot in 0..4.min(state.task_count) {
-            crate::serial_write_u64_irq_safe(task_state_code(state.tasks[slot].state));
-            crate::serial_write_irq_safe(b"/");
-            crate::serial_write_u64_irq_safe(state.tasks[slot].owner_cpu as u64);
-            crate::serial_write_irq_safe(b",");
-        }
-        crate::serial_write_irq_safe(b"\\r\\n");
-    }
     if current < state.task_count {
         state.tasks[current].fx_state = *saved_fx_state;
         state.tasks[current].saved_stack_pointer = frame as usize;
@@ -4075,32 +4031,26 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         state.tasks[current].state = TaskState::Ready;
     }
 
+    let runnable = refresh_runnable_set(state, cpu);
     let mut next = None;
     let start_offset = if current < state.task_count { (current + 1) % state.task_count } else { 0 };
     for offset in 0..state.task_count {
         let candidate = (start_offset + offset) % state.task_count;
-        let task = &state.tasks[candidate];
-        if task.owner_cpu == cpu && task.state == TaskState::Ready && task.saved_stack_pointer != 0 {
+        if runnable & (1u64 << candidate) != 0 {
             next = Some(candidate);
             break;
         }
     }
 
-    if trace < 16 {
-        crate::serial_write_irq_safe(b"SHINU_SCHED_TRACE next=");
-        crate::serial_write_u64_irq_safe(next.unwrap_or(MAX_TASKS) as u64);
-        crate::serial_write_irq_safe(b"\\r\\n");
-    }
     let Some(next) = next else {
-        if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_NO_NEXT\\r\\n");
-        }
         if current < state.task_count && state.tasks[current].state == TaskState::Ready {
             state.tasks[current].state = TaskState::Running;
+            state.runnable_sets[cpu] &= !(1u64 << current);
             return TaskSwitch { stack_pointer: frame, fx_state: core::ptr::addr_of!(state.tasks[current].fx_state) };
         }
         if cpu != 0 && state.idle_frames[cpu] != 0 {
             state.current_tasks[cpu] = MAX_TASKS;
+            state.current_generations[cpu] = 0;
             return TaskSwitch {
                 stack_pointer: state.idle_frames[cpu] as *const u64,
                 fx_state: core::ptr::addr_of!(state.idle_fx_states[cpu]),
@@ -4109,16 +4059,12 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         return unchanged();
     };
 
-    if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-        crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_NEXT=");
-        crate::serial_write_u64_irq_safe(next as u64);
-        crate::serial_write_irq_safe(b"\\r\\n");
-    }
 
     if state.tasks[next].user_mode {
         if state.tasks[next].address_space.is_none() {
             if current < state.task_count && state.tasks[current].state == TaskState::Ready {
                 state.tasks[current].state = TaskState::Running;
+                state.runnable_sets[cpu] &= !(1u64 << current);
             }
             return unchanged();
         }
@@ -4133,7 +4079,6 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             address_space.activate();
         }
     } else if paging::activate_root_physical(state.kernel_root_physical).is_err() {
-        crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_KERNEL_ROOT_FAILED\\r\\n");
         if current < state.task_count && state.tasks[current].state == TaskState::Ready {
             state.tasks[current].state = TaskState::Running;
         }
@@ -4141,10 +4086,12 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     state.tasks[next].state = TaskState::Running;
+    state.runnable_sets[cpu] &= !(1u64 << next);
     if state.tasks[next].user_mode {
         USER_TASK_DISPATCHES[cpu].fetch_add(1, Ordering::AcqRel);
     }
     state.current_tasks[cpu] = next;
+    state.current_generations[cpu] = state.tasks[next].generation;
     TaskSwitch {
         stack_pointer: state.tasks[next].saved_stack_pointer as *const u64,
         fx_state: core::ptr::addr_of!(state.tasks[next].fx_state),
