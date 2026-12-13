@@ -1679,23 +1679,15 @@ impl Volume {
                         .inode_table_start
                         .checked_add(table_block)
                         .ok_or(Error::ArithmeticOverflow)?;
-                    read_block(
-                        device,
-                        self.partition_start_lba,
-                        target,
-                        &mut inode_table,
-                    )?;
+                    read_block(device, self.partition_start_lba, target, &mut inode_table)?;
                     cached_table_block = Some(table_block);
                 }
 
                 let within = (inode_number % inodes_per_table_block) as usize * INODE_SIZE;
                 let mut encoded = [0u8; INODE_SIZE];
                 encoded.copy_from_slice(&inode_table[within..within + INODE_SIZE]);
-                let inode = Inode::decode(
-                    &encoded,
-                    geometry.data_start,
-                    geometry.backup_superblock,
-                )?;
+                let inode =
+                    Inode::decode(&encoded, geometry.data_start, geometry.backup_superblock)?;
                 if inode.number != inode_number {
                     return Err(Error::CorruptMetadata);
                 }

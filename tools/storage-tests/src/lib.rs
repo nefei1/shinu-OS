@@ -630,7 +630,6 @@ fn existing_fat32_mount_does_not_write_to_disk() {
     assert!(disk.writes.is_empty());
 }
 
-
 #[test]
 fn fat32_free_space_is_counted_from_the_active_fat() {
     let mut disk = MemoryDisk::new(80_000);
