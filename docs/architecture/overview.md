@@ -186,7 +186,7 @@ Both interfaces reject invalid flags, overflowing or invalid ranges, and descrip
 
 ### Pipes and shell pipelines
 
-The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. See src/pipes.rs, src/shell.rs, and the relevant host-side parser tests for the current pipeline behavior and bounds.
+The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. The current pipeline behavior and bounds are defined by src/pipes.rs, src/shell.rs, and the corresponding host-side parser tests; no dedicated ADR has been recorded for this subsystem.
 
 ## Graphics and input
 
