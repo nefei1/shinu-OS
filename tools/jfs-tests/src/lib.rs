@@ -901,4 +901,5 @@ mod tests {
             volume.open(&mut disk, b"/etc/duplicate.txt").err(),
             Some(Error::CorruptMetadata)
         );
-    }}
+     }
+}
