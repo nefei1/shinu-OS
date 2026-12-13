@@ -1136,12 +1136,6 @@ fn recover_journal<B: BlockDevice>(
     let Some((slot, seq, count, expected_crc)) = found else {
         return Ok(());
     };
-    if !flush_supported {
-        return Err(Error::FlushUnsupported);
-    }
-    if device_read_only {
-        return Err(Error::ReadOnly);
-    }
     if slot != *head
         || seq
             != checkpoint_generation
@@ -1194,6 +1188,12 @@ fn recover_journal<B: BlockDevice>(
         if crc32c(&image) != get_u32(&descriptor, o + 8)? {
             return Err(Error::JournalCorrupt);
         }
+    }
+    if !flush_supported {
+        return Err(Error::FlushUnsupported);
+    }
+    if device_read_only {
+        return Err(Error::ReadOnly);
     }
     for i in 0..count {
         let target = get_u64(&descriptor, 24 + i * 16)?;
