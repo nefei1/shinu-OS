@@ -111,7 +111,6 @@ static CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
 static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
-static ONLINE_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
 static MP_INFO_POINTERS: [AtomicUsize; MAX_CPUS] =
@@ -279,7 +278,6 @@ fn use_bsp_only(processor_id: u32, lapic_id: u8) {
     }
     initialize_local(0, processor_id, lapic_id as u32, CpuState::Online);
     CPU_COUNT.store(1, Ordering::Release);
-    ONLINE_COUNT.store(1, Ordering::Release);
     IPI_ACK_COUNT.store(0, Ordering::Release);
     TOPOLOGY_VALID.store(false, Ordering::Release);
     let _ = install_current_cpu(0);
@@ -407,7 +405,6 @@ pub fn initialize_bsp(
     }
 
     CPU_COUNT.store(count, Ordering::Release);
-    ONLINE_COUNT.store(1, Ordering::Release);
     IPI_ACK_COUNT.store(0, Ordering::Release);
     TOPOLOGY_VALID.store(true, Ordering::Release);
 
@@ -440,7 +437,7 @@ fn acpi_topology_matches(info: &AcpiInfo) -> bool {
         if let Some(entry) = matching {
             if entry.processor_uid as u32 != local.processor_uid
                 || entry.apic_id as u32 != local.lapic_id
-                || entry.flags & 1 == 0
+                || entry.flags & 0x3 == 0
             {
                 return false;
             }
@@ -452,10 +449,7 @@ fn acpi_topology_matches(info: &AcpiInfo) -> bool {
 
 fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
-        let previous = local.state.swap(CpuState::Failed as u8, Ordering::AcqRel);
-        if previous == CpuState::Online as u8 {
-            ONLINE_COUNT.fetch_sub(1, Ordering::AcqRel);
-        }
+        local.state.store(CpuState::Failed as u8, Ordering::Release);
     }
 }
 
@@ -603,7 +597,11 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
 pub fn summary() -> SmpSummary {
     SmpSummary {
         discovered_cpus: CPU_COUNT.load(Ordering::Acquire),
-        online_cpus: ONLINE_COUNT.load(Ordering::Acquire),
+        online_cpus: (0..CPU_COUNT.load(Ordering::Acquire))
+            .filter(|&index| {
+                local_at(index).is_some_and(|local| local.state() == CpuState::Online)
+            })
+            .count(),
         ipi_acknowledgements: IPI_ACK_COUNT.load(Ordering::Acquire),
     }
 }
@@ -673,7 +671,6 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         offline_halt();
     }
 
-    ONLINE_COUNT.fetch_add(1, Ordering::AcqRel);
     interrupts::enable();
 
     loop {
