@@ -1002,6 +1002,7 @@ pub fn exit_current() -> ! {
 
 /// Terminates the current task and records the status for a waiter.
 pub fn exit_current_with_code(exit_code: i64) -> ! {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     unsafe {
         asm!("cli", options(nostack));
     }
@@ -1097,6 +1098,7 @@ extern "C" fn worker_task(argument: usize) {
 /// current implementation uses the shared 100 Hz clock and scans its fixed task
 /// table during each timer interrupt; it does not allocate or use a wait queue.
 pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     if ticks == 0 {
         return Ok(());
     }
@@ -1217,6 +1219,7 @@ pub fn input_wait_verification() -> Option<bool> {
 /// routine temporarily enables interrupts while parked, then restores the
 /// caller's original IF state before returning to the syscall dispatcher.
 pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
         asm!("cli", options(nostack));
@@ -3507,6 +3510,7 @@ pub fn ipc_wait_spurious_resumes() -> u64 {
 
 /// Atomically checks the mailbox and parks the current process when it is empty.
 pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
 
@@ -3570,6 +3574,7 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
 
 /// Blocks until the caller's direct child exits, then consumes its completion once.
 pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }
@@ -3717,6 +3722,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 /// Returns the exit code captured while the target slot is still protected from
 /// reuse. Multiple waiters independently receive the same completion status.
 pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }

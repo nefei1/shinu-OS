@@ -54,6 +54,17 @@ pub fn acquire() -> Result<KernelLockGuard, LockError> {
     acquire_raw().map(|owner| KernelLockGuard { owner })
 }
 
+/// Acquires the lock only when the current task does not already own it.
+/// This lets blocking scheduler APIs also be called by privileged kernel threads.
+pub fn acquire_if_needed() -> Result<Option<KernelLockGuard>, LockError> {
+    let owner = current_owner();
+    if OWNER.load(Ordering::Acquire) == owner {
+        Ok(None)
+    } else {
+        acquire().map(Some)
+    }
+}
+
 /// Performs one bounded acquisition attempt; interrupt handlers should defer work instead.
 pub fn try_acquire() -> Option<KernelLockGuard> {
     if interrupts::in_interrupt_context() { return None; }
