@@ -229,6 +229,14 @@ def _read_json(esp: Esp, path: str, directory: Path) -> dict | None:
     return value
 
 
+def _write_json(esp: Esp, path: str, value: dict, directory: Path) -> None:
+    local = directory / Path(path).name
+    local.write_bytes(_json_bytes(value))
+    esp.put(local, "::" + path)
+    if _read_json(esp, "::" + path, directory) != value:
+        raise InstallError(f"ESP state file failed read-back verification: {path}")
+
+
 def _verify_files(esp: Esp, entries: dict, directory: Path) -> bool:
     for name, metadata in entries.items():
         data = _read_esp(esp, metadata.get("path", FILES[name]), directory)
@@ -334,9 +342,7 @@ def _active_state_is_intact(esp: Esp, manifest: dict | None, directory: Path) ->
 
 
 def _restore_manifest(esp: Esp, manifest: dict, directory: Path) -> None:
-    restored = directory / "restored-manifest.json"
-    restored.write_bytes(_json_bytes(manifest))
-    esp.put(restored, f"::{MANIFEST}")
+    _write_json(esp, MANIFEST, manifest, directory)
 
 
 def _discard_uncommitted_staging(
@@ -428,9 +434,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                     _verify_backups(esp, marker_previous, marker_backups, temp)
                 ):
                     transaction = marker_record
-                    recovered_journal = temp / "transaction.json"
-                    recovered_journal.write_bytes(_json_bytes(transaction))
-                    esp.put(recovered_journal, f"::{TRANSACTION}")
+                    _write_json(esp, TRANSACTION, transaction, temp)
                 elif (
                     manifest is not None and
                     _manifest_matches_record(esp, manifest, marker_staged, temp)
@@ -467,9 +471,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                 marker_record = None
             elif stage_complete and backups_complete:
                 transaction = marker_record
-                recovered_journal = temp / "transaction.json"
-                recovered_journal.write_bytes(_json_bytes(transaction))
-                esp.put(recovered_journal, f"::{TRANSACTION}")
+                _write_json(esp, TRANSACTION, transaction, temp)
             elif _active_state_is_intact(esp, manifest or marker_previous, temp):
                 _discard_uncommitted_staging(esp, marker_record, manifest or marker_previous, temp)
                 if manifest is None and marker_previous is not None:
@@ -551,9 +553,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                 "backups": backup_paths,
                 "previous": manifest,
             }
-            marker_file = temp / "staging.json"
-            marker_file.write_bytes(_json_bytes(journal))
-            esp.put(marker_file, f"::{STAGE_MARKER}")
+            _write_json(esp, STAGE_MARKER, journal, temp)
 
             for name, source in sources.items():
                 esp.put(source, f"::{staged_paths[name]['path']}")
@@ -572,9 +572,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                         copied = Path(verify_temp) / name
                         if not esp.get(f"::{backup_path}", copied) or _digest(copied) != _digest(local):
                             raise InstallError(f"could not verify recovery copy for {FILES[name]}")
-            journal_file = temp / "transaction.json"
-            journal_file.write_bytes(_json_bytes(journal))
-            esp.put(journal_file, f"::{TRANSACTION}")
+            _write_json(esp, TRANSACTION, journal, temp)
             transaction = journal
             desired = {"schema": SCHEMA, "files": staged_paths}
 
@@ -604,9 +602,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
             },
             "previous": transaction.get("backups", {}) if transaction else {},
         }
-        manifest_file = temp / "manifest.json"
-        manifest_file.write_bytes(_json_bytes(final_manifest))
-        esp.put(manifest_file, f"::{MANIFEST}")
+        _write_json(esp, MANIFEST, final_manifest, temp)
         previous_manifest = transaction.get("previous")
         new_backups = set(transaction.get("backups", {}).values())
         if isinstance(previous_manifest, dict) and isinstance(previous_manifest.get("previous"), dict):
