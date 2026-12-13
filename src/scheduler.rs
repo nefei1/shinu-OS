@@ -731,6 +731,11 @@ fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::Pipe
 fn close_user_files(state: &mut SchedulerState, slot: usize) {
     for index in 0..MAX_USER_FILES {
         let descriptor = state.tasks[slot].user_files[index].take();
+        if let Some(UserDescriptor::Directory(directory)) = &descriptor {
+            crate::serial_write(b"SHINU_SCHEDULER_DIRECTORY_EXIT_SLOT=");
+            crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
+            crate::serial_write(b"\r\n");
+        }
         match descriptor {
             Some(UserDescriptor::PipeRead(identity)) => {
                 if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
@@ -2254,6 +2259,11 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
             append: flags & USER_FILE_APPEND != 0,
         })
     };
+    if let UserDescriptor::Directory(directory) = &opened {
+        crate::serial_write(b"SHINU_SCHEDULER_DIRECTORY_OPEN_SLOT=");
+        crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
+        crate::serial_write(b"\r\n");
+    }
     let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
         crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
         return Err(UserFileError::DescriptorTableFull);
@@ -2410,6 +2420,11 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     let descriptor = state.tasks[current].user_files[descriptor_slot]
         .take()
         .ok_or(UserFileError::InvalidDescriptor)?;
+    if let UserDescriptor::Directory(directory) = &descriptor {
+        crate::serial_write(b"SHINU_SCHEDULER_DIRECTORY_CLOSE_SLOT=");
+        crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
+        crate::serial_write(b"\r\n");
+    }
     let result = match descriptor {
         UserDescriptor::PipeRead(identity) => {
             let result = crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read)
