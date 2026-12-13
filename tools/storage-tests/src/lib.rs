@@ -710,6 +710,49 @@ fn gpt_with_fat32_partition(type_guid: [u8; 16]) -> MemoryDisk {
     disk
 }
 
+fn update_gpt_entry_array(disk: &mut MemoryDisk, entries: &[u8]) {
+    let backup_header_lba = disk.capacity - 1;
+    let backup_entries_lba = backup_header_lba - 32;
+    let entries_crc = crc32(entries);
+
+    for (index, lba) in (2..34)
+        .chain(backup_entries_lba..backup_entries_lba + 32)
+        .enumerate()
+    {
+        let source_offset = (index % 32) * SECTOR_SIZE;
+        let mut sector = [0u8; SECTOR_SIZE];
+        sector.copy_from_slice(&entries[source_offset..source_offset + SECTOR_SIZE]);
+        disk.set_sector(lba, sector);
+    }
+
+    for header_lba in [1, backup_header_lba] {
+        let mut header = disk.sector(header_lba);
+        header[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+        header[16..20].fill(0);
+        let header_crc = crc32(&header[..92]);
+        header[16..20].copy_from_slice(&header_crc.to_le_bytes());
+        disk.set_sector(header_lba, header);
+    }
+}
+
+#[test]
+fn gpt_fat32_discovery_rejects_malformed_later_entry() {
+    let mut disk = gpt_with_fat32_partition(partition::GPT_TYPE_BASIC_DATA);
+    let mut entries = disk.read_entry_array(2, 32);
+    let second_entry = 128;
+    entries[second_entry..second_entry + 16].copy_from_slice(&[0x42; 16]);
+    entries[second_entry + 16..second_entry + 32].fill(0);
+    entries[second_entry + 32..second_entry + 40].copy_from_slice(&4096u64.to_le_bytes());
+    entries[second_entry + 40..second_entry + 48].copy_from_slice(&8191u64.to_le_bytes());
+    update_gpt_entry_array(&mut disk, &entries);
+
+    assert_eq!(
+        partition::find_first_fat32(&mut disk),
+        Err(partition::PartitionError::InvalidGptPartitionArray)
+    );
+    assert!(disk.writes.is_empty());
+}
+
 #[test]
 fn gpt_efi_system_fat32_is_not_selected_as_vfs_root() {
     let mut esp = gpt_with_fat32_partition(partition::GPT_TYPE_EFI_SYSTEM);

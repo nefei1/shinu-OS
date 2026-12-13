@@ -306,6 +306,7 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
     device: &mut B,
     copy: &GptCopy,
 ) -> Result<Option<Partition>, PartitionError> {
+    let mut basic_data_fat32 = None;
     for entry in copy.entries.chunks_exact(copy.entry_size) {
         let type_guid: [u8; 16] = entry[..16]
             .try_into()
@@ -335,17 +336,15 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
             .checked_sub(start_lba)
             .and_then(|length| length.checked_add(1))
             .ok_or(PartitionError::InvalidGptPartitionArray)?;
-        if !looks_like_fat32(device, start_lba, sector_count)? {
-            continue;
+        if basic_data_fat32.is_none() && looks_like_fat32(device, start_lba, sector_count)? {
+            basic_data_fat32 = Some(Partition {
+                start_lba,
+                sector_count,
+                kind: PartitionType::Gpt(type_guid),
+            });
         }
-
-        return Ok(Some(Partition {
-            start_lba,
-            sector_count,
-            kind: PartitionType::Gpt(type_guid),
-        }));
     }
-    Ok(None)
+    Ok(basic_data_fat32)
 }
 
 pub(crate) fn read_gpt_copy<B: BlockDevice>(
