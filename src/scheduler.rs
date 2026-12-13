@@ -793,7 +793,7 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     let stdin = state.tasks[slot].stdin_pipe.take();
     let stdout = state.tasks[slot].stdout_pipe.take();
     if let Some(identity) = stdin {
-        crate::serial_write(b"SHINU_PIPE_STDIO_READER_CLOSED\n");
+        crate::serial_write_irq_safe(b"SHINU_PIPE_STDIO_READER_CLOSED\n");
         if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
             crate::pipes::quarantine(identity);
         }
@@ -2310,7 +2310,7 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         })
     };
     let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
-        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
+        crate::serial_write_irq_safe(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
         return Err(UserFileError::DescriptorTableFull);
     };
     state.tasks[current].user_files[descriptor] = Some(opened);
@@ -3899,7 +3899,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     let cpu = current_cpu_index();
     if PREEMPTION_DISABLE_DEPTH[cpu].load(Ordering::Acquire) != 0 {
         if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-            crate::serial_write(b"SHINU_SCHEDULER_TIMER_BLOCKED=PREEMPTION\\r\\n");
+            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_BLOCKED=PREEMPTION\\r\\n");
         }
         return unchanged();
     }
@@ -3907,14 +3907,14 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if !state.active || state.task_count < 2 || !crate::smp::scheduler_online(cpu) {
         if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-            crate::serial_write(b"SHINU_SCHEDULER_TIMER_BLOCKED=STATE\\r\\n");
-            crate::serial_write(b"SHINU_SCHEDULER_ACTIVE=");
-            crate::serial_write_u64(state.active as u64);
-            crate::serial_write(b"\\r\\nSHINU_SCHEDULER_TASK_COUNT=");
-            crate::serial_write_u64(state.task_count as u64);
-            crate::serial_write(b"\\r\\nSHINU_SCHEDULER_CPU_ONLINE=");
-            crate::serial_write_u64(crate::smp::scheduler_online(cpu) as u64);
-            crate::serial_write(b"\\r\\n");
+            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_BLOCKED=STATE\\r\\n");
+            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_ACTIVE=");
+            crate::serial_write_u64_irq_safe(state.active as u64);
+            crate::serial_write_irq_safe(b"\\r\\nSHINU_SCHEDULER_TASK_COUNT=");
+            crate::serial_write_u64_irq_safe(state.task_count as u64);
+            crate::serial_write_irq_safe(b"\\r\\nSHINU_SCHEDULER_CPU_ONLINE=");
+            crate::serial_write_u64_irq_safe(crate::smp::scheduler_online(cpu) as u64);
+            crate::serial_write_irq_safe(b"\\r\\n");
         }
         return unchanged();
     }

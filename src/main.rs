@@ -195,6 +195,28 @@ pub(crate) fn serial_write(message: &[u8]) {
     terminal::write_bytes(message);
 }
 
+/// Writes directly to UART without touching terminal state; safe for IRQ diagnostics.
+pub(crate) fn serial_write_irq_safe(message: &[u8]) {
+    for &byte in message {
+        serial_write_byte(byte);
+    }
+}
+
+pub(crate) fn serial_write_u64_irq_safe(mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+    if value == 0 {
+        serial_write_irq_safe(b"0");
+        return;
+    }
+    while value != 0 {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    serial_write_irq_safe(&buffer[cursor..]);
+}
+
 pub(crate) fn serial_write_u64(mut value: u64) {
     let mut buffer = [0u8; 20];
     let mut cursor = buffer.len();

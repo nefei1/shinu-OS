@@ -230,12 +230,12 @@ fn handle_irq(vector: u64) {
             if cpu == 0 {
                 clock::on_timer_interrupt();
                 if !BSP_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-                    crate::serial_write(b"SHINU_BSP_TIMER_IRQ=1\\r\\n");
+                    crate::serial_write_irq_safe(b"SHINU_BSP_TIMER_IRQ=1\\r\\n");
                 }
             } else if !BSP_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-                crate::serial_write(b"SHINU_NON_BSP_TIMER_IRQ=1\\r\\n");
-                crate::serial_write_u64(cpu as u64);
-                crate::serial_write(b"\\r\\n");
+                crate::serial_write_irq_safe(b"SHINU_NON_BSP_TIMER_IRQ=1\\r\\n");
+                crate::serial_write_u64_irq_safe(cpu as u64);
+                crate::serial_write_irq_safe(b"\\r\\n");
             }
         }
         vector if vector == IRQ_BASE + 1 => {
@@ -300,12 +300,12 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     if scheduler_interrupt {
         if let Some(_kernel_lock) = crate::kernel_lock::try_acquire_irq() {
             if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-                crate::serial_write(b"SHINU_TIMER_KERNEL_LOCK=ACQUIRED\\r\\n");
-                crate::serial_write(b"SHINU_TIMER_SCHEDULER_ONLINE=");
-                crate::serial_write_u64(crate::smp::scheduler_online(
+                crate::serial_write_irq_safe(b"SHINU_TIMER_KERNEL_LOCK=ACQUIRED\\r\\n");
+                crate::serial_write_irq_safe(b"SHINU_TIMER_SCHEDULER_ONLINE=");
+                crate::serial_write_u64_irq_safe(crate::smp::scheduler_online(
                     crate::smp::current_cpu_index().unwrap_or(0),
                 ) as u64);
-                crate::serial_write(b"\\r\\n");
+                crate::serial_write_irq_safe(b"\\r\\n");
             }
             let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
             IrqReturn {
@@ -314,7 +314,7 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
             }
         } else {
             if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
-                crate::serial_write(b"SHINU_TIMER_KERNEL_LOCK=BUSY\\r\\n");
+                crate::serial_write_irq_safe(b"SHINU_TIMER_KERNEL_LOCK=BUSY\\r\\n");
             }
             crate::smp::mark_current_reschedule_pending();
             IrqReturn {
