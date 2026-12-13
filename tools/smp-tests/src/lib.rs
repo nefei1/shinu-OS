@@ -4,13 +4,15 @@ mod smp_validation;
 #[cfg(test)]
 mod tests {
     use super::smp_validation::{
-        CpuIdentity, CpuState, MAX_CPUS, SmpError, is_valid_transition,
-        madt_processor_matches, validate_cpu_array_pointer, validate_cpu_record_pointer,
-        validate_topology,
+        CpuIdentity, CpuState, MAX_CPUS, SmpError, is_valid_transition, madt_processor_matches,
+        validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
     };
 
     fn cpu(uid: u32, apic_id: u32) -> CpuIdentity {
-        CpuIdentity { processor_uid: uid, lapic_id: apic_id }
+        CpuIdentity {
+            processor_uid: uid,
+            lapic_id: apic_id,
+        }
     }
 
     #[test]
@@ -26,14 +28,23 @@ mod tests {
 
     #[test]
     fn rejects_empty_and_oversized_topologies() {
-        assert_eq!(validate_topology(&[], 0, 0, false), Err(SmpError::InvalidCpuCount));
+        assert_eq!(
+            validate_topology(&[], 0, 0, false),
+            Err(SmpError::InvalidCpuCount)
+        );
         let oversized = [cpu(0, 0); MAX_CPUS + 1];
-        assert_eq!(validate_topology(&oversized, 0, 0, false), Err(SmpError::InvalidCpuCount));
+        assert_eq!(
+            validate_topology(&oversized, 0, 0, false),
+            Err(SmpError::InvalidCpuCount)
+        );
     }
 
     #[test]
     fn rejects_x2apic_mode() {
-        assert_eq!(validate_topology(&[cpu(0, 0)], 0, 0, true), Err(SmpError::X2ApicEnabled));
+        assert_eq!(
+            validate_topology(&[cpu(0, 0)], 0, 0, true),
+            Err(SmpError::X2ApicEnabled)
+        );
     }
 
     #[test]
@@ -82,14 +93,26 @@ mod tests {
 
     #[test]
     fn rejects_null_or_misaligned_cpu_array() {
-        assert_eq!(validate_cpu_array_pointer(true, true), Err(SmpError::NullCpuArray));
-        assert_eq!(validate_cpu_array_pointer(false, false), Err(SmpError::NullCpuArray));
+        assert_eq!(
+            validate_cpu_array_pointer(true, true),
+            Err(SmpError::NullCpuArray)
+        );
+        assert_eq!(
+            validate_cpu_array_pointer(false, false),
+            Err(SmpError::NullCpuArray)
+        );
     }
 
     #[test]
     fn rejects_null_or_misaligned_cpu_records() {
-        assert_eq!(validate_cpu_record_pointer(true, true), Err(SmpError::NullCpuRecord));
-        assert_eq!(validate_cpu_record_pointer(false, false), Err(SmpError::NullCpuRecord));
+        assert_eq!(
+            validate_cpu_record_pointer(true, true),
+            Err(SmpError::NullCpuRecord)
+        );
+        assert_eq!(
+            validate_cpu_record_pointer(false, false),
+            Err(SmpError::NullCpuRecord)
+        );
     }
 
     #[test]
@@ -103,7 +126,10 @@ mod tests {
 
     #[test]
     fn enforces_ap_lifecycle_and_terminal_failure() {
-        assert!(is_valid_transition(CpuState::Discovered, CpuState::Starting));
+        assert!(is_valid_transition(
+            CpuState::Discovered,
+            CpuState::Starting
+        ));
         assert!(is_valid_transition(CpuState::Starting, CpuState::Online));
         assert!(is_valid_transition(CpuState::Starting, CpuState::Failed));
         assert!(is_valid_transition(CpuState::Online, CpuState::Failed));

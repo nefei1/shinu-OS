@@ -11,11 +11,11 @@ use limine::{
 };
 
 use crate::{
-    acpi::AcpiInfo, apic, cpu, fpu, gdt, interrupts,
+    acpi::AcpiInfo,
+    apic, cpu, fpu, gdt, interrupts,
     smp_validation::{
-        is_valid_transition, madt_processor_matches, validate_cpu_array_pointer,
-        validate_cpu_record_pointer, validate_topology, CpuIdentity, CpuState, SmpError,
-        MAX_CPUS,
+        CpuIdentity, CpuState, MAX_CPUS, SmpError, is_valid_transition, madt_processor_matches,
+        validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
     },
 };
 
@@ -295,11 +295,8 @@ pub fn initialize_bsp(
 
     for index in 0..count {
         let info = unsafe { ptr::read_volatile(cpus.add(index)) };
-        if validate_cpu_record_pointer(
-            info.is_null(),
-            (info as usize) % align_of::<MpInfo>() == 0,
-        )
-        .is_err()
+        if validate_cpu_record_pointer(info.is_null(), (info as usize) % align_of::<MpInfo>() == 0)
+            .is_err()
         {
             use_bsp_only(0, observed);
             return Err(SmpError::NullCpuRecord);

@@ -44,11 +44,19 @@ impl CpuState {
 }
 
 pub fn validate_cpu_array_pointer(is_null: bool, is_aligned: bool) -> Result<(), SmpError> {
-    if is_null || !is_aligned { Err(SmpError::NullCpuArray) } else { Ok(()) }
+    if is_null || !is_aligned {
+        Err(SmpError::NullCpuArray)
+    } else {
+        Ok(())
+    }
 }
 
 pub fn validate_cpu_record_pointer(is_null: bool, is_aligned: bool) -> Result<(), SmpError> {
-    if is_null || !is_aligned { Err(SmpError::NullCpuRecord) } else { Ok(()) }
+    if is_null || !is_aligned {
+        Err(SmpError::NullCpuRecord)
+    } else {
+        Ok(())
+    }
 }
 
 /// Validates the complete, already-decoded topology and returns its BSP index.
@@ -100,9 +108,7 @@ pub fn madt_processor_matches(
     madt_lapic_id: u32,
     flags: u32,
 ) -> bool {
-    processor_uid == madt_processor_uid
-        && lapic_id == madt_lapic_id
-        && flags & 0x3 != 0
+    processor_uid == madt_processor_uid && lapic_id == madt_lapic_id && flags & 0x3 != 0
 }
 
 /// The AP lifecycle is deliberately one-way. Failed is terminal.
