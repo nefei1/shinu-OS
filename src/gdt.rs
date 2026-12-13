@@ -1,8 +1,11 @@
 use core::{
+    cell::UnsafeCell,
     arch::global_asm,
     mem::size_of,
     ptr,
 };
+
+use crate::smp::{self, MAX_CPUS};
 
 const CODE_SELECTOR: u16 = 0x08;
 const DATA_SELECTOR: u16 = 0x10;
@@ -69,23 +72,43 @@ struct Gdtr {
     base: u64,
 }
 
-static mut GDT: Gdt = Gdt([
-    0,
-    0x00AF_9A00_0000_FFFF, // Ring-0, 64-bit code segment.
-    0x00CF_9200_0000_FFFF, // Ring-0 data segment.
-    0,
-    0,
-    0x00CF_F200_0000_FFFF, // Ring-3 writable data segment.
-    0x00AF_FA00_0000_FFFF, // Ring-3, 64-bit code segment.
-]);
+struct CpuGdt {
+    gdt: Gdt,
+    tss: TssStorage,
+    ring0_stack: Stack,
+    double_fault_stack: Stack,
+    nmi_stack: Stack,
+    machine_check_stack: Stack,
+    page_fault_stack: Stack,
+}
 
-static mut TSS: TssStorage = TssStorage(TaskStateSegment::zeroed());
+impl CpuGdt {
+    const fn new() -> Self {
+        Self {
+            gdt: Gdt([
+                0,
+                0x00AF_9A00_0000_FFFF, // Ring-0, 64-bit code segment.
+                0x00CF_9200_0000_FFFF, // Ring-0 data segment.
+                0,
+                0,
+                0x00CF_F200_0000_FFFF, // Ring-3 writable data segment.
+                0x00AF_FA00_0000_FFFF, // Ring-3, 64-bit code segment.
+            ]),
+            tss: TssStorage(TaskStateSegment::zeroed()),
+            ring0_stack: Stack([0; STACK_SIZE]),
+            double_fault_stack: Stack([0; STACK_SIZE]),
+            nmi_stack: Stack([0; STACK_SIZE]),
+            machine_check_stack: Stack([0; STACK_SIZE]),
+            page_fault_stack: Stack([0; STACK_SIZE]),
+        }
+    }
+}
 
-static mut RING0_STACK: Stack = Stack([0; STACK_SIZE]);
-static mut DOUBLE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
-static mut NMI_STACK: Stack = Stack([0; STACK_SIZE]);
-static mut MACHINE_CHECK_STACK: Stack = Stack([0; STACK_SIZE]);
-static mut PAGE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
+struct CpuGdtStorage(UnsafeCell<[CpuGdt; MAX_CPUS]>);
+unsafe impl Sync for CpuGdtStorage {}
+
+static CPU_GDTS: CpuGdtStorage =
+    CpuGdtStorage(UnsafeCell::new([const { CpuGdt::new() }; MAX_CPUS]));
 
 global_asm!(
     r#"
@@ -116,6 +139,13 @@ shinu_load_gdt:
 
 unsafe extern "C" {
     fn shinu_load_gdt(gdtr: *const Gdtr);
+}
+
+fn cpu_gdt_ptr(index: usize) -> Option<*mut CpuGdt> {
+    if index >= MAX_CPUS {
+        return None;
+    }
+    Some(unsafe { CPU_GDTS.0.get().cast::<CpuGdt>().add(index) })
 }
 
 fn stack_top(stack: *mut Stack) -> u64 {
@@ -149,28 +179,41 @@ fn make_tss_descriptor(base: u64, limit: u64) -> (u64, u64) {
     (low, high)
 }
 
-/// Updates the privilege-transition stack used when an interrupt enters ring 0
-/// from ring 3. The stack must be a non-zero, 16-byte-aligned kernel address.
+/// Updates the privilege-transition stack in the current CPU's private TSS.
+/// The stack must be a non-zero, 16-byte-aligned kernel address.
 pub fn set_ring0_stack(stack_top: u64) -> bool {
     if stack_top == 0 || stack_top & 0xF != 0 {
         return false;
     }
+    let Some(index) = smp::current_cpu_index() else {
+        return false;
+    };
+    let Some(cpu) = cpu_gdt_ptr(index) else {
+        return false;
+    };
 
-    let tss_base = unsafe { ptr::addr_of_mut!(TSS.0).cast::<u8>() };
+    let tss_base = unsafe { ptr::addr_of_mut!((*cpu).tss.0).cast::<u8>() };
     write_tss_u64(tss_base, 0x04, stack_top);
     true
 }
 
-pub fn initialize() -> bool {
-    let tss_base = unsafe { ptr::addr_of_mut!(TSS.0).cast::<u8>() };
+/// Loads a private GDT/TSS pair for one logical CPU. Each CPU owns independent
+/// RSP0 and IST stacks; only the immutable IDT is shared between processors.
+pub fn initialize_cpu(index: usize) -> bool {
+    let Some(cpu) = cpu_gdt_ptr(index) else {
+        return false;
+    };
+    let tss_base = unsafe { ptr::addr_of_mut!((*cpu).tss.0).cast::<u8>() };
 
     // TSS offsets follow the 64-bit layout: RSP0 at 0x04, IST1 at 0x24,
     // IST2 at 0x2C, IST3 at 0x34, IST4 at 0x3C, and I/O-map base at 0x66.
-    write_tss_u64(tss_base, 0x04, stack_top(ptr::addr_of_mut!(RING0_STACK)));
-    write_tss_u64(tss_base, 0x24, stack_top(ptr::addr_of_mut!(DOUBLE_FAULT_STACK)));
-    write_tss_u64(tss_base, 0x2C, stack_top(ptr::addr_of_mut!(NMI_STACK)));
-    write_tss_u64(tss_base, 0x34, stack_top(ptr::addr_of_mut!(MACHINE_CHECK_STACK)));
-    write_tss_u64(tss_base, 0x3C, stack_top(ptr::addr_of_mut!(PAGE_FAULT_STACK)));
+    unsafe {
+        write_tss_u64(tss_base, 0x04, stack_top(ptr::addr_of_mut!((*cpu).ring0_stack)));
+        write_tss_u64(tss_base, 0x24, stack_top(ptr::addr_of_mut!((*cpu).double_fault_stack)));
+        write_tss_u64(tss_base, 0x2C, stack_top(ptr::addr_of_mut!((*cpu).nmi_stack)));
+        write_tss_u64(tss_base, 0x34, stack_top(ptr::addr_of_mut!((*cpu).machine_check_stack)));
+        write_tss_u64(tss_base, 0x3C, stack_top(ptr::addr_of_mut!((*cpu).page_fault_stack)));
+    }
 
     // No I/O permission bitmap is present; user-mode I/O is denied by default.
     write_tss_u16(tss_base, 0x66, size_of::<TaskStateSegment>() as u16);
@@ -180,14 +223,14 @@ pub fn initialize() -> bool {
     let (tss_low, tss_high) = make_tss_descriptor(tss_address, tss_limit);
 
     unsafe {
-        let entries = ptr::addr_of_mut!(GDT.0).cast::<u64>();
+        let entries = ptr::addr_of_mut!((*cpu).gdt.0).cast::<u64>();
         entries.add(3).write_volatile(tss_low);
         entries.add(4).write_volatile(tss_high);
     }
 
     let descriptor = Gdtr {
         limit: (size_of::<Gdt>() - 1) as u16,
-        base: ptr::addr_of!(GDT) as u64,
+        base: unsafe { ptr::addr_of!((*cpu).gdt) as u64 },
     };
 
     unsafe {
@@ -207,7 +250,6 @@ pub fn initialize() -> bool {
         limit: 0,
         base: 0,
     };
-
     unsafe {
         core::arch::asm!(
             "sgdt [{}]",
@@ -218,11 +260,14 @@ pub fn initialize() -> bool {
 
     let observed_limit = unsafe { ptr::addr_of!(observed.limit).read_unaligned() };
     let observed_base = unsafe { ptr::addr_of!(observed.base).read_unaligned() };
-    let expected_base = descriptor.base;
 
     task_register == TSS_SELECTOR
         && observed_limit == descriptor.limit
-        && observed_base == expected_base
+        && observed_base == descriptor.base
         && CODE_SELECTOR == 0x08
         && DATA_SELECTOR == 0x10
+}
+
+pub fn initialize() -> bool {
+    initialize_cpu(0)
 }
