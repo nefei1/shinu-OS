@@ -234,6 +234,9 @@ fn handle_irq(vector: u64) {
         vector if vector == u64::from(interrupts::VIRTIO_BLOCK_VECTOR) => {
             crate::virtio_blk::handle_completion_interrupt();
         }
+        vector if vector == u64::from(interrupts::IPI_VECTOR) => {
+            crate::smp::handle_ipi();
+        }
         _ => {}
     }
 
