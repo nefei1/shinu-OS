@@ -310,7 +310,7 @@ pub fn initialize_bsp(
     let cpu_count = unsafe { ptr::addr_of!((*raw).cpu_count).read_volatile() };
     let cpus = unsafe { ptr::addr_of!((*raw).cpus).read_volatile() };
 
-    if flags & MP_FLAG_X2APIC != 0 {
+    if flags & (MP_FLAG_X2APIC as u32) != 0 {
         use_bsp_only(0, observed);
         return Err(SmpError::X2ApicEnabled);
     }
