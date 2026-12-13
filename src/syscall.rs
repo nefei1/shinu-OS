@@ -460,6 +460,7 @@ fn send_ipc_message(raw_target_pid: u64, address: u64, raw_length: u64) -> u64 {
 fn map_ipc_wait_error(error: scheduler::IpcWaitError) -> u64 {
     match error {
         scheduler::IpcWaitError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::IpcWaitError::NoAuthorizedSenders => ERROR_NO_SUCH_PROCESS,
         scheduler::IpcWaitError::SchedulerInactive
         | scheduler::IpcWaitError::InvalidCurrentTask => ERROR_IO,
     }

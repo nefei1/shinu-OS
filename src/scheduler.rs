@@ -515,6 +515,7 @@ pub enum IpcWaitError {
     SchedulerInactive,
     InvalidCurrentTask,
     NotUserTask,
+    NoAuthorizedSenders,
 }
 
 #[inline]
@@ -595,6 +596,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = false;
+    task.terminated_cleanup_done = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
     true
@@ -770,6 +772,7 @@ fn prepare_user_task(
     task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = true;
+    task.terminated_cleanup_done = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
     true
@@ -823,15 +826,46 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     }
 }
 
-fn release_user_resources(state: &mut SchedulerState, slot: usize) {
-    // Remove the terminating identity from every receiver before its task slot
-    // can be reused. Messages already queued in other mailboxes are untouched.
-    let process_id = state.tasks[slot].process_id;
-    if process_id != 0 {
-        for task in state.tasks.iter_mut().take(state.task_count) {
-            task.ipc_senders.remove(process_id);
+fn revoke_process_ipc_permissions(state: &mut SchedulerState, process_id: u64) {
+    if process_id == 0 {
+        return;
+    }
+    for slot in 0..state.task_count {
+        let owner_to_wake = {
+            let receiver = &mut state.tasks[slot];
+            let removed = receiver.ipc_senders.remove(process_id);
+            if removed
+                && receiver.state == TaskState::WaitingIpc
+                && (!receiver.mailbox.is_empty() || receiver.ipc_senders.is_empty())
+            {
+                receiver.state = TaskState::Ready;
+                Some(receiver.owner_cpu)
+            } else {
+                None
+            }
+        };
+        if let Some(owner) = owner_to_wake {
+            if owner != current_cpu_index() {
+                let _ = crate::smp::send_reschedule_ipi(owner);
+            }
         }
     }
+}
+
+fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
+    if state.tasks[slot].terminated_cleanup_done {
+        return;
+    }
+    let process_id = state.tasks[slot].process_id;
+    revoke_process_ipc_permissions(state, process_id);
+    close_user_files(state, slot);
+    state.tasks[slot].mailbox.clear();
+    state.tasks[slot].ipc_senders.clear();
+    state.tasks[slot].terminated_cleanup_done = true;
+}
+
+fn release_user_resources(state: &mut SchedulerState, slot: usize) {
+    close_terminated_user_io(state, slot);
 
     let heap_owned = state.tasks[slot]
         .user_heap_page_owners.iter().filter(|owner| owner.is_some()).count();
@@ -849,7 +883,6 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
 
     let mut released_heap_pages = 0usize;
     let mut released_mapping_pages = 0usize;
-    close_user_files(state, slot);
     let handles = {
         let task = &mut state.tasks[slot];
         // Drop the address space before releasing private frames. No stale PTE
@@ -932,6 +965,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         task.process_id = 0;
         task.parent = None;
         task.completion_consumed = true;
+        task.terminated_cleanup_done = true;
         task.exit_code = None;
         handles
     };
@@ -989,15 +1023,19 @@ pub fn reap_terminated_tasks() {
         if state.tasks[slot].state != TaskState::Terminated || !state.tasks[slot].user_mode {
             continue;
         }
-        if crate::smp::cpu_failed(state.tasks[slot].owner_cpu) {
-            continue;
-        }
         if state.current_tasks.contains(&slot) {
             pending = true;
             continue;
         }
 
-        release_terminated_task_shared_handles(state, slot);
+        let owner_failed = crate::smp::cpu_failed(state.tasks[slot].owner_cpu);
+        close_terminated_user_io(state, slot);
+        if !owner_failed {
+            release_terminated_task_shared_handles(state, slot);
+        }
+        if owner_failed {
+            continue;
+        }
         if !state.tasks[slot].completion_consumed {
             continue;
         }
@@ -3632,6 +3670,8 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
             Err(IpcWaitError::NotUserTask)
         } else if !state.tasks[current].mailbox.is_empty() {
             Ok(None)
+        } else if state.tasks[current].ipc_senders.is_empty() {
+            Err(IpcWaitError::NoAuthorizedSenders)
         } else {
             state.tasks[current].state = TaskState::WaitingIpc;
             Ok(Some(current))
@@ -3666,16 +3706,21 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
         }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let message_ready = state.current_tasks[current_cpu_index()] == current
-            && state.tasks[current].state == TaskState::Running
-            && !state.tasks[current].mailbox.is_empty();
-        if message_ready {
+        let current_is_running = state.current_tasks[current_cpu_index()] == current
+            && state.tasks[current].state == TaskState::Running;
+        if current_is_running && !state.tasks[current].mailbox.is_empty() {
             if restore_interrupts {
                 unsafe { asm!("sti", options(nostack)); }
             }
             return Ok(());
         }
-        if state.current_tasks[current_cpu_index()] == current && state.tasks[current].state == TaskState::Running {
+        if current_is_running && state.tasks[current].ipc_senders.is_empty() {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Err(IpcWaitError::NoAuthorizedSenders);
+        }
+        if current_is_running {
             IPC_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
             state.tasks[current].state = TaskState::WaitingIpc;
         }
@@ -4102,6 +4147,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             slot,
             generation: state.tasks[slot].generation,
         });
+        state.tasks[slot].terminated_cleanup_done = false;
         if state.tasks[slot].state != TaskState::Terminated {
             state.tasks[slot].state = TaskState::Terminated;
             state.tasks[slot].exit_code = Some(-255);
@@ -4114,6 +4160,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.parent == Some(failed_id) {
                 task.parent = None;
+                task.completion_consumed = true;
             }
         }
     }
@@ -4158,7 +4205,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     if state.tasks.iter().take(state.task_count)
         .any(|task| task.state == TaskState::Terminated
             && task.user_mode
-            && !crate::smp::cpu_failed(task.owner_cpu))
+            && !task.terminated_cleanup_done)
     {
         REAP_PENDING.store(true, Ordering::Release);
     }
