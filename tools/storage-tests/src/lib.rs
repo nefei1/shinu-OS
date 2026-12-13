@@ -656,7 +656,6 @@ fn fat32_free_space_is_counted_from_the_active_fat() {
     assert!(free_after < free_before);
 }
 
-
 fn gpt_with_fat32_partition(type_guid: [u8; 16]) -> MemoryDisk {
     let mut disk = MemoryDisk::gpt_with_partition(80_000);
     let backup_header_lba = disk.capacity - 1;

@@ -97,9 +97,10 @@ pub(crate) fn read_mbr_sector<B: BlockDevice>(
     Ok(sector)
 }
 
-/// Finds the first FAT32-compatible partition in an MBR or GPT disk layout.
+/// Finds the first FAT32 compatibility root in an MBR or GPT disk layout.
 ///
-/// GPT is detected through the protective MBR. The primary table is preferred;
+/// GPT EFI System Partitions are deliberately excluded; only Basic Data FAT32
+/// partitions can be selected as a GPT compatibility root. The primary table is preferred;
 /// if its header or entry array is invalid, the backup copy is validated and
 /// used instead. Every returned partition is checked against the device size.
 pub fn find_first_fat32<B: BlockDevice>(
