@@ -885,34 +885,56 @@ pub fn try_send_fixed_ipi(destination: u8, vector: u8) -> bool {
         return false;
     }
     let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
-    if base.is_null() || read_local_register(base, LOCAL_APIC_ICR_LOW) & LOCAL_APIC_ICR_DELIVERY_PENDING != 0 {
+    if base.is_null()
+        || read_local_register(base, LOCAL_APIC_ICR_LOW) & LOCAL_APIC_ICR_DELIVERY_PENDING != 0
+    {
         return false;
     }
     write_local_register(base, LOCAL_APIC_ICR_HIGH, (destination as u32) << 24);
     compiler_fence(Ordering::Release);
-    write_local_register(base, LOCAL_APIC_ICR_LOW, LOCAL_APIC_ICR_LEVEL_ASSERT | vector as u32);
+    write_local_register(
+        base,
+        LOCAL_APIC_ICR_LOW,
+        LOCAL_APIC_ICR_LEVEL_ASSERT | vector as u32,
+    );
     true
 }
 
 /// Calibrates this AP's masked Local APIC timer against BSP-owned 100 Hz ticks.
 /// It never touches PIT channel 2, which is reserved for BSP clock calibration.
 pub fn calibrate_ap_scheduler_timer() -> Result<u32, ApicError> {
-    if !APIC_ACTIVE.load(Ordering::Acquire) { return Err(ApicError::LocalApicDisabled); }
+    if !APIC_ACTIVE.load(Ordering::Acquire) {
+        return Err(ApicError::LocalApicDisabled);
+    }
     let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
-    if base.is_null() { return Err(ApicError::PagingUnavailable); }
-    write_local_register(base, LOCAL_APIC_TIMER_DIVIDE_CONFIG, LOCAL_APIC_TIMER_DIVIDE_BY_16);
-    write_local_register(base, LOCAL_APIC_LVT_TIMER, LOCAL_APIC_LVT_MASKED | LOCAL_APIC_TIMER_VECTOR as u32);
+    if base.is_null() {
+        return Err(ApicError::PagingUnavailable);
+    }
+    write_local_register(
+        base,
+        LOCAL_APIC_TIMER_DIVIDE_CONFIG,
+        LOCAL_APIC_TIMER_DIVIDE_BY_16,
+    );
+    write_local_register(
+        base,
+        LOCAL_APIC_LVT_TIMER,
+        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_TIMER_VECTOR as u32,
+    );
     write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, u32::MAX);
     let start = crate::clock::ticks();
     let mut elapsed_ticks = 0u64;
     for _ in 0..2_000_000_000usize {
         elapsed_ticks = crate::clock::ticks().saturating_sub(start);
-        if elapsed_ticks >= 10 { break; }
+        if elapsed_ticks >= 10 {
+            break;
+        }
         core::hint::spin_loop();
     }
     let remaining = read_local_register(base, LOCAL_APIC_TIMER_CURRENT_COUNT);
     write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, 0);
-    if elapsed_ticks < 10 { return Err(ApicError::LocalApicTimerCalibrationFailed); }
+    if elapsed_ticks < 10 {
+        return Err(ApicError::LocalApicTimerCalibrationFailed);
+    }
     let elapsed = u32::MAX.saturating_sub(remaining);
     let per_tick = elapsed / 10;
     if !(1_000..=u32::MAX / 2).contains(&per_tick) {
@@ -923,11 +945,21 @@ pub fn calibrate_ap_scheduler_timer() -> Result<u32, ApicError> {
 
 /// Starts the current AP's already-calibrated periodic scheduler timer.
 pub fn start_ap_scheduler_timer(initial_count: u32) -> Result<(), ApicError> {
-    if initial_count == 0 { return Err(ApicError::LocalApicTimerCalibrationFailed); }
+    if initial_count == 0 {
+        return Err(ApicError::LocalApicTimerCalibrationFailed);
+    }
     let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
     if base.is_null() { return Err(ApicError::PagingUnavailable); }
-    write_local_register(base, LOCAL_APIC_TIMER_DIVIDE_CONFIG, LOCAL_APIC_TIMER_DIVIDE_BY_16);
-    write_local_register(base, LOCAL_APIC_LVT_TIMER, LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32);
+    write_local_register(
+        base,
+        LOCAL_APIC_TIMER_DIVIDE_CONFIG,
+        LOCAL_APIC_TIMER_DIVIDE_BY_16,
+    );
+    write_local_register(
+        base,
+        LOCAL_APIC_LVT_TIMER,
+        LOCAL_APIC_LVT_TIMER_PERIODIC | LOCAL_APIC_TIMER_VECTOR as u32,
+    );
     write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, initial_count);
     Ok(())
 }

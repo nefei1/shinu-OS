@@ -292,7 +292,10 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
             }
         } else {
             crate::smp::mark_current_reschedule_pending();
-            IrqReturn { stack_pointer: frame, fx_state: saved_fx_state }
+            IrqReturn {
+                stack_pointer: frame,
+                fx_state: saved_fx_state,
+            }
         }
     } else {
         IrqReturn {
