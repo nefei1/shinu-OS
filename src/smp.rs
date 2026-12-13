@@ -25,6 +25,8 @@ const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 const AP_START_TIMEOUT: usize = 20_000_000;
 const IPI_ACK_TIMEOUT: usize = 10_000_000;
+#[cfg(feature = "smp-test-hooks")]
+const AP_TIMEOUT_TEST_HANDSHAKE_TIMEOUT: usize = 20_000_000;
 
 #[repr(C, align(64))]
 pub struct CpuLocal {
@@ -107,6 +109,12 @@ unsafe impl Sync for AcpiInfoStorage {}
 
 static ACPI_INFO: AcpiInfoStorage = AcpiInfoStorage(UnsafeCell::new(MaybeUninit::uninit()));
 static ACPI_INFO_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_AP_ENTERED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_AP_OBSERVED_FAILED: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 struct RawMpRespData {
@@ -449,7 +457,20 @@ pub(crate) fn mark_cpu_failed_by_apic_id(apic_id: u8) {
 /// Releases validated APs, waits for their private initialization, and probes
 /// each online processor with one targeted fixed IPI. Shared kernel services
 /// and the scheduler remain owned exclusively by the BSP.
-pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
+pub fn start_aps(
+    info: &AcpiInfo,
+    stack_size_supported: bool,
+    timeout_test_requested: bool,
+) -> SmpSummary {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        AP_TIMEOUT_TEST_AP_ENTERED.store(false, Ordering::Relaxed);
+        AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.store(false, Ordering::Relaxed);
+        AP_TIMEOUT_TEST_REQUESTED.store(timeout_test_requested, Ordering::Release);
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let _ = timeout_test_requested;
+
     let discovered = CPU_COUNT.load(Ordering::Acquire);
     if discovered <= 1
         || !stack_size_supported
@@ -547,6 +568,43 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
     summary()
 }
 
+/// Completes the isolated AP startup-timeout fault-injection handshake.
+///
+/// The AP-side gate is compiled only with `smp-test-hooks`; normal kernel
+/// builds always return `None` and contain no active injection path.
+#[cfg(feature = "smp-test-hooks")]
+pub fn finish_ap_timeout_test() -> Option<bool> {
+    if !AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire) {
+        return None;
+    }
+    if CPU_COUNT.load(Ordering::Acquire) != 2 {
+        return Some(false);
+    }
+
+    for _ in 0..AP_TIMEOUT_TEST_HANDSHAKE_TIMEOUT {
+        if AP_TIMEOUT_TEST_AP_ENTERED.load(Ordering::Acquire)
+            && AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.load(Ordering::Acquire)
+        {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+
+    let ap_failed = local_at(1).is_some_and(|local| local.state() == CpuState::Failed);
+    Some(
+        AP_TIMEOUT_TEST_AP_ENTERED.load(Ordering::Acquire)
+            && AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.load(Ordering::Acquire)
+            && ap_failed
+            && summary().online_cpus == 1
+            && IPI_ACK_COUNT.load(Ordering::Acquire) == 0,
+    )
+}
+
+#[cfg(not(feature = "smp-test-hooks"))]
+pub fn finish_ap_timeout_test() -> Option<bool> {
+    None
+}
+
 pub fn summary() -> SmpSummary {
     SmpSummary {
         discovered_cpus: CPU_COUNT.load(Ordering::Acquire),
@@ -581,6 +639,20 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
     let Some(local) = local_at(index) else {
         offline_halt();
     };
+
+    // The test-only gate is deliberately inside the real Limine AP entry path,
+    // before the normal Starting-state check. This also records an AP that
+    // reaches Rust only after the BSP has already timed out and marked it Failed.
+    #[cfg(feature = "smp-test-hooks")]
+    if index == 1 && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire) {
+        AP_TIMEOUT_TEST_AP_ENTERED.store(true, Ordering::Release);
+        while local.state() != CpuState::Failed {
+            core::hint::spin_loop();
+        }
+        AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.store(true, Ordering::Release);
+        offline_halt();
+    }
+
     if local.state() != CpuState::Starting {
         offline_halt();
     }

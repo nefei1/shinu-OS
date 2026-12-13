@@ -300,6 +300,26 @@ fn run_exception_self_test_if_requested() {
     }
 }
 
+fn smp_timeout_test_requested() -> bool {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        return EXECUTABLE_CMDLINE
+            .response()
+            .map(|response| {
+                response
+                    .cmdline()
+                    .split_ascii_whitespace()
+                    .any(|argument| argument == "shinu.smp-timeout-test=1")
+            })
+            .unwrap_or(false);
+    }
+
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        false
+    }
+}
+
 fn apic_disabled_requested() -> bool {
     EXECUTABLE_CMDLINE
         .response()
@@ -1223,11 +1243,16 @@ pub extern "C" fn kernel_main() -> ! {
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
+    let smp_timeout_test = smp_timeout_test_requested();
+    if smp_timeout_test {
+        serial_write(b"SHINU_SMP_FAULT_INJECTION_REQUESTED=1\r\n");
+    }
+
     interrupts::disable();
     let stack_size_supported = STACK_SIZE_REQUEST.response().is_some();
     let smp_summary = if apic_ready {
         if let Some(info) = acpi_info.as_ref() {
-            smp::start_aps(info, stack_size_supported)
+            smp::start_aps(info, stack_size_supported, smp_timeout_test)
         } else {
             smp::summary()
         }
@@ -1252,6 +1277,16 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"\r\nSHINU_SMP_IPI_ACKS=");
     serial_write_u64(smp_summary.ipi_acknowledgements as u64);
     serial_write(b"\r\nSHINU_SMP_READY\r\n");
+    if let Some(passed) = smp::finish_ap_timeout_test() {
+        if passed {
+            serial_write(b"SHINU_SMP_FAULT_INJECTION_AP_ENTERED=1\r\n");
+            serial_write(b"SHINU_SMP_FAULT_INJECTION_AP_OBSERVED_FAILED=1\r\n");
+            serial_write(b"SHINU_SMP_FAULT_INJECTION_RESULT=PASS\r\n");
+        } else {
+            serial_write(b"SHINU_SMP_FAULT_INJECTION_RESULT=FAIL\r\n");
+            fail(b"SMP AP startup-timeout fault-injection handshake failed");
+        }
+    }
 
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");

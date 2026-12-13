@@ -193,6 +193,7 @@ jobs:
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
+          make smp-timeout-test-image
 
 
       - name: Download freestanding userland binaries
@@ -2272,6 +2273,56 @@ jobs:
         with:
           name: shinu-qemu-fixtures
           path: .
+
+      - name: Verify real AP startup-timeout fault injection
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars"
+          cp "$ovmf_vars" build/OVMF_VARS-smp-timeout.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 \
+            -machine q35 \
+            -smp 2 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-smp-timeout.fd \
+            -cdrom build/shinu-smp-timeout-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-smp-timeout.log \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown
+          qemu_status=$?
+          set -e
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU exited unexpectedly (status: $qemu_status)." >&2
+            cat build/qemu-smp-timeout.log
+            exit 1
+          fi
+
+          grep -Fq "SHINU_SMP_FAULT_INJECTION_REQUESTED=1" build/qemu-smp-timeout.log
+          grep -Fq "SHINU_SMP_FAULT_INJECTION_AP_ENTERED=1" build/qemu-smp-timeout.log
+          grep -Fq "SHINU_SMP_FAULT_INJECTION_AP_OBSERVED_FAILED=1" build/qemu-smp-timeout.log
+          grep -Fq "SHINU_SMP_FAULT_INJECTION_RESULT=PASS" build/qemu-smp-timeout.log
+          grep -Fq "SHINU_SMP_ONLINE_CPUS=1" build/qemu-smp-timeout.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-smp-timeout.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-smp-timeout.log
+
+      - name: Upload AP startup-timeout diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-smp-timeout-diagnostics
+          path: build/qemu-smp-timeout.log
+          if-no-files-found: ignore
 
       - name: Smoke-test normal UEFI boot in QEMU
         run: |

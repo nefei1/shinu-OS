@@ -17,6 +17,10 @@ OVMF_VARS_TEMPLATE ?=
 OVMF_VARS_IMAGE ?= .local/shinu-ovmf-vars.fd
 
 KERNEL := target/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
+SMP_TIMEOUT_TARGET_DIR ?= target/smp-timeout
+SMP_TIMEOUT_KERNEL := $(SMP_TIMEOUT_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
+SMP_TIMEOUT_ISO_ROOT ?= build/smp-timeout-iso-root
+SMP_TIMEOUT_ISO_IMAGE ?= build/shinu-smp-timeout-test.iso
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -27,7 +31,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image qemu-disk install-disk run run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image qemu-disk install-disk run run-disk clean
 
 all: image
 
@@ -59,6 +63,28 @@ image: kernel limine
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(ISO_ROOT) -o $(ISO_IMAGE)
 	$(LIMINE_DIR)/limine bios-install $(ISO_IMAGE)
+
+# This image uses a separate Cargo target directory and ISO root. The normal
+# kernel/image outputs are never overwritten by the fault-injection build.
+smp-timeout-test-image: userland limine
+	SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" \
+	CARGO_TARGET_DIR="$(abspath $(SMP_TIMEOUT_TARGET_DIR))" \
+	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
+	rm -rf $(SMP_TIMEOUT_ISO_ROOT)
+	mkdir -p $(SMP_TIMEOUT_ISO_ROOT)/boot/limine $(SMP_TIMEOUT_ISO_ROOT)/EFI/BOOT
+	cp $(SMP_TIMEOUT_KERNEL) $(SMP_TIMEOUT_ISO_ROOT)/boot/shinu-kernel
+	cp limine-smp-timeout-test.conf $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_TIMEOUT_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(SMP_TIMEOUT_ISO_ROOT) -o $(SMP_TIMEOUT_ISO_IMAGE)
+	$(LIMINE_DIR)/limine bios-install $(SMP_TIMEOUT_ISO_IMAGE)
 
 qemu-disk:
 	python3 scripts/qemu_disk.py --path "$(QEMU_DISK_IMAGE)" --size-gib "$(QEMU_DISK_SIZE_GIB)" --esp-size-mib "$(QEMU_ESP_SIZE_MIB)"
