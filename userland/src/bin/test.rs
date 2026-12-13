@@ -1420,8 +1420,8 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         shinu_userland::wait(worker_one as u64, &mut worker_one_status) == 0;
 
     let exit_worker_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"ipc-exit-worker\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"ipc-exit-worker\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let exit_worker = shinu_userland::spawn(b"/BIN/TEST.ELF", &exit_worker_arguments);
@@ -1454,7 +1454,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         && waited_exit_worker
         && exit_worker_status == 0;
     if ipc_sender_exit_passed {
-        let _ = write_all(STDOUT, b"SHINU_SMP_IPC_SENDER_EXIT_OK\\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_IPC_SENDER_EXIT_OK\n");
     }
 
     let shared = unsafe { &*(base as *const SmpConcurrencyState) };

@@ -511,7 +511,7 @@ pub fn current_cpu_id() -> i64 {
 
 /// Returns the number of CPUs that have completed scheduler activation.
 pub fn smp_online_cpu_count() -> usize {
-    syscall4(34, 1, 0, 0, 0) as usize
+    usize::try_from(syscall4(34, 1, 0, 0, 0)).unwrap_or(0)
 }
 
 

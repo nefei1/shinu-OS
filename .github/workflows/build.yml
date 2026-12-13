@@ -4230,6 +4230,7 @@ jobs:
             grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=$cpus" "$log_file"
             grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
             grep -Fq "SHINU_SMP_RING3_IPC_OK" "$log_file"
+            grep -Fq "SHINU_SMP_IPC_SENDER_EXIT_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_PIPE_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_SHARED_MEMORY_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_WORKERS_OK" "$log_file"

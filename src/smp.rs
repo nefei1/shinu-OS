@@ -716,6 +716,9 @@ pub fn prepare_scheduler_aps() -> usize {
 
 /// Releases only APs whose timer calibration and BSP scheduler preparation succeeded.
 pub fn start_scheduler_aps() -> usize {
+    if SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire) != 0 {
+        return scheduler_online_cpu_count();
+    }
     let discovered = CPU_COUNT.load(Ordering::Acquire);
     let generation = match NEXT_SCHEDULER_ACTIVATION_GENERATION.fetch_update(
         Ordering::AcqRel,
