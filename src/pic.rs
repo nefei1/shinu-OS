@@ -284,8 +284,7 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     handle_irq(vector);
 
     let scheduler_interrupt = matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR)
-        || (vector == u64::from(interrupts::IPI_VECTOR)
-            && crate::smp::take_reschedule_pending());
+        || (vector == u64::from(interrupts::IPI_VECTOR) && crate::smp::take_reschedule_pending());
     if scheduler_interrupt {
         if let Some(_kernel_lock) = crate::kernel_lock::try_acquire_irq() {
             let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
