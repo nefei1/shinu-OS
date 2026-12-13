@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -31,6 +32,23 @@ FILES = {
 
 class InstallError(RuntimeError):
     """The disk or ESP cannot be safely updated."""
+
+
+class InvalidStateJson(InstallError):
+    """A persisted installer state file is not valid JSON."""
+
+
+class DuplicateJsonKey(ValueError):
+    """A persisted JSON object contains a duplicate key."""
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise DuplicateJsonKey(f"duplicate JSON key {key!r}")
+        value[key] = item
+    return value
 
 
 def _read_gpt(path: Path) -> tuple[int, int, bytes]:
@@ -221,11 +239,21 @@ def _read_json(esp: Esp, path: str, directory: Path) -> dict | None:
     if data is None:
         return None
     try:
-        value = json.loads(data)
+        value = json.loads(data, object_pairs_hook=_unique_json_object)
+    except DuplicateJsonKey as error:
+        raise InstallError(
+            f"duplicate key in ESP state file {path}: {error}; manual recovery required"
+        ) from error
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise InstallError(f"invalid JSON in ESP state file {path}") from error
-    if not isinstance(value, dict) or value.get("schema") != SCHEMA:
-        raise InstallError(f"unsupported or malformed ESP state file: {path}")
+        raise InvalidStateJson(
+            f"invalid JSON in ESP state file {path}; manual recovery required"
+        ) from error
+    if (
+        not isinstance(value, dict) or
+        type(value.get("schema")) is not int or
+        value.get("schema") != SCHEMA
+    ):
+        raise InstallError(f"unsupported or malformed ESP state file: {path}; manual recovery required")
     return value
 
 
@@ -239,67 +267,99 @@ def _write_json(esp: Esp, path: str, value: dict, directory: Path) -> None:
 
 def _verify_files(esp: Esp, entries: dict, directory: Path) -> bool:
     for name, metadata in entries.items():
-        data = _read_esp(esp, metadata.get("path", FILES[name]), directory)
-        if data is None or len(data) != metadata["size"] or hashlib.sha256(data).hexdigest() != metadata["sha256"]:
+        data = _read_esp(esp, metadata["path"], directory)
+        if (
+            data is None or len(data) != metadata["size"] or
+            hashlib.sha256(data).hexdigest() != metadata["sha256"]
+        ):
             return False
     return True
 
 
-def _manifest_matches_active(esp: Esp, manifest: dict, directory: Path) -> bool:
-    files = manifest.get("files")
-    if not isinstance(files, dict) or set(files) != set(FILES):
-        return False
-    for name in FILES:
-        metadata = files[name]
-        if (
-            not isinstance(metadata, dict) or
-            metadata.get("path") != FILES[name] or
-            not isinstance(metadata.get("size"), int) or
-            not isinstance(metadata.get("sha256"), str)
-        ):
-            return False
-    return _verify_files(esp, files, directory)
+def _validate_file_metadata(name: str, metadata: object, path: str, field: str) -> None:
+    if not isinstance(metadata, dict) or set(metadata) != {"path", "size", "sha256"}:
+        raise InstallError(f"{field} metadata is malformed; manual recovery required")
+    if metadata["path"] != path:
+        raise InstallError(f"{field}.path is not the canonical Shinu path; manual recovery required")
+    if type(metadata["size"]) is not int or metadata["size"] <= 0:
+        raise InstallError(f"{field}.size must be a positive integer; manual recovery required")
+    digest = metadata["sha256"]
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise InstallError(f"{field}.sha256 is not a lowercase SHA-256 digest; manual recovery required")
 
 
-def _manifest_entries_valid(manifest: dict) -> bool:
-    files = manifest.get("files")
-    if not isinstance(files, dict) or set(files) != set(FILES):
-        return False
-    return all(
-        isinstance(files[name], dict) and
-        files[name].get("path") == FILES[name] and
-        isinstance(files[name].get("size"), int) and
-        isinstance(files[name].get("sha256"), str)
-        for name in FILES
-    )
-
-
-def _validate_transaction_record(record: dict) -> tuple[dict, dict, str, dict | None]:
-    transaction_id = record.get("id")
-    staged = record.get("staged")
-    backups = record.get("backups")
-    previous = record.get("previous")
+def _validate_backup_reference(name: str, path: object, field: str) -> str | None:
+    if path is None:
+        return None
     if (
-        not isinstance(transaction_id, str) or len(transaction_id) != 32 or
-        any(character not in "0123456789abcdef" for character in transaction_id) or
-        not isinstance(staged, dict) or set(staged) != set(FILES) or
-        not isinstance(backups, dict) or set(backups) != set(FILES) or
-        (previous is not None and not isinstance(previous, dict))
+        not isinstance(path, str) or
+        re.fullmatch(rf"{re.escape(BACKUP)}/[0-9a-f]{{32}}-{re.escape(name)}", path) is None
     ):
-        raise InstallError("ESP staging ownership record is malformed")
-    for name, metadata in staged.items():
-        if (
-            not isinstance(metadata, dict) or
-            metadata.get("path") != f"{STAGE}/pending-{name}" or
-            not isinstance(metadata.get("size"), int) or
-            not isinstance(metadata.get("sha256"), str) or
-            len(metadata["sha256"]) != 64
-        ):
-            raise InstallError("ESP staging ownership record has invalid file metadata")
+        raise InstallError(f"{field} is not a canonical Shinu backup path; manual recovery required")
+    return path
+
+
+def _validate_manifest(manifest: object, field: str = "ESP boot manifest") -> dict:
+    if (
+        not isinstance(manifest, dict) or
+        set(manifest) != {"schema", "files", "previous"} or
+        type(manifest.get("schema")) is not int or manifest["schema"] != SCHEMA
+    ):
+        raise InstallError(f"{field} is malformed or has an unsupported schema; manual recovery required")
+
+    files = manifest["files"]
+    if not isinstance(files, dict) or set(files) != set(FILES):
+        raise InstallError(f"{field}.files must contain exactly the Shinu boot files; manual recovery required")
+    for name in FILES:
+        _validate_file_metadata(name, files[name], FILES[name], f"{field}.files.{name}")
+
+    previous = manifest["previous"]
+    if not isinstance(previous, dict) or set(previous) != set(FILES):
+        raise InstallError(f"{field}.previous must contain exactly the Shinu boot files; manual recovery required")
+    for name in FILES:
+        _validate_backup_reference(name, previous[name], f"{field}.previous.{name}")
+    return manifest
+
+
+def _validate_transaction_record(
+    record: object, field: str = "ESP staging ownership record"
+) -> tuple[dict, dict, str, dict | None]:
+    expected_keys = {"schema", "id", "staged", "backups", "previous"}
+    if (
+        not isinstance(record, dict) or set(record) != expected_keys or
+        type(record.get("schema")) is not int or record["schema"] != SCHEMA
+    ):
+        raise InstallError(f"{field} is malformed or has an unsupported schema; manual recovery required")
+
+    transaction_id = record["id"]
+    staged = record["staged"]
+    backups = record["backups"]
+    previous = record["previous"]
+    if not isinstance(transaction_id, str) or re.fullmatch(r"[0-9a-f]{32}", transaction_id) is None:
+        raise InstallError(f"{field}.id is not a canonical transaction ID; manual recovery required")
+    if not isinstance(staged, dict) or set(staged) != set(FILES):
+        raise InstallError(f"{field}.staged must contain exactly the Shinu boot files; manual recovery required")
+    if not isinstance(backups, dict) or set(backups) != set(FILES):
+        raise InstallError(f"{field}.backups must contain exactly the Shinu boot files; manual recovery required")
+
+    for name in FILES:
+        _validate_file_metadata(
+            name, staged[name], f"{STAGE}/pending-{name}", f"{field}.staged.{name}"
+        )
         backup_path = backups[name]
         if backup_path is not None and backup_path != f"{BACKUP}/{transaction_id}-{name}":
-            raise InstallError("ESP staging ownership record references an unsafe backup path")
+            raise InstallError(
+                f"{field}.backups.{name} is not owned by this transaction; manual recovery required"
+            )
+
+    if previous is not None:
+        _validate_manifest(previous, f"{field}.previous")
     return staged, backups, transaction_id, previous
+
+
+def _manifest_matches_active(esp: Esp, manifest: dict, directory: Path) -> bool:
+    _validate_manifest(manifest)
+    return _verify_files(esp, manifest["files"], directory)
 
 
 def _verify_backups(
@@ -307,9 +367,9 @@ def _verify_backups(
 ) -> bool:
     if previous is None:
         return all(path is None for path in backups.values())
-    if not _manifest_entries_valid(previous):
-        return False
-    for name, backup_path in backups.items():
+    _validate_manifest(previous, "ESP transaction.previous")
+    for name in FILES:
+        backup_path = backups[name]
         if backup_path is None:
             return False
         data = _read_esp(esp, backup_path, directory)
@@ -325,8 +385,7 @@ def _verify_backups(
 def _manifest_matches_record(
     esp: Esp, manifest: dict, staged: dict, directory: Path
 ) -> bool:
-    if not _manifest_entries_valid(manifest):
-        return False
+    _validate_manifest(manifest)
     for name in FILES:
         active = manifest["files"][name]
         pending = staged[name]
@@ -349,16 +408,19 @@ def _discard_uncommitted_staging(
     esp: Esp, record: dict, manifest: dict | None, directory: Path
 ) -> None:
     staged, backups, _, _ = _validate_transaction_record(record)
+    if manifest is not None:
+        _validate_manifest(manifest)
     if not _active_state_is_intact(esp, manifest, directory):
-        raise InstallError("staging state exists but active boot files changed without a valid transaction")
-    for metadata in staged.values():
-        esp.delete(f"::{metadata['path']}")
-    retained_backups = set()
-    if manifest is not None and isinstance(manifest.get("previous"), dict):
-        retained_backups = {
-            value for value in manifest["previous"].values() if isinstance(value, str)
-        }
-    for backup_path in backups.values():
+        raise InstallError("staging state exists but active boot files changed without a valid transaction; manual recovery required")
+    for name in FILES:
+        esp.delete(f"::{STAGE}/pending-{name}")
+    retained_backups = (
+        set(manifest["previous"].values()) if manifest is not None else set()
+    )
+    for name in FILES:
+        backup_path = _validate_backup_reference(
+            name, backups[name], f"ESP transaction.backups.{name}"
+        )
         if backup_path is not None and backup_path not in retained_backups:
             esp.delete("::" + backup_path)
     esp.delete("::" + STAGE_MARKER)
@@ -411,20 +473,28 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         except InstallError as error:
             transaction = None
             transaction_error = error
+        if transaction is not None:
+            _validate_transaction_record(transaction, "ESP transaction")
+
         try:
             marker_record = _read_json(esp, f"::{STAGE_MARKER}", temp)
         except InstallError:
             if transaction is None:
                 raise
             marker_record = None
+        if marker_record is not None:
+            _validate_transaction_record(marker_record, "ESP staging marker")
         if transaction is not None and marker_record is not None and transaction != marker_record:
-            raise InstallError("ESP staging marker and transaction journal disagree")
+            raise InstallError("ESP staging marker and transaction journal disagree; manual recovery required")
+
         try:
             manifest = _read_json(esp, f"::{MANIFEST}", temp)
-        except InstallError:
+        except InvalidStateJson:
             if transaction is None and marker_record is None:
                 raise
             manifest = None
+        if manifest is not None:
+            _validate_manifest(manifest)
 
         if transaction_error is not None:
             if marker_record is not None:
@@ -603,11 +673,17 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
             "previous": transaction.get("backups", {}) if transaction else {},
         }
         _write_json(esp, MANIFEST, final_manifest, temp)
-        previous_manifest = transaction.get("previous")
-        new_backups = set(transaction.get("backups", {}).values())
-        if isinstance(previous_manifest, dict) and isinstance(previous_manifest.get("previous"), dict):
-            for old_backup in previous_manifest["previous"].values():
-                if isinstance(old_backup, str) and old_backup not in new_backups:
+        previous_manifest = transaction["previous"]
+        new_backups = set(transaction["backups"].values())
+        if previous_manifest is not None:
+            _validate_manifest(previous_manifest, "ESP transaction.previous")
+            for name in FILES:
+                old_backup = _validate_backup_reference(
+                    name,
+                    previous_manifest["previous"][name],
+                    f"ESP transaction.previous.previous.{name}",
+                )
+                if old_backup is not None and old_backup not in new_backups:
                     esp.delete("::" + old_backup)
         esp.delete(f"::{TRANSACTION}")
         for metadata in desired["files"].values():

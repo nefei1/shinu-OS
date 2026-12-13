@@ -1,0 +1,246 @@
+# Shinu architecture overview
+
+This document describes the implementation currently present in main. It is a navigational map of the system, not a promise of planned functionality and not a replacement for the architectural decision records.
+
+## System architecture and boot flow
+
+Shinu targets x86-64 and uses a freestanding Rust no_std kernel. Limine supplies the boot protocol and early loader; it is not part of the Shinu kernel.
+
+Supported development paths:
+
+- **ISO-first:** make run builds the hybrid BIOS/UEFI development and recovery ISO, attaches the persistent QEMU disk, and selects the ISO first (-boot order=d). This remains the primary development and recovery path.
+- **Direct UEFI disk boot:** make run-disk installs the Limine EFI application, kernel, and configuration into the EFI System Partition (ESP) of the configured regular-file QEMU disk image, then starts OVMF with that disk as the only boot medium.
+
+The direct-disk boot chain is UEFI firmware → /EFI/BOOT/BOOTX64.EFI → Limine → /boot/limine/limine.conf → /boot/shinu-kernel. The Limine configuration loads the kernel through boot():/boot/shinu-kernel.
+
+The disk has two distinct roles:
+
+- **ESP:** FAT32 firmware boot storage containing boot artifacts and the host installer's manifest, staging, transaction, and backup state. It is not mounted as /, is not a userland transport, and is not formatted by JFS provisioning.
+- **JFS root:** a separate Shinu partition discovered and mounted by the kernel. When no mountable JFS root exists, the explicit first-run provisioning flow can allocate a safe free partition extent.
+
+The normal run target creates a sparse regular-file QEMU disk by default at .local/shinu-qemu-disk.img, with 8 GiB total capacity and a 512 MiB ESP. The remaining disk space is available for JFS root provisioning. Existing images are reused without resizing. The image and writable OVMF variable store are outside build/, so make clean preserves them.
+
+The installer in scripts/qemu_esp.py validates the disk image, GPT, ESP geometry, managed boot-file ownership, file hashes, and persisted transaction state. It uses mtools without mounting the image or requiring root. Updates are staged and read back, prior managed files are retained as recovery copies, and manifest publication follows verification of active files. FAT32 is not journaled: the staged transaction/recovery protocol does not make multi-file publication power-loss atomic.
+
+Direct disk boot is currently supported only for UEFI x86-64 under QEMU/OVMF using the configured regular-file image. Physical-disk installation, direct BIOS disk boot, Secure Boot, TPM measured boot, firmware key management, and hardware validation are not provided.
+
+See [ADR 0003](decisions/0003-efi-system-partition-and-jfs-root.md), [ADR 0004](decisions/0004-userland-bootstrap.md), and [ADR 0005](decisions/0005-uefi-disk-boot.md).
+
+## Kernel foundation
+
+### CPU, firmware, and device discovery
+
+- CPUID discovery records CPU vendor/model, physical and linear address widths, and features including APIC, NX, AVX, SMEP/SMAP, and paging capabilities.
+- ACPI discovery validates RSDP and SDT checksums, prefers XSDT, locates MADT, and records processor UID/APIC-ID mappings, I/O APICs, ISA overrides, and NMI routing structures.
+- PCIe discovery validates ACPI MCFG ECAM ranges, enumerates PCI functions through configured bridges, decodes BAR resources, and inventories conventional and extended capabilities including AER, DSN, ACS, ARI, ATS, SR-IOV, ReBAR, and LTR. Enumeration does not change device configuration.
+
+### CPU tables, exceptions, and interrupts
+
+The kernel installs a private GDT and 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault. The IDT has stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
+
+The preferred interrupt path is xAPIC with a Local APIC periodic timer calibrated to approximately 100 Hz using PIT channel 2 and I/O APIC routing for PS/2 keyboard IRQ1. Local APIC LINT NMI inputs are configured from MADT records. The legacy 8259 PIC/PIT timer and keyboard path remains available as a fallback and can be forced with the shinu.apic=off boot argument. Platforms with I/O APIC NMI Source records currently retain firmware routing and use the PIC/PIT fallback; x2APIC mode is not enabled.
+
+The kernel enables x87/SSE and saves/restores x87, MMX, XMM, and MXCSR state with FXSAVE64/FXRSTOR64 on IRQ entry/return. AVX remains disabled until extended XSAVE state management is implemented.
+
+The kernel clock exposes controller-independent 100 Hz scheduler ticks and a monotonic nanosecond API backed by invariant TSC when available, with PIT-calibrated frequency and a coarse tick fallback.
+
+### Scheduling
+
+The current scheduler is fixed-capacity, single-CPU, round-robin, and preemptive, driven by the 100 Hz timer. It supports runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state. SMP scheduling is not implemented.
+
+### Physical memory, heap, and paging
+
+Limine memory-map and HHDM discovery provide the kernel's physical-memory view. The physical allocator manages zero-filled 4 KiB pages over usable regions, supports atomic fresh-page allocation, an address-ordered reclaimed-frame list, contiguous multi-page allocation, validated page release, double-free detection, and allocation/free/reuse verification under QEMU.
+
+The kernel heap is a demand-grown first-fit free-list allocator backed by contiguous page runs. It coalesces adjacent blocks, integrates with Rust GlobalAlloc, uses IRQ-save locking, and returns completely free backing pages to the physical allocator. QEMU coverage exercises Box, growing Vec, alignment, data integrity, reclamation, and reuse.
+
+Virtual memory provides four-level 4 KiB map/translate/unmap operations and user/supervisor permissions. Address spaces own independent roots and CR3 switches during task scheduling. The static ELF64 loader accepts bounded x86-64 ET_EXEC images, maps each PT_LOAD with its own R/W/X permissions, copies file contents, zero-fills BSS, and rejects W+X or overlapping segment pages. The fixed user stack is writable and non-executable.
+
+CPU exceptions are currently fatal to the kernel and halt after reporting vector, error code, and instruction pointer, except where process-level isolation handles a user task fault. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+
+## Storage and filesystems
+
+### Block layer and VirtIO
+
+The block layer exposes a transport-independent 512-byte sector API. The VirtIO PCI driver supports a modern capability/MMIO transport and a transitional legacy I/O-BAR fallback.
+
+The modern path validates common, notify, and device capabilities, negotiates VIRTIO_F_VERSION_1, configures 64-bit split-virtqueue addresses, and derives notification addresses from the advertised multiplier. Both transports share one split queue and can batch up to seven contiguous sectors into one DMA request.
+
+The modern PCI transport uses MSI-X queue-completion interrupts when APIC routing and MSI-X are available; legacy and unsupported configurations retain polling. DMA queue and request pages are currently constrained below 4 GiB. Multi-sector reads/writes, request bounds, and cache flushes (when advertised) are tested against QEMU raw disks in modern-only and legacy-only modes.
+
+A request timeout, invalid completion, or device reset request permanently takes the driver offline. DMA pages are reclaimed only after reset completion is confirmed and are quarantined if reset cannot be confirmed. Read-only devices are detected and writes are rejected. Filesystem metadata/data updates issue a VirtIO cache flush when the device advertises flush support.
+
+### Partition discovery and safe provisioning
+
+MBR/GPT discovery validates partition layouts and keeps existing FAT32 volumes available for compatibility. First-run JFS provisioning is limited to a validated, unallocated partition extent. The user chooses a whole-GiB size or the largest eligible contiguous extent, reviews the exact LBA range, and explicitly confirms before partition-table or filesystem writes.
+
+Existing partitions are treated as occupied regardless of filesystem type. Malformed or degraded tables, read-only devices, disks without an existing partition layout, and layouts without a safe free extent are left unchanged. Only the newly allocated partition is formatted; existing FAT32 volumes are not implicitly reformatted. This is a bounded first-run flow, not a general partition editor or disk-initialization utility.
+
+### VFS and FAT32 compatibility
+
+The VFS dispatches through a filesystem-neutral volume and handle layer. FAT32 remains a compatibility backend with MBR/GPT discovery and validation, VFAT long names, UTF-16 names, 8.3 aliases, mirrored FAT updates, FSInfo handling, and existing file/directory operations.
+
+The current VFS retains 64-file and 64-directory handle limits, process ownership/access tracking, stable object identities, open-handle protection, process-relative paths, CWD safety, and lsof behavior across filesystem backends.
+
+### JFS (Jidaifs) v1
+
+JFS is Shinu's native, project-specific filesystem format. It is not compatible with IBM JFS. Its v1 format uses 4096-byte logical blocks (eight sectors), little-endian fixed-width fields, CRC32C, redundant primary/backup superblocks, checked partition-relative geometry, 256-byte inodes, separate inode/data allocation bitmaps, and extent-based files.
+
+The inode layout supports four inline extents plus one external extent-tree leaf with up to 168 additional extents (172 total per inode). Multi-level extent trees are not supported. Directories use case-sensitive UTF-8 records and can grow across multiple blocks.
+
+Metadata changes use an ordered redo journal with bounded transactions and crash replay. Newly allocated data is flushed before metadata that exposes it can commit. A clean volume can fall back to read-only when device flush is unavailable; formatting, mutation, and required recovery fail closed without a working flush barrier.
+
+Host-side coverage includes formatting, mounting, journal faults/replay, path lookup, fragmented files, directory growth, resize, mutation, and VFS lifecycle. The on-disk contract and limitations are defined by [ADR 0002](decisions/0002-jfs-filesystem.md).
+
+## Processes and userland
+
+### Ring-3 execution and system calls
+
+User processes run in isolated address spaces at ring 3. The DPL-3 int 0x80 ABI provides process, file, directory, memory, and IPC operations. User buffers and ranges are validated at the syscall boundary; the kernel does not retain user pointers.
+
+The loader accepts bounded static ELF64 ET_EXEC binaries. Each PT_LOAD segment receives its own R/W/X permissions; W+X and overlapping segment pages are rejected. BSS is zero-filled, the stack is writable/NX, and the initial process stack includes arguments, environment terminators, and auxiliary-vector entries used by the runtime.
+
+Process lifecycle calls support spawn(path, path_len, argv, argc), wait(pid, status_ptr), and getpid(). Spawning loads from the mounted root filesystem and copies a bounded argument vector to a fresh 16-byte-aligned stack. PIDs are positive opaque identifiers and are not reused. Only a direct parent may wait for a child; the exit status is returned once and child resources are reaped. Children detach when a parent exits and are automatically reaped when they terminate.
+
+The eight process-owned file/directory/pipe descriptor slots use a bounded process-local table and are exposed as descriptors 3–10. Standard descriptors 0, 1, and 2 provide shared TTY stdin, console stdout, and console stderr.
+
+### TTY and shell
+
+The TTY provides shared canonical input for the kernel shell and ring-3 programs. Descriptor 0 provides blocking stdin; descriptors 1 and 2 write to the common console. Line editing supports echo, Backspace, Enter, partial reads, empty lines, and a bounded 256-byte line including its newline. The keyboard driver is the character producer; the TTY owns the normal runtime queue consumer.
+
+The kernel shell remains a recovery environment and includes commands for diagnostics, memory/PCI/block information, filesystem inspection and mutation, process execution, uptime, sleep, tasks, and version information.
+
+After the root filesystem is mounted, the kernel attempts to launch /bin/sh.elf. Missing, invalid, oversized, or failed user-shell startup returns to the kernel shell. The ring-3 shell provides help, echo, pwd, cd, cat, ls, touch, write, append, truncate, mkdir, rm, rmdir, mv, cp, lsof, and exit. It supports quoted arguments and resolves bare executable names under /bin/<name>.elf. Programs are started by path and waited on synchronously; exit status is reported.
+
+Each ring-3 process owns a canonical absolute current working directory, inherited by children at spawn time and isolated from later parent/child changes. Relative file opens and executable loading resolve from the calling process's CWD. Path normalization handles repeated separators, ., and .., clamps traversal at root, preserves UTF-8 bytes, and rejects NUL and paths exceeding 255 bytes.
+
+### Userland runtime and bootstrap
+
+The separate userland package builds freestanding Rust no_std ELF binaries and links Rust's alloc crate, but not std. Its startup validates the initial argc/argv/envp layout and reads AT_PAGESZ and AT_ENTRY from the auxiliary vector. It exposes bounded wrappers for process, descriptor, filesystem, heap, mapping, IPC, and shared-memory system calls.
+
+The normal build embeds four validated userland executables (sh.elf, test.elf, capacity.elf, and fault.elf) as immutable kernel inputs. make kernel, make image, and make run build and validate this bundle automatically; a separate target directory isolates QEMU self-test binaries from the normal embedded payload.
+
+After JFS is mounted, the kernel installs the bundle into /bin and supporting system state under /etc and /var/lib/shinu/installer. Files are published through verified staging and rename, and the versioned manifest is written last. Installation is idempotent and non-overwriting: existing files are accepted only when their bytes exactly match the embedded payload. Conflicting user data or incompatible state stops installation without replacing it. The bootstrap does not run on FAT32 compatibility roots. See [ADR 0004](decisions/0004-userland-bootstrap.md).
+
+### Bounded userland heap
+
+Each ring-3 process owns a private, append-only heap arena and one Rust global allocator. The heap starts empty and grows in contiguous 4 KiB pages through syscall 29, heap_extend(page_count).
+
+- Each process is limited to 8 MiB of mapped heap pages; all processes share a 32 MiB physical-page quota.
+- Heap pages are user-readable, writable, and non-executable. Every process uses the same virtual heap range in its independent address space.
+- Heap pages share a system-wide 64 MiB dynamic-user-page quota with anonymous mappings and shared-memory backing frames.
+- The allocator uses an in-band first-fit free list, splits suitable blocks, coalesces adjacent freed blocks, and requests a minimum four-page growth chunk.
+- Freed allocations are reused inside the process. The initial implementation does not shrink the mapped heap; frames are returned when the process exits.
+- Children start with an empty heap. Allocation alignment above 4 KiB is rejected.
+
+### Process-relative filesystem access
+
+Each ring-3 process owns a canonical CWD. Syscalls 10 (chdir) and 11 (getcwd) provide bounded directory navigation; relative file opens and executable loading resolve from the caller's CWD. Bare ls lists the current directory. The kernel and user shells share the same underlying mounted filesystem but retain their respective command/runtime boundaries.
+
+## IPC and memory sharing
+
+### Bounded process IPC
+
+Ring-3 processes exchange short messages through PID-addressed kernel mailboxes with receiver-controlled sender authorization.
+
+- Each live user process owns a fixed FIFO mailbox with 16 slots.
+- Messages carry a kernel-derived sender PID and 1–64 payload bytes.
+- Mailboxes use default deny: knowing a target PID is not sufficient to send.
+- A receiver calls ipc_allow(sender_pid) to authorize a live process and ipc_deny(sender_pid) to revoke future sends. Authorization is one-way.
+- Each receiver stores at most seven authorized sender PIDs in a fixed-size kernel-owned list.
+- A newly spawned child is automatically authorized to send to its direct parent; the parent is not automatically authorized to send to the child.
+- ipc_send is non-blocking. A full authorized mailbox returns -EAGAIN without overwriting messages. ipc_receive blocks by default; non-blocking receive reports an empty mailbox.
+- A too-small receive buffer returns -EMSGSIZE without consuming the oldest message.
+- Revocation prevents new enqueues but does not remove already queued messages. Process termination removes its PID from live permission lists before task-slot reuse.
+- The syscall boundary validates complete user ranges and copies payloads; the kernel never retains user pointers.
+
+PIDs remain process identifiers rather than unforgeable capabilities. The receiver-owned allowlist provides mailbox access control within the current single-CPU scheduler model; it is not a complete process security model or general capability framework.
+
+### Shared-memory objects
+
+Processes can create bounded, zero-initialized shared-memory objects and explicitly grant process-local handles to other live processes. The recipient receives its opaque handle token through IPC and maps the object at a kernel-selected address.
+
+- At most eight objects exist globally; each process has at most eight handles.
+- One object is limited to 16 MiB and all shared objects together are limited to 32 MiB. Shared backing pages also count against the common 64 MiB dynamic-user-page quota.
+- Shared mappings are user-accessible and non-executable. READ-only grants map pages without write permission; READ | WRITE grants permit writes.
+- The kernel chooses a 2 MiB-aligned virtual range inside the reserved 128 MiB shared-memory arena. Applications never supply virtual or physical addresses.
+- shm_unmap removes a mapping but retains its handle; shm_close unmaps and releases the handle; a GRANT holder can shm_revoke other process-local handles for the object, including existing mappings.
+- Handles are process-local and are not inherited by children. Frames remain owned by the shared object until its last handle is released and every mapping is removed.
+- Shared memory does not synchronize concurrent access. Applications must use IPC for ownership handoff; the initial implementation is single-CPU and provides no futexes or locks.
+
+The bounded kernel metadata includes eight object records, each reserving 4096 64-bit frame references (256 KiB total), plus task-local handle tables. Each task also reserves 16 anonymous-mapping descriptors and 1024 optional page-owner slots. Address spaces retain a fixed 256-entry intermediate page-table ownership bound; page-table frames are allocated only as mappings require them.
+
+### Private anonymous mappings
+
+Ring-3 processes can reserve bounded private anonymous mappings through vm_map(length, flags) and release them through vm_unmap(base, length).
+
+- Each process has a 1 GiB lower-half virtual arena placed after the heap and separated from adjacent regions by unmapped guard space. ELF loading rejects the arena and both guards as reserved ranges.
+- A mapping is eagerly backed by zero-filled 4 KiB pages. READ is required; WRITE is optional. Every page is user-accessible and non-executable.
+- Each process may own at most 16 mappings and 4 MiB of anonymous backing pages; the system-wide anonymous-page ceiling is 16 MiB.
+- Anonymous pages, heap pages, and shared-object frames are charged once against a common 64 MiB dynamic-user-page quota, with category ceilings enforced separately.
+- The kernel selects the first fitting contiguous virtual range. Successful unmaps release the complete descriptor only; interior, partial, stale, and mismatched-size unmaps are rejected. Released holes are eligible for first-fit reuse.
+- Failed mapping transactions remove installed PTEs before returning frames. If rollback or frame release fails, the descriptor and remaining owners are quarantined; frames remain charged and the task slot cannot be reused until cleanup succeeds.
+- Children start with independent empty anonymous-mapping metadata and physical backing. Termination drops the address space before returning owned frames.
+
+Both interfaces reject invalid flags, overflowing or invalid ranges, and descriptor mismatches. Neither system call accepts user pointers. ABI types are in abi/user_mapping.rs and abi/shared_memory.rs.
+
+### Pipes and shell pipelines
+
+The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. See src/pipes.rs, src/shell.rs, and the relevant host-side parser tests for the current pipeline behavior and bounds.
+
+## Graphics and input
+
+### Framebuffer console
+
+The graphics foundation owns an off-screen 32-bit RGB surface with bounded pixel/rectangle drawing and dirty-region presentation using the bootloader-reported pitch. The text console is its first client. The backbuffer is allocated after heap initialization. Serial output remains available when video is unsupported or unavailable.
+
+This is a kernel rendering foundation, not a desktop, window system, compositor, or userland graphics API.
+
+### Keyboard and pointer input
+
+The keyboard driver receives PS/2 set-1 scancodes through IRQ1 using I/O APIC routing in xAPIC mode, with a PIC fallback. It translates basic US ASCII and publishes normalized key events containing press/release state, repeat information, modifier flags, and an optional character.
+
+A shared i8042 transport owns controller I/O and bounded device-command waits. The optional auxiliary PS/2 channel publishes standard three-byte, three-button mouse packets as relative pointer events. Pointer coordinates are maintained independently of framebuffer drawing and are clamped once a display size is known.
+
+Keyboard and pointer events use separate fixed-capacity single-producer/single-consumer queues. Queue overflow drops the newest event and increments a diagnostic counter. Queue operations in process context briefly mask local interrupts and restore the caller's prior IF state; IRQ producers never block or allocate. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior.
+
+The implementation is intentionally limited to the legacy i8042-compatible controller, translated set-1 keyboard input, and standard three-byte PS/2 mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are not implemented. Mouse initialization is optional and its absence does not prevent keyboard input or shell startup.
+
+## Build and QEMU workflows
+
+The supported build environment is Linux or WSL2 with Ubuntu. Host requirements include a C/build toolchain, Git, Make, Python 3, mtools, NASM, OVMF, QEMU x86 system emulation, and xorriso. The Rust toolchain is pinned to nightly-2026-06-07; the userland build requires rust-src for -Z build-std.
+
+| Target | Behavior |
+| --- | --- |
+| make kernel | Builds and validates the normal userland bundle before building the kernel. |
+| make image | Builds the kernel and Limine, then creates the hybrid boot ISO. |
+| make qemu-disk | Creates the configured regular-file GPT disk image if absent. |
+| make install-disk | Installs/updates boot artifacts in the ESP of the configured QEMU image. |
+| make run | Builds the ISO, creates/reuses the data image, and boots ISO-first. |
+| make run-disk | Installs boot artifacts and boots the disk directly through OVMF, without an ISO. |
+| make userland-test | Builds the separate QEMU self-test userland bundle. |
+| make clean | Removes build/ and target/; preserves .local/. |
+
+Disk and firmware configuration is controlled by Make variables: QEMU_DISK_IMAGE, QEMU_DISK_SIZE_GIB, QEMU_ESP_SIZE_MIB, QEMU, QEMU_MEMORY, OVMF_CODE, OVMF_VARS_TEMPLATE, and OVMF_VARS_IMAGE. Size variables affect only a newly created disk. The writable OVMF variable store is initialized from its template only when absent and persists across make clean.
+
+The direct-disk installer refuses symlink/non-regular disk images and validates GPT and FAT32 before modifying the ESP. Never point QEMU_DISK_IMAGE at a physical disk or host block device. Removing the configured image manually deletes its JFS data.
+
+## Current limitations and deferred capabilities
+
+- Shinu is experimental and not suitable as a daily-use operating system.
+- The current scheduler and memory-sharing model are single-CPU; SMP, cross-core TLB shootdown, and PCID are not enabled.
+- Direct disk boot is UEFI x86-64 under QEMU/OVMF only. Physical disks, BIOS direct-disk boot, Secure Boot, TPM measured boot, and real-hardware validation are unsupported.
+- The ESP installer is intentionally restricted to the configured regular-file QEMU image. It uses staged files and recovery copies but cannot promise power-loss-atomic multi-file updates on FAT32.
+- The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
+- AVX remains disabled until extended XSAVE state management is implemented; x2APIC is not enabled.
+- Input is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are absent.
+- There is no desktop environment, window manager, compositor, general-purpose graphical API, package manager, or userland upgrade mechanism.
+
+## Architecture decision records
+
+- [ADR 0001: Bounded private anonymous user mappings](decisions/0001-bounded-anonymous-user-mappings.md)
+- [ADR 0002: JFS v1 filesystem](decisions/0002-jfs-filesystem.md)
+- [ADR 0003: EFI System Partition and JFS root](decisions/0003-efi-system-partition-and-jfs-root.md)
+- [ADR 0004: Built-in userland bundle and first-boot JFS installation](decisions/0004-userland-bootstrap.md)
+- [ADR 0005: UEFI disk boot](decisions/0005-uefi-disk-boot.md)
+- [Technical debt register](technical-debt.md)

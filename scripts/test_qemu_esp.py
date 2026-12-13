@@ -22,6 +22,54 @@ class QemuEspTests(unittest.TestCase):
         qemu_disk.ensure_disk_image(path, 2, 128)
         return path
 
+    def write_sources(self, root: Path, version: int) -> dict[str, Path]:
+        sources = {
+            "loader": root / "BOOTX64.EFI",
+            "kernel": root / "shinu-kernel",
+            "config": root / "limine.conf",
+        }
+        sources["loader"].write_bytes(f"EFI-LOADER-v{version}".encode() * 100)
+        sources["kernel"].write_bytes(f"KERNEL-v{version}".encode() * 1000)
+        sources["config"].write_text(
+            "timeout: 3\n/Shinu OS\nprotocol: limine\n"
+            "kernel_path: boot():/boot/shinu-kernel\n"
+        )
+        return sources
+
+    def read_esp_file(self, esp: qemu_esp.Esp, path: str, root: Path) -> bytes:
+        destination = root / f"read-{len(list(root.iterdir()))}"
+        self.assertTrue(esp.get("::" + path, destination), path)
+        return destination.read_bytes()
+
+    def write_esp_json(self, esp: qemu_esp.Esp, path: str, value: dict, root: Path) -> None:
+        source = root / f"write-{len(list(root.iterdir()))}.json"
+        source.write_bytes(qemu_esp._json_bytes(value))
+        esp.put(source, "::" + path)
+
+    def prepare_installed_disk(self, root: Path):
+        image = self.make_disk(str(root))
+        sources = self.write_sources(root, 1)
+        offset, _, _ = qemu_esp._read_gpt(image)
+        esp = qemu_esp.Esp(image, offset)
+        unrelated = root / "unrelated.txt"
+        unrelated.write_bytes(b"unrelated sentinel")
+        esp.put(unrelated, "::/EFI/UNRELATED.TXT")
+
+        self.assertTrue(qemu_esp.install(
+            image, sources["loader"], sources["kernel"], sources["config"]
+        ))
+        self.write_sources(root, 2)
+        self.assertTrue(qemu_esp.install(
+            image, sources["loader"], sources["kernel"], sources["config"]
+        ))
+
+        manifest_file = root / "manifest.json"
+        self.assertTrue(esp.get("::" + qemu_esp.MANIFEST, manifest_file))
+        import json
+        manifest = json.loads(manifest_file.read_text())
+        self.assertTrue(all(manifest["previous"].values()))
+        return image, esp, sources, manifest
+
     def rewrite_gpt_entries(self, image: Path, transform) -> None:
         sectors = image.stat().st_size // qemu_disk.SECTOR_SIZE
         with image.open("r+b") as stream:
@@ -136,6 +184,147 @@ class QemuEspTests(unittest.TestCase):
                 qemu_esp.install(image, loader, kernel, config)
             for target in qemu_esp.FILES.values():
                 self.assertFalse(esp.exists("::" + target))
+
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("mcopy", "mmd", "mdir", "mdel")),
+        "mtools is required for ESP ownership validation",
+    )
+    def test_malicious_manifest_backup_references_fail_closed(self):
+        mutations = {
+            "active fallback loader": lambda previous: previous.__setitem__(
+                "loader", qemu_esp.FILES["loader"]
+            ),
+            "unrelated ESP file": lambda previous: previous.__setitem__(
+                "loader", "/EFI/UNRELATED.TXT"
+            ),
+            "path traversal": lambda previous: previous.__setitem__(
+                "loader", f"{qemu_esp.BACKUP}/../BOOT/BOOTX64.EFI"
+            ),
+            "outside backup namespace": lambda previous: previous.__setitem__(
+                "loader", "/EFI/SHINU/transaction.json"
+            ),
+            "mismatched logical file": lambda previous: previous.__setitem__(
+                "loader", f"{qemu_esp.BACKUP}/{'a' * 32}-kernel"
+            ),
+            "invalid transaction ID": lambda previous: previous.__setitem__(
+                "loader", f"{qemu_esp.BACKUP}/{'A' * 32}-loader"
+            ),
+            "missing previous key": lambda previous: previous.pop("loader"),
+            "extra previous key": lambda previous: previous.__setitem__(
+                "other", None
+            ),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(state=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                image, esp, sources, manifest = self.prepare_installed_disk(root)
+                unrelated_path = "/EFI/UNRELATED.TXT"
+                backup_paths = [
+                    value for value in manifest["previous"].values() if value is not None
+                ]
+                sentinels = {
+                    path: self.read_esp_file(esp, path, root)
+                    for path in (*qemu_esp.FILES.values(), *backup_paths, unrelated_path)
+                }
+
+                mutate(manifest["previous"])
+                self.write_esp_json(esp, qemu_esp.MANIFEST, manifest, root)
+                sources["kernel"].write_bytes(b"KERNEL-v3" * 1000)
+
+                with self.assertRaisesRegex(qemu_esp.InstallError, "manual recovery"):
+                    qemu_esp.install(
+                        image, sources["loader"], sources["kernel"], sources["config"]
+                    )
+
+                for path, expected in sentinels.items():
+                    with self.subTest(state=label, path=path):
+                        self.assertEqual(self.read_esp_file(esp, path, root), expected)
+
+                manifest_after = root / "manifest-after.json"
+                self.assertTrue(esp.get("::" + qemu_esp.MANIFEST, manifest_after))
+                self.assertEqual(
+                    manifest_after.read_bytes(), qemu_esp._json_bytes(manifest)
+                )
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("mcopy", "mmd", "mdir", "mdel")),
+        "mtools is required for nested transaction ownership validation",
+    )
+    def test_invalid_nested_previous_manifest_in_transaction_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image, esp, sources, manifest = self.prepare_installed_disk(root)
+            backup_paths = [
+                value for value in manifest["previous"].values() if value is not None
+            ]
+            sentinels = {
+                path: self.read_esp_file(esp, path, root)
+                for path in (*qemu_esp.FILES.values(), *backup_paths, "/EFI/UNRELATED.TXT")
+            }
+
+            transaction_id = "c" * 32
+            staged = {
+                name: {
+                    "path": f"{qemu_esp.STAGE}/pending-{name}",
+                    "size": source.stat().st_size,
+                    "sha256": qemu_esp._digest(source),
+                }
+                for name, source in sources.items()
+            }
+            previous = dict(manifest)
+            previous["previous"] = dict(manifest["previous"])
+            previous["previous"]["loader"] = qemu_esp.FILES["loader"]
+            record = {
+                "schema": qemu_esp.SCHEMA,
+                "id": transaction_id,
+                "staged": staged,
+                "backups": {
+                    name: f"{qemu_esp.BACKUP}/{transaction_id}-{name}"
+                    for name in qemu_esp.FILES
+                },
+                "previous": previous,
+            }
+            self.write_esp_json(esp, qemu_esp.TRANSACTION, record, root)
+            self.write_esp_json(esp, qemu_esp.STAGE_MARKER, record, root)
+            sources["kernel"].write_bytes(b"KERNEL-v3" * 1000)
+
+            with self.assertRaisesRegex(qemu_esp.InstallError, "manual recovery"):
+                qemu_esp.install(
+                    image, sources["loader"], sources["kernel"], sources["config"]
+                )
+
+            for path, expected in sentinels.items():
+                with self.subTest(path=path):
+                    self.assertEqual(self.read_esp_file(esp, path, root), expected)
+            self.assertTrue(esp.exists("::" + qemu_esp.TRANSACTION))
+            self.assertTrue(esp.exists("::" + qemu_esp.STAGE_MARKER))
+
+    def test_json_state_rejects_duplicate_object_keys(self):
+        with self.assertRaises(qemu_esp.DuplicateJsonKey):
+            qemu_esp._unique_json_object([("loader", None), ("loader", "/EFI/BOOT/BOOTX64.EFI")])
+
+    def test_manifest_validation_accepts_canonical_backup_references(self):
+        transaction_id = "d" * 32
+        manifest = {
+            "schema": qemu_esp.SCHEMA,
+            "files": {
+                name: {
+                    "path": path,
+                    "size": 1,
+                    "sha256": "0" * 64,
+                }
+                for name, path in qemu_esp.FILES.items()
+            },
+            "previous": {
+                name: f"{qemu_esp.BACKUP}/{transaction_id}-{name}"
+                for name in qemu_esp.FILES
+            },
+        }
+        self.assertIs(qemu_esp._validate_manifest(manifest), manifest)
+        first_install = dict(manifest)
+        first_install["previous"] = {name: None for name in qemu_esp.FILES}
+        self.assertIs(qemu_esp._validate_manifest(first_install), first_install)
 
     def test_refuses_unmanaged_active_boot_file(self):
         with tempfile.TemporaryDirectory() as directory:
