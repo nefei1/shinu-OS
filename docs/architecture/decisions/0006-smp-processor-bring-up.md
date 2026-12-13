@@ -21,6 +21,10 @@ The existing scheduler and most kernel services are deliberately single-CPU. Ena
 7. Verify AP interrupt delivery with one targeted fixed IPI on vector 50 per online AP. A successful acknowledgement is required before that AP is counted as passing the bring-up probe.
 8. Keep the scheduler, device interrupt routing, and user-task execution on the BSP. APs remain in an interruptible idle loop after the IPI probe. This is processor bring-up, not SMP scheduling.
 
+### Supersession note
+
+The BSP-only scheduling boundary in decision 8 is the historical scope of the initial AP bring-up milestone. [ADR 0007](0007-smp-user-process-execution.md) supersedes that boundary for the next implementation stage by defining pinned ring-3 execution on eligible APs. This does not supersede the Limine MP contract, xAPIC restriction, CPU-local state, per-CPU GDT/TSS, or interrupt/FPU isolation decisions recorded above.
+
 Malformed or unsupported MP topology, AP initialization failure, stack-size request failure, or IPI timeout leaves the BSP operational and the affected AP unavailable. An NMI or machine check is terminal for the receiving CPU; those paths do not use or overwrite the maskable-IRQ FXSAVE scratch image.
 
 ## Consequences

@@ -48,6 +48,8 @@ The kernel clock exposes controller-independent 100 Hz scheduler ticks and a mon
 
 The scheduler remains fixed-capacity, BSP-only, round-robin, and preemptive, driven by the BSP's 100 Hz timer. It supports runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state. Limine can release validated APs; each AP installs its private CPU tables and Local APIC state, acknowledges a targeted fixed IPI, and then remains idle. APs do not run scheduler tasks or own device interrupt routes.
 
+The next execution milestone is specified by [ADR 0007](decisions/0007-smp-user-process-execution.md). It defines the intended transition to pinned ring-3 processes on multiple CPUs with serialized process-context kernel entry, per-CPU scheduling timers, and generation-tagged remote TLB shootdowns. **This design is accepted but not yet implemented in the current kernel:** the BSP-only scheduler behavior described above remains the actual runtime contract until the SMP-02 acceptance suite passes.
+
 ### Physical memory, heap, and paging
 
 Limine memory-map and HHDM discovery provide the kernel's physical-memory view. The physical allocator manages zero-filled 4 KiB pages over usable regions, supports atomic fresh-page allocation, an address-ordered reclaimed-frame list, contiguous multi-page allocation, validated page release, double-free detection, and allocation/free/reuse verification under QEMU.
