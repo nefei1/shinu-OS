@@ -15,8 +15,8 @@ use crate::{acpi::AcpiInfo, apic, cpu, fpu, gdt, interrupts};
 pub const MAX_CPUS: usize = 16;
 const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
-const AP_START_TIMEOUT: usize = 500_000_000;
-const IPI_ACK_TIMEOUT: usize = 100_000_000;
+const AP_START_TIMEOUT: usize = 20_000_000;
+const IPI_ACK_TIMEOUT: usize = 10_000_000;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -454,6 +454,15 @@ fn fail_cpu(index: usize) {
         let previous = local.state.swap(CpuState::Failed as u8, Ordering::AcqRel);
         if previous == CpuState::Online as u8 {
             ONLINE_COUNT.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Marks the current AP failed when a fatal CPU exception is dispatched.
+pub(crate) fn mark_current_cpu_failed() {
+    if let Some(index) = current_cpu_index() {
+        if index != 0 {
+            fail_cpu(index);
         }
     }
 }
