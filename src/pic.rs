@@ -1,4 +1,7 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+static BSP_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
 
@@ -222,8 +225,16 @@ fn handle_irq(vector: u64) {
             clock::on_timer_interrupt();
         }
         LOCAL_APIC_TIMER_VECTOR => {
-            if crate::smp::current_cpu_index().unwrap_or(0) == 0 {
+            let cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
+            if cpu == 0 {
                 clock::on_timer_interrupt();
+                if !BSP_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+                    crate::serial_write(b"SHINU_BSP_TIMER_IRQ=1\\r\\n");
+                }
+            } else if !BSP_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+                crate::serial_write(b"SHINU_NON_BSP_TIMER_IRQ=1\\r\\n");
+                crate::serial_write_u64(cpu as u64);
+                crate::serial_write(b"\\r\\n");
             }
         }
         vector if vector == IRQ_BASE + 1 => {
