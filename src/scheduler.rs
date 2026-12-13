@@ -1153,6 +1153,9 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     };
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
 
     // Keep the state check and the STI; HLT pair atomic with respect to IRQs:
     // this prevents a timer tick from being lost between checking and sleeping.
@@ -1161,7 +1164,9 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
             asm!("cli", options(nostack));
         }
 
-        let _ = crate::kernel_lock::resume_current(lock_suspended);
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
         let is_running = {
             let state = unsafe { &*SCHEDULER.0.get() };
             state.current_tasks[current_cpu_index()] == current && state.tasks[current].state == TaskState::Running
@@ -1175,6 +1180,9 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
         }
 
         lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
         unsafe { asm!("sti", "hlt", options(nostack)); }
     }
 }
@@ -1277,6 +1285,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
     };
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     let worker_progress_before = worker_progress_snapshot();
     let tick_at_wait_start = clock::ticks();
     INPUT_WAIT_CALLS.fetch_add(1, Ordering::AcqRel);
@@ -1290,7 +1301,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             asm!("cli", options(nostack));
         }
 
-        let _ = crate::kernel_lock::resume_current(lock_suspended);
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
         let input_ready = {
             let state = unsafe { &mut *SCHEDULER.0.get() };
             if state.current_tasks[current_cpu_index()] == current && input_available() {
@@ -1332,6 +1345,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
         }
         lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
     }
 }
 
@@ -1399,10 +1415,15 @@ pub fn wait_for_pipe(
         Ok(Some(current)) => current,
     };
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
-        let _ = crate::kernel_lock::resume_current(lock_suspended);
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if state.current_tasks[current_cpu_index()] == current && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
@@ -1414,6 +1435,9 @@ pub fn wait_for_pipe(
             state.tasks[current].state = if writing { TaskState::WaitingPipeWrite } else { TaskState::WaitingPipeRead };
         }
         lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
     }
 }
 
@@ -3564,10 +3588,15 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
     };
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
-        let _ = crate::kernel_lock::resume_current(lock_suspended);
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let message_ready = state.current_tasks[current_cpu_index()] == current
@@ -3584,6 +3613,9 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
             state.tasks[current].state = TaskState::WaitingIpc;
         }
         lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
     }
 }
 
@@ -3675,9 +3707,14 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
     }
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
         unsafe { asm!("cli", options(nostack)); }
-        let _ = crate::kernel_lock::resume_current(lock_suspended);
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let child_is_valid = child_id.slot < state.task_count
@@ -3727,6 +3764,9 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 
         // The timer wakes this parent only after its exact child generation exits.
         lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
         unsafe { asm!("sti", "hlt", options(nostack)); }
     }
 }
@@ -3797,9 +3837,14 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
     }
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
         unsafe { asm!("cli", options(nostack)); }
-        let _ = crate::kernel_lock::resume_current(lock_suspended);
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let target_is_valid = task_id.slot < state.task_count
@@ -3839,6 +3884,9 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
         // The timer wakes this thread after observing the target's matching
         // generation in Terminated state. STI;HLT avoids a lost wakeup.
         lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
         unsafe { asm!("sti", "hlt", options(nostack)); }
     }
 }
