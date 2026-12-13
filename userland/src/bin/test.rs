@@ -1419,6 +1419,32 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     let waited_one =
         shinu_userland::wait(worker_one as u64, &mut worker_one_status) == 0;
 
+    let exit_worker_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"ipc-exit-worker\\0".as_ptr(),
+    ];
+    let exit_worker = shinu_userland::spawn(b"/BIN/TEST.ELF", &exit_worker_arguments);
+    let mut unexpected_message = [0u8; 1];
+    let mut unexpected_sender = 0u64;
+    let receive_after_sender_exit = if exit_worker > 0 {
+        shinu_userland::ipc_receive(
+            &mut unexpected_message,
+            Some(&mut unexpected_sender),
+            0,
+        )
+    } else {
+        0
+    };
+    let mut exit_worker_status = -1i64;
+    let waited_exit_worker = exit_worker > 0
+        && shinu_userland::wait(exit_worker as u64, &mut exit_worker_status) == 0;
+    let ipc_sender_exit_passed = receive_after_sender_exit == -3
+        && waited_exit_worker
+        && exit_worker_status == 0;
+    if ipc_sender_exit_passed {
+        let _ = write_all(STDOUT, b"SHINU_SMP_IPC_SENDER_EXIT_OK\\n");
+    }
+
     let shared = unsafe { &*(base as *const SmpConcurrencyState) };
     let started = shared.started.load(Ordering::Acquire);
     let finished = shared.finished.load(Ordering::Acquire);
@@ -1441,6 +1467,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         && waited_one
         && worker_zero_status == 0
         && worker_one_status == 0
+        && ipc_sender_exit_passed
         && started == 0b11
         && finished == 0b11
         && cpu_zero != u64::MAX
@@ -2058,11 +2085,15 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
     let is_smp_worker = argc == 4 && argument_equals(arguments[1], b"smp-worker");
+    let is_ipc_exit_worker = argc == 2 && argument_equals(arguments[1], b"ipc-exit-worker");
     let is_ipc_hold = argc == 4 && argument_equals(arguments[1], b"ipc-hold");
     let is_ipc_deny_helper = argc == 4 && argument_equals(arguments[1], b"ipc-deny-helper");
     if argc == 4 && !(should_run_ipc_self_test || is_ipc_hold || is_ipc_deny_helper || is_smp_worker) {
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
+    }
+    if is_ipc_exit_worker {
+        return 0;
     }
     if is_smp_worker {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
