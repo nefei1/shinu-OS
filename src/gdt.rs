@@ -1,6 +1,6 @@
 use core::{
-    cell::UnsafeCell,
     arch::global_asm,
+    cell::UnsafeCell,
     mem::size_of,
     ptr,
 };
