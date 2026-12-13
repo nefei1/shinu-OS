@@ -21,6 +21,8 @@ SMP_TIMEOUT_TARGET_DIR ?= target/smp-timeout
 SMP_TIMEOUT_KERNEL := $(SMP_TIMEOUT_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
 SMP_TIMEOUT_ISO_ROOT ?= build/smp-timeout-iso-root
 SMP_TIMEOUT_ISO_IMAGE ?= build/shinu-smp-timeout-test.iso
+SMP_AP_TIMER_TIMEOUT_ISO_ROOT ?= build/smp-ap-timer-timeout-iso-root
+SMP_AP_TIMER_TIMEOUT_ISO_IMAGE ?= build/shinu-smp-ap-timer-timeout-test.iso
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -85,6 +87,21 @@ smp-timeout-test-image: userland limine
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_TIMEOUT_ISO_ROOT) -o $(SMP_TIMEOUT_ISO_IMAGE)
 	$(LIMINE_DIR)/limine bios-install $(SMP_TIMEOUT_ISO_IMAGE)
+	rm -rf $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)
+	mkdir -p $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/EFI/BOOT
+	cp $(SMP_TIMEOUT_KERNEL) $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/shinu-kernel
+	cp limine-smp-ap-timer-timeout-test.conf $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(SMP_AP_TIMER_TIMEOUT_ISO_ROOT) -o $(SMP_AP_TIMER_TIMEOUT_ISO_IMAGE)
+	$(LIMINE_DIR)/limine bios-install $(SMP_AP_TIMER_TIMEOUT_ISO_IMAGE)
 
 qemu-disk:
 	python3 scripts/qemu_disk.py --path "$(QEMU_DISK_IMAGE)" --size-gib "$(QEMU_DISK_SIZE_GIB)" --esp-size-mib "$(QEMU_ESP_SIZE_MIB)"

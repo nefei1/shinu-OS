@@ -2316,6 +2316,53 @@ jobs:
           grep -Fq "SHINU_KERNEL_READY" build/qemu-smp-timeout.log
           grep -Fq "SHINU_SHELL_READY" build/qemu-smp-timeout.log
 
+      - name: Verify AP scheduler timer failure degrades to BSP-only operation
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-smp-ap-timer-failure.fd
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 60s qemu-system-x86_64 \
+            -machine q35 \
+            -smp 2 \
+            -m 512M \
+            -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS-smp-ap-timer-failure.fd \
+            -cdrom build/shinu-smp-ap-timer-timeout-test.iso \
+            -boot order=d \
+            -serial file:build/qemu-smp-ap-timer-failure.log \
+            -monitor none \
+            -display none \
+            -no-reboot \
+            -no-shutdown
+          qemu_status=$?
+          set -e
+
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "QEMU exited unexpectedly (status: $qemu_status)." >&2
+            cat build/qemu-smp-ap-timer-failure.log
+            exit 1
+          fi
+
+          grep -Fq "SHINU_SMP_AP_TIMER_FAILURE_TEST_REQUESTED=1" build/qemu-smp-ap-timer-failure.log
+          grep -Fq "SHINU_SMP_AP_TIMER_FAILURE_RESULT=PASS" build/qemu-smp-ap-timer-failure.log
+          grep -Fq "SHINU_SMP_ONLINE_CPUS=2" build/qemu-smp-ap-timer-failure.log
+          grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=1" build/qemu-smp-ap-timer-failure.log
+          grep -Fq "SHINU_KERNEL_READY" build/qemu-smp-ap-timer-failure.log
+          grep -Fq "SHINU_SHELL_READY" build/qemu-smp-ap-timer-failure.log
+
+      - name: Upload AP scheduler timer failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-smp-ap-timer-failure-diagnostics
+          path: build/qemu-smp-ap-timer-failure.log
+          if-no-files-found: ignore
+
       - name: Upload AP startup-timeout diagnostics
         if: always()
         uses: actions/upload-artifact@v4
