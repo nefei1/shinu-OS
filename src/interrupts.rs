@@ -2,40 +2,42 @@ use core::{
     arch::{asm, global_asm},
     mem::size_of,
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{fpu::FxState, halt, serial_write, serial_write_hex, serial_write_u64};
 
-#[unsafe(no_mangle)]
-pub static mut SHINU_IRQ_FX_SCRATCH: FxState = FxState::initial();
-
-static INTERRUPT_CONTEXT_DEPTH: AtomicUsize = AtomicUsize::new(0);
-
 /// Marks execution inside a hardware IRQ or CPU exception dispatcher.
-pub(crate) struct InterruptContextGuard;
+pub(crate) struct InterruptContextGuard {
+    cpu: Option<&'static crate::smp::CpuLocal>,
+}
 
 impl InterruptContextGuard {
     pub(crate) fn new() -> Self {
-        INTERRUPT_CONTEXT_DEPTH.fetch_add(1, Ordering::AcqRel);
-        Self
+        let cpu = crate::smp::current_cpu();
+        if let Some(local) = cpu {
+            local.interrupt_enter();
+        }
+        Self { cpu }
     }
 }
 
 impl Drop for InterruptContextGuard {
     fn drop(&mut self) {
-        INTERRUPT_CONTEXT_DEPTH.fetch_sub(1, Ordering::AcqRel);
+        if let Some(local) = self.cpu {
+            local.interrupt_exit();
+        }
     }
 }
 
 /// Returns true while a hardware IRQ or CPU exception is being dispatched.
 pub(crate) fn in_interrupt_context() -> bool {
-    INTERRUPT_CONTEXT_DEPTH.load(Ordering::Acquire) != 0
+    crate::smp::current_cpu().is_some_and(|cpu| cpu.in_interrupt_context())
 }
 
-/// Returns the per-CPU interrupt scratch image used by the assembly IRQ entry.
-pub fn irq_fx_scratch_ptr() -> *const FxState {
-    ptr::addr_of!(SHINU_IRQ_FX_SCRATCH)
+/// Assembly entry point returning the current CPU's private FXSAVE image.
+#[unsafe(no_mangle)]
+pub extern "C" fn shinu_irq_fx_scratch_ptr() -> *const FxState {
+    crate::smp::irq_fx_scratch_ptr()
 }
 
 global_asm!(
@@ -265,6 +267,11 @@ shinu_isr_30:
 shinu_exception_common:
     cli
     cld
+    // A user-to-kernel entry must establish kernel GS before any CPU-local access.
+    testb $3, 24(%rsp)
+    jz 1f
+    swapgs
+1:
 
     pushq %rax
     pushq %rbx
@@ -412,6 +419,13 @@ shinu_irq_mouse:
     pushq $49
     jmp shinu_irq_common
 
+.global shinu_irq_ipi
+.type shinu_irq_ipi, @function
+shinu_irq_ipi:
+    pushq $0
+    pushq $50
+    jmp shinu_irq_common
+
 
 .global shinu_irq_spurious
 .type shinu_irq_spurious, @function
@@ -432,6 +446,12 @@ shinu_irq_syscall:
 shinu_irq_common:
     cli
     cld
+    // The selected return frame is checked again before iretq; this also
+    // handles scheduler switches between kernel and user contexts.
+    testb $3, 24(%rsp)
+    jz 2f
+    swapgs
+2:
 
     pushq %rax
     pushq %rbx
@@ -449,8 +469,14 @@ shinu_irq_common:
     pushq %r14
     pushq %r15
 
-    fxsave64 SHINU_IRQ_FX_SCRATCH(%rip)
-    movq %rsp, %rdi
+    // The scratch image belongs to this CPU. Maskable IRQs are disabled
+    // here; the fatal NMI path never touches or overwrites this slot.
+    movq %rsp, %r13
+    andq $-16, %rsp
+    call shinu_irq_fx_scratch_ptr
+    movq %rax, %r12
+    fxsave64 (%r12)
+    movq %r13, %rdi
     andq $-16, %rsp
     call shinu_irq_dispatch
     movq %rax, %rsp
@@ -473,6 +499,10 @@ shinu_irq_common:
     popq %rax
 
     addq $16, %rsp
+    testb $3, 24(%rsp)
+    jz 3f
+    swapgs
+3:
     iretq
 
     "#,
@@ -482,6 +512,7 @@ shinu_irq_common:
 /// Dedicated APIC vector used by the VirtIO block queue MSI-X entry.
 pub const VIRTIO_BLOCK_VECTOR: u8 = 48;
 pub const MOUSE_VECTOR: u8 = 49;
+pub const IPI_VECTOR: u8 = 50;
 pub const SYSCALL_VECTOR: u8 = 0x80;
 
 type Handler = unsafe extern "C" fn();
@@ -537,11 +568,12 @@ unsafe extern "C" {
     fn shinu_irq_15();
     fn shinu_irq_virtio();
     fn shinu_irq_mouse();
+    fn shinu_irq_ipi();
     fn shinu_irq_spurious();
     fn shinu_irq_syscall();
 }
 
-const HANDLERS: [Handler; 50] = [
+const HANDLERS: [Handler; 51] = [
     shinu_isr_0,
     shinu_isr_1,
     shinu_isr_2,
@@ -592,6 +624,7 @@ const HANDLERS: [Handler; 50] = [
     shinu_irq_15,
     shinu_irq_virtio,
     shinu_irq_mouse,
+    shinu_irq_ipi,
 ];
 
 #[repr(C, packed)]
@@ -850,8 +883,11 @@ fn exception_raw_page_table_dump(frame: *const u64, fault_address: u64) {
 /// this path does not attempt to recover or resume a faulting kernel thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
-    let interrupt_context = InterruptContextGuard::new();
     let vector = unsafe { frame.add(15).read_volatile() };
+    // NMI can arrive in the small user/kernel SWAPGS transition window. Its
+    // terminal path deliberately avoids GS-backed state and never reuses IRQ
+    // FPU scratch, so it cannot corrupt an interrupted maskable-IPI save image.
+    let interrupt_context = (vector != 2).then(InterruptContextGuard::new);
     let error_code = unsafe { frame.add(16).read_volatile() };
     let instruction_pointer = unsafe { frame.add(17).read_volatile() };
     let code_segment = unsafe { frame.add(18).read_volatile() };
@@ -913,4 +949,33 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
 
     serial_write(b"\r\nSystem halted.\r\n");
     halt()
+}
+
+/// Loads the shared immutable IDT on the current CPU after its private TSS is ready.
+pub fn load() -> bool {
+    let expected_base = ptr::addr_of!(IDT) as u64;
+    let expected_limit = (size_of::<Idt>() - 1) as u16;
+    let descriptor = Idtr {
+        limit: expected_limit,
+        base: expected_base,
+    };
+    let mut observed = Idtr { limit: 0, base: 0 };
+
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+        asm!(
+            "lidt [{}]",
+            in(reg) ptr::addr_of!(descriptor),
+            options(readonly, nostack, preserves_flags),
+        );
+        asm!(
+            "sidt [{}]",
+            in(reg) ptr::addr_of_mut!(observed),
+            options(nostack, preserves_flags),
+        );
+    }
+
+    let observed_limit = unsafe { ptr::addr_of!(observed.limit).read_unaligned() };
+    let observed_base = unsafe { ptr::addr_of!(observed.base).read_unaligned() };
+    observed_base == expected_base && observed_limit == expected_limit
 }
