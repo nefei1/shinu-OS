@@ -788,6 +788,9 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath)) => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
+            (-2i64) as u64
+        }
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotFound)) => {
             (-2i64) as u64
         }

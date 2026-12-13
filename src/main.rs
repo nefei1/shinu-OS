@@ -66,6 +66,7 @@ mod tty;
 mod user;
 mod user_layout;
 mod user_mapping;
+mod userland_bootstrap;
 mod vfs;
 mod virtio_blk;
 

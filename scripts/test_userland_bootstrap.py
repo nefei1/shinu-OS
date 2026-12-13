@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class UserlandBootstrapBuildTests(unittest.TestCase):
+    def test_kernel_build_depends_on_validated_normal_userland(self) -> None:
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertRegex(makefile, r"(?m)^kernel:\s+userland$")
+        self.assertRegex(makefile, r"(?m)^image:\s+kernel\s+limine$")
+
+    def test_normal_and_self_test_artifacts_are_isolated(self) -> None:
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertIn("USERLAND_NORMAL_TARGET_DIR ?= target/userland/normal", makefile)
+        self.assertIn("USERLAND_TEST_TARGET_DIR ?= target/userland/test", makefile)
+        self.assertIn('CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))"', makefile)
+        self.assertIn('USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))', makefile)
+        self.assertIn('CARGO_TARGET_DIR="$(USERLAND_TEST_TARGET_DIR_ABS)"', makefile)
+
+    def test_absolute_self_test_target_override_is_used_consistently(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            custom_target = Path(temporary) / "custom-userland-test"
+            make_result = subprocess.run(
+                [
+                    "make",
+                    "-n",
+                    "userland-test",
+                    f"USERLAND_TEST_TARGET_DIR={custom_target}",
+                ],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            expected_bin = custom_target / "x86_64-unknown-none" / "release"
+            self.assertIn(f'CARGO_TARGET_DIR="{custom_target}"', make_result.stdout)
+            for name in ("sh", "test", "capacity", "fault"):
+                self.assertIn(f"{expected_bin / name}", make_result.stdout)
+
+    def test_kernel_bundle_uses_the_configured_normal_build_directory(self) -> None:
+        source = (ROOT / "src/userland_bootstrap.rs").read_text()
+        makefile = (ROOT / "Makefile").read_text()
+        for name in ("sh", "test", "capacity", "fault"):
+            self.assertIn(
+                f'include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/{name}"))',
+                source,
+            )
+        self.assertIn(
+            'SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" cargo',
+            makefile,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            custom_target = Path(temporary) / "custom-userland"
+            binary_dir = custom_target / "x86_64-unknown-none" / "release"
+            binary_dir.mkdir(parents=True)
+            names = ("sh", "test", "capacity", "fault")
+            markers = {name: f"custom-{name}-payload" for name in names}
+            for name, marker in markers.items():
+                (binary_dir / name).write_text(marker)
+
+            probe = Path(temporary) / "bundle_probe.rs"
+            executable = Path(temporary) / "bundle_probe"
+            declarations = "\n".join(
+                f'const {name.upper()}: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/{name}"));'
+                for name in names
+            )
+            values = ", ".join(name.upper() for name in names)
+            probe.write_text(
+                f"{declarations}\nfn main() {{ for payload in [{values}] {{ print!(\"{{}}\", std::str::from_utf8(payload).unwrap()); }} }}"
+            )
+            environment = os.environ.copy()
+            environment["SHINU_USERLAND_NORMAL_BIN_DIR"] = str(binary_dir)
+            subprocess.run(
+                ["rustc", str(probe), "-o", str(executable)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+            result = subprocess.run(
+                [str(executable)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.stdout, "".join(markers[name] for name in names))
+
+            make_result = subprocess.run(
+                [
+                    "make",
+                    "-n",
+                    "kernel",
+                    "USERLAND_NORMAL_TARGET_DIR=custom-userland-target",
+                ],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            expected_target = ROOT / "custom-userland-target"
+            expected_bin = expected_target / "x86_64-unknown-none" / "release"
+            self.assertIn(f'CARGO_TARGET_DIR="{expected_target}"', make_result.stdout)
+            self.assertIn(
+                f'SHINU_USERLAND_NORMAL_BIN_DIR="{expected_bin}"',
+                make_result.stdout,
+            )
+
+        for destination in (
+            "/bin/sh.elf",
+            "/bin/test.elf",
+            "/bin/capacity.elf",
+            "/bin/fault.elf",
+        ):
+            self.assertIn(destination, source)
+
+    def test_jfs_not_found_maps_to_the_userland_create_fallback_errno(self) -> None:
+        syscall = (ROOT / "src/syscall.rs").read_text()
+        self.assertIn(
+            "VfsError::Jfs(crate::jfs::Error::NotFound)",
+            syscall,
+        )
+
+    def test_qemu_run_prioritizes_the_iso(self) -> None:
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertIn("-cdrom $(ISO_IMAGE) -boot order=d", makefile)
+
+
+if __name__ == "__main__":
+    unittest.main()

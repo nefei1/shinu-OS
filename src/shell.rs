@@ -2631,6 +2631,44 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         }
     }
 
+    if !vfs_test
+        && matches!(
+            vfs::mounted_info().map(|info| info.filesystem),
+            Some(vfs::FilesystemType::Jfs)
+        )
+    {
+        match crate::userland_bootstrap::install() {
+            Ok(crate::userland_bootstrap::InstallOutcome::Installed) => {
+                serial_write(b"SHINU_USERLAND_BOOTSTRAP_INSTALLED\r\n");
+            }
+            Ok(crate::userland_bootstrap::InstallOutcome::AlreadyInstalled) => {
+                serial_write(b"SHINU_USERLAND_BOOTSTRAP_ALREADY_INSTALLED\r\n");
+            }
+            Err(crate::userland_bootstrap::InstallError::Conflict(path)) => {
+                serial_write(b"Userland bootstrap conflict at ");
+                serial_write(path);
+                serial_write(b"; existing data preserved.\r\n");
+                serial_write(b"SHINU_USERLAND_BOOTSTRAP_CONFLICT\r\n");
+            }
+            Err(crate::userland_bootstrap::InstallError::Verification(path)) => {
+                serial_write(b"Userland bootstrap verification failed at ");
+                serial_write(path);
+                serial_write(b"; using kernel shell if needed.\r\n");
+                serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
+            }
+            Err(crate::userland_bootstrap::InstallError::WriteFailed(path)) => {
+                serial_write(b"Userland bootstrap write failed at ");
+                serial_write(path);
+                serial_write(b"; using kernel shell if needed.\r\n");
+                serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
+            }
+            Err(crate::userland_bootstrap::InstallError::Filesystem(_)) => {
+                serial_write(b"Userland bootstrap filesystem operation failed; using kernel shell if needed.\r\n");
+                serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
+            }
+        }
+    }
+
     run_user_shell_if_available();
 
     serial_write(b"SHINU_SHELL_READY\r\n");

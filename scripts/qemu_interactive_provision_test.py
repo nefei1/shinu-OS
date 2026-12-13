@@ -33,6 +33,24 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     raise TimeoutError(f"serial log missing {markers!r}; last output:\n{last}")
 
 
+def wait_for_log_occurrences(
+    path: Path, markers: tuple[str, ...], previous_counts: dict[str, int], timeout: float
+) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        if all(last.count(marker) > previous_counts[marker] for marker in markers):
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(
+        f"serial log did not emit new occurrences of {markers!r}; last output:\n{last}"
+    )
+
+
 def connect_qmp(path: Path, process: subprocess.Popen, debug: Path, timeout: float):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -79,8 +97,9 @@ def press_key(stream, key: str) -> None:
 
 
 def type_text(stream, value: str) -> None:
+    keycodes = {" ": "spc", "/": "slash", ".": "dot", "-": "minus"}
     for character in value:
-        press_key(stream, {" ": "spc"}.get(character, character))
+        press_key(stream, keycodes.get(character, character))
         time.sleep(0.025)
 
 
@@ -117,9 +136,11 @@ def run_qemu(qemu: str, iso: Path, image: Path, directory: Path, name: str,
         connection, stream = connect_qmp(qmp, process, debug, min(timeout, 20))
         for wait_markers, input_text, expected_markers in steps:
             wait_for_log(log, wait_markers, timeout)
+            before = log.read_text(errors="replace") if log.exists() else ""
+            previous_counts = {marker: before.count(marker) for marker in expected_markers}
             type_text(stream, input_text)
             press_key(stream, "ret")
-            wait_for_log(log, expected_markers, timeout)
+            wait_for_log_occurrences(log, expected_markers, previous_counts, timeout)
         return wait_for_log(log, final_markers, timeout)
     finally:
         if connection is not None:
@@ -190,13 +211,25 @@ def main() -> int:
                 (("Enter size in whole GiB",), "1",
                  ("Type 'yes' to commit partition metadata and format",)),
                 (("Type 'yes' to commit partition metadata and format",), "yes",
-                 ("SHINU_VFS_JFS_READY", "SHINU_VFS_JFS_PROVISIONED")),
+                 (
+                     "SHINU_VFS_JFS_READY",
+                     "SHINU_VFS_JFS_PROVISIONED",
+                     "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+                     "SHINU_USER_SHELL_STARTED",
+                     "SHINU_USER_SHELL_READY",
+                 )),
+                (("SHINU_USER_SHELL_READY",), "help", ("Commands: help",)),
+                (("Commands: help",), "write /var/lib/shinu/persist durable", ("shinu$ ",)),
+                (("shinu$ ",), "cat /var/lib/shinu/persist", ("durable",)),
+                (("durable",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
             ),
-            ("SHINU_VFS_JFS_READY", "SHINU_VFS_JFS_PROVISIONED"),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
             args.timeout,
         )
         if "Enter size in whole GiB" not in first:
             raise AssertionError("first boot did not enter the interactive provisioning flow")
+        if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in first or "SHINU_USER_SHELL_READY" not in first:
+            raise AssertionError("first boot did not install and start the ring-3 user shell")
         qemu_disk.validate_existing_image(args.image)
         assert_jfs_partition(args.image)
         if hash_extent(args.image, qemu_disk.ESP_START_LBA, 512 * 1024 * 2) != esp_before:
@@ -204,12 +237,77 @@ def main() -> int:
 
         reboot = run_qemu(
             args.qemu, args.iso, args.image, directory, "reboot",
-            (),
-            ("SHINU_VFS_JFS_READY",),
+            (
+                (
+                    (
+                        "SHINU_USERLAND_BOOTSTRAP_ALREADY_INSTALLED",
+                        "SHINU_USER_SHELL_STARTED",
+                        "SHINU_USER_SHELL_READY",
+                    ),
+                    "cat /var/lib/shinu/persist",
+                    ("durable",),
+                ),
+                (("durable",), "cd /bin", ("shinu$ ",)),
+                (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
+                (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
+                (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+            ),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
             args.timeout,
         )
         if "Enter size in whole GiB" in reboot or "SHINU_VFS_JFS_PROVISIONED" in reboot:
             raise AssertionError("reboot repeated first-run JFS provisioning")
+        if "SHINU_USERLAND_BOOTSTRAP_ALREADY_INSTALLED" not in reboot:
+            raise AssertionError("reboot did not recognize the installed userland bundle")
+        if "durable" not in reboot:
+            raise AssertionError("user-created JFS data did not survive reboot")
+
+        recovered = run_qemu(
+            args.qemu, args.iso, args.image, directory, "staging-recovery",
+            (
+                (
+                    (
+                        "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+                        "SHINU_USER_SHELL_STARTED",
+                        "SHINU_USER_SHELL_READY",
+                    ),
+                    "ls /bin",
+                    ("fault.elf",),
+                ),
+                (("fault.elf",), "cd /bin", ("shinu$ ",)),
+                (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+            ),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            args.timeout,
+        )
+        if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in recovered:
+            raise AssertionError("incomplete staging file was not recovered")
+        if "fault.elf" not in recovered:
+            raise AssertionError("recovered userland executable is missing")
+
+        conflict = run_qemu(
+            args.qemu, args.iso, args.image, directory, "conflict",
+            (
+                (
+                    (
+                        "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                        "SHINU_USER_SHELL_STARTED",
+                        "SHINU_USER_SHELL_READY",
+                    ),
+                    "cat /bin/test.elf",
+                    ("modified",),
+                ),
+                (("modified",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+            ),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            args.timeout,
+        )
+        if "SHINU_USERLAND_BOOTSTRAP_CONFLICT" not in conflict:
+            raise AssertionError("modified system executable was not reported as a conflict")
+        if "modified" not in conflict:
+            raise AssertionError("bootstrap overwrote a user-modified executable")
 
         cancel_image = directory / "cancel-disk.img"
         qemu_disk.ensure_disk_image(cancel_image, 2, 128)
@@ -236,7 +334,7 @@ def main() -> int:
         if initial_entries == gpt_state(args.image)[0]:
             raise AssertionError("successful provisioning did not update GPT")
 
-    print("Verified normal interactive JFS first boot, ESP preservation, cancellation, and reboot persistence.")
+    print("Verified JFS first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, ESP preservation, and provisioning cancellation.")
     return 0
 
 
