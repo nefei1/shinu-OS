@@ -814,6 +814,7 @@ impl Volume {
             &mut checkpoint_generation,
             &mut journal_head,
             &mut transaction_sequence,
+            info.device_read_only,
             info.flush_supported,
         )?;
         superblock.transaction_sequence = transaction_sequence;
@@ -1100,6 +1101,7 @@ fn recover_journal<B: BlockDevice>(
     checkpoint_generation: &mut u64,
     head: &mut u64,
     sequence: &mut u64,
+    device_read_only: bool,
     flush_supported: bool,
 ) -> Result<(), Error> {
     let slots = (g.journal_blocks - 2) / JOURNAL_SLOT_BLOCKS;
@@ -1136,6 +1138,9 @@ fn recover_journal<B: BlockDevice>(
     };
     if !flush_supported {
         return Err(Error::FlushUnsupported);
+    }
+    if device_read_only {
+        return Err(Error::ReadOnly);
     }
     if slot != *head
         || seq
