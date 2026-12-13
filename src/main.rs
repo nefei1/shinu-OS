@@ -26,7 +26,7 @@ use limine::{
     BaseRevision, RequestsEndMarker, RequestsStartMarker,
     request::{
         BootloaderInfoRequest, ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest,
-        MemmapRequest, RsdpRequest,
+        MemmapRequest, MpRequest, RsdpRequest, StackSizeRequest,
     },
 };
 
@@ -60,6 +60,7 @@ mod pipes;
 mod process;
 mod scheduler;
 mod shell;
+mod smp;
 mod syscall;
 mod terminal;
 mod tty;
@@ -101,6 +102,14 @@ static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static RSDP: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MP_REQUEST: MpRequest = MpRequest::new(0);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static STACK_SIZE_REQUEST: StackSizeRequest = StackSizeRequest::new(64 * 1024);
 
 #[used]
 #[unsafe(link_section = ".requests_end")]
@@ -645,6 +654,17 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"x87/SSE execution state enabled; AVX remains disabled until XSAVE support is implemented\r\n");
     serial_write(b"SHINU_FPU_READY\r\n");
 
+    let smp_discovered = match smp::initialize_bsp(MP_REQUEST.response(), cpu::local_apic_id()) {
+        Ok(count) => count,
+        Err(_) => {
+            serial_write(b"WARNING: Limine MP topology is invalid or unsupported; continuing BSP-only\r\n");
+            1
+        }
+    };
+    serial_write(b"SMP logical CPUs discovered: ");
+    serial_write_u64(smp_discovered as u64);
+    serial_write(b"\r\nSHINU_SMP_DISCOVERY_READY\r\n");
+
     serial_write(b"CPU vendor: ");
     serial_write(&cpu_info.vendor);
     serial_write(b"\r\nCPU brand: ");
@@ -691,7 +711,7 @@ pub extern "C" fn kernel_main() -> ! {
         fail(b"IDT installation verification failed");
     }
 
-    serial_write(b"CPU exception IDT and IRQ vectors: 50 gates installed, including APIC spurious vector; IST stacks configured\r\n");
+    serial_write(b"CPU exception IDT and IRQ vectors: 51 gates installed, including the SMP IPI and APIC spurious vector; IST stacks configured\r\n");
     serial_write(b"SHINU_IDT_READY\r\n");
     serial_write(b"SHINU_KERNEL_SYMBOL_ANCHOR=0x");
     serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
@@ -1197,6 +1217,37 @@ pub extern "C" fn kernel_main() -> ! {
 
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
+
+    interrupts::disable();
+    let stack_size_supported = STACK_SIZE_REQUEST.response().is_some();
+    let smp_summary = if apic_ready {
+        if let Some(info) = acpi_info.as_ref() {
+            smp::start_aps(info, stack_size_supported)
+        } else {
+            smp::summary()
+        }
+    } else {
+        smp::summary()
+    };
+    smp_discovered = smp_summary.discovered_cpus;
+    serial_write(b"SMP CPUs online: ");
+    serial_write_u64(smp_summary.online_cpus as u64);
+    serial_write(b"/");
+    serial_write_u64(smp_discovered as u64);
+    serial_write(b", targeted IPI acknowledgements: ");
+    serial_write_u64(smp_summary.ipi_acknowledgements as u64);
+    serial_write(b"\r\n");
+    if smp_discovered > 1 && smp_summary.online_cpus == 1 {
+        serial_write(b"WARNING: secondary processors were discovered but none passed AP startup; BSP-only execution retained\r\n");
+    }
+    if !stack_size_supported {
+        serial_write(b"WARNING: Limine did not acknowledge the 64 KiB AP stack request; AP startup disabled\r\n");
+    }
+    serial_write(b"SHINU_SMP_ONLINE_CPUS=");
+    serial_write_u64(smp_summary.online_cpus as u64);
+    serial_write(b"\r\nSHINU_SMP_IPI_ACKS=");
+    serial_write_u64(smp_summary.ipi_acknowledgements as u64);
+    serial_write(b"\r\nSHINU_SMP_READY\r\n");
 
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");
