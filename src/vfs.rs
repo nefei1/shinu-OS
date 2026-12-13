@@ -713,7 +713,9 @@ impl Drop for Directory {
         let Some(entry) = entries.get_mut(self.registry_slot) else {
             // A corrupted handle must not turn process exit into a kernel panic.
             // Keep the invariant violation visible for the QEMU diagnostics.
-            crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTRY_SLOT_INVALID\r\n");
+            crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTRY_SLOT_INVALID=");
+            crate::serial_write_u64(self.registry_slot as u64);
+            crate::serial_write(b"\r\n");
             return;
         };
         if !entry.active {
