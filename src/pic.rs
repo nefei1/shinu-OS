@@ -5,6 +5,7 @@ static BSP_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 static BSP_TIMER_IRQ_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TIMER_LOCK_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 static TIMER_LOCK_BUSY_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TIMER_STATE_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
 
@@ -311,6 +312,12 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
         || (vector == u64::from(interrupts::IPI_VECTOR) && crate::smp::take_reschedule_pending());
     if scheduler_interrupt {
         if let Some(kernel_lock) = crate::kernel_lock::try_acquire_irq() {
+            let trace = TIMER_STATE_TRACE_COUNT.fetch_add(1, Ordering::AcqRel);
+            if trace < 16 {
+                crate::serial_write_irq_safe(b"SHINU_TIMER_STATE preempt=");
+                crate::serial_write_u64_irq_safe(crate::scheduler::preemption_disable_depth() as u64);
+                crate::serial_write_irq_safe(b"\\r\\n");
+            }
             if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
                 crate::serial_write_irq_safe(b"SHINU_TIMER_KERNEL_LOCK=ACQUIRED\\r\\n");
                 crate::serial_write_irq_safe(b"SHINU_TIMER_SCHEDULER_ONLINE=");
