@@ -75,10 +75,11 @@ impl CpuLocal {
     }
 
     pub(crate) fn interrupt_exit(&self) {
-        let previous = self.interrupt_depth.fetch_sub(1, Ordering::AcqRel);
-        if previous == 0 {
-            self.interrupt_depth.store(0, Ordering::Release);
-        }
+        let _ = self.interrupt_depth.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |depth| depth.checked_sub(1),
+        );
     }
 
     pub(crate) fn in_interrupt_context(&self) -> bool {
@@ -463,6 +464,20 @@ pub(crate) fn mark_current_cpu_failed() {
     if let Some(index) = current_cpu_index() {
         if index != 0 {
             fail_cpu(index);
+        }
+    }
+}
+
+/// Marks a CPU failed without consulting GS, for NMI and machine-check paths
+/// that may interrupt the SWAPGS transition itself.
+pub(crate) fn mark_cpu_failed_by_apic_id(apic_id: u8) {
+    let count = CPU_COUNT.load(Ordering::Acquire);
+    for index in 0..count {
+        if let Some(local) = local_at(index) {
+            if local.lapic_id == apic_id as u32 {
+                fail_cpu(index);
+                return;
+            }
         }
     }
 }
