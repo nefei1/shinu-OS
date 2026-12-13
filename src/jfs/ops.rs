@@ -1556,6 +1556,7 @@ impl Volume {
         }
         let mut logical_end = 0u64;
         let mut allocated = 0u64;
+        let bits_per_bitmap_block = (BLOCK_SIZE * 8) as u64;
         for (index, extent) in extents.iter().enumerate() {
             if extent.block_count == 0
                 || extent.logical_start != logical_end
@@ -1573,6 +1574,41 @@ impl Volume {
             {
                 return Err(Error::CorruptMetadata);
             }
+
+            let relative_start = extent
+                .physical_start
+                .checked_sub(self.superblock.geometry.data_start)
+                .ok_or(Error::CorruptMetadata)?;
+            let relative_end = physical_end
+                .checked_sub(self.superblock.geometry.data_start)
+                .ok_or(Error::CorruptMetadata)?;
+            let first_bitmap = relative_start / bits_per_bitmap_block;
+            let last_bitmap = (relative_end - 1) / bits_per_bitmap_block;
+            for bitmap_index in first_bitmap..=last_bitmap {
+                let bitmap_start = bitmap_index
+                    .checked_mul(bits_per_bitmap_block)
+                    .ok_or(Error::ArithmeticOverflow)?;
+                let bitmap_end = bitmap_start
+                    .checked_add(bits_per_bitmap_block)
+                    .ok_or(Error::ArithmeticOverflow)?;
+                let bitmap_block = self
+                    .superblock
+                    .geometry
+                    .block_bitmap_start
+                    .checked_add(bitmap_index)
+                    .ok_or(Error::ArithmeticOverflow)?;
+                let mut bitmap = [0u8; BLOCK_SIZE];
+                read_block(device, self.partition_start_lba, bitmap_block, &mut bitmap)?;
+                let first_bit = relative_start.max(bitmap_start) - bitmap_start;
+                let end_bit = relative_end.min(bitmap_end) - bitmap_start;
+                for bit in first_bit..end_bit {
+                    let bit = bit as usize;
+                    if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                        return Err(Error::CorruptMetadata);
+                    }
+                }
+            }
+
             for previous in &extents[..index] {
                 let previous_end = previous
                     .physical_start
@@ -1733,6 +1769,7 @@ impl Volume {
             return Err(Error::NotDirectory);
         }
         let block_count = div_ceil(parent.size, BLOCK_SIZE as u64)?;
+        let mut found = None;
         for logical in 0..block_count {
             let mut block = [0u8; BLOCK_SIZE];
             self.read_data_block(device, parent, logical, &mut block)?;
@@ -1741,11 +1778,10 @@ impl Volume {
                 match parse_directory_record(&block, offset)? {
                     Some(record) => {
                         if record.name == name {
-                            let inode = self.read_inode(device, record.inode)?;
-                            if inode.generation != record.generation || inode.kind != record.kind {
+                            if found.is_some() {
                                 return Err(Error::CorruptMetadata);
                             }
-                            return Ok(inode);
+                            found = Some((record.inode, record.generation, record.kind));
                         }
                         offset += record.record_length as usize;
                     }
@@ -1753,7 +1789,12 @@ impl Volume {
                 }
             }
         }
-        Err(Error::NotFound)
+        let (number, generation, kind) = found.ok_or(Error::NotFound)?;
+        let inode = self.read_inode(device, number)?;
+        if inode.generation != generation || inode.kind != kind {
+            return Err(Error::CorruptMetadata);
+        }
+        Ok(inode)
     }
 
     fn resolve_path<B: BlockDevice>(&self, device: &mut B, path: &[u8]) -> Result<Inode, Error> {

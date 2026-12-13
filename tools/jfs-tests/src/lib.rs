@@ -819,4 +819,87 @@ mod tests {
         }
         assert_eq!(remounted_count, 190);
     }
+
+    #[test]
+    fn jfs_rejects_file_extents_with_cleared_allocation_bits() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0xB1; 16]).unwrap();
+        let mut file = volume.create(&mut disk, b"/etc/corrupt.bin").unwrap();
+        volume.write(&mut disk, &mut file, b"allocated data").unwrap();
+
+        let geometry = volume.superblock().geometry;
+        let inode_number = 16u64;
+        let inode_offset = inode_number * INODE_SIZE as u64;
+        let inode_table_block = geometry.inode_table_start + inode_offset / BLOCK_SIZE as u64;
+        let inode_offset_in_block = (inode_offset % BLOCK_SIZE as u64) as usize;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+        disk.read_sectors(8 + inode_table_block * SECTORS_PER_BLOCK, &mut inode_table)
+            .unwrap();
+        let mut encoded_inode = [0u8; INODE_SIZE];
+        encoded_inode.copy_from_slice(
+            &inode_table[inode_offset_in_block..inode_offset_in_block + INODE_SIZE],
+        );
+        let inode = Inode::decode(
+            &encoded_inode,
+            geometry.data_start,
+            geometry.backup_superblock,
+        )
+        .unwrap();
+        let relative = inode.extents[0].physical_start - geometry.data_start;
+        let bits_per_block = (BLOCK_SIZE * 8) as u64;
+        let bitmap_index = relative / bits_per_block;
+        let bit = (relative % bits_per_block) as usize;
+        let bitmap_block = geometry.block_bitmap_start + bitmap_index;
+        let bitmap_lba = 8 + bitmap_block * SECTORS_PER_BLOCK;
+        let mut bitmap = [0u8; BLOCK_SIZE];
+        disk.read_sectors(bitmap_lba, &mut bitmap).unwrap();
+        bitmap[bit / 8] &= !(1 << (bit % 8));
+        disk.write_sectors(bitmap_lba, &bitmap).unwrap();
+
+        drop(file);
+        drop(volume);
+        let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
+        assert_eq!(
+            mounted.open(&mut disk, b"/etc/corrupt.bin").err(),
+            Some(Error::CorruptMetadata)
+        );
+    }
+
+    #[test]
+    fn jfs_lookup_rejects_duplicate_directory_names() {
+        let mut disk = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut disk, 8, 66_600, [0xB2; 16]).unwrap();
+        let _file = volume.create(&mut disk, b"/etc/duplicate.txt").unwrap();
+
+        let geometry = volume.superblock().geometry;
+        let directory_block = geometry.data_start + 4;
+        let mut block = [0u8; BLOCK_SIZE];
+        disk.read_sectors(8 + directory_block * SECTORS_PER_BLOCK, &mut block)
+            .unwrap();
+
+        let mut offset = 0usize;
+        let mut source = None;
+        while offset < BLOCK_SIZE {
+            match parse_directory_record(&block, offset).unwrap() {
+                Some(record) => {
+                    if record.name == "duplicate.txt" {
+                        source = Some((offset, record.record_length as usize));
+                    }
+                    offset += record.record_length as usize;
+                }
+                None => break,
+            }
+        }
+        let (source_offset, record_length) = source.unwrap();
+        assert!(offset + record_length <= BLOCK_SIZE);
+        block.copy_within(source_offset..source_offset + record_length, offset);
+        disk.write_sectors(8 + directory_block * SECTORS_PER_BLOCK, &block)
+            .unwrap();
+
+        assert_eq!(
+            volume.open(&mut disk, b"/etc/duplicate.txt").err(),
+            Some(Error::CorruptMetadata)
+        );
+    }
+
 }

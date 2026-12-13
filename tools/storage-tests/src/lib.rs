@@ -629,3 +629,30 @@ fn existing_fat32_mount_does_not_write_to_disk() {
     let _mounted = fat32::Volume::mount(&mut disk, discovered).unwrap();
     assert!(disk.writes.is_empty());
 }
+
+ 
+#[test]
+fn fat32_free_space_is_counted_from_the_active_fat() {
+    let mut disk = MemoryDisk::new(80_000);
+    let mut mbr = [0u8; SECTOR_SIZE];
+    let offset = 446;
+    mbr[offset + 4] = 0x0C;
+    mbr[offset + 8..offset + 12].copy_from_slice(&2048u32.to_le_bytes());
+    mbr[offset + 12..offset + 16].copy_from_slice(&70_000u32.to_le_bytes());
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    disk.set_sector(0, mbr);
+    let partition = partition::Partition {
+        start_lba: 2048,
+        sector_count: 70_000,
+        kind: partition::PartitionType::Mbr(0x0C),
+    };
+
+    let mut volume = fat32::format(&mut disk, partition).unwrap();
+    let free_before = volume.free_bytes(&mut disk).unwrap();
+    assert!(free_before > 0);
+    let mut file = volume.create(&mut disk, b"/space.bin").unwrap();
+    volume.write(&mut disk, &mut file, &[0xA5; 512]).unwrap();
+    let free_after = volume.free_bytes(&mut disk).unwrap();
+    assert!(free_after < free_before);
+}

@@ -281,24 +281,26 @@ impl DirectoryCursorInner {
 }
 
 impl MountedVolume {
-    fn mount_info(&self) -> MountInfo {
+    fn mount_info<B: BlockDevice>(&self, device: &mut B) -> Result<MountInfo, VfsError> {
         match self {
             Self::Fat32(volume) => {
                 let info = volume.info();
-                MountInfo {
+                let device_info = device.info().map_err(VfsError::Block)?;
+                let free_bytes = volume.free_bytes(device).map_err(VfsError::Fat32)?;
+                Ok(MountInfo {
                     filesystem: FilesystemType::Fat32,
                     partition_start_lba: info.partition_start_lba,
                     total_sectors: u64::from(info.total_sectors),
                     total_bytes: u64::from(info.total_sectors) * 512,
-                    free_bytes: 0,
-                    read_only: false,
+                    free_bytes,
+                    read_only: device_info.device_read_only,
                     cluster_count: u64::from(info.cluster_count),
                     sectors_per_cluster: info.sectors_per_cluster,
-                }
+                })
             }
             Self::Jfs(volume) => {
                 let info = volume.info();
-                MountInfo {
+                Ok(MountInfo {
                     filesystem: FilesystemType::Jfs,
                     partition_start_lba: info.partition_start_lba,
                     total_sectors: info.total_bytes / 512,
@@ -307,7 +309,7 @@ impl MountedVolume {
                     read_only: info.read_only,
                     cluster_count: volume.superblock().geometry.data_blocks,
                     sectors_per_cluster: jfs::SECTORS_PER_BLOCK as u8,
-                }
+                })
             }
         }
     }
@@ -790,14 +792,14 @@ pub fn initialize() -> Result<Option<MountInfo>, VfsError> {
     if let Some(partition) = partition::find_first_jfs(&mut device).map_err(VfsError::Partition)? {
         let volume = jfs::Volume::mount(&mut device, partition.start_lba, partition.sector_count)
             .map_err(VfsError::Jfs)?;
-        return Ok(Some(publish_volume(MountedVolume::Jfs(volume))));
+        return publish_volume(MountedVolume::Jfs(volume)).map(Some);
     }
     let Some(partition) = partition::find_first_fat32(&mut device).map_err(VfsError::Partition)?
     else {
         return Ok(None);
     };
     let volume = fat32::Volume::mount(&mut device, partition).map_err(VfsError::Fat32)?;
-    Ok(Some(publish_volume(MountedVolume::Fat32(volume))))
+    publish_volume(MountedVolume::Fat32(volume)).map(Some)
 }
 
 fn generate_jfs_uuid(partition_start_lba: u64, partition_sectors: u64) -> [u8; 16] {
@@ -815,13 +817,14 @@ fn generate_jfs_uuid(partition_start_lba: u64, partition_sectors: u64) -> [u8; 1
     uuid
 }
 
-fn publish_volume(volume: MountedVolume) -> MountInfo {
-    let info = volume.mount_info();
+fn publish_volume(volume: MountedVolume) -> Result<MountInfo, VfsError> {
+    let mut device = VirtioBlockDevice;
+    let info = volume.mount_info(&mut device)?;
     unsafe {
         *MOUNT.0.get() = Some(volume);
     }
     MOUNTED.store(true, Ordering::Release);
-    info
+    Ok(info)
 }
 
 /// Read-only capacity discovery for the interactive first-run setup.
@@ -862,7 +865,7 @@ pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, Vfs
     crate::serial_write(b"SHINU_VFS_JFS_FORMAT_VERIFIED\r\n");
     let volume = jfs::Volume::mount(&mut device, partition.start_lba, partition.sector_count)
         .map_err(VfsError::Jfs)?;
-    Ok(publish_volume(MountedVolume::Jfs(volume)))
+    publish_volume(MountedVolume::Jfs(volume))
 }
 
 pub fn mounted_info() -> Option<MountInfo> {
@@ -872,7 +875,8 @@ pub fn mounted_info() -> Option<MountInfo> {
     }
 
     let volume = unsafe { &*MOUNT.0.get() }.as_ref()?;
-    Some(volume.mount_info())
+    let mut device = VirtioBlockDevice;
+    volume.mount_info(&mut device).ok()
 }
 
 /// Opens a directory stream without retaining a VFS lock or volume borrow.

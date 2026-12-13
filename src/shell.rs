@@ -434,16 +434,9 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
     serial_write(b"Volume capacity: ");
     serial_write_u64(info.total_bytes);
     serial_write(b" bytes\r\n");
-    match info.filesystem {
-        vfs::FilesystemType::Jfs => {
-            serial_write(b"Available space: ");
-            serial_write_u64(info.free_bytes);
-            serial_write(b" bytes\r\n");
-        }
-        vfs::FilesystemType::Fat32 => {
-            serial_write(b"Available space: not reported by the FAT32 compatibility backend\r\n");
-        }
-    }
+    serial_write(b"Available space: ");
+    serial_write_u64(info.free_bytes);
+    serial_write(b" bytes\r\n");
     serial_write(b"Filesystem access: ");
     serial_write(if info.read_only {
         b"read-only\r\n"
@@ -2648,7 +2641,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
             Ok(0) => {}
             Ok(length) => {
                 let command_length = length.saturating_sub(1);
-                for character in &mut input[..command_length] {
+                let command_end = input[..command_length]
+                    .iter()
+                    .position(|byte| *byte == b' ' || *byte == b'\t')
+                    .unwrap_or(command_length);
+                for character in &mut input[..command_end] {
                     *character = character.to_ascii_lowercase();
                 }
                 execute_command(&input[..command_length]);
