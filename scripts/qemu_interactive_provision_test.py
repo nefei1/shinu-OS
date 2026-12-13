@@ -88,7 +88,7 @@ def qemu_command(qemu: str, iso: Path, image: Path, qmp: Path, log: Path) -> lis
     return [
         qemu, "-machine", "q35", "-m", "512M",
         "-drive", f"id=shinu-disk,file={image},if=none,format=raw",
-        "-device", "pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
+        "-device", "pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5,addr=0x5",
         "-device", "pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3",
         "-device", "pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1",
         "-device", "virtio-blk-pci,drive=shinu-disk,bus=pci.1,addr=0x0,disable-legacy=on",
