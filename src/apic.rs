@@ -949,7 +949,9 @@ pub fn start_ap_scheduler_timer(initial_count: u32) -> Result<(), ApicError> {
         return Err(ApicError::LocalApicTimerCalibrationFailed);
     }
     let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
-    if base.is_null() { return Err(ApicError::PagingUnavailable); }
+    if base.is_null() {
+        return Err(ApicError::PagingUnavailable);
+    }
     write_local_register(
         base,
         LOCAL_APIC_TIMER_DIVIDE_CONFIG,

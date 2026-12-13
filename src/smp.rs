@@ -579,19 +579,23 @@ pub fn prepare_scheduler_aps() -> usize {
             fail_cpu(index);
         }
     }
-    1 + (1..discovered).filter(|&index| {
-        local_at(index).is_some_and(|local| {
-            local.state() == CpuState::Online
-                && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY
+    1 + (1..discovered)
+        .filter(|&index| {
+            local_at(index).is_some_and(|local| {
+                local.state() == CpuState::Online
+                    && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY
+            })
         })
-    }).count()
+        .count()
 }
 
 /// Releases only APs whose timer calibration and BSP scheduler preparation succeeded.
 pub fn start_scheduler_aps() -> usize {
     let discovered = CPU_COUNT.load(Ordering::Acquire);
     for index in 1..discovered {
-        let Some(local) = local_at(index) else { continue; };
+        let Some(local) = local_at(index) else {
+            continue;
+        };
         if local.state() != CpuState::Online
             || local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_TIMER_READY
         {

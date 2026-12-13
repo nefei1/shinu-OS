@@ -2607,7 +2607,9 @@ fn run_user_shell_if_available() {
     let mut ap_user_execution = false;
     for cpu in 0..crate::smp::MAX_CPUS {
         let count = scheduler::user_execution_count(cpu);
-        if count != 0 && cpu != 0 { ap_user_execution = true; }
+        if count != 0 && cpu != 0 {
+            ap_user_execution = true;
+        }
         if crate::smp::scheduler_online(cpu) {
             serial_write(b"SHINU_SMP_USER_EXECUTION_CPU_");
             serial_write_u64(cpu as u64);
