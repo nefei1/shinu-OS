@@ -710,7 +710,17 @@ impl Drop for Directory {
     fn drop(&mut self) {
         let _guard = OpenDirectoriesLockGuard::acquire();
         let entries = unsafe { &mut *OPEN_DIRECTORIES.0.get() };
-        entries[self.registry_slot] = OpenDirectoryEntry::EMPTY;
+        let Some(entry) = entries.get_mut(self.registry_slot) else {
+            // A corrupted handle must not turn process exit into a kernel panic.
+            // Keep the invariant violation visible for the QEMU diagnostics.
+            crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTRY_SLOT_INVALID\r\n");
+            return;
+        };
+        if !entry.active {
+            crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTRY_ENTRY_INACTIVE\r\n");
+            return;
+        }
+        *entry = OpenDirectoryEntry::EMPTY;
     }
 }
 
