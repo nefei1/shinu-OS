@@ -39,6 +39,8 @@ pub struct CpuLocal {
     ipi_acknowledgements: AtomicU64,
     scheduler_phase: AtomicU8,
     scheduler_timer_count: AtomicU32,
+    scheduler_activation_generation: AtomicU64,
+    scheduler_online_generation: AtomicU64,
     scheduler_online: AtomicBool,
     reschedule_pending: AtomicBool,
     reschedule_request_generation: AtomicU64,
@@ -63,6 +65,8 @@ impl CpuLocal {
             ipi_acknowledgements: AtomicU64::new(0),
             scheduler_phase: AtomicU8::new(0),
             scheduler_timer_count: AtomicU32::new(0),
+            scheduler_activation_generation: AtomicU64::new(0),
+            scheduler_online_generation: AtomicU64::new(0),
             scheduler_online: AtomicBool::new(false),
             reschedule_pending: AtomicBool::new(false),
             reschedule_request_generation: AtomicU64::new(0),
@@ -117,6 +121,8 @@ static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
 static NEXT_RESCHEDULE_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
+static SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "smp-test-hooks")]
 static AP_TIMER_FAILURE_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
@@ -175,6 +181,12 @@ fn initialize_local(index: usize, processor_uid: u32, lapic_id: u32, state: CpuS
         (*pointer).ipi_acknowledgements.store(0, Ordering::Relaxed);
         (*pointer).scheduler_phase.store(0, Ordering::Relaxed);
         (*pointer).scheduler_timer_count.store(0, Ordering::Relaxed);
+        (*pointer)
+            .scheduler_activation_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer)
+            .scheduler_online_generation
+            .store(0, Ordering::Relaxed);
         (*pointer).scheduler_online.store(false, Ordering::Relaxed);
         (*pointer)
             .reschedule_pending
@@ -463,6 +475,8 @@ fn transition_cpu_state(local: &CpuLocal, from: CpuState, to: CpuState) -> bool 
 fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
         local.scheduler_online.store(false, Ordering::Release);
+        local.scheduler_phase.store(0, Ordering::Release);
+        local.scheduler_online_generation.store(0, Ordering::Release);
         local.reschedule_pending.store(false, Ordering::Release);
         let request = local.reschedule_request_generation.load(Ordering::Acquire);
         local
@@ -529,7 +543,8 @@ fn force_ap_timer_failure(index: usize) -> bool {
 const AP_SCHEDULER_CALIBRATE: u8 = 1;
 const AP_SCHEDULER_TIMER_READY: u8 = 2;
 const AP_SCHEDULER_START: u8 = 3;
-const AP_SCHEDULER_ONLINE: u8 = 4;
+const AP_SCHEDULER_TIMER_STARTED: u8 = 4;
+const AP_SCHEDULER_ONLINE: u8 = 5;
 const AP_SCHEDULER_TIMEOUT: usize = 2_000_000_000;
 
 pub fn scheduler_online(index: usize) -> bool {
@@ -630,12 +645,25 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
 
 /// Requests independent AP timer calibration while APs remain outside scheduling.
 pub fn prepare_scheduler_aps() -> usize {
+    const TIMER_RATE_TOLERANCE_PERCENT: u64 = 20;
+    let Some(bsp_timer_count) = apic::bsp_scheduler_timer_initial_count() else {
+        for index in 1..CPU_COUNT.load(Ordering::Acquire) {
+            fail_cpu(index);
+        }
+        return 1;
+    };
     let discovered = CPU_COUNT.load(Ordering::Acquire);
+    let bsp_lapic_id = local_at(0).map(|local| local.lapic_id);
+
     for index in 1..discovered {
         let Some(local) = local_at(index) else {
             continue;
         };
         if local.state() != CpuState::Online {
+            continue;
+        }
+        if local.lapic_id > u8::MAX as u32 || Some(local.lapic_id) == bsp_lapic_id {
+            fail_cpu(index);
             continue;
         }
         local
@@ -655,6 +683,15 @@ pub fn prepare_scheduler_aps() -> usize {
         let mut ready = false;
         for _ in 0..AP_SCHEDULER_TIMEOUT {
             if local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY {
+                let ap_count = local.scheduler_timer_count.load(Ordering::Acquire) as u64;
+                let bsp_count = bsp_timer_count as u64;
+                let difference = ap_count.abs_diff(bsp_count);
+                if difference.saturating_mul(100)
+                    > bsp_count.saturating_mul(TIMER_RATE_TOLERANCE_PERCENT)
+                {
+                    fail_cpu(index);
+                    break;
+                }
                 ready = true;
                 break;
             }
@@ -680,6 +717,28 @@ pub fn prepare_scheduler_aps() -> usize {
 /// Releases only APs whose timer calibration and BSP scheduler preparation succeeded.
 pub fn start_scheduler_aps() -> usize {
     let discovered = CPU_COUNT.load(Ordering::Acquire);
+    let generation = match NEXT_SCHEDULER_ACTIVATION_GENERATION.fetch_update(
+        Ordering::AcqRel,
+        Ordering::Acquire,
+        |current| current.checked_add(1),
+    ) {
+        Ok(generation) => generation,
+        Err(_) => {
+            for index in 1..discovered {
+                fail_cpu(index);
+            }
+            return scheduler_online_cpu_count();
+        }
+    };
+    SCHEDULER_ACTIVATION_GENERATION.store(generation, Ordering::Release);
+    if let Some(bsp) = local_at(0) {
+        bsp.scheduler_activation_generation
+            .store(generation, Ordering::Release);
+        bsp.scheduler_online_generation
+            .store(generation, Ordering::Release);
+    }
+
+    let mut requested = [false; MAX_CPUS];
     for index in 1..discovered {
         let Some(local) = local_at(index) else {
             continue;
@@ -689,6 +748,11 @@ pub fn start_scheduler_aps() -> usize {
         {
             continue;
         }
+        requested[index] = true;
+        local.scheduler_online_generation.store(0, Ordering::Relaxed);
+        local
+            .scheduler_activation_generation
+            .store(generation, Ordering::Release);
         local
             .scheduler_phase
             .store(AP_SCHEDULER_START, Ordering::Release);
@@ -696,17 +760,21 @@ pub fn start_scheduler_aps() -> usize {
             fail_cpu(index);
         }
     }
+
     for index in 1..discovered {
-        let Some(local) = local_at(index) else {
-            continue;
-        };
-        if local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_START {
+        if !requested[index] {
             continue;
         }
+        let Some(local) = local_at(index) else {
+            fail_cpu(index);
+            continue;
+        };
         let mut ready = false;
         for _ in 0..AP_SCHEDULER_TIMEOUT {
-            if local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_ONLINE
+            if local.state() == CpuState::Online
+                && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_ONLINE
                 && local.scheduler_online.load(Ordering::Acquire)
+                && local.scheduler_online_generation.load(Ordering::Acquire) == generation
             {
                 ready = true;
                 break;
@@ -721,6 +789,42 @@ pub fn start_scheduler_aps() -> usize {
         }
     }
     scheduler_online_cpu_count()
+}
+
+/// Returns true only for the AP that has started its calibrated timer but has
+/// not yet captured an idle interrupt frame for the activation generation.
+pub(crate) fn scheduler_activation_pending() -> bool {
+    current_cpu().is_some_and(|local| {
+        let generation = local.scheduler_activation_generation.load(Ordering::Acquire);
+        local.state() == CpuState::Online
+            && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_STARTED
+            && generation != 0
+            && generation == SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
+    })
+}
+
+/// Publishes scheduler-online only after the scheduler has stored the AP's
+/// first idle interrupt frame for the matching activation generation.
+pub(crate) fn publish_scheduler_online() -> bool {
+    let Some(local) = current_cpu() else {
+        return false;
+    };
+    let generation = local.scheduler_activation_generation.load(Ordering::Acquire);
+    if generation == 0
+        || generation != SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
+        || local.state() != CpuState::Online
+        || local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_TIMER_STARTED
+    {
+        return false;
+    }
+    local
+        .scheduler_online_generation
+        .store(generation, Ordering::Release);
+    local.scheduler_online.store(true, Ordering::Release);
+    local
+        .scheduler_phase
+        .store(AP_SCHEDULER_ONLINE, Ordering::Release);
+    true
 }
 
 /// Marks the current AP failed when a fatal CPU exception is dispatched.
@@ -1005,15 +1109,21 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
                 }
             },
             AP_SCHEDULER_START => {
+                let generation = local.scheduler_activation_generation.load(Ordering::Acquire);
+                if generation == 0
+                    || generation != SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
+                {
+                    fail_cpu(index);
+                    offline_halt();
+                }
                 let count = local.scheduler_timer_count.load(Ordering::Acquire);
                 if apic::start_ap_scheduler_timer(count).is_err() {
                     fail_cpu(index);
                     offline_halt();
                 }
-                local.scheduler_online.store(true, Ordering::Release);
                 local
                     .scheduler_phase
-                    .store(AP_SCHEDULER_ONLINE, Ordering::Release);
+                    .store(AP_SCHEDULER_TIMER_STARTED, Ordering::Release);
             }
             _ => unsafe {
                 core::arch::asm!("hlt", options(nomem, nostack));

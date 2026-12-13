@@ -1,7 +1,7 @@
 use core::{
     arch::asm,
     mem,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering, compiler_fence},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, compiler_fence},
 };
 
 use crate::{
@@ -60,6 +60,7 @@ const MAX_IO_APICS: usize = 8;
 const MAX_IO_APIC_REDIRECTIONS: u16 = 120;
 
 static APIC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static BSP_LOCAL_TIMER_INITIAL_COUNT: AtomicU32 = AtomicU32::new(0);
 static LOCAL_APIC_MMIO: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -639,6 +640,7 @@ pub fn initialize(
 
     let local_nmi_config = resolve_local_apic_nmis(info, local_id)?;
     let local_timer_initial_count = calibrate_local_apic_timer(local_base)?;
+    BSP_LOCAL_TIMER_INITIAL_COUNT.store(local_timer_initial_count, Ordering::Release);
 
     // Mask every I/O APIC input before installing any active route.
     for io_apic in mapped_io_apics.iter().take(io_apic_count) {
@@ -941,6 +943,14 @@ pub fn calibrate_ap_scheduler_timer() -> Result<u32, ApicError> {
         return Err(ApicError::LocalApicTimerCalibrationFailed);
     }
     Ok(per_tick)
+}
+
+/// Returns the BSP's measured 100 Hz Local APIC timer period.
+pub fn bsp_scheduler_timer_initial_count() -> Option<u32> {
+    match BSP_LOCAL_TIMER_INITIAL_COUNT.load(Ordering::Acquire) {
+        0 => None,
+        count => Some(count),
+    }
 }
 
 /// Starts the current AP's already-calibrated periodic scheduler timer.

@@ -3966,7 +3966,15 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    if !state.active || state.task_count < 2 || !crate::smp::scheduler_online(cpu) {
+    if !state.active || state.task_count < 2 {
+        return unchanged();
+    }
+    if !crate::smp::scheduler_online(cpu) {
+        if cpu != 0 && crate::smp::scheduler_activation_pending() {
+            state.idle_frames[cpu] = frame as usize;
+            state.idle_fx_states[cpu] = *saved_fx_state;
+            let _ = crate::smp::publish_scheduler_online();
+        }
         return unchanged();
     }
 
@@ -4025,6 +4033,14 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     let current = state.current_tasks[cpu];
+    if current < state.task_count
+        && state.current_generations[cpu] != state.tasks[current].generation
+    {
+        if cpu != 0 {
+            crate::smp::mark_current_cpu_failed();
+        }
+        crate::halt();
+    }
     if current < state.task_count {
         state.tasks[current].fx_state = *saved_fx_state;
         state.tasks[current].saved_stack_pointer = frame as usize;
