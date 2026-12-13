@@ -2,7 +2,7 @@ use core::{
     cell::UnsafeCell,
     mem::{MaybeUninit, align_of, size_of},
     ptr,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use limine::{
@@ -37,6 +37,12 @@ pub struct CpuLocal {
     state: AtomicU8,
     interrupt_depth: AtomicUsize,
     ipi_acknowledgements: AtomicU64,
+    scheduler_phase: AtomicU8,
+    scheduler_timer_count: AtomicU32,
+    scheduler_online: AtomicBool,
+    reschedule_pending: AtomicBool,
+    tlb_request_generation: AtomicU64,
+    tlb_ack_generation: AtomicU64,
     irq_fx_scratch: UnsafeCell<fpu::FxState>,
 }
 
@@ -53,6 +59,12 @@ impl CpuLocal {
             state: AtomicU8::new(CpuState::Empty as u8),
             interrupt_depth: AtomicUsize::new(0),
             ipi_acknowledgements: AtomicU64::new(0),
+            scheduler_phase: AtomicU8::new(0),
+            scheduler_timer_count: AtomicU32::new(0),
+            scheduler_online: AtomicBool::new(false),
+            reschedule_pending: AtomicBool::new(false),
+            tlb_request_generation: AtomicU64::new(0),
+            tlb_ack_generation: AtomicU64::new(0),
             irq_fx_scratch: UnsafeCell::new(fpu::FxState::initial()),
         }
     }
@@ -151,6 +163,12 @@ fn initialize_local(index: usize, processor_uid: u32, lapic_id: u32, state: CpuS
         ptr::addr_of_mut!((*pointer).lapic_id).write(lapic_id);
         (*pointer).interrupt_depth.store(0, Ordering::Relaxed);
         (*pointer).ipi_acknowledgements.store(0, Ordering::Relaxed);
+        (*pointer).scheduler_phase.store(0, Ordering::Relaxed);
+        (*pointer).scheduler_timer_count.store(0, Ordering::Relaxed);
+        (*pointer).scheduler_online.store(false, Ordering::Relaxed);
+        (*pointer).reschedule_pending.store(false, Ordering::Relaxed);
+        (*pointer).tlb_request_generation.store(0, Ordering::Relaxed);
+        (*pointer).tlb_ack_generation.store(0, Ordering::Relaxed);
         (*pointer).state.store(state as u8, Ordering::Release);
     }
 }
@@ -234,6 +252,16 @@ pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
 pub fn handle_ipi() {
     if let Some(local) = current_cpu() {
         if local.state() == CpuState::Online {
+            let request = local.tlb_request_generation.load(Ordering::Acquire);
+            let acknowledged = local.tlb_ack_generation.load(Ordering::Acquire);
+            if request != acknowledged {
+                unsafe {
+                    let root: u64;
+                    core::arch::asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags));
+                    core::arch::asm!("mov cr3, {}", in(reg) root, options(nomem, nostack, preserves_flags));
+                }
+                local.tlb_ack_generation.store(request, Ordering::Release);
+            }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
         }
     }
@@ -429,6 +457,110 @@ fn fail_cpu(index: usize) {
             }
         }
     }
+}
+
+const AP_SCHEDULER_CALIBRATE: u8 = 1;
+const AP_SCHEDULER_TIMER_READY: u8 = 2;
+const AP_SCHEDULER_START: u8 = 3;
+const AP_SCHEDULER_ONLINE: u8 = 4;
+const AP_SCHEDULER_TIMEOUT: usize = 50_000_000;
+
+pub fn scheduler_online(index: usize) -> bool {
+    local_at(index).is_some_and(|local| local.scheduler_online.load(Ordering::Acquire))
+}
+
+pub fn scheduler_online_cpu_count() -> usize {
+    (0..CPU_COUNT.load(Ordering::Acquire)).filter(|&index| scheduler_online(index)).count()
+}
+
+pub fn set_bsp_scheduler_online(online: bool) {
+    if let Some(local) = local_at(0) {
+        local.scheduler_online.store(online, Ordering::Release);
+    }
+}
+
+pub fn send_reschedule_ipi(index: usize) -> bool {
+    let Some(local) = local_at(index) else { return false; };
+    if !local.scheduler_online.load(Ordering::Acquire) { return false; }
+    local.reschedule_pending.store(true, Ordering::Release);
+    if current_cpu_index() == Some(index) { return true; }
+    apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_ok()
+}
+
+pub fn take_reschedule_pending() -> bool {
+    current_cpu().is_some_and(|local| local.reschedule_pending.swap(false, Ordering::AcqRel))
+}
+
+pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
+    let Some(local) = local_at(index) else { return false; };
+    if !local.scheduler_online.load(Ordering::Acquire) { return false; }
+    if current_cpu_index() == Some(index) { return true; }
+    local.tlb_request_generation.store(generation, Ordering::Release);
+    if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+        return false;
+    }
+    for _ in 0..IPI_ACK_TIMEOUT {
+        if local.tlb_ack_generation.load(Ordering::Acquire) == generation { return true; }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// Requests independent AP timer calibration while APs remain outside scheduling.
+pub fn prepare_scheduler_aps() -> usize {
+    let discovered = CPU_COUNT.load(Ordering::Acquire);
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else { continue; };
+        if local.state() != CpuState::Online { continue; }
+        local.scheduler_phase.store(AP_SCHEDULER_CALIBRATE, Ordering::Release);
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            fail_cpu(index);
+        }
+    }
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else { continue; };
+        if local.state() != CpuState::Online { continue; }
+        let mut ready = false;
+        for _ in 0..AP_SCHEDULER_TIMEOUT {
+            if local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY {
+                ready = true;
+                break;
+            }
+            if local.state() == CpuState::Failed { break; }
+            core::hint::spin_loop();
+        }
+        if !ready { fail_cpu(index); }
+    }
+    scheduler_online_cpu_count()
+}
+
+/// Releases only APs whose timer calibration and BSP scheduler preparation succeeded.
+pub fn start_scheduler_aps() -> usize {
+    let discovered = CPU_COUNT.load(Ordering::Acquire);
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else { continue; };
+        if local.state() != CpuState::Online
+            || local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_TIMER_READY
+        { continue; }
+        local.scheduler_phase.store(AP_SCHEDULER_START, Ordering::Release);
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            fail_cpu(index);
+        }
+    }
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else { continue; };
+        if local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_START { continue; }
+        let mut ready = false;
+        for _ in 0..AP_SCHEDULER_TIMEOUT {
+            if local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_ONLINE
+                && local.scheduler_online.load(Ordering::Acquire)
+            { ready = true; break; }
+            if local.state() == CpuState::Failed { break; }
+            core::hint::spin_loop();
+        }
+        if !ready { fail_cpu(index); }
+    }
+    scheduler_online_cpu_count()
 }
 
 /// Marks the current AP failed when a fatal CPU exception is dispatched.
@@ -691,8 +823,29 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         if local.state() == CpuState::Failed {
             offline_halt();
         }
-        unsafe {
-            core::arch::asm!("hlt", options(nomem, nostack));
+        match local.scheduler_phase.load(Ordering::Acquire) {
+            AP_SCHEDULER_CALIBRATE => {
+                match apic::calibrate_ap_scheduler_timer() {
+                    Ok(count) => {
+                        local.scheduler_timer_count.store(count, Ordering::Relaxed);
+                        local.scheduler_phase.store(AP_SCHEDULER_TIMER_READY, Ordering::Release);
+                    }
+                    Err(_) => {
+                        fail_cpu(index);
+                        offline_halt();
+                    }
+                }
+            }
+            AP_SCHEDULER_START => {
+                let count = local.scheduler_timer_count.load(Ordering::Acquire);
+                if apic::start_ap_scheduler_timer(count).is_err() {
+                    fail_cpu(index);
+                    offline_halt();
+                }
+                local.scheduler_online.store(true, Ordering::Release);
+                local.scheduler_phase.store(AP_SCHEDULER_ONLINE, Ordering::Release);
+            }
+            _ => unsafe { core::arch::asm!("hlt", options(nomem, nostack)); },
         }
     }
 }
