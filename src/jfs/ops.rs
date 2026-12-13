@@ -46,18 +46,12 @@ pub struct DirectoryCursor {
 }
 
 impl DirectoryCursor {
-    pub const fn directory_identity(&self) -> (u64, u64) {
-        (self.inode, self.generation)
-    }
     pub const fn identity(&self, filesystem_uuid: [u8; 16]) -> ObjectIdentity {
         ObjectIdentity {
             filesystem_uuid,
             inode: self.inode,
             generation: self.generation,
         }
-    }
-    pub fn rewind(&mut self) {
-        self.offset = 0;
     }
 }
 
@@ -70,6 +64,7 @@ pub struct DirectoryEntryInfo {
 }
 
 impl DirectoryEntryInfo {
+    #[allow(dead_code)] // Kept as part of the shared directory-entry API.
     pub const fn is_directory(&self) -> bool {
         self.attributes & DIRECTORY_ATTRIBUTE != 0
     }
@@ -2092,15 +2087,6 @@ impl Volume {
                 return Err(Error::CorruptMetadata);
             }
         }
-    }
-
-    pub fn inode_info<B: BlockDevice>(
-        &self,
-        device: &mut B,
-        path: &[u8],
-    ) -> Result<(u64, u64, u8), Error> {
-        let inode = self.resolve_path(device, path)?;
-        Ok((inode.number, inode.size, inode.kind))
     }
 }
 

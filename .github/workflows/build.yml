@@ -122,6 +122,9 @@ jobs:
       - name: Test safe partition provisioning and JFS formatting
         run: cargo +nightly-2026-06-07 test --manifest-path tools/storage-tests/Cargo.toml
 
+      - name: Test persistent QEMU disk image creation and preservation
+        run: python3 -m unittest discover -s scripts -p 'test_qemu_disk.py' -v
+
       - name: Test JFS v1 disk format and geometry
         run: cargo +nightly-2026-06-07 test --manifest-path tools/jfs-tests/Cargo.toml
 
@@ -4134,3 +4137,27 @@ jobs:
           name: shinu-userland-integration-tests-diagnostics
           path: build/qemu-*.log
           if-no-files-found: ignore
+
+
+  interactive-first-boot-tests:
+    name: Normal interactive JFS first boot and reboot persistence
+    needs: [changes, ci-image, qemu-fixtures]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download normal boot ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-qemu-fixtures
+          path: .
+
+      - name: Exercise interactive provisioning, cancellation, and reboot
+        run: python3 scripts/qemu_interactive_provision_test.py --iso build/shinu-normal.iso --image build/interactive-qemu-disk.img

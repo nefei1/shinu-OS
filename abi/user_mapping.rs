@@ -1,5 +1,8 @@
 //! Fixed metadata and pure policy helpers for private anonymous mappings.
 
+// The complete ABI surface is shared with separately compiled userland.
+#![allow(dead_code)]
+
 pub const PAGE_SIZE: usize = 4096;
 pub const MAX_MAPPINGS: usize = 16;
 pub const MAX_PROCESS_PAGES: usize = 1024;

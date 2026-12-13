@@ -37,14 +37,6 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
     }
 }
 
-/// Loads a static ELF64 file from VFS and starts it as a direct child of the caller.
-///
-/// The caller must have copied the path and every argument into kernel-owned memory.
-/// No user pointer or parent VFS descriptor is retained after this function returns.
-pub fn spawn(path: &[u8], argv: &[&[u8]]) -> Result<ProcessId, ProcessError> {
-    spawn_with_stdio(path, argv, crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR)
-}
-
 /// Loads and starts a child with optional pipe-backed standard streams. A
 /// descriptor sentinel preserves the existing TTY/console binding.
 pub fn spawn_with_stdio(

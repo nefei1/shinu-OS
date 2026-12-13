@@ -488,6 +488,7 @@ pub fn is_initialized() -> bool {
 }
 
 /// Pops any normalized keyboard event for future graphical consumers.
+#[allow(dead_code)]
 pub fn pop_event() -> Option<KeyEvent> {
     input::KEY_EVENTS.pop()
 }

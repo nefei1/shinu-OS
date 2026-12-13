@@ -81,6 +81,7 @@ pub struct DirectoryEntryInfo {
 }
 
 impl DirectoryEntryInfo {
+    #[allow(dead_code)] // Kept as part of the shared directory-entry API.
     pub const fn is_directory(&self) -> bool {
         self.attributes & DIRECTORY_ATTRIBUTE != 0
     }
@@ -1464,29 +1465,6 @@ impl Volume {
         })
     }
 
-    /// Visits visible entries using the same incremental VFAT cursor as userland.
-    pub fn visit_directory<B, F>(
-        &self,
-        device: &mut B,
-        path: &[u8],
-        mut visitor: F,
-    ) -> Result<(), Fat32Error>
-    where
-        B: BlockDevice,
-        F: FnMut(DirectoryEntryInfo),
-    {
-        let cluster = self.resolve_directory_cluster(device, path)?;
-        self.visit_directory_entries(device, cluster, |entry| {
-            visitor(DirectoryEntryInfo {
-                name: entry.name,
-                short_name: entry.short_name,
-                attributes: entry.attributes,
-                size: entry.size,
-            });
-            true
-        })
-    }
-
     pub fn create_directory<B: BlockDevice>(
         &self,
         device: &mut B,
@@ -2461,7 +2439,7 @@ impl Volume {
 
 }
 
-
+#[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
 fn format_write_zero_run<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2487,6 +2465,7 @@ fn format_write_zero_run<B: BlockDevice>(
     Ok(())
 }
 
+#[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
 fn format_write_sector<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2501,6 +2480,7 @@ fn format_write_sector<B: BlockDevice>(
     device.write_sectors(lba, sector).map_err(Fat32Error::Block)
 }
 
+#[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
 fn format_read_sector<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2516,6 +2496,7 @@ fn format_read_sector<B: BlockDevice>(
     Ok(sector)
 }
 
+#[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
 fn calculate_fat32_layout(total_sectors: u32) -> Result<(u8, u32, u32), Fat32Error> {
     for sectors_per_cluster in [1u8, 2, 4, 8, 16, 32, 64] {
         let mut fat_size = 1u32;
@@ -2554,6 +2535,7 @@ fn calculate_fat32_layout(total_sectors: u32) -> Result<(u8, u32, u32), Fat32Err
 
 /// Formats only the supplied, already partitioned FAT32 extent and mounts it.
 /// Every write is range-checked against the partition, never against disk LBA 0.
+#[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
 pub fn format<B: BlockDevice>(
     device: &mut B,
     partition: Partition,

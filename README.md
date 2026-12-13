@@ -80,7 +80,17 @@ make run
 
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
-When QEMU starts using the normal entry, its serial console should show the Shinu kernel banner, the GDT/TSS and exception-IDT markers, memory-map summary, a verified zero-filled page allocation, a virtual page map/read/write/unmap test, the `SHINU_KERNEL_READY` marker, ACPI/MADT discovery on supported firmware, and an interactive `shinu>` prompt. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
+The normal `make run` workflow also creates and attaches a persistent 8 GiB sparse raw disk at `.local/shinu-qemu-disk.img`. Its GPT contains a 512 MiB FAT32 EFI System Partition; the remaining space is reserved for the interactive JFS first-boot setup. The image is outside `build/`, so `make clean` preserves it. Existing images are reused without resizing or reinitialization.
+
+The image path and initial geometry can be overridden when creating a new disk:
+
+```bash
+make run QEMU_DISK_IMAGE=.local/dev-disk.img QEMU_DISK_SIZE_GIB=12 QEMU_ESP_SIZE_MIB=512
+```
+
+The size variables affect only a disk that does not exist yet. To start over, stop QEMU and manually remove the configured image; this permanently deletes the JFS volume and all files stored in that virtual disk. Never point `QEMU_DISK_IMAGE` at a host block device or physical disk.
+
+On the first normal boot with a newly created disk, Shinu displays the available GPT space and asks for a JFS size. Review the proposed LBA range and type `yes` to create the root partition; any other response cancels without changing the disk. Shinu then mounts JFS at `/`. Later `make run` invocations reuse the same disk and mount JFS without repeating setup. The serial console also shows the kernel banner, GDT/TSS and exception-IDT markers, memory-map summary, verified page-allocation and virtual-memory tests, the `SHINU_KERNEL_READY` marker, and ACPI/MADT discovery on supported firmware. CPU exceptions are currently fatal and halt the system after reporting their vector, error code, and instruction pointer. Hardware interrupts remain masked until the interrupt-controller subsystem is initialized.
 
 The dedicated exception test image is built with:
 

@@ -12,9 +12,6 @@ pub const USER_HEAP_END: u64 = USER_HEAP_BASE + USER_HEAP_SIZE;
 pub const USER_HEAP_TRAILING_GUARD_END: u64 = USER_HEAP_END + PAGE_SIZE;
 pub const MAX_USER_HEAP_PAGES: usize = (USER_HEAP_SIZE / PAGE_SIZE) as usize;
 pub const MAX_GLOBAL_USER_HEAP_PAGES: usize = (32 * 1024 * 1024) / PAGE_SIZE as usize;
-pub const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
-pub const MAX_GLOBAL_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_GLOBAL_PAGES;
-pub const MAX_GLOBAL_DYNAMIC_USER_PAGES: usize = crate::user_mapping_abi::MAX_GLOBAL_DYNAMIC_PAGES;
 
 pub const USER_MAPPING_GUARD_BASE: u64 = USER_HEAP_TRAILING_GUARD_END;
 pub const USER_MAPPING_GUARD_SIZE: u64 = 2 * 1024 * 1024;

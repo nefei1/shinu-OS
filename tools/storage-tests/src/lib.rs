@@ -655,3 +655,123 @@ fn fat32_free_space_is_counted_from_the_active_fat() {
     let free_after = volume.free_bytes(&mut disk).unwrap();
     assert!(free_after < free_before);
 }
+
+fn gpt_with_fat32_partition(type_guid: [u8; 16]) -> MemoryDisk {
+    let mut disk = MemoryDisk::gpt_with_partition(80_000);
+    let backup_header_lba = disk.capacity - 1;
+    let backup_entries_lba = backup_header_lba - 32;
+    let mut entries = disk.read_entry_array(2, 32);
+    entries[..16].copy_from_slice(&type_guid);
+    entries[16..32].copy_from_slice(&[0x5A; 16]);
+    entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    entries[40..48].copy_from_slice(&72_047u64.to_le_bytes());
+    let entries_crc = crc32(&entries);
+
+    for index in 0..32 {
+        let mut sector = [0u8; SECTOR_SIZE];
+        sector.copy_from_slice(&entries[index * SECTOR_SIZE..(index + 1) * SECTOR_SIZE]);
+        disk.set_sector(2 + index as u64, sector);
+        disk.set_sector(backup_entries_lba + index as u64, sector);
+    }
+    disk.set_sector(
+        1,
+        make_gpt_header(
+            1,
+            backup_header_lba,
+            34,
+            backup_entries_lba - 1,
+            2,
+            128,
+            128,
+            entries_crc,
+        ),
+    );
+    disk.set_sector(
+        backup_header_lba,
+        make_gpt_header(
+            backup_header_lba,
+            1,
+            34,
+            backup_entries_lba - 1,
+            backup_entries_lba,
+            128,
+            128,
+            entries_crc,
+        ),
+    );
+
+    let partition = partition::Partition {
+        start_lba: 2048,
+        sector_count: 70_000,
+        kind: partition::PartitionType::Gpt(type_guid),
+    };
+    let _volume = fat32::format(&mut disk, partition).unwrap();
+    disk.writes.clear();
+    disk
+}
+
+fn update_gpt_entry_array(disk: &mut MemoryDisk, entries: &[u8]) {
+    let backup_header_lba = disk.capacity - 1;
+    let backup_entries_lba = backup_header_lba - 32;
+    let entries_crc = crc32(entries);
+
+    for (index, lba) in (2..34)
+        .chain(backup_entries_lba..backup_entries_lba + 32)
+        .enumerate()
+    {
+        let source_offset = (index % 32) * SECTOR_SIZE;
+        let mut sector = [0u8; SECTOR_SIZE];
+        sector.copy_from_slice(&entries[source_offset..source_offset + SECTOR_SIZE]);
+        disk.set_sector(lba, sector);
+    }
+
+    for header_lba in [1, backup_header_lba] {
+        let mut header = disk.sector(header_lba);
+        header[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+        header[16..20].fill(0);
+        let header_crc = crc32(&header[..92]);
+        header[16..20].copy_from_slice(&header_crc.to_le_bytes());
+        disk.set_sector(header_lba, header);
+    }
+}
+
+#[test]
+fn gpt_fat32_discovery_rejects_malformed_later_entry() {
+    let mut disk = gpt_with_fat32_partition(partition::GPT_TYPE_BASIC_DATA);
+    let mut entries = disk.read_entry_array(2, 32);
+    let second_entry = 128;
+    entries[second_entry..second_entry + 16].copy_from_slice(&[0x42; 16]);
+    entries[second_entry + 16..second_entry + 32].fill(0);
+    entries[second_entry + 32..second_entry + 40].copy_from_slice(&4096u64.to_le_bytes());
+    entries[second_entry + 40..second_entry + 48].copy_from_slice(&8191u64.to_le_bytes());
+    update_gpt_entry_array(&mut disk, &entries);
+
+    assert_eq!(
+        partition::find_first_fat32(&mut disk),
+        Err(partition::PartitionError::InvalidGptPartitionArray)
+    );
+    assert!(disk.writes.is_empty());
+}
+
+#[test]
+fn gpt_efi_system_fat32_is_not_selected_as_vfs_root() {
+    let mut esp = gpt_with_fat32_partition(partition::GPT_TYPE_EFI_SYSTEM);
+    assert_eq!(partition::find_first_fat32(&mut esp).unwrap(), None);
+    assert!(esp.writes.is_empty());
+    let inventory = partition_provision::inspect(&mut esp).unwrap();
+    assert_eq!(inventory.table, PartitionTable::Gpt);
+    let plan = partition_provision::plan_maximum(&mut esp).unwrap();
+    assert!(plan.start_lba > 72_047);
+    assert!(plan.end_lba_inclusive() < 79_967);
+
+    let mut basic_data = gpt_with_fat32_partition(partition::GPT_TYPE_BASIC_DATA);
+    assert_eq!(
+        partition::find_first_fat32(&mut basic_data).unwrap(),
+        Some(partition::Partition {
+            start_lba: 2048,
+            sector_count: 70_000,
+            kind: partition::PartitionType::Gpt(partition::GPT_TYPE_BASIC_DATA),
+        })
+    );
+    assert!(basic_data.writes.is_empty());
+}

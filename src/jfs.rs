@@ -58,7 +58,6 @@ pub enum Error {
     InvalidSeek,
     AlreadyExists,
     NoSpace,
-    DirectoryFull,
     DirectoryNotEmpty,
     TooFragmented,
 }

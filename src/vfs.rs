@@ -647,7 +647,6 @@ pub enum VfsError {
     Fat32(Fat32Error),
     Jfs(jfs::Error),
     Provisioning(ProvisionError),
-    ProvisioningIncomplete(Fat32Error),
     ProvisioningIncompleteJfs(jfs::Error),
     NotMounted,
     PermissionDenied,
@@ -690,22 +689,6 @@ pub struct Directory {
 pub struct File {
     inner: FileInner,
     registry_slot: usize,
-}
-
-impl Directory {
-    /// Returns the next owned directory entry. The VFS lock is held only for
-    /// this operation, never for the lifetime of the handle.
-    pub fn next_entry(&mut self) -> Result<Option<DirectoryEntryInfo>, VfsError> {
-        let _guard = VfsLockGuard::acquire();
-        if !MOUNTED.load(Ordering::Acquire) {
-            return Err(VfsError::NotMounted);
-        }
-        let volume = unsafe { &mut *MOUNT.0.get() }
-            .as_mut()
-            .ok_or(VfsError::NotMounted)?;
-        let mut device = VirtioBlockDevice;
-        volume.next_directory_entry(&mut device, &mut self.cursor)
-    }
 }
 
 impl Drop for Directory {
@@ -854,14 +837,13 @@ pub fn commit_root_provisioning(plan: ProvisioningPlan) -> Result<MountInfo, Vfs
         partition_provision::commit(&mut device, plan).map_err(VfsError::Provisioning)?;
     crate::serial_write(b"SHINU_VFS_PARTITION_ENTRY_VERIFIED\r\n");
     let uuid = generate_jfs_uuid(partition.start_lba, partition.sector_count);
-    let formatted = jfs::Volume::format(
+    jfs::Volume::format(
         &mut device,
         partition.start_lba,
         partition.sector_count,
         uuid,
     )
     .map_err(VfsError::ProvisioningIncompleteJfs)?;
-    drop(formatted);
     crate::serial_write(b"SHINU_VFS_JFS_FORMAT_VERIFIED\r\n");
     let volume = jfs::Volume::mount(&mut device, partition.start_lba, partition.sector_count)
         .map_err(VfsError::Jfs)?;

@@ -97,9 +97,10 @@ pub(crate) fn read_mbr_sector<B: BlockDevice>(
     Ok(sector)
 }
 
-/// Finds the first FAT32-compatible partition in an MBR or GPT disk layout.
+/// Finds the first FAT32 compatibility root in an MBR or GPT disk layout.
 ///
-/// GPT is detected through the protective MBR. The primary table is preferred;
+/// GPT EFI System Partitions are deliberately excluded; only Basic Data FAT32
+/// partitions can be selected as a GPT compatibility root. The primary table is preferred;
 /// if its header or entry array is invalid, the backup copy is validated and
 /// used instead. Every returned partition is checked against the device size.
 pub fn find_first_fat32<B: BlockDevice>(
@@ -150,7 +151,7 @@ fn find_first_mbr_jfs(
     for index in 0..4 {
         let offset = MBR_PARTITION_TABLE_OFFSET + index * MBR_PARTITION_ENTRY_SIZE;
         let entry = &sector[offset..offset + MBR_PARTITION_ENTRY_SIZE];
-        if entry[4] != MBR_TYPE_SHINU_JFS {
+        if !PartitionType::Mbr(entry[4]).supports_jfs() {
             continue;
         }
         if entry[0] != 0 && entry[0] != 0x80 {
@@ -210,7 +211,7 @@ fn find_first_gpt_jfs_in_copy(copy: &GptCopy) -> Result<Option<Partition>, Parti
         let guid: [u8; 16] = entry[..16]
             .try_into()
             .map_err(|_| PartitionError::InvalidGptPartitionArray)?;
-        if guid != GPT_TYPE_SHINU_JFS {
+        if !PartitionType::Gpt(guid).supports_jfs() {
             continue;
         }
         if entry[16..32].iter().all(|byte| *byte == 0) {
@@ -306,7 +307,6 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
     copy: &GptCopy,
 ) -> Result<Option<Partition>, PartitionError> {
     let mut basic_data_fat32 = None;
-    let mut efi_system_fat32 = None;
     for entry in copy.entries.chunks_exact(copy.entry_size) {
         let type_guid: [u8; 16] = entry[..16]
             .try_into()
@@ -317,6 +317,7 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
         if entry[16..32].iter().all(|byte| *byte == 0) {
             return Err(PartitionError::InvalidGptPartitionArray);
         }
+
         let start_lba = read_u64(entry, 32)?;
         let last_partition_lba = read_u64(entry, 40)?;
         if start_lba < copy.first_usable
@@ -325,32 +326,25 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
         {
             return Err(PartitionError::InvalidGptPartitionArray);
         }
-        let is_basic_data = type_guid == GPT_TYPE_BASIC_DATA;
-        let is_efi_system = type_guid == GPT_TYPE_EFI_SYSTEM;
-        if !is_basic_data && !is_efi_system {
+
+        // The EFI System Partition belongs to firmware, not the VFS root.
+        if type_guid != GPT_TYPE_BASIC_DATA {
             continue;
         }
+
         let sector_count = last_partition_lba
             .checked_sub(start_lba)
             .and_then(|length| length.checked_add(1))
             .ok_or(PartitionError::InvalidGptPartitionArray)?;
-        if !looks_like_fat32(device, start_lba, sector_count)? {
-            continue;
-        }
-        let candidate = Partition {
-            start_lba,
-            sector_count,
-            kind: PartitionType::Gpt(type_guid),
-        };
-        if is_basic_data {
-            if basic_data_fat32.is_none() {
-                basic_data_fat32 = Some(candidate);
-            }
-        } else if efi_system_fat32.is_none() {
-            efi_system_fat32 = Some(candidate);
+        if basic_data_fat32.is_none() && looks_like_fat32(device, start_lba, sector_count)? {
+            basic_data_fat32 = Some(Partition {
+                start_lba,
+                sector_count,
+                kind: PartitionType::Gpt(type_guid),
+            });
         }
     }
-    Ok(basic_data_fat32.or(efi_system_fat32))
+    Ok(basic_data_fat32)
 }
 
 pub(crate) fn read_gpt_copy<B: BlockDevice>(

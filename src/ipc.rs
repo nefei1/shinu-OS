@@ -27,10 +27,6 @@ impl Message {
         self.length as usize
     }
 
-    pub const fn is_empty(&self) -> bool {
-        self.length == 0
-    }
-
     pub fn payload(&self) -> &[u8] {
         &self.payload[..self.len()]
     }
@@ -67,7 +63,7 @@ impl Mailbox {
     }
 
     pub const fn is_full(&self) -> bool {
-        self.count == MAILBOX_CAPACITY
+        self.len() == MAILBOX_CAPACITY
     }
 
     pub fn enqueue(&mut self, message: Message) -> Result<(), ()> {
@@ -135,7 +131,7 @@ impl<const CAPACITY: usize> SenderPermissions<CAPACITY> {
         if self.permits(process_id) {
             return Ok(());
         }
-        if self.length == CAPACITY {
+        if self.len() == CAPACITY {
             return Err(SenderPermissionError::Full);
         }
         self.process_ids[self.length] = process_id;
@@ -164,6 +160,7 @@ impl<const CAPACITY: usize> SenderPermissions<CAPACITY> {
 
     pub fn permits(&self, process_id: u64) -> bool {
         process_id != 0
+            && !self.is_empty()
             && self.process_ids[..self.length]
                 .iter()
                 .any(|candidate| *candidate == process_id)
@@ -179,7 +176,7 @@ impl<const CAPACITY: usize> SenderPermissions<CAPACITY> {
     }
 
     pub const fn is_empty(&self) -> bool {
-        self.length == 0
+        self.len() == 0
     }
 }
 
