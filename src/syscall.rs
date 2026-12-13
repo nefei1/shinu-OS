@@ -42,6 +42,7 @@ const SYSCALL_VM_MAP: u64 = 30;
 const SYSCALL_VM_UNMAP: u64 = 31;
 const SYSCALL_PIPE: u64 = 32;
 const SYSCALL_SPAWN_WITH_STDIO: u64 = 33;
+const SYSCALL_SMP_INFO: u64 = 34;
 
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
@@ -332,6 +333,15 @@ pub extern "C" fn dispatch(frame: *const u64) {
             let result = list_user_open_handles(
                 first_argument, second_argument, third_argument, fourth_argument,
             );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SMP_INFO => {
+            let result = match first_argument {
+                0 => crate::smp::current_cpu_index()
+                    .map_or(ERROR_NOT_PERMITTED, |cpu| cpu as u64),
+                1 => crate::smp::scheduler_online_cpu_count() as u64,
+                _ => ERROR_INVALID_ARGUMENT,
+            };
             unsafe { frame.add(14).write_volatile(result); }
         }
         _ => unsafe {

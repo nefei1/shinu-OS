@@ -504,6 +504,16 @@ pub fn getpid() -> i64 {
     syscall4(8, 0, 0, 0, 0)
 }
 
+/// Returns the logical CPU currently executing this process.
+pub fn current_cpu_id() -> i64 {
+    syscall4(34, 0, 0, 0, 0)
+}
+
+/// Returns the number of CPUs that have completed scheduler activation.
+pub fn smp_online_cpu_count() -> usize {
+    syscall4(34, 1, 0, 0, 0) as usize
+}
+
 
 /// Sends a copied, bounded message to a live user process.
 pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {

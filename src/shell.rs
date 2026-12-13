@@ -2713,8 +2713,13 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
 
     run_user_shell_if_available();
 
-    serial_write(b"SHINU_SHELL_READY\r\n");
-    print_prompt();
+    match crate::kernel_lock::acquire() {
+        Ok(_kernel_lock) => {
+            serial_write(b"SHINU_SHELL_READY\\r\\n");
+            print_prompt();
+        }
+        Err(_) => crate::halt(),
+    }
 
     loop {
         match tty::read(&mut input) {
@@ -2729,13 +2734,19 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                     *character = character.to_ascii_lowercase();
                 }
                 match crate::kernel_lock::acquire() {
-                    Ok(_kernel_lock) => execute_command(&input[..command_length]),
-                    Err(_) => serial_write(b"ERROR: kernel command lock unavailable.\r\n"),
+                    Ok(_kernel_lock) => {
+                        execute_command(&input[..command_length]);
+                        print_prompt();
+                    }
+                    Err(_) => crate::halt(),
                 }
-                print_prompt();
             }
             Err(tty::TtyError::DeviceUnavailable) => {
-                serial_write(b"ERROR: keyboard input is unavailable; shell halted.\r\n");
+                {
+                    let _kernel_lock = crate::kernel_lock::acquire()
+                        .unwrap_or_else(|_| crate::halt());
+                    serial_write(b"ERROR: keyboard input is unavailable; shell halted.\\r\\n");
+                }
                 loop {
                     unsafe {
                         core::arch::asm!("hlt", options(nomem, nostack));
@@ -2743,7 +2754,9 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 }
             }
             Err(tty::TtyError::ReaderBusy | tty::TtyError::SchedulerUnavailable) => {
-                serial_write(b"ERROR: console input is temporarily unavailable.\r\n");
+                let _kernel_lock = crate::kernel_lock::acquire()
+                    .unwrap_or_else(|_| crate::halt());
+                serial_write(b"ERROR: console input is temporarily unavailable.\\r\\n");
                 print_prompt();
             }
         }
