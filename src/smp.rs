@@ -1,0 +1,655 @@
+use core::{
+    cell::UnsafeCell,
+    mem::{MaybeUninit, size_of},
+    ptr,
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+};
+
+use limine::{
+    mp::{MP_FLAG_X2APIC, MpInfo, MpRespData},
+    request::MpResponse,
+};
+
+use crate::{acpi::AcpiInfo, apic, cpu, fpu, gdt, interrupts};
+
+pub const MAX_CPUS: usize = 16;
+const IA32_GS_BASE: u32 = 0xC000_0101;
+const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+const AP_START_TIMEOUT: usize = 500_000_000;
+const IPI_ACK_TIMEOUT: usize = 100_000_000;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CpuState {
+    Empty = 0,
+    Discovered = 1,
+    Starting = 2,
+    Online = 3,
+    Failed = 4,
+}
+
+impl CpuState {
+    fn from_raw(value: u8) -> Self {
+        match value {
+            1 => Self::Discovered,
+            2 => Self::Starting,
+            3 => Self::Online,
+            4 => Self::Failed,
+            _ => Self::Empty,
+        }
+    }
+}
+
+#[repr(C, align(64))]
+pub struct CpuLocal {
+    self_pointer: usize,
+    logical_id: u32,
+    processor_uid: u32,
+    lapic_id: u32,
+    state: AtomicU8,
+    interrupt_depth: AtomicUsize,
+    ipi_acknowledgements: AtomicU64,
+    irq_fx_scratch: UnsafeCell<fpu::FxState>,
+}
+
+impl CpuLocal {
+    const fn new() -> Self {
+        Self {
+            self_pointer: 0,
+            logical_id: 0,
+            processor_uid: 0,
+            lapic_id: 0,
+            state: AtomicU8::new(CpuState::Empty as u8),
+            interrupt_depth: AtomicUsize::new(0),
+            ipi_acknowledgements: AtomicU64::new(0),
+            irq_fx_scratch: UnsafeCell::new(fpu::FxState::initial()),
+        }
+    }
+
+    pub(crate) fn interrupt_enter(&self) {
+        self.interrupt_depth.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn interrupt_exit(&self) {
+        let previous = self.interrupt_depth.fetch_sub(1, Ordering::AcqRel);
+        if previous == 0 {
+            self.interrupt_depth.store(0, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn in_interrupt_context(&self) -> bool {
+        self.interrupt_depth.load(Ordering::Acquire) != 0
+    }
+
+    fn state(&self) -> CpuState {
+        CpuState::from_raw(self.state.load(Ordering::Acquire))
+    }
+
+    fn irq_fx_scratch_ptr(&self) -> *const fpu::FxState {
+        self.irq_fx_scratch.get()
+    }
+}
+
+struct CpuLocalStorage(UnsafeCell<[CpuLocal; MAX_CPUS]>);
+unsafe impl Sync for CpuLocalStorage {}
+
+impl CpuLocalStorage {
+    const fn new() -> Self {
+        Self(UnsafeCell::new([const { CpuLocal::new() }; MAX_CPUS]))
+    }
+}
+
+struct FallbackScratch(UnsafeCell<fpu::FxState>);
+unsafe impl Sync for FallbackScratch {}
+
+static CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
+static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
+    FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
+static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
+static ONLINE_COUNT: AtomicUsize = AtomicUsize::new(1);
+static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
+static MP_INFO_POINTERS: [AtomicUsize; MAX_CPUS] =
+    [const { AtomicUsize::new(0) }; MAX_CPUS];
+static ACPI_INFO: UnsafeCell<MaybeUninit<AcpiInfo>> =
+    UnsafeCell::new(MaybeUninit::uninit());
+static ACPI_INFO_READY: AtomicBool = AtomicBool::new(false);
+
+#[repr(C)]
+struct RawMpRespData {
+    flags: u32,
+    bsp_lapic_id: u32,
+    cpu_count: u64,
+    cpus: *const *const MpInfo,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SmpError {
+    LocalApicIdentityUnavailable,
+    X2ApicEnabled,
+    InvalidCpuCount,
+    NullCpuArray,
+    NullCpuRecord,
+    UnsupportedApicId,
+    DuplicateProcessorUid,
+    DuplicateApicId,
+    MissingBootstrapProcessor,
+    AmbiguousBootstrapProcessor,
+    BootstrapIdentityMismatch,
+    AcpiIdentityMismatch,
+    ApicUnavailable,
+    InvalidCpuIndex,
+    CpuInitializationFailed,
+    IpiDeliveryFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SmpSummary {
+    pub discovered_cpus: usize,
+    pub online_cpus: usize,
+    pub ipi_acknowledgements: usize,
+}
+
+#[derive(Clone, Copy)]
+struct CpuIdentity {
+    processor_uid: u32,
+    lapic_id: u32,
+}
+
+fn local_ptr(index: usize) -> *mut CpuLocal {
+    unsafe { CPU_LOCALS.0.get().cast::<CpuLocal>().add(index) }
+}
+
+fn local_at(index: usize) -> Option<&'static CpuLocal> {
+    if index >= MAX_CPUS {
+        return None;
+    }
+    Some(unsafe { &*local_ptr(index) })
+}
+
+fn initialize_local(
+    index: usize,
+    processor_uid: u32,
+    lapic_id: u32,
+    state: CpuState,
+) {
+    let pointer = local_ptr(index);
+    unsafe {
+        ptr::addr_of_mut!((*pointer).self_pointer).write(pointer as usize);
+        ptr::addr_of_mut!((*pointer).logical_id).write(index as u32);
+        ptr::addr_of_mut!((*pointer).processor_uid).write(processor_uid);
+        ptr::addr_of_mut!((*pointer).lapic_id).write(lapic_id);
+        (*pointer).interrupt_depth.store(0, Ordering::Relaxed);
+        (*pointer)
+            .ipi_acknowledgements
+            .store(0, Ordering::Relaxed);
+        (*pointer).state.store(state as u8, Ordering::Release);
+    }
+}
+
+fn write_msr(index: u32, value: u64) {
+    unsafe {
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") index,
+            in("eax") value as u32,
+            in("edx") (value >> 32) as u32,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Installs the current CPU's GS-based kernel-local anchor.
+///
+/// IA32_KERNEL_GS_BASE is kept at zero for the current user ABI. Interrupt
+/// entry swaps GS only when the interrupted CS has user privilege.
+fn install_current_cpu(index: usize) -> bool {
+    let Some(local) = local_at(index) else {
+        return false;
+    };
+    let pointer = local as *const CpuLocal as u64;
+    if pointer == 0 || pointer & 0x3F != 0 {
+        return false;
+    }
+
+    write_msr(IA32_GS_BASE, pointer);
+    write_msr(IA32_KERNEL_GS_BASE, 0);
+    current_cpu_index() == Some(index)
+}
+
+/// Returns the current CPU-local record after validating the GS anchor.
+pub fn current_cpu() -> Option<&'static CpuLocal> {
+    let pointer: usize;
+    unsafe {
+        core::arch::asm!(
+            "mov {}, gs:[0]",
+            out(reg) pointer,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    if pointer == 0 {
+        return None;
+    }
+
+    let start = CPU_LOCALS.0.get() as usize;
+    let length = size_of::<CpuLocal>() * MAX_CPUS;
+    let end = start.checked_add(length)?;
+    if pointer < start
+        || pointer >= end
+        || (pointer - start) % size_of::<CpuLocal>() != 0
+    {
+        return None;
+    }
+
+    let local = unsafe { &*(pointer as *const CpuLocal) };
+    (local.self_pointer == pointer).then_some(local)
+}
+
+pub fn current_cpu_index() -> Option<usize> {
+    current_cpu().map(|local| local.logical_id as usize)
+}
+
+pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
+    current_cpu()
+        .map(CpuLocal::irq_fx_scratch_ptr)
+        .unwrap_or_else(|| FALLBACK_IRQ_FX_SCRATCH.0.get())
+}
+
+pub fn handle_ipi() {
+    if let Some(local) = current_cpu() {
+        if local.state() == CpuState::Online {
+            local
+                .ipi_acknowledgements
+                .fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+fn use_bsp_only(processor_id: u32, lapic_id: u8) {
+    for pointer in &MP_INFO_POINTERS {
+        pointer.store(0, Ordering::Relaxed);
+    }
+    initialize_local(0, processor_id, lapic_id as u32, CpuState::Online);
+    CPU_COUNT.store(1, Ordering::Release);
+    ONLINE_COUNT.store(1, Ordering::Release);
+    IPI_ACK_COUNT.store(0, Ordering::Release);
+    TOPOLOGY_VALID.store(false, Ordering::Release);
+    let _ = install_current_cpu(0);
+}
+
+/// Validates the complete Limine MP response before making any AP releasable.
+/// A malformed or unsupported response leaves a fully initialized BSP-only
+/// CPU-local context and never releases a secondary processor.
+pub fn initialize_bsp(
+    response: Option<&MpResponse>,
+    observed_lapic_id: Option<u8>,
+) -> Result<usize, SmpError> {
+    let observed = observed_lapic_id.ok_or(SmpError::LocalApicIdentityUnavailable);
+    if observed.is_err() {
+        use_bsp_only(0, 0);
+        return Err(SmpError::LocalApicIdentityUnavailable);
+    }
+    let observed = observed.unwrap();
+
+    let Some(response) = response else {
+        use_bsp_only(0, observed);
+        return Ok(1);
+    };
+
+    let data: &MpRespData = &**response;
+    let raw = data as *const MpRespData as *const RawMpRespData;
+    let flags = unsafe { ptr::addr_of!((*raw).flags).read_volatile() };
+    let bsp_lapic_id = unsafe { ptr::addr_of!((*raw).bsp_lapic_id).read_volatile() };
+    let cpu_count = unsafe { ptr::addr_of!((*raw).cpu_count).read_volatile() };
+    let cpus = unsafe { ptr::addr_of!((*raw).cpus).read_volatile() };
+
+    if flags & MP_FLAG_X2APIC != 0 {
+        use_bsp_only(0, observed);
+        return Err(SmpError::X2ApicEnabled);
+    }
+    if cpu_count == 0 || cpu_count as usize > MAX_CPUS {
+        use_bsp_only(0, observed);
+        return Err(SmpError::InvalidCpuCount);
+    }
+    if cpus.is_null() {
+        use_bsp_only(0, observed);
+        return Err(SmpError::NullCpuArray);
+    }
+    if bsp_lapic_id > u8::MAX as u32 || bsp_lapic_id != observed as u32 {
+        use_bsp_only(0, observed);
+        return Err(SmpError::BootstrapIdentityMismatch);
+    }
+
+    let count = cpu_count as usize;
+    let mut identities = [CpuIdentity {
+        processor_uid: 0,
+        lapic_id: 0,
+    }; MAX_CPUS];
+    let mut pointers = [0usize; MAX_CPUS];
+    let mut bsp_index = None;
+
+    for index in 0..count {
+        let info = unsafe { ptr::read_volatile(cpus.add(index)) };
+        if info.is_null() {
+            use_bsp_only(0, observed);
+            return Err(SmpError::NullCpuRecord);
+        }
+
+        let processor_uid = unsafe { ptr::addr_of!((*info).processor_id).read_volatile() };
+        let lapic_id = unsafe { ptr::addr_of!((*info).lapic_id).read_volatile() };
+        if lapic_id > u8::MAX as u32 {
+            use_bsp_only(0, observed);
+            return Err(SmpError::UnsupportedApicId);
+        }
+
+        for previous in 0..index {
+            if identities[previous].processor_uid == processor_uid {
+                use_bsp_only(0, observed);
+                return Err(SmpError::DuplicateProcessorUid);
+            }
+            if identities[previous].lapic_id == lapic_id {
+                use_bsp_only(0, observed);
+                return Err(SmpError::DuplicateApicId);
+            }
+        }
+
+        identities[index] = CpuIdentity {
+            processor_uid,
+            lapic_id,
+        };
+        pointers[index] = info as usize;
+
+        if lapic_id == bsp_lapic_id {
+            if bsp_index.replace(index).is_some() {
+                use_bsp_only(0, observed);
+                return Err(SmpError::AmbiguousBootstrapProcessor);
+            }
+        }
+    }
+
+    let Some(bsp_index) = bsp_index else {
+        use_bsp_only(0, observed);
+        return Err(SmpError::MissingBootstrapProcessor);
+    };
+
+    let bsp_identity = identities[bsp_index];
+    let bsp_pointer = pointers[bsp_index];
+    initialize_local(
+        0,
+        bsp_identity.processor_uid,
+        bsp_identity.lapic_id,
+        CpuState::Online,
+    );
+    MP_INFO_POINTERS[0].store(bsp_pointer, Ordering::Relaxed);
+
+    let mut logical_index = 1usize;
+    for index in 0..count {
+        if index == bsp_index {
+            continue;
+        }
+        let identity = identities[index];
+        initialize_local(
+            logical_index,
+            identity.processor_uid,
+            identity.lapic_id,
+            CpuState::Discovered,
+        );
+        MP_INFO_POINTERS[logical_index].store(pointers[index], Ordering::Relaxed);
+        logical_index += 1;
+    }
+
+    CPU_COUNT.store(count, Ordering::Release);
+    ONLINE_COUNT.store(1, Ordering::Release);
+    IPI_ACK_COUNT.store(0, Ordering::Release);
+    TOPOLOGY_VALID.store(true, Ordering::Release);
+
+    if !install_current_cpu(0) {
+        use_bsp_only(0, observed);
+        return Err(SmpError::LocalApicIdentityUnavailable);
+    }
+
+    Ok(count)
+}
+
+fn acpi_topology_matches(info: &AcpiInfo) -> bool {
+    let count = CPU_COUNT.load(Ordering::Acquire);
+    let madt_count = (info.processor_apic_count as usize)
+        .min(info.processor_apics.len());
+
+    for index in 0..count {
+        let Some(local) = local_at(index) else {
+            return false;
+        };
+
+        let matching = info.processor_apics[..madt_count]
+            .iter()
+            .flatten()
+            .find(|entry| {
+                entry.processor_uid as u32 == local.processor_uid
+                    || entry.apic_id as u32 == local.lapic_id
+            });
+
+        if let Some(entry) = matching {
+            if entry.processor_uid as u32 != local.processor_uid
+                || entry.apic_id as u32 != local.lapic_id
+                || entry.flags & 1 == 0
+            {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+fn fail_cpu(index: usize) {
+    if let Some(local) = local_at(index) {
+        let previous = local.state.swap(CpuState::Failed as u8, Ordering::AcqRel);
+        if previous == CpuState::Online as u8 {
+            ONLINE_COUNT.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Releases validated APs, waits for their private initialization, and probes
+/// each online processor with one targeted fixed IPI. Shared kernel services
+/// and the scheduler remain owned exclusively by the BSP.
+pub fn start_aps(info: &AcpiInfo) -> SmpSummary {
+    let discovered = CPU_COUNT.load(Ordering::Acquire);
+    if discovered <= 1
+        || !TOPOLOGY_VALID.load(Ordering::Acquire)
+        || !apic::is_active()
+    {
+        return summary();
+    }
+
+    if !acpi_topology_matches(info) {
+        for index in 1..discovered {
+            fail_cpu(index);
+        }
+        return summary();
+    }
+
+    unsafe {
+        (*ACPI_INFO.0.get()).write(*info);
+    }
+    ACPI_INFO_READY.store(true, Ordering::Release);
+
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else {
+            fail_cpu(index);
+            continue;
+        };
+        if local
+            .state
+            .compare_exchange(
+                CpuState::Discovered as u8,
+                CpuState::Starting as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            fail_cpu(index);
+            continue;
+        }
+
+        let pointer = MP_INFO_POINTERS[index].load(Ordering::Acquire);
+        if pointer == 0 {
+            fail_cpu(index);
+            continue;
+        }
+        let mp_info = unsafe { &*(pointer as *const MpInfo) };
+        mp_info.bootstrap(ap_entry, index as u64);
+    }
+
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else {
+            fail_cpu(index);
+            continue;
+        };
+
+        let mut state = CpuState::from_raw(local.state.load(Ordering::Acquire));
+        for _ in 0..AP_START_TIMEOUT {
+            if state != CpuState::Starting {
+                break;
+            }
+            core::hint::spin_loop();
+            state = CpuState::from_raw(local.state.load(Ordering::Acquire));
+        }
+
+        if state != CpuState::Online {
+            let _ = local.state.compare_exchange(
+                CpuState::Starting as u8,
+                CpuState::Failed as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else {
+            continue;
+        };
+        if local.state() != CpuState::Online {
+            continue;
+        }
+
+        let target_ack = local
+            .ipi_acknowledgements
+            .load(Ordering::Acquire)
+            .saturating_add(1);
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            fail_cpu(index);
+            continue;
+        }
+
+        let mut acknowledged = false;
+        for _ in 0..IPI_ACK_TIMEOUT {
+            if local
+                .ipi_acknowledgements
+                .load(Ordering::Acquire)
+                >= target_ack
+            {
+                acknowledged = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+
+        if acknowledged {
+            IPI_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+        } else {
+            fail_cpu(index);
+        }
+    }
+
+    summary()
+}
+
+pub fn summary() -> SmpSummary {
+    SmpSummary {
+        discovered_cpus: CPU_COUNT.load(Ordering::Acquire),
+        online_cpus: ONLINE_COUNT.load(Ordering::Acquire),
+        ipi_acknowledgements: IPI_ACK_COUNT.load(Ordering::Acquire),
+    }
+}
+
+fn offline_halt() -> ! {
+    loop {
+        unsafe {
+            core::arch::asm!("cli", "hlt", options(nomem, nostack));
+        }
+    }
+}
+
+unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
+    unsafe {
+        core::arch::asm!("cli", "cld", options(nomem, nostack));
+    }
+
+    let index = info.extra_argument() as usize;
+    if index == 0 || index >= CPU_COUNT.load(Ordering::Acquire) {
+        offline_halt();
+    }
+    if MP_INFO_POINTERS[index].load(Ordering::Acquire) != info as *const MpInfo as usize {
+        offline_halt();
+    }
+
+    let Some(local) = local_at(index) else {
+        offline_halt();
+    };
+    if local.state() != CpuState::Starting {
+        offline_halt();
+    }
+    if !install_current_cpu(index) {
+        fail_cpu(index);
+        offline_halt();
+    }
+
+    let features = cpu::identify().features;
+    if !cpu::enable_nx(features) || !fpu::initialize(features) {
+        fail_cpu(index);
+        offline_halt();
+    }
+    if !gdt::initialize_cpu(index) || !interrupts::load() {
+        fail_cpu(index);
+        offline_halt();
+    }
+    if !ACPI_INFO_READY.load(Ordering::Acquire) {
+        fail_cpu(index);
+        offline_halt();
+    }
+
+    let acpi_info = unsafe { (*ACPI_INFO.0.get()).assume_init_ref() };
+    if apic::initialize_ap(acpi_info, local.lapic_id as u8).is_err() {
+        fail_cpu(index);
+        offline_halt();
+    }
+
+    if local
+        .state
+        .compare_exchange(
+            CpuState::Starting as u8,
+            CpuState::Online as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        offline_halt();
+    }
+
+    ONLINE_COUNT.fetch_add(1, Ordering::AcqRel);
+    interrupts::enable();
+
+    loop {
+        if local.state() == CpuState::Failed {
+            offline_halt();
+        }
+        unsafe {
+            core::arch::asm!("hlt", options(nomem, nostack));
+        }
+    }
+}
