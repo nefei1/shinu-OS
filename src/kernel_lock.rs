@@ -1,4 +1,7 @@
-use core::{arch::asm, sync::atomic::{AtomicUsize, Ordering}};
+use core::{
+    arch::asm,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use crate::{interrupts, smp};
 
@@ -11,32 +14,51 @@ pub enum LockError {
     RecursiveAcquisition,
 }
 
-pub struct KernelLockGuard { owner: usize }
+pub struct KernelLockGuard {
+    owner: usize,
+}
 
 fn interrupts_enabled() -> bool {
     let flags: u64;
-    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)); }
+    unsafe {
+        asm!(
+            "pushfq",
+            "pop {}",
+            out(reg) flags,
+            options(nomem, preserves_flags)
+        );
+    }
     flags & (1 << 9) != 0
 }
 
-fn current_owner() -> usize { smp::current_cpu_index().unwrap_or(0) }
+fn current_owner() -> usize {
+    smp::current_cpu_index().unwrap_or(0)
+}
 
 fn acquire_raw() -> Result<usize, LockError> {
-    if interrupts::in_interrupt_context() { return Err(LockError::InterruptContext); }
+    if interrupts::in_interrupt_context() {
+        return Err(LockError::InterruptContext);
+    }
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
     loop {
         unsafe { asm!("cli", options(nomem, nostack)); }
         match OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => {
-                if restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
+                if restore_interrupts {
+                    unsafe { asm!("sti", options(nomem, nostack)); }
+                }
                 return Ok(owner);
             }
             Err(actual) if actual == owner => {
-                if restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
+                if restore_interrupts {
+        unsafe { asm!("sti", options(nomem, nostack)); }
+    }
                 return Err(LockError::RecursiveAcquisition);
             }
-            Err(_) => unsafe { asm!("sti", "pause", "cli", options(nomem, nostack)); }
+            Err(_) => unsafe {
+                asm!("sti", "pause", "cli", options(nomem, nostack));
+            }
         }
     }
 }
@@ -65,17 +87,6 @@ pub fn acquire_if_needed() -> Result<Option<KernelLockGuard>, LockError> {
     }
 }
 
-/// Performs one bounded acquisition attempt; interrupt handlers should defer work instead.
-pub fn try_acquire() -> Option<KernelLockGuard> {
-    if interrupts::in_interrupt_context() { return None; }
-    let owner = current_owner();
-    let restore_interrupts = interrupts_enabled();
-    unsafe { asm!("cli", options(nomem, nostack)); }
-    let acquired = OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed).is_ok();
-    if restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
-    acquired.then_some(KernelLockGuard { owner })
-}
-
 /// One bounded lock attempt from a timer/IRQ dispatcher. The caller already
 /// runs with maskable interrupts disabled; this never spins or enables them.
 pub fn try_acquire_irq() -> Option<KernelLockGuard> {
@@ -102,12 +113,18 @@ pub fn resume_current(suspended: bool) -> Result<(), LockError> {
 }
 
 /// Explicitly releases ownership before a non-returning task exit.
-pub fn release_current() -> bool { release_raw(current_owner()) }
+pub fn release_current() -> bool {
+    release_raw(current_owner())
+}
 
 /// Releases ownership for a CPU identified by its logical index, including
 /// fatal NMI/exception paths where GS may not yet be trustworthy.
-pub fn release_cpu(cpu: usize) -> bool { release_raw(cpu) }
+pub fn release_cpu(cpu: usize) -> bool {
+    release_raw(cpu)
+}
 
 impl Drop for KernelLockGuard {
-    fn drop(&mut self) { let _ = release_raw(self.owner); }
+    fn drop(&mut self) {
+        let _ = release_raw(self.owner);
+    }
 }
