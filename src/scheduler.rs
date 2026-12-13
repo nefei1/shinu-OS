@@ -4027,6 +4027,9 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     let Some(next) = next else {
+        if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+            crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_NO_NEXT\\r\\n");
+        }
         if current < state.task_count && state.tasks[current].state == TaskState::Ready {
             state.tasks[current].state = TaskState::Running;
             return TaskSwitch { stack_pointer: frame, fx_state: core::ptr::addr_of!(state.tasks[current].fx_state) };
@@ -4040,6 +4043,12 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         }
         return unchanged();
     };
+
+    if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+        crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_NEXT=");
+        crate::serial_write_u64_irq_safe(next as u64);
+        crate::serial_write_irq_safe(b"\\r\\n");
+    }
 
     if state.tasks[next].user_mode {
         if state.tasks[next].address_space.is_none() {
@@ -4059,6 +4068,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             address_space.activate();
         }
     } else if paging::activate_root_physical(state.kernel_root_physical).is_err() {
+        crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_KERNEL_ROOT_FAILED\\r\\n");
         if current < state.task_count && state.tasks[current].state == TaskState::Ready {
             state.tasks[current].state = TaskState::Running;
         }
