@@ -609,7 +609,9 @@ pub fn start_scheduler_aps() -> usize {
         }
     }
     for index in 1..discovered {
-        let Some(local) = local_at(index) else { continue; };
+        let Some(local) = local_at(index) else {
+            continue;
+        };
         if local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_START {
             continue;
         }
