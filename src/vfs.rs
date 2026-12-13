@@ -208,6 +208,9 @@ fn register_open_directory(
         owner_pid,
         access,
     };
+    crate::serial_write(b"SHINU_VFS_DIRECTORY_REGISTER_SLOT=");
+    crate::serial_write_u64(slot as u64);
+    crate::serial_write(b"\r\n");
     Directory {
         cursor,
         registry_slot: slot,
@@ -702,7 +705,14 @@ impl Directory {
             .as_mut()
             .ok_or(VfsError::NotMounted)?;
         let mut device = VirtioBlockDevice;
-        volume.next_directory_entry(&mut device, &mut self.cursor)
+        let registry_slot = self.registry_slot;
+        let result = volume.next_directory_entry(&mut device, &mut self.cursor);
+        if self.registry_slot != registry_slot {
+            crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_NEXT_ENTRY=");
+            crate::serial_write_u64(self.registry_slot as u64);
+            crate::serial_write(b"\r\n");
+        }
+        result
     }
 }
 
@@ -1230,6 +1240,7 @@ pub fn read_directory_batch(
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
+    let registry_slot = directory.registry_slot;
     let mut cursor = directory.cursor.clone();
     let mut written = 0usize;
 
@@ -1238,9 +1249,19 @@ pub fn read_directory_batch(
         // leave the committed cursor before that entry for the next syscall.
         let mut next_cursor = cursor.clone();
         let Some(entry) = volume.next_directory_entry(&mut device, &mut next_cursor)? else {
+            if directory.registry_slot != registry_slot {
+                crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_BATCH_END=");
+                crate::serial_write_u64(directory.registry_slot as u64);
+                crate::serial_write(b"\r\n");
+            }
             cursor = next_cursor;
             break;
         };
+        if directory.registry_slot != registry_slot {
+            crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_BATCH_READ=");
+            crate::serial_write_u64(directory.registry_slot as u64);
+            crate::serial_write(b"\r\n");
+        }
         let name = entry.name.as_bytes();
         let record_length = directory_abi::aligned_record_length(name.len())
             .ok_or(VfsError::DirectoryBufferTooSmall)?;
@@ -1272,6 +1293,11 @@ pub fn read_directory_batch(
     }
 
     directory.cursor = cursor;
+    if directory.registry_slot != registry_slot {
+        crate::serial_write(b"SHINU_VFS_DIRECTORY_SLOT_CHANGED_IN_BATCH_ASSIGN=");
+        crate::serial_write_u64(directory.registry_slot as u64);
+        crate::serial_write(b"\r\n");
+    }
     Ok(written)
 }
 
