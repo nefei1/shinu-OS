@@ -63,6 +63,13 @@ pub struct DirectoryEntryInfo {
     pub size: u32,
 }
 
+impl DirectoryEntryInfo {
+    #[allow(dead_code)] // Kept as part of the shared directory-entry API.
+    pub const fn is_directory(&self) -> bool {
+        self.attributes & DIRECTORY_ATTRIBUTE != 0
+    }
+}
+
 impl Volume {
     fn resolve_parent<'a, B: BlockDevice>(
         &self,

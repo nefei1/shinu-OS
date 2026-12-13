@@ -80,6 +80,13 @@ pub struct DirectoryEntryInfo {
     pub size: u32,
 }
 
+impl DirectoryEntryInfo {
+    #[allow(dead_code)] // Kept as part of the shared directory-entry API.
+    pub const fn is_directory(&self) -> bool {
+        self.attributes & DIRECTORY_ATTRIBUTE != 0
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DirectoryEntry {
     name: String,
