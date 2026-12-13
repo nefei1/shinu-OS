@@ -41,6 +41,7 @@ mod tests {
         fail_write_at: Option<usize>,
         fail_flush_at: Option<usize>,
         flush_supported: bool,
+        device_read_only: bool,
     }
     impl Disk {
         fn new(n: usize) -> Self {
@@ -51,6 +52,7 @@ mod tests {
                 fail_write_at: None,
                 fail_flush_at: None,
                 flush_supported: true,
+                device_read_only: false,
             }
         }
     }
@@ -58,7 +60,7 @@ mod tests {
         fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
             Ok(BlockDeviceInfo {
                 capacity_sectors: (self.bytes.len() / SECTOR_SIZE) as u64,
-                device_read_only: false,
+                device_read_only: self.device_read_only,
                 flush_supported: self.flush_supported,
             })
         }
@@ -76,6 +78,9 @@ mod tests {
         fn write_sectors(&mut self, lba: u64, input: &[u8]) -> Result<(), BlockError> {
             if input.len() % SECTOR_SIZE != 0 {
                 return Err(BlockError::InvalidBufferLength);
+            }
+            if self.device_read_only {
+                return Err(BlockError::ReadOnly);
             }
             self.writes += 1;
             if self.fail_write_at == Some(self.writes) {
@@ -233,6 +238,30 @@ mod tests {
         d.read_sectors(8 + target * SECTORS_PER_BLOCK, &mut actual)
             .unwrap();
         assert_eq!(actual, image);
+    }
+
+    #[test]
+    fn committed_metadata_is_not_replayed_on_a_read_only_device() {
+        let mut d = Disk::new(66_600 + 64);
+        let mut volume = Volume::format(&mut d, 8, 66_600, [0x39; 16]).unwrap();
+        let target = volume.superblock().geometry.inode_table_start + 1;
+        let mut image = [0u8; BLOCK_SIZE];
+        image[0] = 0xC7;
+        let next_write = d.writes + 4; // descriptor, image, commit, then the home write.
+        d.fail_write_at = Some(next_write);
+        assert_eq!(
+            volume.commit_metadata(
+                &mut d,
+                &[MetadataImage {
+                    target_block: target,
+                    bytes: &image,
+                }],
+            ),
+            Err(Error::Block(BlockError::DeviceError))
+        );
+
+        d.device_read_only = true;
+        assert_eq!(Volume::mount(&mut d, 8, 66_600), Err(Error::ReadOnly));
     }
 
     fn assert_file_after_failed_write(
