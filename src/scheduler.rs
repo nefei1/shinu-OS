@@ -333,6 +333,22 @@ static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static SCHEDULER_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
+static SCHEDULER_TIMER_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn task_state_code(state: TaskState) -> u64 {
+    match state {
+        TaskState::Empty => 0,
+        TaskState::Ready => 1,
+        TaskState::Running => 2,
+        TaskState::Sleeping => 3,
+        TaskState::Waiting => 4,
+        TaskState::WaitingInput => 5,
+        TaskState::WaitingIpc => 6,
+        TaskState::WaitingPipeRead => 7,
+        TaskState::WaitingPipeWrite => 8,
+        TaskState::Terminated => 9,
+    }
+}
 static SLEEP_DIAGNOSTIC_STAGE: AtomicUsize = AtomicUsize::new(0);
 
 fn sleep_diagnostic(stage: usize, marker: &[u8]) {
@@ -3984,6 +4000,23 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     let current = state.current_tasks[cpu];
+    let trace = SCHEDULER_TIMER_TRACE_COUNT.fetch_add(1, Ordering::AcqRel);
+    if trace < 16 {
+        crate::serial_write_irq_safe(b"SHINU_SCHED_TRACE tick=");
+        crate::serial_write_u64_irq_safe(clock::ticks());
+        crate::serial_write_irq_safe(b" cpu=");
+        crate::serial_write_u64_irq_safe(cpu as u64);
+        crate::serial_write_irq_safe(b" current=");
+        crate::serial_write_u64_irq_safe(current as u64);
+        crate::serial_write_irq_safe(b" states=");
+        for slot in 0..4.min(state.task_count) {
+            crate::serial_write_u64_irq_safe(task_state_code(state.tasks[slot].state));
+            crate::serial_write_irq_safe(b"/");
+            crate::serial_write_u64_irq_safe(state.tasks[slot].owner_cpu as u64);
+            crate::serial_write_irq_safe(b",");
+        }
+        crate::serial_write_irq_safe(b"\\r\\n");
+    }
     if current < state.task_count {
         state.tasks[current].fx_state = *saved_fx_state;
         state.tasks[current].saved_stack_pointer = frame as usize;
@@ -4049,6 +4082,11 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         }
     }
 
+    if trace < 16 {
+        crate::serial_write_irq_safe(b"SHINU_SCHED_TRACE next=");
+        crate::serial_write_u64_irq_safe(next.unwrap_or(MAX_TASKS) as u64);
+        crate::serial_write_irq_safe(b"\\r\\n");
+    }
     let Some(next) = next else {
         if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
             crate::serial_write_irq_safe(b"SHINU_SCHEDULER_TIMER_NO_NEXT\\r\\n");
