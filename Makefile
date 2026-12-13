@@ -11,6 +11,9 @@ QEMU_MEMORY ?= 512M
 QEMU_DISK_IMAGE ?= .local/shinu-qemu-disk.img
 QEMU_DISK_SIZE_GIB ?= 8
 QEMU_ESP_SIZE_MIB ?= 512
+OVMF_CODE ?=
+OVMF_VARS_TEMPLATE ?=
+OVMF_VARS_IMAGE ?= .local/shinu-ovmf-vars.fd
 
 KERNEL := target/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
 ISO_ROOT ?= build/iso-root
@@ -23,7 +26,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image qemu-disk run clean
+.PHONY: all kernel userland userland-test validate-userland limine image qemu-disk install-disk run run-disk clean
 
 all: image
 
@@ -58,6 +61,16 @@ image: kernel limine
 
 qemu-disk:
 	python3 scripts/qemu_disk.py --path "$(QEMU_DISK_IMAGE)" --size-gib "$(QEMU_DISK_SIZE_GIB)" --esp-size-mib "$(QEMU_ESP_SIZE_MIB)"
+
+install-disk: kernel limine qemu-disk
+	python3 scripts/qemu_esp.py --image "$(QEMU_DISK_IMAGE)" \
+		--loader "$(LIMINE_DIR)/BOOTX64.EFI" --kernel "$(KERNEL)" --config "$(LIMINE_CONFIG)"
+
+run-disk: install-disk
+	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
+		--vars-image "$(OVMF_VARS_IMAGE)" --qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" \
+		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
+		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
 
 run: image qemu-disk
 	$(QEMU) -machine q35 -m $(QEMU_MEMORY) \

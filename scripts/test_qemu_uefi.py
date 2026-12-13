@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Host-side tests for OVMF pairing and persistent variable-store handling."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import qemu_uefi
+
+
+class QemuUefiTests(unittest.TestCase):
+    def test_discovers_matching_code_and_vars_suffix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            code = root / "OVMF_CODE_4M.fd"
+            variables = root / "OVMF_VARS_4M.fd"
+            code.write_bytes(b"code")
+            variables.write_bytes(b"vars")
+            resolved_code, resolved_vars = qemu_uefi.resolve_firmware(code, None)
+            self.assertEqual(resolved_code, code)
+            self.assertEqual(resolved_vars, variables)
+
+    def test_rejects_mismatched_firmware_suffixes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            code = root / "OVMF_CODE_4M.fd"
+            variables = root / "OVMF_VARS.fd"
+            code.write_bytes(b"code")
+            variables.write_bytes(b"vars")
+            with self.assertRaises(qemu_uefi.FirmwareError):
+                qemu_uefi.resolve_firmware(code, variables)
+
+    def test_variable_store_is_initialized_once_and_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "OVMF_VARS.fd"
+            writable = root / "state" / "OVMF_VARS.fd"
+            template.write_bytes(b"template-state")
+            qemu_uefi.prepare_vars(template, writable)
+            self.assertEqual(writable.read_bytes(), b"template-state")
+            writable.write_bytes(b"original-state")
+            qemu_uefi.prepare_vars(template, writable)
+            self.assertEqual(writable.read_bytes(), b"original-state")
+
+    def test_rejects_invalid_existing_variable_store(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "OVMF_VARS.fd"
+            writable = root / "OVMF_VARS-working.fd"
+            template.write_bytes(b"template-state")
+            writable.write_bytes(b"bad")
+            with self.assertRaises(qemu_uefi.FirmwareError):
+                qemu_uefi.prepare_vars(template, writable)
+
+    def test_disk_boot_command_has_no_iso_and_uses_uefi_pflash(self):
+        command = qemu_uefi.build_command(
+            "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+            Path("OVMF_VARS.fd"), "512M",
+        )
+        self.assertNotIn("-cdrom", command)
+        self.assertEqual(command[command.index("-boot") + 1], "order=c,strict=on")
+        self.assertIn("order=c,strict=on", command)
+        self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
+        self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
+
+
+if __name__ == "__main__":
+    unittest.main()

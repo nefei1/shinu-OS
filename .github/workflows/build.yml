@@ -4164,3 +4164,38 @@ jobs:
 
       - name: Exercise interactive provisioning, cancellation, and reboot
         run: python3 scripts/qemu_interactive_provision_test.py --iso build/shinu-normal.iso --image build/interactive-qemu-disk.img
+
+
+  uefi-disk-boot-tests:
+    name: Direct UEFI disk boot without ISO
+    needs: [changes, ci-image]
+    if: \${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@\${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: \${{ github.actor }}
+        password: \${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Test ESP installer and OVMF configuration
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_qemu_esp.py' -v
+          python3 -m unittest discover -s scripts -p 'test_qemu_uefi.py' -v
+
+      - name: Build and install UEFI boot files to a fresh persistent disk
+        run: make install-disk QEMU_DISK_IMAGE=build/uefi-disk-test.img
+
+      - name: Boot directly from the disk and verify JFS reboot persistence
+        run: |
+          set -euo pipefail
+          python3 scripts/qemu_uefi_disk_test.py \
+            --image build/uefi-disk-test.img \
+            --loader tools/limine/BOOTX64.EFI \
+            --kernel target/x86_64-unknown-none/release/shinu-kernel \
+            --config limine.conf \
+            --vars-image build/OVMF_VARS-uefi-disk-test.fd \
+            --timeout 240

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Host-side validation and lifecycle tests for direct UEFI disk installation."""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import qemu_disk
+import qemu_esp
+
+
+class QemuEspTests(unittest.TestCase):
+    def make_disk(self, directory: str) -> Path:
+        path = Path(directory) / "disk.img"
+        qemu_disk.ensure_disk_image(path, 2, 128)
+        return path
+
+    def test_discovers_esp_from_gpt_and_validates_fat32(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            offset, size, _ = qemu_esp._read_gpt(image)
+            self.assertEqual(offset, qemu_disk.ESP_START_LBA * qemu_disk.SECTOR_SIZE)
+            self.assertEqual(size, 128 * 1024**2)
+
+    def test_rejects_symlink_disk_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            link = Path(directory) / "disk-link.img"
+            link.symlink_to(image)
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp._read_gpt(link)
+
+    def test_rejects_invalid_fat32_boot_sector_before_mtools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            with image.open("r+b") as stream:
+                stream.seek(qemu_disk.ESP_START_LBA * qemu_disk.SECTOR_SIZE + 510)
+                stream.write(b"\x00\x00")
+            with self.assertRaises(qemu_esp.InstallError):
+                qemu_esp._read_gpt(image)
+
+    def test_rejects_corrupt_partition_array_crc(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = self.make_disk(directory)
+            with image.open("r+b") as stream:
+                for lba in (2, image.stat().st_size // 512 - 33):
+                    stream.seek(lba * 512)
+                    entry = bytearray(stream.read(128))
+                    entry[:16] = bytes(16)
+                    stream.seek(lba * 512)
+                    stream.write(entry)
+            # Corrupting the partition array also invalidates its CRC.
+            with self.assertRaises(qemu_disk.ImageError):
+                qemu_esp._read_gpt(image)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("mcopy", "mmd", "mdir", "mdel")),
+        "mtools is required for ESP lifecycle integration",
+    )
+    def test_install_is_idempotent_preserves_unrelated_data_and_keeps_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = self.make_disk(directory)
+            loader = root / "BOOTX64.EFI"
+            kernel = root / "shinu-kernel"
+            config = root / "limine.conf"
+            loader.write_bytes(b"EFI-LOADER-v1" * 100)
+            kernel.write_bytes(b"KERNEL-v1" * 1000)
+            config.write_text("timeout: 3\n/Shinu OS\nprotocol: limine\nkernel_path: boot():/boot/shinu-kernel\n")
+            offset, _, _ = qemu_esp._read_gpt(image)
+            esp = qemu_esp.Esp(image, offset)
+            unrelated = root / "unrelated.txt"
+            unrelated.write_bytes(b"keep-this-file")
+            esp.put(unrelated, "::/EFI/UNRELATED.TXT")
+
+            with image.open("r+b") as stream:
+                stream.seek(700 * 1024**2)
+                stream.write(b"JFS-PERSISTENT-MARKER")
+            with image.open("rb") as stream:
+                stream.seek(0)
+                gpt_primary_before = stream.read(34 * 512)
+                stream.seek(-33 * 512, 2)
+                gpt_backup_before = stream.read(33 * 512)
+                stream.seek(700 * 1024**2)
+                jfs_before = stream.read(len(b"JFS-PERSISTENT-MARKER"))
+
+            self.assertTrue(qemu_esp.install(image, loader, kernel, config))
+            self.assertFalse(qemu_esp.install(image, loader, kernel, config))
+
+            kernel.write_bytes(b"KERNEL-v2" * 1000)
+            self.assertTrue(qemu_esp.install(image, loader, kernel, config))
+
+            with tempfile.TemporaryDirectory() as verify_dir:
+                verify = Path(verify_dir)
+                installed = verify / "kernel"
+                self.assertTrue(esp.get("::/boot/shinu-kernel", installed))
+                self.assertEqual(installed.read_bytes(), kernel.read_bytes())
+                manifest_file = verify / "manifest"
+                self.assertTrue(esp.get("::/EFI/SHINU/boot-manifest.json", manifest_file))
+                import json
+                manifest = json.loads(manifest_file.read_text())
+                backup_path = manifest["previous"]["kernel"]
+                self.assertIsNotNone(backup_path)
+                backup = verify / "previous-kernel"
+                self.assertTrue(esp.get("::" + backup_path, backup))
+                self.assertEqual(hashlib.sha256(backup.read_bytes()).hexdigest(),
+                                 hashlib.sha256(b"KERNEL-v1" * 1000).hexdigest())
+                unrelated_after = verify / "unrelated"
+                self.assertTrue(esp.get("::/EFI/UNRELATED.TXT", unrelated_after))
+                self.assertEqual(unrelated_after.read_bytes(), b"keep-this-file")
+
+            with image.open("rb") as stream:
+                self.assertEqual(stream.read(34 * 512), gpt_primary_before)
+                stream.seek(-33 * 512, 2)
+                self.assertEqual(stream.read(33 * 512), gpt_backup_before)
+                stream.seek(700 * 1024**2)
+                self.assertEqual(stream.read(len(jfs_before)), jfs_before)
+
+
+if __name__ == "__main__":
+    unittest.main()

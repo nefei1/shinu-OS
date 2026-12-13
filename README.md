@@ -8,8 +8,8 @@ The initial target is **x86_64**. The project is currently at the kernel bring-u
 
 - **Kernel:** freestanding Rust (`no_std`).
 - **Low-level code:** x86_64 inline and global assembly.
-- **Boot protocol:** Limine, used as a temporary development bootloader while the kernel foundation is being built.
-- **Image:** hybrid BIOS/UEFI bootable ISO.
+- **Boot protocol:** Limine using the existing x86-64 boot protocol.
+- **Boot media:** hybrid BIOS/UEFI development and recovery ISO, plus direct UEFI x86-64 boot from the persistent GPT disk.
 - **Diagnostics:** COM1 serial output, suitable for QEMU and hardware debugging.
 - **Framebuffer graphics:** kernel-owned off-screen 32-bit RGB surface with bounded pixel/rectangle drawing, dirty-region presentation using the bootloader-reported pitch, and a text console rendered as its first client. The backbuffer is allocated after heap initialization; serial output remains available when video is unsupported or unavailable. This is a kernel rendering foundation, not a desktop, window system, compositor, or userland graphics API.
 - **Interactive shell:** canonical TTY-driven command prompt with `help`, `clear`, `info`, `memory`, `pci`, `block`, `cat <path>`, `exec <path>`, `touch <path>`, `write <path> <text>`, `append <path> <text>`, `truncate <path> <size>`, `mv <source> <destination>`, `cp <source> <destination>`, `mkdir`, `rm`, `rmdir`, `uptime`, `sleep <ms>`, `tasks`, and `version`.
@@ -61,7 +61,7 @@ Install the system tools:
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential git xorriso qemu-system-x86
+sudo apt install -y build-essential git mtools ovmf xorriso qemu-system-x86
 ```
 
 Install Rust through rustup. The repository pins the required nightly toolchain and target in `rust-toolchain.toml`:
@@ -81,6 +81,18 @@ make run
 The first build downloads the Limine binary bootloader source into `tools/limine/`. That directory is generated and is not committed.
 
 The normal `make run` workflow also creates and attaches a persistent 8 GiB sparse raw disk at `.local/shinu-qemu-disk.img`. Its GPT contains a 512 MiB FAT32 EFI System Partition; the remaining space is reserved for the interactive JFS first-boot setup. The image is outside `build/`, so `make clean` preserves it. Existing images are reused without resizing or reinitialization. The ISO is selected explicitly as QEMU's first boot device. After JFS is created, the kernel installs the embedded userland bundle and starts the ring-3 shell without a manual copy or reboot.
+
+Direct UEFI disk boot is available separately from the ISO-first workflow:
+
+```bash
+make run-disk
+```
+
+`make install-disk` builds the normal validated userland bundle and kernel, validates the configured regular-file QEMU disk and its FAT32 ESP, then installs Limine at `/EFI/BOOT/BOOTX64.EFI`, the kernel at `/boot/shinu-kernel`, and the configuration at `/boot/limine/limine.conf`. The installer uses mtools without mounting the image or requiring root, records hashes in an ESP manifest, stages and reads back updates, and retains the previous managed boot files for recovery. It never repartitions the disk or writes to JFS. An unrecognized file at a Shinu-owned boot path is treated as a conflict.
+
+`make run-disk` then starts OVMF with the configured disk as the only boot medium; it does not build or attach an ISO. The default writable OVMF variable store is `.local/shinu-ovmf-vars.fd`. It is initialized from a matching firmware template only when absent and is preserved by `make clean`. Firmware paths can be overridden with `OVMF_CODE` and `OVMF_VARS_TEMPLATE`, and the writable store path with `OVMF_VARS_IMAGE`. Automatic discovery supports matching OVMF CODE/VARS suffixes under common Linux package locations. This milestone supports UEFI x86-64 only; it does not provide direct BIOS disk boot, Secure Boot, or physical-disk installation.
+
+The ISO-first `make run` workflow remains unchanged and is still the recovery/development path. A typical sequence is `make run` for first-run provisioning, followed by `make run-disk` for subsequent ISO-free boots. The same persistent disk and JFS data are reused.
 
 The image path and initial geometry can be overridden when creating a new disk:
 
