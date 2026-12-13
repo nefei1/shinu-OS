@@ -294,9 +294,7 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     }
 
     handle_irq(vector);
-    if vector == LOCAL_APIC_TIMER_VECTOR
-        && !TIMER_LOCK_DIAGNOSTIC_EMITTED.load(Ordering::Acquire)
-    {
+    if vector == LOCAL_APIC_TIMER_VECTOR && !TIMER_LOCK_DIAGNOSTIC_EMITTED.load(Ordering::Acquire) {
         crate::serial_write_irq_safe(b"SHINU_TIMER_DISPATCH_VECTOR=34\\r\\n");
     }
 
