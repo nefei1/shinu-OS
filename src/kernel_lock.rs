@@ -39,6 +39,7 @@ fn acquire_raw() -> Result<usize, LockError> {
     if interrupts::in_interrupt_context() {
         return Err(LockError::InterruptContext);
     }
+
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
     loop {
@@ -52,13 +53,13 @@ fn acquire_raw() -> Result<usize, LockError> {
             }
             Err(actual) if actual == owner => {
                 if restore_interrupts {
-        unsafe { asm!("sti", options(nomem, nostack)); }
-    }
+                    unsafe { asm!("sti", options(nomem, nostack)); }
+                }
                 return Err(LockError::RecursiveAcquisition);
             }
             Err(_) => unsafe {
                 asm!("sti", "pause", "cli", options(nomem, nostack));
-            }
+            },
         }
     }
 }
@@ -66,8 +67,12 @@ fn acquire_raw() -> Result<usize, LockError> {
 fn release_raw(owner: usize) -> bool {
     let restore_interrupts = interrupts_enabled();
     unsafe { asm!("cli", options(nomem, nostack)); }
-    let released = OWNER.compare_exchange(owner, UNLOCKED, Ordering::Release, Ordering::Relaxed).is_ok();
-    if restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
+    let released = OWNER
+        .compare_exchange(owner, UNLOCKED, Ordering::Release, Ordering::Relaxed)
+        .is_ok();
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nomem, nostack)); }
+    }
     released
 }
 
@@ -91,7 +96,8 @@ pub fn acquire_if_needed() -> Result<Option<KernelLockGuard>, LockError> {
 /// runs with maskable interrupts disabled; this never spins or enables them.
 pub fn try_acquire_irq() -> Option<KernelLockGuard> {
     let owner = current_owner();
-    OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed)
+    OWNER
+        .compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed)
         .ok()
         .map(|owner| KernelLockGuard { owner })
 }
@@ -101,14 +107,20 @@ pub fn suspend_current() -> bool {
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
     unsafe { asm!("cli", options(nomem, nostack)); }
-    let suspended = OWNER.compare_exchange(owner, UNLOCKED, Ordering::Release, Ordering::Relaxed).is_ok();
-    if restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
+    let suspended = OWNER
+        .compare_exchange(owner, UNLOCKED, Ordering::Release, Ordering::Relaxed)
+        .is_ok();
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nomem, nostack)); }
+    }
     suspended
 }
 
 /// Reacquires ownership after a task previously suspended it.
 pub fn resume_current(suspended: bool) -> Result<(), LockError> {
-    if suspended { acquire_raw().map(|_| ())?; }
+    if suspended {
+        acquire_raw().map(|_| ())?;
+    }
     Ok(())
 }
 
