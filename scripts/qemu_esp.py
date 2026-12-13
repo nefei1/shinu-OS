@@ -51,21 +51,15 @@ def _read_gpt(path: Path) -> tuple[int, int, bytes]:
             raise InstallError("disk must have exactly one protective GPT MBR entry")
         protective_entry = mbr[446 + protective[0] * 16:462 + protective[0] * 16]
         start_lba, sector_count = struct.unpack_from("<II", protective_entry, 8)
-        extra_entries = [
-            mbr[446 + index * 16:462 + index * 16]
+        extra_types = [
+            mbr[446 + index * 16 + 4]
             for index in range(4) if index != protective[0]
         ]
         if (
             protective_entry[0] != 0 or start_lba != 1 or
-            sector_count != min(sectors - 1, 0xFFFFFFFF) or
-            any(any(entry) for entry in extra_entries)
+            not 0 < sector_count <= sectors - 1 or any(extra_types)
         ):
-            raise InstallError(
-                "protective MBR contains invalid or hybrid partition entries "
-                f"(status={protective_entry[0]}, start={start_lba}, "
-                f"size={sector_count}, expected={min(sectors - 1, 0xFFFFFFFF)}, "
-                f"extra={[entry.hex() for entry in extra_entries]})"
-            )
+            raise InstallError("protective MBR contains invalid or hybrid partition entries")
         entries, first_usable, last_usable = qemu_disk._validate_gpt(image, sectors)
         entry_sectors = qemu_disk.GPT_ENTRY_SECTORS
         for lba, expected_entries in ((1, 2), (sectors - 1, sectors - 1 - entry_sectors)):
@@ -267,15 +261,17 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         if not esp.directory("::/EFI"):
             raise InstallError("ESP is missing its EFI directory")
         for target in FILES.values():
-            if esp.directory("::" + target):
+            if esp.directory("::" + target) and not esp.exists("::" + target):
                 raise InstallError(f"directory already occupies Shinu boot-file path {target}")
         esp.mkdir("::/EFI/BOOT")
         esp.mkdir("::/boot")
-        esp.mkdir("::EFI/SHINU")
+        esp.mkdir("::/EFI/SHINU")
         esp.mkdir(f"::{STAGE}")
         esp.mkdir(f"::{BACKUP}")
         esp.mkdir("::/boot/limine")
 
+        if esp.directory("::" + MANIFEST) or esp.directory("::" + TRANSACTION):
+            raise InstallError("an ESP state-file path is occupied by a directory")
         manifest = _read_json(esp, f"::{MANIFEST}", temp)
         transaction = _read_json(esp, f"::{TRANSACTION}", temp)
         desired = {
