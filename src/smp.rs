@@ -447,6 +447,8 @@ fn transition_cpu_state(local: &CpuLocal, from: CpuState, to: CpuState) -> bool 
 
 fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
+        local.scheduler_online.store(false, Ordering::Release);
+        local.reschedule_pending.store(false, Ordering::Release);
         let mut current = local.state();
         loop {
             if !is_valid_transition(current, CpuState::Failed) {
@@ -472,7 +474,13 @@ const AP_SCHEDULER_ONLINE: u8 = 4;
 const AP_SCHEDULER_TIMEOUT: usize = 2_000_000_000;
 
 pub fn scheduler_online(index: usize) -> bool {
-    local_at(index).is_some_and(|local| local.scheduler_online.load(Ordering::Acquire))
+    local_at(index).is_some_and(|local| {
+        local.state() == CpuState::Online && local.scheduler_online.load(Ordering::Acquire)
+    })
+}
+
+pub fn cpu_state(index: usize) -> Option<CpuState> {
+    local_at(index).map(CpuLocal::state)
 }
 
 pub fn tlb_shootdown_acknowledgements() -> u64 {
@@ -495,7 +503,7 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
     let Some(local) = local_at(index) else {
         return false;
     };
-    if !local.scheduler_online.load(Ordering::Acquire) {
+    if !scheduler_online(index) {
         return false;
     }
     local.reschedule_pending.store(true, Ordering::Release);
@@ -640,6 +648,7 @@ pub(crate) fn mark_current_cpu_failed() {
     if let Some(index) = current_cpu_index() {
         if index != 0 {
             fail_cpu(index);
+            let _ = crate::kernel_lock::release_cpu(index);
         }
     }
 }
@@ -652,6 +661,7 @@ pub(crate) fn mark_cpu_failed_by_apic_id(apic_id: u8) {
         if let Some(local) = local_at(index) {
             if local.lapic_id == apic_id as u32 {
                 fail_cpu(index);
+                let _ = crate::kernel_lock::release_cpu(index);
                 return;
             }
         }

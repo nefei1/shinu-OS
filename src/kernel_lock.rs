@@ -104,6 +104,10 @@ pub fn resume_current(suspended: bool) -> Result<(), LockError> {
 /// Explicitly releases ownership before a non-returning task exit.
 pub fn release_current() -> bool { release_raw(current_owner()) }
 
+/// Releases ownership for a CPU identified by its logical index, including
+/// fatal NMI/exception paths where GS may not yet be trustworthy.
+pub fn release_cpu(cpu: usize) -> bool { release_raw(cpu) }
+
 impl Drop for KernelLockGuard {
     fn drop(&mut self) { let _ = release_raw(self.owner); }
 }
