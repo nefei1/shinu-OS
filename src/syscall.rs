@@ -110,6 +110,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             return;
         }
     };
+    crate::scheduler::reap_terminated_tasks();
 
     let number = unsafe { frame.add(14).read_volatile() };
     let first_argument = unsafe { frame.add(9).read_volatile() };

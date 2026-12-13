@@ -968,6 +968,53 @@ fn release_terminated_task_shared_handles(state: &mut SchedulerState, slot: usiz
     }
 }
 
+/// Reclaims terminated user-process resources from process context only.
+/// Callers may already own the global kernel lock; IRQ handlers must never call this.
+pub fn reap_terminated_tasks() {
+    if !REAP_PENDING.load(Ordering::Acquire) {
+        return;
+    }
+    if crate::interrupts::in_interrupt_context() {
+        crate::halt();
+    }
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
+    if !REAP_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let mut pending = false;
+    for slot in 0..state.task_count {
+        if state.tasks[slot].state != TaskState::Terminated || !state.tasks[slot].user_mode {
+            continue;
+        }
+        if state.current_tasks.contains(&slot) {
+            pending = true;
+            continue;
+        }
+
+        release_terminated_task_shared_handles(state, slot);
+        let task = &state.tasks[slot];
+        if !task.completion_consumed {
+            continue;
+        }
+        let task_id = TaskId {
+            slot,
+            generation: task.generation,
+        };
+        let has_waiter = state.tasks.iter().take(state.task_count)
+            .any(|waiter| waiter.waiting_for == Some(task_id));
+        if !has_waiter {
+            release_user_resources(state, slot);
+        }
+    }
+
+    if pending {
+        REAP_PENDING.store(true, Ordering::Release);
+    }
+}
+
 fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
     (1..state.task_count).find(|&slot| {
         if state.current_tasks.contains(&slot) {
@@ -975,7 +1022,14 @@ fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
         }
 
         let task = &state.tasks[slot];
-        if task.user_heap_quarantined
+        if task.user_mode
+            || task.address_space.is_some()
+            || task.user_pages.iter().any(Option::is_some)
+            || task.shared_handles.iter().any(Option::is_some)
+            || task.user_files.iter().any(Option::is_some)
+            || !task.mailbox.is_empty()
+            || !task.ipc_senders.is_empty()
+            || task.user_heap_quarantined
             || task.user_heap_page_owners.iter().any(Option::is_some)
             || task.user_mapping_quarantined
             || task.user_mapping_page_count != 0
@@ -1055,6 +1109,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
+            REAP_PENDING.store(true, Ordering::Release);
         }
     }
 
@@ -1090,6 +1145,7 @@ extern "C" fn worker_task(argument: usize) {
 
     loop {
         progress.fetch_add(1, Ordering::Relaxed);
+        reap_terminated_tasks();
         let observed_xmm0: u64;
         unsafe {
             // Keep the marker in XMM0 across HLT so timer-driven switches must
@@ -4058,17 +4114,10 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         }
     }
 
-    for slot in 0..state.task_count {
-        if state.current_tasks.contains(&slot) { continue; }
-        if state.tasks[slot].state == TaskState::Terminated && state.tasks[slot].user_mode {
-            release_terminated_task_shared_handles(state, slot);
-        }
-        let task = &state.tasks[slot];
-        if task.state != TaskState::Terminated || !task.user_mode || !task.completion_consumed { continue; }
-        let task_id = TaskId { slot, generation: task.generation };
-        let has_waiter = state.tasks.iter().take(state.task_count)
-            .any(|waiter| waiter.waiting_for == Some(task_id));
-        if !has_waiter { release_user_resources(state, slot); }
+    if state.tasks.iter().take(state.task_count)
+        .any(|task| task.state == TaskState::Terminated && task.user_mode)
+    {
+        REAP_PENDING.store(true, Ordering::Release);
     }
 
     let now = clock::ticks();

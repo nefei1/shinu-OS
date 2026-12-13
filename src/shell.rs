@@ -2537,6 +2537,7 @@ fn run_user_shell_if_available() {
             crate::halt();
         }
     };
+    crate::scheduler::reap_terminated_tasks();
     let mut file = match vfs::open(b"/bin/sh.elf") {
         Ok(file) => file,
         Err(_) => {
@@ -2714,6 +2715,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
 
     match crate::kernel_lock::acquire() {
         Ok(_kernel_lock) => {
+            crate::scheduler::reap_terminated_tasks();
             serial_write(b"SHINU_SHELL_READY\r\n");
             print_prompt();
         }
@@ -2734,6 +2736,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 }
                 match crate::kernel_lock::acquire() {
                     Ok(_kernel_lock) => {
+                        crate::scheduler::reap_terminated_tasks();
                         execute_command(&input[..command_length]);
                         print_prompt();
                     }
