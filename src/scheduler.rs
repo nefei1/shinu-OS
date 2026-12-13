@@ -53,7 +53,7 @@ impl SharedObject {
 
 
 const WORKER_TASKS: usize = 2;
-const TASK_STACK_SIZE: usize = 16 * 1024;
+const TASK_STACK_SIZE: usize = 64 * 1024;
 const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
@@ -188,6 +188,9 @@ impl Drop for UserPage {
 struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity> }
 impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None } } }
 
+// Keep the downward-growing embedded kernel stack physically first. Rust's
+// default representation may reorder fields and let stack use corrupt task state.
+#[repr(C)]
 struct Task {
     stack: ThreadStack,
     fx_state: FxState,

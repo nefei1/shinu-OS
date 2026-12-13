@@ -345,6 +345,10 @@ def main() -> int:
             args.timeout,
         )
 
+    final_log = args.log.read_text(errors="replace")
+    if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
+        raise RuntimeError("VFS directory registry invariant diagnostic appeared during userland exit")
+
     print("QEMU user shell: startup, filesystem syscall EFAULT handling, open-handle/CWD protection, lsof diagnostics, mkdir/touch/write/append/truncate/cat/cp/mv/ls/rm/rmdir, process CWD, spawn/wait, VFAT/UTF-8 listing, error recovery, exit and fallback verified")
     return 0
 

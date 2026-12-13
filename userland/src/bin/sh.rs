@@ -230,7 +230,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /BIN/<name>.ELF\nPipelines: command | command (up to four external commands)\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /bin/<name>.elf\nPipelines: command | command (up to four external commands)\n",
     );
 }
 
@@ -638,7 +638,7 @@ fn build_executable_path(
         return Ok(command.len());
     }
 
-    let prefix = b"/BIN/";
+    let prefix = b"/bin/";
     let suffix = b".ELF";
     let length = prefix.len() + command.len() + suffix.len();
     if length > MAX_PATH_LENGTH {
@@ -917,7 +917,7 @@ fn run_directory_syscall_self_test() {
 
     // Fill the process-wide descriptor table rather than assuming a fixed
     // number of slots are free after earlier self-tests have run.
-    let mut extra_descriptors = [-1i64; 4];
+    let mut extra_descriptors = [-1i64; 8];
     let mut extra_count = 0usize;
     loop {
         let opened = runtime::open(b"/readme.txt", OPEN_READ);
@@ -925,6 +925,13 @@ fn run_directory_syscall_self_test() {
             break;
         }
         if opened < 0 || extra_count == extra_descriptors.len() {
+            if opened < 0 {
+                write_error(b"SHINU_DIRECTORY_OPEN_ERROR=");
+                write_signed_to(STDERR, opened);
+                write_error(b"\n");
+            } else {
+                write_error(b"SHINU_DIRECTORY_EXTRA_CAPACITY_EXCEEDED\n");
+            }
             write_error(b"SHINU_DIRECTORY_SELFTEST_FAILED descriptor-allocation\n");
             let _ = runtime::close(directory as u64);
             for descriptor in extra_descriptors.iter().copied() {
@@ -977,6 +984,7 @@ fn run_file_handle_self_test(process_id: u64) -> bool {
     let renamed = b"/bin/.shinu-fs-selftest/renamed.txt";
 
     let file = runtime::open(source, runtime::OPEN_WRITE | runtime::OPEN_CREATE);
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILE_HANDLE_OPEN_RETURNED\n");
     if file < 3 || runtime::write_all(file as u64, b"alpha") != 5
         || runtime::ftruncate(file as u64, 3) != 0
         || runtime::close(file as u64) != 0
@@ -1244,9 +1252,16 @@ fn run_filesystem_mutation_self_test() {
     }
 
     let process_id = runtime::getpid() as u64;
-    if !run_file_handle_self_test(process_id)
-        || !run_directory_handle_self_test()
-        || !run_cwd_component_guard_self_test()
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILESYSTEM_MUTATION_BEGIN\n");
+    if !run_file_handle_self_test(process_id) {
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"SHINU_FILE_HANDLE_SELFTEST_OK\n");
+    if !run_directory_handle_self_test() {
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"SHINU_DIRECTORY_HANDLE_SELFTEST_OK\n");
+    if !run_cwd_component_guard_self_test()
         || !run_cwd_identity_alias_self_test(process_id)
         || !run_cwd_ancestor_lsof_self_test(process_id)
     {

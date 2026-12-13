@@ -428,6 +428,50 @@ impl Volume {
         }
     }
 
+    /// Returns free data capacity by counting unallocated entries in the active FAT.
+    pub fn free_bytes<B: BlockDevice>(&self, device: &mut B) -> Result<u64, Fat32Error> {
+        let fat_index = if self.mirrored_fats { 0 } else { u64::from(self.active_fat) };
+        let fat_offset = fat_index
+            .checked_mul(u64::from(self.fat_size_sectors))
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let entries_per_sector = SECTOR_SIZE / size_of_u32();
+        let last_cluster = u64::from(self.cluster_count)
+            .checked_add(1)
+            .ok_or(Fat32Error::CorruptVolume)?;
+        let mut free_clusters = 0u64;
+
+        for sector_offset in 0..self.fat_size_sectors {
+            let lba = self
+                .fat_start_lba
+                .checked_add(fat_offset)
+                .and_then(|base| base.checked_add(u64::from(sector_offset)))
+                .ok_or(Fat32Error::CorruptVolume)?;
+            let mut sector = [0u8; SECTOR_SIZE];
+            device.read_sectors(lba, &mut sector).map_err(Fat32Error::Block)?;
+            let first_cluster = u64::from(sector_offset) * entries_per_sector as u64;
+
+            for entry_index in 0..entries_per_sector {
+                let cluster = first_cluster + entry_index as u64;
+                if cluster < 2 {
+                    continue;
+                }
+                if cluster > last_cluster {
+                    break;
+                }
+                if read_u32(&sector, entry_index * size_of_u32())? & 0x0FFF_FFFF == 0 {
+                    free_clusters = free_clusters
+                        .checked_add(1)
+                        .ok_or(Fat32Error::CorruptVolume)?;
+                }
+            }
+        }
+
+        free_clusters
+            .checked_mul(u64::from(self.sectors_per_cluster))
+            .and_then(|sectors| sectors.checked_mul(SECTOR_SIZE as u64))
+            .ok_or(Fat32Error::CorruptVolume)
+    }
+
     fn is_valid_cluster(&self, cluster: u32) -> bool {
         cluster >= 2 && cluster <= self.cluster_count.saturating_add(1)
     }
