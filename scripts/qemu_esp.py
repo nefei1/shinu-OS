@@ -51,12 +51,21 @@ def _read_gpt(path: Path) -> tuple[int, int, bytes]:
             raise InstallError("disk must have exactly one protective GPT MBR entry")
         protective_entry = mbr[446 + protective[0] * 16:462 + protective[0] * 16]
         start_lba, sector_count = struct.unpack_from("<II", protective_entry, 8)
+        extra_entries = [
+            mbr[446 + index * 16:462 + index * 16]
+            for index in range(4) if index != protective[0]
+        ]
         if (
             protective_entry[0] != 0 or start_lba != 1 or
             sector_count != min(sectors - 1, 0xFFFFFFFF) or
-            any(mbr[446 + index * 16:462 + index * 16] for index in range(4) if index != protective[0])
+            any(any(entry) for entry in extra_entries)
         ):
-            raise InstallError("protective MBR contains invalid or hybrid partition entries")
+            raise InstallError(
+                "protective MBR contains invalid or hybrid partition entries "
+                f"(status={protective_entry[0]}, start={start_lba}, "
+                f"size={sector_count}, expected={min(sectors - 1, 0xFFFFFFFF)}, "
+                f"extra={[entry.hex() for entry in extra_entries]})"
+            )
         entries, first_usable, last_usable = qemu_disk._validate_gpt(image, sectors)
         entry_sectors = qemu_disk.GPT_ENTRY_SECTORS
         for lba, expected_entries in ((1, 2), (sectors - 1, sectors - 1 - entry_sectors)):
