@@ -776,6 +776,12 @@ pub fn disable() {
 // Minimal exception-path UART output. This path deliberately avoids string
 // literals and normal formatting helpers because a page fault can be caused by
 // an unmapped .rodata page, making those helpers fault recursively.
+fn exception_raw_write(message: &[u8]) {
+    for &byte in message {
+        exception_raw_byte(byte);
+    }
+}
+
 fn exception_raw_byte(byte: u8) {
     let mut remaining = 100_000u32;
     while remaining != 0 {
@@ -894,18 +900,18 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
             crate::smp::mark_cpu_failed_by_apic_id(apic_id);
         }
         if vector == 2 {
-            exception_raw_byte(b"NMI on CPU; stopping this processor.\r\n");
+            exception_raw_write(b"NMI on CPU; stopping this processor.\r\n");
         } else {
-            exception_raw_byte(b"Machine check on CPU; stopping this processor.\r\n");
+            exception_raw_write(b"Machine check on CPU; stopping this processor.\r\n");
         }
         halt();
     }
 
     if crate::smp::current_cpu_index().is_some_and(|index| index != 0) {
         crate::smp::mark_current_cpu_failed();
-        exception_raw_byte(b"Fatal exception on AP; stopping processor. Vector=");
+        exception_raw_write(b"Fatal exception on AP; stopping processor. Vector=");
         exception_raw_hex(vector);
-        exception_raw_byte(b"\r\n");
+        exception_raw_write(b"\r\n");
         halt();
     }
 
