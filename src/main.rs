@@ -657,7 +657,9 @@ pub extern "C" fn kernel_main() -> ! {
     let smp_discovered = match smp::initialize_bsp(MP_REQUEST.response(), cpu::local_apic_id()) {
         Ok(count) => count,
         Err(_) => {
-            serial_write(b"WARNING: Limine MP topology is invalid or unsupported; continuing BSP-only\r\n");
+            serial_write(
+                b"WARNING: Limine MP topology is invalid or unsupported; continuing BSP-only\r\n",
+            );
             1
         }
     };
