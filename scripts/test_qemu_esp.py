@@ -88,12 +88,13 @@ class QemuEspTests(unittest.TestCase):
                 image,
                 lambda entries, sectors: struct.pack_into("<Q", entries, 40, sectors + 10),
             )
-            with self.assertRaises(qemu_disk.ImageError):
+            with self.assertRaises(qemu_esp.InstallError):
                 qemu_esp._read_gpt(image)
 
     def test_rejects_truncated_disk_image(self):
         with tempfile.TemporaryDirectory() as directory:
-            image = self.make_disk(directory)
+            image = Path(directory) / "disk.img"
+            qemu_disk.ensure_disk_image(image, 3, 128)
             with image.open("r+b") as stream:
                 stream.truncate(image.stat().st_size - qemu_disk.SECTOR_SIZE)
             with self.assertRaises(qemu_disk.ImageError):
