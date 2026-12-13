@@ -31,14 +31,11 @@ struct BundleFile {
     expected_len: usize,
 }
 
-const SH: &[u8] =
-    include_bytes!("../target/userland/normal/x86_64-unknown-none/release/sh");
-const TEST: &[u8] =
-    include_bytes!("../target/userland/normal/x86_64-unknown-none/release/test");
+const SH: &[u8] = include_bytes!("../target/userland/normal/x86_64-unknown-none/release/sh");
+const TEST: &[u8] = include_bytes!("../target/userland/normal/x86_64-unknown-none/release/test");
 const CAPACITY: &[u8] =
     include_bytes!("../target/userland/normal/x86_64-unknown-none/release/capacity");
-const FAULT: &[u8] =
-    include_bytes!("../target/userland/normal/x86_64-unknown-none/release/fault");
+const FAULT: &[u8] = include_bytes!("../target/userland/normal/x86_64-unknown-none/release/fault");
 
 const SYSTEM_FILES: [BundleFile; 5] = [
     BundleFile {
@@ -118,9 +115,7 @@ fn existing_file_matches(
         Ok(mut file) => file_matches(&mut file, expected).map(Some),
         Err(error) if is_not_found(error) => Ok(None),
         Err(error) if is_path_type_conflict(error) => Err(InstallError::Conflict(path)),
-        Err(vfs::VfsError::Jfs(jfs::Error::AlreadyExists)) => {
-            Err(InstallError::Conflict(path))
-        }
+        Err(vfs::VfsError::Jfs(jfs::Error::AlreadyExists)) => Err(InstallError::Conflict(path)),
         Err(error) => Err(InstallError::Filesystem(error)),
     }
 }
@@ -148,8 +143,7 @@ fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallEr
     let mut offset = 0usize;
     while offset < expected.len() {
         let requested = (expected.len() - offset).min(buffer.len());
-        let count =
-            vfs::read(file, &mut buffer[..requested]).map_err(InstallError::Filesystem)?;
+        let count = vfs::read(file, &mut buffer[..requested]).map_err(InstallError::Filesystem)?;
         if count == 0 || count > requested {
             return Ok(false);
         }
@@ -172,8 +166,7 @@ fn write_payload(
     for chunk in contents.chunks(jfs::BLOCK_SIZE) {
         let mut offset = 0usize;
         while offset < chunk.len() {
-            let count =
-                vfs::write(file, &chunk[offset..]).map_err(InstallError::Filesystem)?;
+            let count = vfs::write(file, &chunk[offset..]).map_err(InstallError::Filesystem)?;
             if count == 0 || count > chunk.len() - offset {
                 return Err(InstallError::WriteFailed(path));
             }
@@ -229,9 +222,7 @@ fn ensure_directory(path: &'static [u8]) -> Result<bool, InstallError> {
     }
     match vfs::create_directory(path) {
         Ok(()) => Ok(true),
-        Err(vfs::VfsError::Jfs(jfs::Error::AlreadyExists)) if directory_exists(path)? => {
-            Ok(false)
-        }
+        Err(vfs::VfsError::Jfs(jfs::Error::AlreadyExists)) if directory_exists(path)? => Ok(false),
         Err(error) if is_path_type_conflict(error) => Err(InstallError::Conflict(path)),
         Err(error) => Err(InstallError::Filesystem(error)),
     }

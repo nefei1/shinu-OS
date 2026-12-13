@@ -64,9 +64,9 @@ mod syscall;
 mod terminal;
 mod tty;
 mod user;
-mod userland_bootstrap;
 mod user_layout;
 mod user_mapping;
+mod userland_bootstrap;
 mod vfs;
 mod virtio_blk;
 
