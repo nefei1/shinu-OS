@@ -461,9 +461,10 @@ fn fail_cpu(index: usize) {
 /// Releases validated APs, waits for their private initialization, and probes
 /// each online processor with one targeted fixed IPI. Shared kernel services
 /// and the scheduler remain owned exclusively by the BSP.
-pub fn start_aps(info: &AcpiInfo) -> SmpSummary {
+pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
     let discovered = CPU_COUNT.load(Ordering::Acquire);
     if discovered <= 1
+        || !stack_size_supported
         || !TOPOLOGY_VALID.load(Ordering::Acquire)
         || !apic::is_active()
     {
