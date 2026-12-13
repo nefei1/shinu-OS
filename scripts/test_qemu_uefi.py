@@ -73,12 +73,14 @@ class QemuUefiTests(unittest.TestCase):
         )
         self.assertEqual(command[command.index("-smp") + 1], "4")
 
-    def test_build_command_rejects_an_unsupported_cpu_count(self):
-        with self.assertRaises(qemu_uefi.FirmwareError):
-            qemu_uefi.build_command(
-                "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
-                Path("OVMF_VARS.fd"), "512M", cpus=17,
-            )
+    def test_build_command_rejects_unsupported_cpu_counts(self):
+        for cpus in (0, 17):
+            with self.subTest(cpus=cpus):
+                with self.assertRaises(qemu_uefi.FirmwareError):
+                    qemu_uefi.build_command(
+                        "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+                        Path("OVMF_VARS.fd"), "512M", cpus=cpus,
+                    )
 
 
 if __name__ == "__main__":

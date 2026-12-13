@@ -61,6 +61,7 @@ mod process;
 mod scheduler;
 mod shell;
 mod smp;
+mod smp_validation;
 mod syscall;
 mod terminal;
 mod tty;
@@ -664,6 +665,8 @@ pub extern "C" fn kernel_main() -> ! {
         }
     };
     serial_write(b"SMP logical CPUs discovered: ");
+    serial_write_u64(smp_discovered as u64);
+    serial_write(b"\r\nSHINU_SMP_DISCOVERED_CPUS=");
     serial_write_u64(smp_discovered as u64);
     serial_write(b"\r\nSHINU_SMP_DISCOVERY_READY\r\n");
 

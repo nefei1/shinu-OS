@@ -39,12 +39,13 @@ def run_boot(
     steps: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...],
     final_markers: tuple[str, ...],
     timeout: float,
+    cpus: int,
 ) -> str:
     log = directory / f"{name}.serial.log"
     qmp = directory / f"{name}.qmp"
     debug = directory / f"{name}.debug.log"
     command = qemu_uefi.build_command(
-        qemu, image, code, vars_image, "512M", f"file:{log}", qmp
+        qemu, image, code, vars_image, "512M", f"file:{log}", qmp, cpus=cpus
     )
     if "-cdrom" in command or any("iso" in item.lower() for item in command):
         raise AssertionError("direct-disk QEMU command unexpectedly references an ISO")
@@ -75,6 +76,19 @@ def run_boot(
                 process.wait(timeout=5)
 
 
+def assert_smp_markers(log: str, cpus: int, boot_name: str) -> None:
+    expected = (
+        f"SHINU_SMP_DISCOVERED_CPUS={cpus}",
+        f"SHINU_SMP_ONLINE_CPUS={cpus}",
+        f"SHINU_SMP_IPI_ACKS={cpus - 1}",
+        "SHINU_SMP_DISCOVERY_READY",
+        "SHINU_SMP_READY",
+    )
+    for marker in expected:
+        if marker not in log:
+            raise AssertionError(f"{boot_name} did not emit expected SMP marker: {marker}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True)
@@ -85,8 +99,11 @@ def main() -> int:
     parser.add_argument("--vars-template", type=Path)
     parser.add_argument("--vars-image", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=240)
     args = parser.parse_args()
+    if not 1 <= args.cpus <= 16:
+        parser.error("--cpus must be between 1 and 16")
 
     try:
         qemu_disk.ensure_disk_image(args.image, 8, 512)
@@ -115,7 +132,9 @@ def main() -> int:
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0",),
             args.timeout,
+            args.cpus,
         )
+        assert_smp_markers(first, args.cpus, "first direct-disk boot")
         for marker in (
             "SHINU_KERNEL_READY",
             "SHINU_VFS_JFS_PROVISIONED",
@@ -140,7 +159,9 @@ def main() -> int:
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0",),
             args.timeout,
+            args.cpus,
         )
+        assert_smp_markers(second, args.cpus, "direct-disk reboot")
         if "Enter size in whole GiB" in second or "SHINU_VFS_JFS_PROVISIONED" in second:
             raise AssertionError("direct-disk reboot unexpectedly repeated JFS provisioning")
         if "SHINU_VFS_JFS_READY" not in second or "SHINU_USER_SHELL_STARTED" not in second:
@@ -151,7 +172,10 @@ def main() -> int:
         if hash_esp(args.image, offset, esp_size) != esp_before:
             raise AssertionError("reboot changed the EFI System Partition")
 
-    print("Verified UEFI disk-only boot, first-run JFS provisioning, ring-3 userland, reboot persistence, and ESP preservation.")
+    print(
+        f"Verified {args.cpus}-CPU UEFI disk-only boot, SMP online/IPI markers, "
+        "first-run JFS provisioning, ring-3 userland, reboot persistence, and ESP preservation."
+    )
     return 0
 
 

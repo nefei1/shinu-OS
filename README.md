@@ -6,7 +6,8 @@ The project is under active kernel and userland development. It can boot through
 
 ## What works today
 
-- A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive single-CPU scheduling foundations.
+- A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive BSP-only scheduling foundations.
+- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; APs remain idle and shared kernel services remain BSP-only.
 - Isolated ring-3 ELF64 processes, a TTY, a user shell, and a small freestanding Rust userland.
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
 - Bounded process IPC, shared-memory objects, anonymous mappings, and pipes.

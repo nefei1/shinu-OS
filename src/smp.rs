@@ -10,35 +10,19 @@ use limine::{
     request::MpResponse,
 };
 
-use crate::{acpi::AcpiInfo, apic, cpu, fpu, gdt, interrupts};
+use crate::{
+    acpi::AcpiInfo, apic, cpu, fpu, gdt, interrupts,
+    smp_validation::{
+        is_valid_transition, madt_processor_matches, validate_cpu_array_pointer,
+        validate_cpu_record_pointer, validate_topology, CpuIdentity, CpuState, SmpError,
+        MAX_CPUS,
+    },
+};
 
-pub const MAX_CPUS: usize = 16;
 const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 const AP_START_TIMEOUT: usize = 20_000_000;
 const IPI_ACK_TIMEOUT: usize = 10_000_000;
-
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CpuState {
-    Empty = 0,
-    Discovered = 1,
-    Starting = 2,
-    Online = 3,
-    Failed = 4,
-}
-
-impl CpuState {
-    fn from_raw(value: u8) -> Self {
-        match value {
-            1 => Self::Discovered,
-            2 => Self::Starting,
-            3 => Self::Online,
-            4 => Self::Failed,
-            _ => Self::Empty,
-        }
-    }
-}
 
 #[repr(C, align(64))]
 pub struct CpuLocal {
@@ -131,31 +115,10 @@ struct RawMpRespData {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SmpError {
-    LocalApicIdentityUnavailable,
-    X2ApicEnabled,
-    InvalidCpuCount,
-    NullCpuArray,
-    NullCpuRecord,
-    UnsupportedApicId,
-    DuplicateProcessorUid,
-    DuplicateApicId,
-    MissingBootstrapProcessor,
-    AmbiguousBootstrapProcessor,
-    BootstrapIdentityMismatch,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SmpSummary {
     pub discovered_cpus: usize,
     pub online_cpus: usize,
     pub ipi_acknowledgements: usize,
-}
-
-#[derive(Clone, Copy)]
-struct CpuIdentity {
-    processor_uid: u32,
-    lapic_id: u32,
 }
 
 fn local_ptr(index: usize) -> *mut CpuLocal {
@@ -312,7 +275,12 @@ pub fn initialize_bsp(
         use_bsp_only(0, observed);
         return Err(SmpError::InvalidCpuCount);
     }
-    if cpus.is_null() || (cpus as usize) % align_of::<*const MpInfo>() != 0 {
+    if validate_cpu_array_pointer(
+        cpus.is_null(),
+        (cpus as usize) % align_of::<*const MpInfo>() == 0,
+    )
+    .is_err()
+    {
         use_bsp_only(0, observed);
         return Err(SmpError::NullCpuArray);
     }
@@ -322,55 +290,36 @@ pub fn initialize_bsp(
     }
 
     let count = cpu_count as usize;
-    let mut identities = [CpuIdentity {
-        processor_uid: 0,
-        lapic_id: 0,
-    }; MAX_CPUS];
+    let mut identities = [CpuIdentity::default(); MAX_CPUS];
     let mut pointers = [0usize; MAX_CPUS];
-    let mut bsp_index = None;
 
     for index in 0..count {
         let info = unsafe { ptr::read_volatile(cpus.add(index)) };
-        if info.is_null() || (info as usize) % align_of::<MpInfo>() != 0 {
+        if validate_cpu_record_pointer(
+            info.is_null(),
+            (info as usize) % align_of::<MpInfo>() == 0,
+        )
+        .is_err()
+        {
             use_bsp_only(0, observed);
             return Err(SmpError::NullCpuRecord);
         }
 
         let processor_uid = unsafe { ptr::addr_of!((*info).processor_id).read_volatile() };
         let lapic_id = unsafe { ptr::addr_of!((*info).lapic_id).read_volatile() };
-        if lapic_id > u8::MAX as u32 {
-            use_bsp_only(0, observed);
-            return Err(SmpError::UnsupportedApicId);
-        }
-
-        for previous in 0..index {
-            if identities[previous].processor_uid == processor_uid {
-                use_bsp_only(0, observed);
-                return Err(SmpError::DuplicateProcessorUid);
-            }
-            if identities[previous].lapic_id == lapic_id {
-                use_bsp_only(0, observed);
-                return Err(SmpError::DuplicateApicId);
-            }
-        }
-
         identities[index] = CpuIdentity {
             processor_uid,
             lapic_id,
         };
         pointers[index] = info as usize;
-
-        if lapic_id == bsp_lapic_id {
-            if bsp_index.replace(index).is_some() {
-                use_bsp_only(0, observed);
-                return Err(SmpError::AmbiguousBootstrapProcessor);
-            }
-        }
     }
 
-    let Some(bsp_index) = bsp_index else {
-        use_bsp_only(0, observed);
-        return Err(SmpError::MissingBootstrapProcessor);
+    let bsp_index = match validate_topology(&identities[..count], bsp_lapic_id, observed, false) {
+        Ok(index) => index,
+        Err(error) => {
+            use_bsp_only(0, observed);
+            return Err(error);
+        }
     };
 
     let bsp_identity = identities[bsp_index];
@@ -432,10 +381,13 @@ fn acpi_topology_matches(info: &AcpiInfo) -> bool {
         }
 
         if let Some(entry) = matching {
-            if entry.processor_uid as u32 != local.processor_uid
-                || entry.apic_id as u32 != local.lapic_id
-                || entry.flags & 0x3 == 0
-            {
+            if !madt_processor_matches(
+                local.processor_uid,
+                local.lapic_id,
+                entry.processor_uid as u32,
+                entry.apic_id as u32,
+                entry.flags,
+            ) {
                 return false;
             }
         }
@@ -444,9 +396,31 @@ fn acpi_topology_matches(info: &AcpiInfo) -> bool {
     true
 }
 
+fn transition_cpu_state(local: &CpuLocal, from: CpuState, to: CpuState) -> bool {
+    is_valid_transition(from, to)
+        && local
+            .state
+            .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
 fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
-        local.state.store(CpuState::Failed as u8, Ordering::Release);
+        let mut current = local.state();
+        loop {
+            if !is_valid_transition(current, CpuState::Failed) {
+                break;
+            }
+            match local.state.compare_exchange(
+                current as u8,
+                CpuState::Failed as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = CpuState::from_raw(actual),
+            }
+        }
     }
 }
 
@@ -504,16 +478,7 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
             fail_cpu(index);
             continue;
         };
-        if local
-            .state
-            .compare_exchange(
-                CpuState::Discovered as u8,
-                CpuState::Starting as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
+        if !transition_cpu_state(local, CpuState::Discovered, CpuState::Starting) {
             fail_cpu(index);
             continue;
         }
@@ -543,12 +508,7 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
         }
 
         if state != CpuState::Online {
-            let _ = local.state.compare_exchange(
-                CpuState::Starting as u8,
-                CpuState::Failed as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            let _ = transition_cpu_state(local, CpuState::Starting, CpuState::Failed);
         }
     }
 
@@ -650,16 +610,7 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         offline_halt();
     }
 
-    if local
-        .state
-        .compare_exchange(
-            CpuState::Starting as u8,
-            CpuState::Online as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
+    if !transition_cpu_state(local, CpuState::Starting, CpuState::Online) {
         offline_halt();
     }
 
