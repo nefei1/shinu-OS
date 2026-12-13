@@ -22,7 +22,7 @@ The system now needs to boot independently from that persistent disk without cha
 
 ## Update and recovery behavior
 
-The installer owns only the exact Shinu boot paths and its manifest, staging, transaction, and backup paths. Unknown files at active boot paths cause a conflict rather than an overwrite. Existing managed files must match the manifest before an update is allowed. New files are staged and read back before publication; the configuration is published after the loader and kernel, and the manifest is written only after active files pass read-back hash verification.
+The installer owns only the exact Shinu boot paths and its manifest, staging, transaction, and backup paths. Unknown files at active boot paths cause a conflict rather than an overwrite. Unmarked files at the reserved staging paths are also conflicts; a valid staging ownership marker names the exact temporary files that may be completed or discarded. Existing managed files must match the manifest before an update is allowed. New files are staged and read back before publication; the configuration is published after the loader and kernel, and the manifest is written only after active files pass read-back hash verification. The transaction record and staging marker allow interrupted staging, backup, publication, and manifest updates to be resumed or safely discarded while the previous active files remain verifiable.
 
 The writable OVMF variable store is separate from the packaged read-only VARS template. It is initialized only when the configured writable file does not exist and is preserved across make clean. The standard UEFI fallback path is authoritative for boot-file discovery; an NVRAM boot entry is not required.
 

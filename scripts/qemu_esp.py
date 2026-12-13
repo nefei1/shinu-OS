@@ -19,6 +19,7 @@ SECTOR = 512
 MANIFEST = "/EFI/SHINU/boot-manifest.json"
 TRANSACTION = "/EFI/SHINU/transaction.json"
 STAGE = "/EFI/SHINU/STAGE"
+STAGE_MARKER = f"{STAGE}/staging.json"
 BACKUP = "/EFI/SHINU/BACKUP"
 SCHEMA = 1
 FILES = {
@@ -252,6 +253,112 @@ def _manifest_matches_active(esp: Esp, manifest: dict, directory: Path) -> bool:
     return _verify_files(esp, files, directory)
 
 
+def _manifest_entries_valid(manifest: dict) -> bool:
+    files = manifest.get("files")
+    if not isinstance(files, dict) or set(files) != set(FILES):
+        return False
+    return all(
+        isinstance(files[name], dict) and
+        files[name].get("path") == FILES[name] and
+        isinstance(files[name].get("size"), int) and
+        isinstance(files[name].get("sha256"), str)
+        for name in FILES
+    )
+
+
+def _validate_transaction_record(record: dict) -> tuple[dict, dict, str, dict | None]:
+    transaction_id = record.get("id")
+    staged = record.get("staged")
+    backups = record.get("backups")
+    previous = record.get("previous")
+    if (
+        not isinstance(transaction_id, str) or len(transaction_id) != 32 or
+        any(character not in "0123456789abcdef" for character in transaction_id) or
+        not isinstance(staged, dict) or set(staged) != set(FILES) or
+        not isinstance(backups, dict) or set(backups) != set(FILES) or
+        (previous is not None and not isinstance(previous, dict))
+    ):
+        raise InstallError("ESP staging ownership record is malformed")
+    for name, metadata in staged.items():
+        if (
+            not isinstance(metadata, dict) or
+            metadata.get("path") != f"{STAGE}/pending-{name}" or
+            not isinstance(metadata.get("size"), int) or
+            not isinstance(metadata.get("sha256"), str) or
+            len(metadata["sha256"]) != 64
+        ):
+            raise InstallError("ESP staging ownership record has invalid file metadata")
+        backup_path = backups[name]
+        if backup_path is not None and backup_path != f"{BACKUP}/{transaction_id}-{name}":
+            raise InstallError("ESP staging ownership record references an unsafe backup path")
+    return staged, backups, transaction_id, previous
+
+
+def _verify_backups(
+    esp: Esp, previous: dict | None, backups: dict, directory: Path
+) -> bool:
+    if previous is None:
+        return all(path is None for path in backups.values())
+    if not _manifest_entries_valid(previous):
+        return False
+    for name, backup_path in backups.items():
+        if backup_path is None:
+            return False
+        data = _read_esp(esp, backup_path, directory)
+        metadata = previous["files"][name]
+        if (
+            data is None or len(data) != metadata["size"] or
+            hashlib.sha256(data).hexdigest() != metadata["sha256"]
+        ):
+            return False
+    return True
+
+
+def _manifest_matches_record(
+    esp: Esp, manifest: dict, staged: dict, directory: Path
+) -> bool:
+    if not _manifest_entries_valid(manifest):
+        return False
+    for name in FILES:
+        active = manifest["files"][name]
+        pending = staged[name]
+        if active["size"] != pending["size"] or active["sha256"] != pending["sha256"]:
+            return False
+    return _manifest_matches_active(esp, manifest, directory)
+
+
+def _active_state_is_intact(esp: Esp, manifest: dict | None, directory: Path) -> bool:
+    if manifest is not None:
+        return _manifest_matches_active(esp, manifest, directory)
+    return all(not esp.exists(f"::{target}") for target in FILES.values())
+
+
+def _restore_manifest(esp: Esp, manifest: dict, directory: Path) -> None:
+    restored = directory / "restored-manifest.json"
+    restored.write_bytes(_json_bytes(manifest))
+    esp.put(restored, f"::{MANIFEST}")
+
+
+def _discard_uncommitted_staging(
+    esp: Esp, record: dict, manifest: dict | None, directory: Path
+) -> None:
+    staged, backups, _, _ = _validate_transaction_record(record)
+    if not _active_state_is_intact(esp, manifest, directory):
+        raise InstallError("staging state exists but active boot files changed without a valid transaction")
+    for metadata in staged.values():
+        esp.delete(f"::{metadata['path']}")
+    retained_backups = set()
+    if manifest is not None and isinstance(manifest.get("previous"), dict):
+        retained_backups = {
+            value for value in manifest["previous"].values() if isinstance(value, str)
+        }
+    for backup_path in backups.values():
+        if backup_path is not None and backup_path not in retained_backups:
+            esp.delete("::" + backup_path)
+    esp.delete("::" + STAGE_MARKER)
+    esp.delete(f"::{TRANSACTION}")
+
+
 def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
     for utility in ("mcopy", "mmd", "mdir", "mdel"):
         if shutil.which(utility) is None:
@@ -286,11 +393,12 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         esp.mkdir(f"::{BACKUP}")
         esp.mkdir("::/boot/limine")
 
-        if (
-            (esp.directory("::" + MANIFEST) and not esp.exists("::" + MANIFEST)) or
-            (esp.directory("::" + TRANSACTION) and not esp.exists("::" + TRANSACTION))
+        state_paths = (MANIFEST, TRANSACTION, STAGE_MARKER)
+        if any(
+            esp.directory("::" + path) and not esp.exists("::" + path)
+            for path in state_paths
         ):
-            raise InstallError("an ESP state-file path is occupied by a directory")
+            raise InstallError("an ESP installer-state path is occupied by a directory")
         transaction_error = None
         try:
             transaction = _read_json(esp, f"::{TRANSACTION}", temp)
@@ -298,23 +406,81 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
             transaction = None
             transaction_error = error
         try:
-            manifest = _read_json(esp, f"::{MANIFEST}", temp)
+            marker_record = _read_json(esp, f"::{STAGE_MARKER}", temp)
         except InstallError:
             if transaction is None:
                 raise
-            # A valid transaction is sufficient to republish a manifest interrupted
-            # after the active boot files were verified and written.
+            marker_record = None
+        try:
+            manifest = _read_json(esp, f"::{MANIFEST}", temp)
+        except InstallError:
+            if transaction is None and marker_record is None:
+                raise
             manifest = None
+
         if transaction_error is not None:
-            if (
-                (manifest is not None and _manifest_matches_active(esp, manifest, temp)) or
-                (manifest is None and all(not esp.exists(f"::{target}") for target in FILES.values()))
-            ):
-                # The journal was interrupted before publication; active files are
-                # still intact, so discard it and retry from the deterministic stage.
+            if marker_record is not None:
+                marker_staged, marker_backups, _, marker_previous = _validate_transaction_record(marker_record)
+                if (
+                    _verify_files(esp, marker_staged, temp) and
+                    _verify_backups(esp, marker_previous, marker_backups, temp)
+                ):
+                    transaction = marker_record
+                    recovered_journal = temp / "transaction.json"
+                    recovered_journal.write_bytes(_json_bytes(transaction))
+                    esp.put(recovered_journal, f"::{TRANSACTION}")
+                elif (
+                    manifest is not None and
+                    _manifest_matches_record(esp, manifest, marker_staged, temp)
+                ):
+                    if not _verify_backups(esp, marker_previous, marker_backups, temp):
+                        raise InstallError("committed boot files are missing their retained recovery copy")
+                    _discard_uncommitted_staging(esp, marker_record, manifest, temp)
+                    marker_record = None
+                elif _active_state_is_intact(esp, manifest or marker_previous, temp):
+                    esp.delete(f"::{TRANSACTION}")
+                    _discard_uncommitted_staging(esp, marker_record, manifest or marker_previous, temp)
+                    if manifest is None and marker_previous is not None:
+                        _restore_manifest(esp, marker_previous, temp)
+                        manifest = marker_previous
+                    marker_record = None
+                else:
+                    raise transaction_error
+            elif _active_state_is_intact(esp, manifest, temp):
                 esp.delete(f"::{TRANSACTION}")
             else:
                 raise transaction_error
+
+        if transaction is None and marker_record is not None:
+            marker_staged, marker_backups, _, marker_previous = _validate_transaction_record(marker_record)
+            stage_complete = _verify_files(esp, marker_staged, temp)
+            backups_complete = _verify_backups(esp, marker_previous, marker_backups, temp)
+            if (
+                manifest is not None and
+                _manifest_matches_record(esp, manifest, marker_staged, temp)
+            ):
+                if not backups_complete:
+                    raise InstallError("committed boot files are missing their retained recovery copy")
+                _discard_uncommitted_staging(esp, marker_record, manifest, temp)
+                marker_record = None
+            elif stage_complete and backups_complete:
+                transaction = marker_record
+                recovered_journal = temp / "transaction.json"
+                recovered_journal.write_bytes(_json_bytes(transaction))
+                esp.put(recovered_journal, f"::{TRANSACTION}")
+            elif _active_state_is_intact(esp, manifest or marker_previous, temp):
+                _discard_uncommitted_staging(esp, marker_record, manifest or marker_previous, temp)
+                if manifest is None and marker_previous is not None:
+                    _restore_manifest(esp, marker_previous, temp)
+                    manifest = marker_previous
+                marker_record = None
+            else:
+                raise InstallError("incomplete staging state cannot be recovered without changing active files")
+
+        if transaction is None and marker_record is None and any(
+            esp.exists(f"::{STAGE}/pending-{name}") for name in FILES
+        ):
+            raise InstallError("unrecognized files occupy installer staging paths; refusing to overwrite")
         desired = {
             "schema": SCHEMA,
             "files": {
@@ -330,26 +496,28 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         requested_files = desired["files"]
         resuming_transaction = transaction is not None
         if transaction is not None:
-            staged = transaction.get("staged")
-            if not isinstance(staged, dict) or set(staged) != set(FILES):
-                raise InstallError("interrupted install journal is malformed; manual recovery required")
-            for name, metadata in staged.items():
-                stage_path = metadata.get("path", "") if isinstance(metadata, dict) else ""
-                if (
-                    not isinstance(metadata, dict) or
-                    not isinstance(stage_path, str) or
-                    not stage_path.startswith(STAGE + "/") or
-                    ".." in stage_path.split("/") or
-                    stage_path.count("/") != STAGE.count("/") + 1 or
-                    not stage_path.endswith("-" + name)
-                ):
-                    raise InstallError("interrupted install journal references an unsafe staging path")
-                if not isinstance(metadata.get("size"), int) or not isinstance(metadata.get("sha256"), str):
-                    raise InstallError("interrupted install journal has invalid file metadata")
-            if not _verify_files(esp, staged, temp):
-                raise InstallError("staged boot files are incomplete; previous installation retained for manual recovery")
-            desired = {"schema": SCHEMA, "files": staged}
-        else:
+            staged, backups, transaction_id, previous = _validate_transaction_record(transaction)
+            stage_complete = _verify_files(esp, staged, temp)
+            backups_complete = _verify_backups(esp, previous, backups, temp)
+            if not stage_complete or not backups_complete:
+                if manifest is not None and _manifest_matches_record(esp, manifest, staged, temp):
+                    if not backups_complete:
+                        raise InstallError("committed boot files are missing their retained recovery copy")
+                    _discard_uncommitted_staging(esp, transaction, manifest, temp)
+                    transaction = None
+                    resuming_transaction = False
+                elif _active_state_is_intact(esp, manifest or previous, temp):
+                    _discard_uncommitted_staging(esp, transaction, manifest or previous, temp)
+                    if manifest is None and previous is not None:
+                        _restore_manifest(esp, previous, temp)
+                        manifest = previous
+                    transaction = None
+                    resuming_transaction = False
+                else:
+                    raise InstallError("staged boot files or recovery copies are incomplete; manual recovery required")
+            if transaction is not None:
+                desired = {"schema": SCHEMA, "files": staged}
+        if transaction is None:
             if manifest is None:
                 for target in FILES.values():
                     if esp.exists(f"::{target}"):
@@ -360,38 +528,48 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                 print("Shinu UEFI boot files are already current.")
                 return False
 
-            transaction_id = "pending"
+            transaction_id = uuid.uuid4().hex
             staged_paths = {}
             backup_paths = {}
-            for name, source in sources.items():
-                stage_path = f"{STAGE}/{transaction_id}-{name}"
-                esp.put(source, f"::{stage_path}")
+            for name in sources:
                 staged_paths[name] = {
                     **desired["files"][name],
-                    "path": stage_path,
+                    "path": f"{STAGE}/pending-{name}",
                 }
-                backup_path = f"{BACKUP}/previous-{name}"
-                if manifest is not None and esp.exists(f"::{FILES[name]}"):
-                    with tempfile.TemporaryDirectory(prefix="shinu-backup-") as backup_temp:
-                        local = Path(backup_temp) / name
-                        if not esp.get(f"::{FILES[name]}", local):
-                            raise InstallError(f"could not read existing managed file {FILES[name]} for backup")
-                        esp.put(local, f"::{backup_path}")
-                        with tempfile.TemporaryDirectory(prefix="shinu-backup-check-") as verify_temp:
-                            copied = Path(verify_temp) / name
-                            if not esp.get(f"::{backup_path}", copied) or _digest(copied) != _digest(local):
-                                raise InstallError(f"could not verify recovery copy for {FILES[name]}")
-                    backup_paths[name] = backup_path
-                else:
-                    backup_paths[name] = None
+                backup_paths[name] = (
+                    f"{BACKUP}/{transaction_id}-{name}"
+                    if manifest is not None and esp.exists(f"::{FILES[name]}")
+                    else None
+                )
 
-            if not _verify_files(esp, staged_paths, temp):
-                raise InstallError("staged ESP files failed read-back verification")
             journal = {
                 "schema": SCHEMA,
+                "id": transaction_id,
                 "staged": staged_paths,
                 "backups": backup_paths,
+                "previous": manifest,
             }
+            marker_file = temp / "staging.json"
+            marker_file.write_bytes(_json_bytes(journal))
+            esp.put(marker_file, f"::{STAGE_MARKER}")
+
+            for name, source in sources.items():
+                esp.put(source, f"::{staged_paths[name]['path']}")
+            if not _verify_files(esp, staged_paths, temp):
+                raise InstallError("staged ESP files failed read-back verification")
+
+            for name, backup_path in backup_paths.items():
+                if backup_path is None:
+                    continue
+                with tempfile.TemporaryDirectory(prefix="shinu-backup-") as backup_temp:
+                    local = Path(backup_temp) / name
+                    if not esp.get(f"::{FILES[name]}", local):
+                        raise InstallError(f"could not read existing managed file {FILES[name]} for backup")
+                    esp.put(local, f"::{backup_path}")
+                    with tempfile.TemporaryDirectory(prefix="shinu-backup-check-") as verify_temp:
+                        copied = Path(verify_temp) / name
+                        if not esp.get(f"::{backup_path}", copied) or _digest(copied) != _digest(local):
+                            raise InstallError(f"could not verify recovery copy for {FILES[name]}")
             journal_file = temp / "transaction.json"
             journal_file.write_bytes(_json_bytes(journal))
             esp.put(journal_file, f"::{TRANSACTION}")
@@ -427,7 +605,17 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         manifest_file = temp / "manifest.json"
         manifest_file.write_bytes(_json_bytes(final_manifest))
         esp.put(manifest_file, f"::{MANIFEST}")
+        previous_manifest = transaction.get("previous")
+        new_backups = set(transaction.get("backups", {}).values())
+        if isinstance(previous_manifest, dict) and isinstance(previous_manifest.get("previous"), dict):
+            for old_backup in previous_manifest["previous"].values():
+                if isinstance(old_backup, str) and old_backup not in new_backups:
+                    esp.delete("::" + old_backup)
         esp.delete(f"::{TRANSACTION}")
+        for metadata in desired["files"].values():
+            esp.delete("::" + metadata["path"])
+        if esp.exists("::" + STAGE_MARKER):
+            esp.delete("::" + STAGE_MARKER)
         print("Installed and verified Shinu UEFI boot files in the ESP.")
         if resuming_transaction and any(
             requested_files[name]["size"] != desired["files"][name]["size"] or

@@ -82,6 +82,23 @@ class QemuEspTests(unittest.TestCase):
             stale_stage = root / "stale-stage"
             stale_stage.write_bytes(b"partial interrupted staging file")
             esp.put(stale_stage, "::/EFI/SHINU/STAGE/pending-kernel")
+            stage_record = {
+                "schema": qemu_esp.SCHEMA,
+                "id": "a" * 32,
+                "staged": {
+                    name: {
+                        "path": f"{qemu_esp.STAGE}/pending-{name}",
+                        "size": source.stat().st_size,
+                        "sha256": qemu_esp._digest(source),
+                    }
+                    for name, source in (("loader", loader), ("kernel", kernel), ("config", config))
+                },
+                "backups": {"loader": None, "kernel": None, "config": None},
+                "previous": None,
+            }
+            stage_marker = root / "staging.json"
+            stage_marker.write_bytes(qemu_esp._json_bytes(stage_record))
+            esp.put(stage_marker, "::" + qemu_esp.STAGE_MARKER)
 
             with image.open("r+b") as stream:
                 stream.seek(700 * 1024**2)
@@ -105,9 +122,8 @@ class QemuEspTests(unittest.TestCase):
                 installed = verify / "kernel"
                 self.assertTrue(esp.get("::/boot/shinu-kernel", installed))
                 self.assertEqual(installed.read_bytes(), kernel.read_bytes())
-                staged_kernel = verify / "staged-kernel"
-                self.assertTrue(esp.get("::/EFI/SHINU/STAGE/pending-kernel", staged_kernel))
-                self.assertEqual(staged_kernel.read_bytes(), kernel.read_bytes())
+                self.assertFalse(esp.exists("::/EFI/SHINU/STAGE/pending-kernel"))
+                self.assertFalse(esp.exists("::" + qemu_esp.STAGE_MARKER))
                 manifest_file = verify / "manifest"
                 self.assertTrue(esp.get("::/EFI/SHINU/boot-manifest.json", manifest_file))
                 import json
@@ -162,12 +178,16 @@ class QemuEspTests(unittest.TestCase):
                     "sha256": qemu_esp._digest(source),
                 }
             journal = root / "transaction.json"
-            journal.write_bytes(qemu_esp._json_bytes({
+            journal_record = {
                 "schema": qemu_esp.SCHEMA,
+                "id": "b" * 32,
                 "staged": staged,
                 "backups": {"loader": None, "kernel": None, "config": None},
-            }))
+                "previous": None,
+            }
+            journal.write_bytes(qemu_esp._json_bytes(journal_record))
             esp.put(journal, "::" + qemu_esp.TRANSACTION)
+            esp.put(journal, "::" + qemu_esp.STAGE_MARKER)
             broken_manifest = root / "broken-manifest.json"
             broken_manifest.write_bytes(b"{partial")
             esp.put(broken_manifest, "::" + qemu_esp.MANIFEST)
