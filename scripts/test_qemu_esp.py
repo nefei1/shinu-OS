@@ -168,6 +168,9 @@ class QemuEspTests(unittest.TestCase):
                 "backups": {"loader": None, "kernel": None, "config": None},
             }))
             esp.put(journal, "::" + qemu_esp.TRANSACTION)
+            broken_manifest = root / "broken-manifest.json"
+            broken_manifest.write_bytes(b"{partial")
+            esp.put(broken_manifest, "::" + qemu_esp.MANIFEST)
 
             # Simulate a crash after the loader was published but before kernel/config.
             esp.put(loader, "::" + qemu_esp.FILES["loader"])
@@ -179,6 +182,32 @@ class QemuEspTests(unittest.TestCase):
                     installed = verify / name
                     self.assertTrue(esp.get("::" + qemu_esp.FILES[name], installed))
                     self.assertEqual(installed.read_bytes(), source.read_bytes())
+            self.assertFalse(esp.exists("::" + qemu_esp.TRANSACTION))
+
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("mcopy", "mmd", "mdir", "mdel")),
+        "mtools is required for interrupted-journal recovery",
+    )
+    def test_discards_incomplete_journal_when_active_manifest_is_intact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = self.make_disk(directory)
+            loader = root / "BOOTX64.EFI"
+            kernel = root / "shinu-kernel"
+            config = root / "limine.conf"
+            loader.write_bytes(b"EFI-LOADER-STABLE")
+            kernel.write_bytes(b"KERNEL-STABLE" * 100)
+            config.write_text("timeout: 3\n/Shinu OS\nprotocol: limine\nkernel_path: boot():/boot/shinu-kernel\n")
+            self.assertTrue(qemu_esp.install(image, loader, kernel, config))
+
+            offset, _, _ = qemu_esp._read_gpt(image)
+            esp = qemu_esp.Esp(image, offset)
+            corrupt = root / "corrupt-transaction.json"
+            corrupt.write_bytes(b"{incomplete")
+            esp.put(corrupt, "::" + qemu_esp.TRANSACTION)
+
+            self.assertFalse(qemu_esp.install(image, loader, kernel, config))
             self.assertFalse(esp.exists("::" + qemu_esp.TRANSACTION))
 
 

@@ -236,6 +236,22 @@ def _verify_files(esp: Esp, entries: dict, directory: Path) -> bool:
     return True
 
 
+def _manifest_matches_active(esp: Esp, manifest: dict, directory: Path) -> bool:
+    files = manifest.get("files")
+    if not isinstance(files, dict) or set(files) != set(FILES):
+        return False
+    for name in FILES:
+        metadata = files[name]
+        if (
+            not isinstance(metadata, dict) or
+            metadata.get("path") != FILES[name] or
+            not isinstance(metadata.get("size"), int) or
+            not isinstance(metadata.get("sha256"), str)
+        ):
+            return False
+    return _verify_files(esp, files, directory)
+
+
 def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
     for utility in ("mcopy", "mmd", "mdir", "mdel"):
         if shutil.which(utility) is None:
@@ -275,8 +291,30 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
             (esp.directory("::" + TRANSACTION) and not esp.exists("::" + TRANSACTION))
         ):
             raise InstallError("an ESP state-file path is occupied by a directory")
-        manifest = _read_json(esp, f"::{MANIFEST}", temp)
-        transaction = _read_json(esp, f"::{TRANSACTION}", temp)
+        transaction_error = None
+        try:
+            transaction = _read_json(esp, f"::{TRANSACTION}", temp)
+        except InstallError as error:
+            transaction = None
+            transaction_error = error
+        try:
+            manifest = _read_json(esp, f"::{MANIFEST}", temp)
+        except InstallError:
+            if transaction is None:
+                raise
+            # A valid transaction is sufficient to republish a manifest interrupted
+            # after the active boot files were verified and written.
+            manifest = None
+        if transaction_error is not None:
+            if (
+                (manifest is not None and _manifest_matches_active(esp, manifest, temp)) or
+                (manifest is None and all(not esp.exists(f"::{target}") for target in FILES.values()))
+            ):
+                # The journal was interrupted before publication; active files are
+                # still intact, so discard it and retry from the deterministic stage.
+                esp.delete(f"::{TRANSACTION}")
+            else:
+                raise transaction_error
         desired = {
             "schema": SCHEMA,
             "files": {
@@ -316,18 +354,7 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
                 for target in FILES.values():
                     if esp.exists(f"::{target}"):
                         raise InstallError(f"unmanaged file already occupies {target}; refusing to overwrite")
-            elif (
-                not isinstance(manifest.get("files"), dict) or
-                set(manifest["files"]) != set(FILES) or
-                any(
-                    not isinstance(manifest["files"][name], dict) or
-                    manifest["files"][name].get("path") != FILES[name] or
-                    not isinstance(manifest["files"][name].get("size"), int) or
-                    not isinstance(manifest["files"][name].get("sha256"), str)
-                    for name in FILES
-                ) or
-                not _verify_files(esp, manifest["files"], temp)
-            ):
+            elif not _manifest_matches_active(esp, manifest, temp):
                 raise InstallError("installed Shinu files do not match their manifest; refusing to overwrite")
             if manifest is not None and manifest.get("files") == desired["files"] and _verify_files(esp, desired["files"], temp):
                 print("Shinu UEFI boot files are already current.")
