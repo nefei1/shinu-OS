@@ -270,7 +270,10 @@ def install(image: Path, loader: Path, kernel: Path, config: Path) -> bool:
         esp.mkdir(f"::{BACKUP}")
         esp.mkdir("::/boot/limine")
 
-        if esp.directory("::" + MANIFEST) or esp.directory("::" + TRANSACTION):
+        if (
+            (esp.directory("::" + MANIFEST) and not esp.exists("::" + MANIFEST)) or
+            (esp.directory("::" + TRANSACTION) and not esp.exists("::" + TRANSACTION))
+        ):
             raise InstallError("an ESP state-file path is occupied by a directory")
         manifest = _read_json(esp, f"::{MANIFEST}", temp)
         transaction = _read_json(esp, f"::{TRANSACTION}", temp)
