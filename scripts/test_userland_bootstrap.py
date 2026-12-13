@@ -21,7 +21,29 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         self.assertIn("USERLAND_NORMAL_TARGET_DIR ?= target/userland/normal", makefile)
         self.assertIn("USERLAND_TEST_TARGET_DIR ?= target/userland/test", makefile)
         self.assertIn('CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))"', makefile)
-        self.assertIn("CARGO_TARGET_DIR=../$(USERLAND_TEST_TARGET_DIR)", makefile)
+        self.assertIn('USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))', makefile)
+        self.assertIn('CARGO_TARGET_DIR="$(USERLAND_TEST_TARGET_DIR_ABS)"', makefile)
+
+    def test_absolute_self_test_target_override_is_used_consistently(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            custom_target = Path(temporary) / "custom-userland-test"
+            make_result = subprocess.run(
+                [
+                    "make",
+                    "-n",
+                    "userland-test",
+                    f"USERLAND_TEST_TARGET_DIR={custom_target}",
+                ],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            expected_bin = custom_target / "x86_64-unknown-none" / "release"
+            self.assertIn(f'CARGO_TARGET_DIR="{custom_target}"', make_result.stdout)
+            for name in ("sh", "test", "capacity", "fault"):
+                self.assertIn(f"{expected_bin / name}", make_result.stdout)
 
     def test_kernel_bundle_uses_the_configured_normal_build_directory(self) -> None:
         source = (ROOT / "src/userland_bootstrap.rs").read_text()
