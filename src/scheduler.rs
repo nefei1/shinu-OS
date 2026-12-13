@@ -221,6 +221,7 @@ struct Task {
     exit_code: Option<i64>,
     state: TaskState,
     owner_cpu: usize,
+    terminated_cleanup_done: bool,
 }
 
 impl Task {
@@ -257,6 +258,7 @@ impl Task {
             exit_code: None,
             state: TaskState::Empty,
             owner_cpu: 0,
+            terminated_cleanup_done: false,
         }
     }
 }
