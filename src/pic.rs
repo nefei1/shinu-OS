@@ -309,7 +309,7 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
         || vector == LOCAL_APIC_TIMER_VECTOR
         || (vector == u64::from(interrupts::IPI_VECTOR) && crate::smp::take_reschedule_pending());
     if scheduler_interrupt {
-        if let Some(_kernel_lock) = crate::kernel_lock::try_acquire_irq() {
+        if let Some(kernel_lock) = crate::kernel_lock::try_acquire_irq() {
             if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
                 crate::serial_write_irq_safe(b"SHINU_TIMER_KERNEL_LOCK=ACQUIRED\\r\\n");
                 crate::serial_write_irq_safe(b"SHINU_TIMER_SCHEDULER_ONLINE=");
@@ -319,6 +319,8 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
                 crate::serial_write_irq_safe(b"\\r\\n");
             }
             let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
+            // Release before the assembly epilogue switches to another task.
+            drop(kernel_lock);
             IrqReturn {
                 stack_pointer: switch.stack_pointer,
                 fx_state: switch.fx_state,
