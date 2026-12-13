@@ -41,6 +41,8 @@ pub struct CpuLocal {
     scheduler_timer_count: AtomicU32,
     scheduler_online: AtomicBool,
     reschedule_pending: AtomicBool,
+    reschedule_request_generation: AtomicU64,
+    reschedule_ack_generation: AtomicU64,
     tlb_request_generation: AtomicU64,
     tlb_ack_generation: AtomicU64,
     irq_fx_scratch: UnsafeCell<fpu::FxState>,
@@ -63,6 +65,8 @@ impl CpuLocal {
             scheduler_timer_count: AtomicU32::new(0),
             scheduler_online: AtomicBool::new(false),
             reschedule_pending: AtomicBool::new(false),
+            reschedule_request_generation: AtomicU64::new(0),
+            reschedule_ack_generation: AtomicU64::new(0),
             tlb_request_generation: AtomicU64::new(0),
             tlb_ack_generation: AtomicU64::new(0),
             irq_fx_scratch: UnsafeCell::new(fpu::FxState::initial()),
@@ -112,6 +116,7 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
+static NEXT_RESCHEDULE_GENERATION: AtomicU64 = AtomicU64::new(1);
 #[cfg(feature = "smp-test-hooks")]
 static AP_TIMER_FAILURE_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
@@ -453,6 +458,8 @@ fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
         local.scheduler_online.store(false, Ordering::Release);
         local.reschedule_pending.store(false, Ordering::Release);
+        let request = local.reschedule_request_generation.load(Ordering::Acquire);
+        local.reschedule_ack_generation.store(request, Ordering::Release);
         let mut current = local.state();
         loop {
             if !is_valid_transition(current, CpuState::Failed) {
@@ -543,6 +550,14 @@ pub fn set_bsp_scheduler_online(online: bool) {
     }
 }
 
+fn request_reschedule(local: &CpuLocal) {
+    let generation = NEXT_RESCHEDULE_GENERATION.fetch_add(1, Ordering::Relaxed);
+    local
+        .reschedule_request_generation
+        .store(generation, Ordering::Release);
+    local.reschedule_pending.store(true, Ordering::Release);
+}
+
 pub fn send_reschedule_ipi(index: usize) -> bool {
     let Some(local) = local_at(index) else {
         return false;
@@ -550,7 +565,7 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
     if !scheduler_online(index) {
         return false;
     }
-    local.reschedule_pending.store(true, Ordering::Release);
+    request_reschedule(local);
     if current_cpu_index() == Some(index) {
         return true;
     }
@@ -559,12 +574,25 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
 
 pub fn mark_current_reschedule_pending() {
     if let Some(local) = current_cpu() {
-        local.reschedule_pending.store(true, Ordering::Release);
+        request_reschedule(local);
     }
 }
 
 pub fn take_reschedule_pending() -> bool {
-    current_cpu().is_some_and(|local| local.reschedule_pending.swap(false, Ordering::AcqRel))
+    current_cpu().is_some_and(|local| {
+        if !local.reschedule_pending.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let request = local.reschedule_request_generation.load(Ordering::Acquire);
+        let acknowledged = local.reschedule_ack_generation.load(Ordering::Acquire);
+        if request == acknowledged {
+            return false;
+        }
+        local
+            .reschedule_ack_generation
+            .store(request, Ordering::Release);
+        true
+    })
 }
 
 pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
