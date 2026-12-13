@@ -1636,6 +1636,75 @@ impl Volume {
         Ok(extents)
     }
 
+    /// Rejects inconsistent allocation metadata before a mounted volume can be used.
+    pub(super) fn validate_allocated_extents<B: BlockDevice>(
+        &self,
+        device: &mut B,
+    ) -> Result<(), Error> {
+        let geometry = self.superblock.geometry;
+        let bits_per_bitmap_block = (BLOCK_SIZE * 8) as u64;
+        let inodes_per_table_block = (BLOCK_SIZE / INODE_SIZE) as u64;
+        let mut cached_table_block = None;
+        let mut inode_table = [0u8; BLOCK_SIZE];
+
+        for bitmap_index in 0..geometry.inode_bitmap_blocks {
+            let bitmap_block = geometry
+                .inode_bitmap_start
+                .checked_add(bitmap_index)
+                .ok_or(Error::ArithmeticOverflow)?;
+            let mut inode_bitmap = [0u8; BLOCK_SIZE];
+            read_block(
+                device,
+                self.partition_start_lba,
+                bitmap_block,
+                &mut inode_bitmap,
+            )?;
+
+            for bit_index in 0..bits_per_bitmap_block {
+                let inode_number = bitmap_index
+                    .checked_mul(bits_per_bitmap_block)
+                    .and_then(|base| base.checked_add(bit_index))
+                    .ok_or(Error::ArithmeticOverflow)?;
+                if inode_number == 0 || inode_number >= geometry.inode_count {
+                    break;
+                }
+                let bit = bit_index as usize;
+                if inode_bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                    continue;
+                }
+
+                let table_block = inode_number / inodes_per_table_block;
+                if cached_table_block != Some(table_block) {
+                    let target = geometry
+                        .inode_table_start
+                        .checked_add(table_block)
+                        .ok_or(Error::ArithmeticOverflow)?;
+                    read_block(
+                        device,
+                        self.partition_start_lba,
+                        target,
+                        &mut inode_table,
+                    )?;
+                    cached_table_block = Some(table_block);
+                }
+
+                let within = (inode_number % inodes_per_table_block) as usize * INODE_SIZE;
+                let mut encoded = [0u8; INODE_SIZE];
+                encoded.copy_from_slice(&inode_table[within..within + INODE_SIZE]);
+                let inode = Inode::decode(
+                    &encoded,
+                    geometry.data_start,
+                    geometry.backup_superblock,
+                )?;
+                if inode.number != inode_number {
+                    return Err(Error::CorruptMetadata);
+                }
+                self.load_extents(device, &inode)?;
+            }
+        }
+        Ok(())
+    }
+
     fn encode_extent_node(
         &self,
         inode: &Inode,

@@ -863,7 +863,7 @@ impl Volume {
         if root.number != ROOT_INODE || root.kind != 2 || root.parent != ROOT_INODE {
             return Err(Error::CorruptMetadata);
         }
-        Ok(Self {
+        let volume = Self {
             partition_start_lba,
             partition_sectors,
             superblock,
@@ -872,7 +872,9 @@ impl Volume {
             transaction_sequence,
             checkpoint_generation,
             free_blocks_hint,
-        })
+        };
+        volume.validate_allocated_extents(device)?;
+        Ok(volume)
     }
 
     pub const fn info(&self) -> VolumeInfo {

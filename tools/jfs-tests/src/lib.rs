@@ -858,10 +858,9 @@ mod tests {
 
         drop(file);
         drop(volume);
-        let mounted = Volume::mount(&mut disk, 8, 66_600).unwrap();
         assert_eq!(
-            mounted.open(&mut disk, b"/etc/corrupt.bin").err(),
-            Some(Error::CorruptMetadata)
+            Volume::mount(&mut disk, 8, 66_600),
+            Err(Error::CorruptMetadata)
         );
     }
 
