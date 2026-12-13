@@ -719,6 +719,9 @@ impl Directory {
 impl Drop for Directory {
     fn drop(&mut self) {
         let _guard = OpenDirectoriesLockGuard::acquire();
+        crate::serial_write(b"SHINU_VFS_DIRECTORY_DROP_SLOT=");
+        crate::serial_write_u64(self.registry_slot as u64);
+        crate::serial_write(b"\r\n");
         let entries = unsafe { &mut *OPEN_DIRECTORIES.0.get() };
         let Some(entry) = entries.get_mut(self.registry_slot) else {
             // A corrupted handle must not turn process exit into a kernel panic.
