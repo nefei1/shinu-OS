@@ -2534,8 +2534,7 @@ fn run_user_shell_if_available() {
     let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
         Err(_) => {
-            serial_write(b"Unable to acquire kernel lock for user-shell startup.\r\n");
-            return;
+            crate::halt();
         }
     };
     let mut file = match vfs::open(b"/bin/sh.elf") {
@@ -2715,7 +2714,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
 
     match crate::kernel_lock::acquire() {
         Ok(_kernel_lock) => {
-            serial_write(b"SHINU_SHELL_READY\\r\\n");
+            serial_write(b"SHINU_SHELL_READY\r\n");
             print_prompt();
         }
         Err(_) => crate::halt(),
@@ -2745,7 +2744,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 {
                     let _kernel_lock = crate::kernel_lock::acquire()
                         .unwrap_or_else(|_| crate::halt());
-                    serial_write(b"ERROR: keyboard input is unavailable; shell halted.\\r\\n");
+                    serial_write(b"ERROR: keyboard input is unavailable; shell halted.\r\n");
                 }
                 loop {
                     unsafe {
@@ -2756,7 +2755,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
             Err(tty::TtyError::ReaderBusy | tty::TtyError::SchedulerUnavailable) => {
                 let _kernel_lock = crate::kernel_lock::acquire()
                     .unwrap_or_else(|_| crate::halt());
-                serial_write(b"ERROR: console input is temporarily unavailable.\\r\\n");
+                serial_write(b"ERROR: console input is temporarily unavailable.\r\n");
                 print_prompt();
             }
         }
