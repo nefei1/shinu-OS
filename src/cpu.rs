@@ -260,6 +260,13 @@ const EFER_NXE: u64 = 1 << 11;
 
 /// Enables the architectural Execute Disable page-table bit when the CPU
 /// advertises NX support, then verifies that EFER.NXE is active.
+
+/// Returns the 8-bit initial APIC ID reported by CPUID leaf 1 in xAPIC mode.
+pub fn local_apic_id() -> Option<u8> {
+    let registers = __cpuid(1);
+    (registers.edx & (1 << 9) != 0).then_some((registers.ebx >> 24) as u8)
+}
+
 pub fn enable_nx(features: CpuFeatures) -> bool {
     if !features.nx || !features.msr {
         return false;
