@@ -2705,6 +2705,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     serial_write(b")\\r\\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
     serial_write_u64(scheduler_online_cpus as u64);
     serial_write(b"\\r\\n");
+    if let Some(passed) = crate::smp::finish_ap_timer_failure_test() {
+        serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_RESULT=");
+        serial_write(if passed { b"PASS" } else { b"FAIL" });
+        serial_write(b"\\r\\n");
+    }
 
     run_user_shell_if_available();
 

@@ -321,6 +321,26 @@ fn smp_timeout_test_requested() -> bool {
     }
 }
 
+fn smp_ap_timer_failure_test_requested() -> bool {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        return EXECUTABLE_CMDLINE
+            .response()
+            .map(|response| {
+                response
+                    .cmdline()
+                    .split_ascii_whitespace()
+                    .any(|argument| argument == "shinu.smp-ap-timer-timeout-test=1")
+            })
+            .unwrap_or(false);
+    }
+
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        false
+    }
+}
+
 fn apic_disabled_requested() -> bool {
     EXECUTABLE_CMDLINE
         .response()
@@ -1245,6 +1265,11 @@ pub extern "C" fn kernel_main() -> ! {
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
     let smp_timeout_test = smp_timeout_test_requested();
+    let smp_ap_timer_failure_test = smp_ap_timer_failure_test_requested();
+    smp::set_ap_timer_failure_test_requested(smp_ap_timer_failure_test);
+    if smp_ap_timer_failure_test {
+        serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_TEST_REQUESTED=1\\r\\n");
+    }
     if smp_timeout_test {
         serial_write(b"SHINU_SMP_FAULT_INJECTION_REQUESTED=1\r\n");
     }

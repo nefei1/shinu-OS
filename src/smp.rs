@@ -112,6 +112,10 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMER_FAILURE_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMER_FAILURE_TEST_AP_FAILED: AtomicBool = AtomicBool::new(false);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
 // Limine's MP records reside in bootloader-reclaimable memory. The physical
 // allocator currently admits only MEMMAP_USABLE ranges, so these pointers stay
@@ -464,6 +468,46 @@ fn fail_cpu(index: usize) {
                 Err(actual) => current = CpuState::from_raw(actual),
             }
         }
+    }
+}
+
+/// Enables the AP timer-failure scenario only in the isolated test kernel.
+pub fn set_ap_timer_failure_test_requested(requested: bool) {
+    #[cfg(feature = "smp-test-hooks")]
+    AP_TIMER_FAILURE_TEST_REQUESTED.store(requested, Ordering::Release);
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let _ = requested;
+}
+
+/// Reports whether the isolated AP timer-failure scenario reached degraded BSP-only operation.
+pub fn finish_ap_timer_failure_test() -> Option<bool> {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !AP_TIMER_FAILURE_TEST_REQUESTED.load(Ordering::Acquire) {
+            return None;
+        }
+        return Some(
+            CPU_COUNT.load(Ordering::Acquire) == 2
+                && AP_TIMER_FAILURE_TEST_AP_FAILED.load(Ordering::Acquire)
+                && cpu_failed(1)
+                && scheduler_online_cpu_count() == 1,
+        );
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        None
+    }
+}
+
+fn force_ap_timer_failure(index: usize) -> bool {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        return index == 1 && AP_TIMER_FAILURE_TEST_REQUESTED.load(Ordering::Acquire);
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        let _ = index;
+        false
     }
 }
 
@@ -906,6 +950,12 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
             offline_halt();
         }
         match local.scheduler_phase.load(Ordering::Acquire) {
+            AP_SCHEDULER_CALIBRATE if force_ap_timer_failure(index) => {
+                #[cfg(feature = "smp-test-hooks")]
+                AP_TIMER_FAILURE_TEST_AP_FAILED.store(true, Ordering::Release);
+                fail_cpu(index);
+                offline_halt();
+            }
             AP_SCHEDULER_CALIBRATE => match apic::calibrate_ap_scheduler_timer() {
                 Ok(count) => {
                     local.scheduler_timer_count.store(count, Ordering::Relaxed);
