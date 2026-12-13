@@ -330,6 +330,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
     }
+    scheduler::debug_check_user_descriptors(number);
 }
 
 
