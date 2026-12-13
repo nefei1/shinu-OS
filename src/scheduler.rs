@@ -728,6 +728,31 @@ fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::Pipe
     }
 }
 
+pub(crate) fn debug_check_user_descriptors(syscall_number: u64) {
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let slot = state.current_task;
+    if slot >= state.task_count || !state.tasks[slot].user_mode {
+        return;
+    }
+    for (index, descriptor) in state.tasks[slot].user_files.iter().enumerate() {
+        let Some(UserDescriptor::Directory(directory)) = descriptor else {
+            continue;
+        };
+        if index == 0 && directory.registry_slot_for_debug() == 0 {
+            continue;
+        }
+        crate::serial_write(b"SHINU_SCHEDULER_DIRECTORY_DESCRIPTOR_ANOMALY_PID=");
+        crate::serial_write_u64(state.tasks[slot].process_id);
+        crate::serial_write(b" FD=");
+        crate::serial_write_u64(index as u64);
+        crate::serial_write(b" REG=");
+        crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
+        crate::serial_write(b" SYSCALL=");
+        crate::serial_write_u64(syscall_number);
+        crate::serial_write(b"\\r\\n");
+    }
+}
+
 fn close_user_files(state: &mut SchedulerState, slot: usize) {
     for index in 0..MAX_USER_FILES {
         let descriptor = state.tasks[slot].user_files[index].take();
