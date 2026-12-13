@@ -1,6 +1,5 @@
 use crate::{jfs, vfs};
 
-const BUNDLE_FORMAT_VERSION: u32 = 1;
 const INSTALLER_DIRECTORY: &[u8] = b"/var/lib/shinu/installer";
 const STATE_PATH: &[u8] = b"/var/lib/shinu/installer/manifest";
 const STATE_STAGE_PATH: &[u8] = b"/var/lib/shinu/installer/manifest.stage";
@@ -145,7 +144,7 @@ fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallEr
     }
 
     file.rewind();
-    let mut buffer = [0u8; 512];
+    let mut buffer = [0u8; jfs::BLOCK_SIZE];
     let mut offset = 0usize;
     while offset < expected.len() {
         let requested = (expected.len() - offset).min(buffer.len());

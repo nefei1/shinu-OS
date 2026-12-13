@@ -2137,7 +2137,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: shinu-kernel-debug
-          path: target/userland/test/x86_64-unknown-none/release/shinu-kernel
+          path: target/x86_64-unknown-none/release/shinu-kernel
           if-no-files-found: error
 
       
@@ -2188,7 +2188,7 @@ jobs:
           path: |
             build/*.iso
             build/*.img
-            target/userland/test/x86_64-unknown-none/release/shinu-kernel
+            target/x86_64-unknown-none/release/shinu-kernel
           if-no-files-found: error
 
       - name: Upload bootable normal ISO
@@ -2911,7 +2911,7 @@ jobs:
                           print("QEMU interrupt/reset trace (last 160 lines):")
                           print("".join(debug_lines[-160:]))
 
-                      kernel_path = "target/userland/test/x86_64-unknown-none/release/shinu-kernel"
+                      kernel_path = "target/x86_64-unknown-none/release/shinu-kernel"
                       rip_addresses = []
                       for line in reversed(debug_lines):
                           match = re.search(r"\bRIP=([0-9a-fA-F]{16})\b", line)
@@ -3645,7 +3645,7 @@ jobs:
           import re
           import subprocess
 
-          kernel_path = "target/userland/test/x86_64-unknown-none/release/shinu-kernel"
+          kernel_path = "target/x86_64-unknown-none/release/shinu-kernel"
           with open("build/qemu-modern.log", "r", errors="replace") as stream:
               serial_output = stream.read()
           try:
