@@ -163,15 +163,9 @@ fn write_payload(
     contents: &[u8],
 ) -> Result<(), InstallError> {
     file.set_len(0).map_err(InstallError::Filesystem)?;
-    for chunk in contents.chunks(jfs::BLOCK_SIZE) {
-        let mut offset = 0usize;
-        while offset < chunk.len() {
-            let count = vfs::write(file, &chunk[offset..]).map_err(InstallError::Filesystem)?;
-            if count == 0 || count > chunk.len() - offset {
-                return Err(InstallError::WriteFailed(path));
-            }
-            offset += count;
-        }
+    let written = vfs::write(file, contents).map_err(InstallError::Filesystem)?;
+    if written != contents.len() {
+        return Err(InstallError::WriteFailed(path));
     }
     file.refresh().map_err(InstallError::Filesystem)?;
     if !file_matches(file, contents)? {
