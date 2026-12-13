@@ -393,6 +393,10 @@ fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
 /// non-sleeping critical section is active. Hardware interrupts and clock ticks
 /// remain enabled; only context switching is deferred.
 #[must_use = "preemption is re-enabled when the guard is dropped"]
+pub fn preemption_disable_depth() -> usize {
+    PREEMPTION_DISABLE_DEPTH[current_cpu_index()].load(Ordering::Acquire)
+}
+
 pub struct PreemptionGuard;
 
 impl PreemptionGuard {

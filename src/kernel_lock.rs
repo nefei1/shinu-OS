@@ -140,3 +140,8 @@ impl Drop for KernelLockGuard {
         let _ = release_raw(self.owner);
     }
 }
+
+/// Returns the current raw owner for bounded boot diagnostics.
+pub(crate) fn diagnostic_owner() -> usize {
+    OWNER.load(Ordering::Acquire)
+}

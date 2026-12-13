@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 static BSP_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 static BSP_TIMER_IRQ_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TIMER_LOCK_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
+static TIMER_LOCK_BUSY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
 
@@ -326,6 +327,14 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
                 fx_state: switch.fx_state,
             }
         } else {
+            let busy_count = TIMER_LOCK_BUSY_COUNT.fetch_add(1, Ordering::AcqRel);
+            if busy_count < 16 {
+                crate::serial_write_irq_safe(b"SHINU_TIMER_LOCK_BUSY owner=");
+                crate::serial_write_u64_irq_safe(crate::kernel_lock::diagnostic_owner() as u64);
+                crate::serial_write_irq_safe(b" preempt=");
+                crate::serial_write_u64_irq_safe(crate::scheduler::preemption_disable_depth() as u64);
+                crate::serial_write_irq_safe(b"\\r\\n");
+            }
             if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
                 crate::serial_write_irq_safe(b"SHINU_TIMER_KERNEL_LOCK=BUSY\\r\\n");
             }
