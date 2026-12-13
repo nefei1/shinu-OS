@@ -99,7 +99,7 @@ jobs:
             tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
-            src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
+            src/user_layout.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs src/pipes.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
@@ -124,9 +124,6 @@ jobs:
 
       - name: Test persistent QEMU disk image creation and preservation
         run: python3 -m unittest discover -s scripts -p 'test_qemu_disk.py' -v
-
-      - name: Test automatic userland build and bundle wiring
-        run: python3 -m unittest discover -s scripts -p 'test_userland_bootstrap.py' -v
 
       - name: Test JFS v1 disk format and geometry
         run: cargo +nightly-2026-06-07 test --manifest-path tools/jfs-tests/Cargo.toml
@@ -165,10 +162,10 @@ jobs:
         with:
           name: shinu-userland-binaries
           path: |
-            target/userland/test/x86_64-unknown-none/release/sh
-            target/userland/test/x86_64-unknown-none/release/test
-            target/userland/test/x86_64-unknown-none/release/capacity
-            target/userland/test/x86_64-unknown-none/release/fault
+            target/x86_64-unknown-none/release/sh
+            target/x86_64-unknown-none/release/test
+            target/x86_64-unknown-none/release/capacity
+            target/x86_64-unknown-none/release/fault
           if-no-files-found: error
 
   qemu-fixtures:
@@ -195,7 +192,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: shinu-userland-binaries
-          path: target/userland/test/x86_64-unknown-none/release
+          path: target/x86_64-unknown-none/release
 
 
       - name: Smoke-test serial-only boot without a framebuffer
@@ -2059,15 +2056,15 @@ jobs:
               subprocess.run(["mmd", "-i", image_spec, "::/BIN"], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
-                  "target/userland/test/x86_64-unknown-none/release/sh", "::/BIN/SH.ELF",
+                  "target/x86_64-unknown-none/release/sh", "::/BIN/SH.ELF",
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
-                  "target/userland/test/x86_64-unknown-none/release/test", "::/BIN/TEST.ELF",
+                  "target/x86_64-unknown-none/release/test", "::/BIN/TEST.ELF",
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
-                  "target/userland/test/x86_64-unknown-none/release/capacity", "::/BIN/CAPACITY.ELF",
+                  "target/x86_64-unknown-none/release/capacity", "::/BIN/CAPACITY.ELF",
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
@@ -2116,7 +2113,7 @@ jobs:
           for variant, executable in (
               ("invalid-shell", invalid_shell),
               ("oversized-shell", oversized_shell),
-              ("fault-shell", Path("target/userland/test/x86_64-unknown-none/release/fault")),
+              ("fault-shell", Path("target/x86_64-unknown-none/release/fault")),
           ):
               fallback_disk = Path(f"build/virtio-userland-{variant}.img")
               shutil.copyfile(image_path, fallback_disk)

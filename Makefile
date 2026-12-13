@@ -17,11 +17,18 @@ ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
 
+USERLAND_NORMAL_TARGET_DIR ?= target/userland/normal
+USERLAND_TEST_TARGET_DIR ?= target/userland/test
+USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
+USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR)/$(RUST_TARGET)/release
+
 .PHONY: all kernel userland userland-test validate-userland limine image qemu-disk run clean
 
 all: image
 
-kernel:
+# The kernel embeds the validated normal userland bundle, so even a direct
+# kernel build must produce those artifacts first.
+kernel: userland
 	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE)
 
 limine:
@@ -58,17 +65,20 @@ run: image qemu-disk
 		-device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
 		-device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
 		-device virtio-blk-pci,drive=shinu-disk,bus=pci.1,addr=0x0,disable-legacy=on \
-		-cdrom $(ISO_IMAGE) -serial stdio -no-reboot
+		-cdrom $(ISO_IMAGE) -boot order=d -serial stdio -no-reboot
 
 clean:
 	rm -rf build target
 
 USERLAND_RUSTFLAGS = -C target-feature=-avx,-avx2,-avx512f,-fma -C relocation-model=static -C code-model=small -C link-arg=-Tlinker/x86_64-user.ld -C link-arg=--gc-sections -C codegen-units=1
 
+# Normal artifacts are isolated from the self-test feature build. The kernel
+# embeds only this directory, preventing make userland-test from contaminating
+# a subsequent normal image.
 userland:
-	cd userland && CARGO_TARGET_DIR=../target CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
-	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test target/$(RUST_TARGET)/release/capacity target/$(RUST_TARGET)/release/fault
+	cd userland && CARGO_TARGET_DIR=../$(USERLAND_NORMAL_TARGET_DIR) CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
+	python3 userland/scripts/validate_elf.py $(USERLAND_NORMAL_BIN_DIR)/sh $(USERLAND_NORMAL_BIN_DIR)/test $(USERLAND_NORMAL_BIN_DIR)/capacity $(USERLAND_NORMAL_BIN_DIR)/fault
 
 userland-test:
-	cd userland && CARGO_TARGET_DIR=../target CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
-	python3 userland/scripts/validate_elf.py target/$(RUST_TARGET)/release/sh target/$(RUST_TARGET)/release/test target/$(RUST_TARGET)/release/capacity target/$(RUST_TARGET)/release/fault
+	cd userland && CARGO_TARGET_DIR=../$(USERLAND_TEST_TARGET_DIR) CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
+	python3 userland/scripts/validate_elf.py $(USERLAND_TEST_BIN_DIR)/sh $(USERLAND_TEST_BIN_DIR)/test $(USERLAND_TEST_BIN_DIR)/capacity $(USERLAND_TEST_BIN_DIR)/fault
