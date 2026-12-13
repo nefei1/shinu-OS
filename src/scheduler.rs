@@ -1156,7 +1156,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 }
             }
 
-            close_user_files(state, current);
+            close_terminated_user_io(state, current);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
