@@ -915,8 +915,7 @@ pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
     );
 
     for _ in 0..IPI_DELIVERY_TIMEOUT {
-        if read_local_register(local_base, LOCAL_APIC_ICR_LOW)
-            & LOCAL_APIC_ICR_DELIVERY_PENDING
+        if read_local_register(local_base, LOCAL_APIC_ICR_LOW) & LOCAL_APIC_ICR_DELIVERY_PENDING
             == 0
         {
             return Ok(());
