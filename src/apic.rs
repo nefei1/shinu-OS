@@ -848,9 +848,7 @@ pub fn initialize_ap(info: &AcpiInfo, expected_id: u8) -> Result<(), ApicError> 
             };
             write_local_register(local_base, register, *value);
             let observed = read_local_register(local_base, register);
-            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK
-                != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK
-            {
+            if observed & LOCAL_APIC_LVT_NMI_CONFIG_MASK != value & LOCAL_APIC_LVT_NMI_CONFIG_MASK {
                 return Err(ApicError::InvalidLocalApicVersion);
             }
         }
@@ -896,8 +894,7 @@ pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
 
     let mut idle = false;
     for _ in 0..IPI_DELIVERY_TIMEOUT {
-        if read_local_register(local_base, LOCAL_APIC_ICR_LOW)
-            & LOCAL_APIC_ICR_DELIVERY_PENDING
+        if read_local_register(local_base, LOCAL_APIC_ICR_LOW) & LOCAL_APIC_ICR_DELIVERY_PENDING
             == 0
         {
             idle = true;
@@ -928,14 +925,6 @@ pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
     }
 
     Err(ApicError::IpiDeliveryTimeout)
-}
-
-/// Reads the current processor's Local APIC ID from the active shared MMIO mapping.
-pub fn local_apic_id() -> Option<u8> {
-    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire);
-    (base != 0).then(|| {
-        (read_local_register(base as *const u8, LOCAL_APIC_ID) >> 24) as u8
-    })
 }
 
 /// True once timer/device IRQs are delivered through the Local APIC.
