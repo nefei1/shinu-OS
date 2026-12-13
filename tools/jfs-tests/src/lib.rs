@@ -825,7 +825,9 @@ mod tests {
         let mut disk = Disk::new(66_600 + 64);
         let mut volume = Volume::format(&mut disk, 8, 66_600, [0xB1; 16]).unwrap();
         let mut file = volume.create(&mut disk, b"/etc/corrupt.bin").unwrap();
-        volume.write(&mut disk, &mut file, b"allocated data").unwrap();
+        volume
+            .write(&mut disk, &mut file, b"allocated data")
+            .unwrap();
 
         let geometry = volume.superblock().geometry;
         let inode_number = 16u64;
@@ -899,6 +901,4 @@ mod tests {
             volume.open(&mut disk, b"/etc/duplicate.txt").err(),
             Some(Error::CorruptMetadata)
         );
-    }
-
-}
+    }}
