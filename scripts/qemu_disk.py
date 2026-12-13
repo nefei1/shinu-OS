@@ -173,7 +173,7 @@ def _read_sector(file, lba: int) -> bytes:
     return data
 
 
-def _validate_gpt(file, total_sectors: int) -> tuple[bytes, int, int, bytes]:
+def _validate_gpt(file, total_sectors: int) -> tuple[bytes, int, int]:
     primary = _read_sector(file, 1)
     backup = _read_sector(file, total_sectors - 1)
     copies = []
@@ -209,7 +209,7 @@ def _validate_gpt(file, total_sectors: int) -> tuple[bytes, int, int, bytes]:
         copies.append((entries, first, last, disk_guid))
     if copies[0] != copies[1]:
         raise ImageError("GPT primary and backup metadata differ")
-    return copies[0][0], copies[0][1], copies[0][2], copies[0][3]
+    return copies[0][0], copies[0][1], copies[0][2]
 
 
 def validate_new_image(path: Path, expected_size: int | None = None) -> None:
@@ -223,9 +223,8 @@ def validate_new_image(path: Path, expected_size: int | None = None) -> None:
         if mbr[510:512] != b"\x55\xaa" or mbr[450] != 0xEE:
             raise ImageError("protective MBR is invalid")
         total_sectors = size // SECTOR_SIZE
-        entries, first_usable, last_usable, disk_guid = _validate_gpt(
-            image, total_sectors
-        )
+        entries, first_usable, last_usable = _validate_gpt(image, total_sectors)
+        disk_guid = _read_sector(image, 1)[56:72]
         esp = entries[:GPT_ENTRY_SIZE]
         if esp[:16] != ESP_TYPE:
             raise ImageError("first GPT partition is not an EFI System Partition")
