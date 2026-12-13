@@ -4180,7 +4180,8 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
 
     let current = state.current_tasks[cpu];
     if current < state.task_count
-        && state.current_generations[cpu] != state.tasks[current].generation
+        && (state.current_generations[cpu] != state.tasks[current].generation
+            || state.tasks[current].owner_cpu != cpu)
     {
         if cpu != 0 {
             crate::smp::mark_current_cpu_failed();

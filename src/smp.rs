@@ -730,7 +730,12 @@ pub fn start_scheduler_aps() -> usize {
             return scheduler_online_cpu_count();
         }
     };
-    SCHEDULER_ACTIVATION_GENERATION.store(generation, Ordering::Release);
+    if SCHEDULER_ACTIVATION_GENERATION
+        .compare_exchange(0, generation, Ordering::Release, Ordering::Acquire)
+        .is_err()
+    {
+        return scheduler_online_cpu_count();
+    }
     if let Some(bsp) = local_at(0) {
         bsp.scheduler_activation_generation
             .store(generation, Ordering::Release);
