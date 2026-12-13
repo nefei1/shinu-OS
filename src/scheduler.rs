@@ -989,6 +989,9 @@ pub fn reap_terminated_tasks() {
         if state.tasks[slot].state != TaskState::Terminated || !state.tasks[slot].user_mode {
             continue;
         }
+        if crate::smp::cpu_failed(state.tasks[slot].owner_cpu) {
+            continue;
+        }
         if state.current_tasks.contains(&slot) {
             pending = true;
             continue;
@@ -1022,6 +1025,9 @@ fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
         }
 
         let task = &state.tasks[slot];
+        if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
+            return false;
+        }
         if task.user_mode
             || task.address_space.is_some()
             || task.user_pages.iter().any(Option::is_some)
@@ -1101,7 +1107,13 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 state.tasks[child_slot].parent = None;
                 state.tasks[child_slot].completion_consumed = true;
                 if state.tasks[child_slot].state == TaskState::Terminated {
-                    release_user_resources(state, child_slot);
+                    if crate::smp::cpu_failed(state.tasks[child_slot].owner_cpu) {
+                        state.tasks[child_slot].completion_consumed = true;
+                    } else if state.current_tasks.contains(&child_slot) {
+                        REAP_PENDING.store(true, Ordering::Release);
+                    } else {
+                        release_user_resources(state, child_slot);
+                    }
                 }
             }
 
@@ -3725,12 +3737,19 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                     };
                     if child.parent != Some(parent_id) || child.completion_consumed {
                         Err(WaitError::NotChild)
-                    } else if child.state == TaskState::Terminated {
+                    } else if child.state == TaskState::Terminated
+                        && (!state.current_tasks.contains(&slot)
+                            || crate::smp::cpu_failed(child.owner_cpu))
+                    {
                         match child.exit_code {
                             Some(exit_code) => {
                                 // The parent is current and the child is no longer executing,
                                 // so its files, address space, and user frames can be reaped now.
-                                release_user_resources(state, slot);
+                                if crate::smp::cpu_failed(child.owner_cpu) {
+                                    state.tasks[slot].completion_consumed = true;
+                                } else {
+                                    release_user_resources(state, slot);
+                                }
                                 Ok((current, child_id, Some(exit_code)))
                             }
                             None => Err(WaitError::MissingExitCode),
@@ -3794,7 +3813,9 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 
         let current_is_running = state.current_tasks[current_cpu_index()] == current
             && state.tasks[current].state == TaskState::Running;
-        let child_has_terminated = state.tasks[child_id.slot].state == TaskState::Terminated;
+        let child_has_terminated = state.tasks[child_id.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&child_id.slot)
+                || crate::smp::cpu_failed(state.tasks[child_id.slot].owner_cpu));
 
         if current_is_running && child_has_terminated {
             let Some(exit_code) = state.tasks[child_id.slot].exit_code else {
@@ -3858,11 +3879,18 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             Err(WaitError::InvalidTaskId)
         } else if task_id.slot == current {
             Err(WaitError::SelfWait)
-        } else if state.tasks[task_id.slot].state == TaskState::Terminated {
+        } else if state.tasks[task_id.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&task_id.slot)
+                || crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu))
+        {
             match state.tasks[task_id.slot].exit_code {
                 Some(exit_code) => {
                     if state.tasks[task_id.slot].user_mode {
-                        release_user_resources(state, task_id.slot);
+                        if crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu) {
+                            state.tasks[task_id.slot].completion_consumed = true;
+                        } else {
+                            release_user_resources(state, task_id.slot);
+                        }
                     }
                     Ok((current, Some(exit_code)))
                 }
@@ -3917,7 +3945,9 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
 
         let current_is_running = state.current_tasks[current_cpu_index()] == current
             && state.tasks[current].state == TaskState::Running;
-        let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated;
+        let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&task_id.slot)
+                || crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu));
 
         if current_is_running && target_has_terminated {
             // Copy the result before dropping the wait reference. User tasks
@@ -3925,7 +3955,11 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             let exit_code = state.tasks[task_id.slot].exit_code;
             state.tasks[current].waiting_for = None;
             if state.tasks[task_id.slot].user_mode {
-                release_user_resources(state, task_id.slot);
+                if crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu) {
+                    state.tasks[task_id.slot].completion_consumed = true;
+                } else {
+                    release_user_resources(state, task_id.slot);
+                }
             }
             unsafe {
                 asm!("sti", options(nostack));
@@ -4115,7 +4149,9 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     if state.tasks.iter().take(state.task_count)
-        .any(|task| task.state == TaskState::Terminated && task.user_mode)
+        .any(|task| task.state == TaskState::Terminated
+            && task.user_mode
+            && !crate::smp::cpu_failed(task.owner_cpu))
     {
         REAP_PENDING.store(true, Ordering::Release);
     }
@@ -4132,7 +4168,9 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         let Some(target) = state.tasks[waiter_index].waiting_for else { continue; };
         let target_has_terminated = target.slot < state.task_count
             && state.tasks[target.slot].generation == target.generation
-            && state.tasks[target.slot].state == TaskState::Terminated;
+            && state.tasks[target.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&target.slot)
+                || crate::smp::cpu_failed(state.tasks[target.slot].owner_cpu));
         if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
             state.tasks[waiter_index].state = TaskState::Ready;
             let owner = state.tasks[waiter_index].owner_cpu;
