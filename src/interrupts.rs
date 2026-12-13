@@ -884,13 +884,20 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     // NMI can arrive in the small user/kernel SWAPGS transition window. Its
     // terminal path deliberately avoids GS-backed state and never reuses IRQ
     // FPU scratch, so it cannot corrupt an interrupted maskable-IPI save image.
-    let interrupt_context = (vector != 2).then(InterruptContextGuard::new);
+    let interrupt_context = (vector != 2 && vector != 18).then(InterruptContextGuard::new);
     let error_code = unsafe { frame.add(16).read_volatile() };
     let instruction_pointer = unsafe { frame.add(17).read_volatile() };
     let code_segment = unsafe { frame.add(18).read_volatile() };
 
-    if vector == 2 {
-        exception_raw_byte(b"NMI on CPU; stopping this processor.\r\n");
+    if vector == 2 || vector == 18 {
+        if let Some(apic_id) = crate::cpu::local_apic_id() {
+            crate::smp::mark_cpu_failed_by_apic_id(apic_id);
+        }
+        if vector == 2 {
+            exception_raw_byte(b"NMI on CPU; stopping this processor.\r\n");
+        } else {
+            exception_raw_byte(b"Machine check on CPU; stopping this processor.\r\n");
+        }
         halt();
     }
 
