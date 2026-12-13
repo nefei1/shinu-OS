@@ -222,7 +222,7 @@ fn handle_irq(vector: u64) {
             clock::on_timer_interrupt();
         }
         LOCAL_APIC_TIMER_VECTOR => {
-            if crate::smp::current_cpu_index() == Some(0) {
+            if crate::smp::current_cpu_index().unwrap_or(0) == 0 {
                 clock::on_timer_interrupt();
             }
         }

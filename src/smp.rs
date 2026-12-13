@@ -464,7 +464,7 @@ const AP_SCHEDULER_CALIBRATE: u8 = 1;
 const AP_SCHEDULER_TIMER_READY: u8 = 2;
 const AP_SCHEDULER_START: u8 = 3;
 const AP_SCHEDULER_ONLINE: u8 = 4;
-const AP_SCHEDULER_TIMEOUT: usize = 50_000_000;
+const AP_SCHEDULER_TIMEOUT: usize = 2_000_000_000;
 
 pub fn scheduler_online(index: usize) -> bool {
     local_at(index).is_some_and(|local| local.scheduler_online.load(Ordering::Acquire))

@@ -905,7 +905,7 @@ pub fn calibrate_ap_scheduler_timer() -> Result<u32, ApicError> {
     write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, u32::MAX);
     let start = crate::clock::ticks();
     let mut elapsed_ticks = 0u64;
-    for _ in 0..PIT_CALIBRATION_TIMEOUT * 4 {
+    for _ in 0..2_000_000_000usize {
         elapsed_ticks = crate::clock::ticks().saturating_sub(start);
         if elapsed_ticks >= 10 { break; }
         core::hint::spin_loop();
