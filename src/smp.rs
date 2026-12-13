@@ -52,8 +52,7 @@ pub struct CpuLocal {
     irq_fx_scratch: UnsafeCell<fpu::FxState>,
 }
 
-pub const IRQ_FX_SCRATCH_OFFSET: usize =
-    core::mem::offset_of!(CpuLocal, irq_fx_scratch);
+pub const IRQ_FX_SCRATCH_OFFSET: usize = core::mem::offset_of!(CpuLocal, irq_fx_scratch);
 const _: () = assert!(IRQ_FX_SCRATCH_OFFSET & 0xF == 0);
 
 impl CpuLocal {
@@ -75,11 +74,11 @@ impl CpuLocal {
     }
 
     pub(crate) fn interrupt_exit(&self) {
-        let _ = self.interrupt_depth.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |depth| depth.checked_sub(1),
-        );
+        let _ = self
+            .interrupt_depth
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
+                depth.checked_sub(1)
+            });
     }
 
     pub(crate) fn in_interrupt_context(&self) -> bool {
@@ -113,13 +112,11 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
-static MP_INFO_POINTERS: [AtomicUsize; MAX_CPUS] =
-    [const { AtomicUsize::new(0) }; MAX_CPUS];
+static MP_INFO_POINTERS: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
 struct AcpiInfoStorage(UnsafeCell<MaybeUninit<AcpiInfo>>);
 unsafe impl Sync for AcpiInfoStorage {}
 
-static ACPI_INFO: AcpiInfoStorage =
-    AcpiInfoStorage(UnsafeCell::new(MaybeUninit::uninit()));
+static ACPI_INFO: AcpiInfoStorage = AcpiInfoStorage(UnsafeCell::new(MaybeUninit::uninit()));
 static ACPI_INFO_READY: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
@@ -169,12 +166,7 @@ fn local_at(index: usize) -> Option<&'static CpuLocal> {
     Some(unsafe { &*local_ptr(index) })
 }
 
-fn initialize_local(
-    index: usize,
-    processor_uid: u32,
-    lapic_id: u32,
-    state: CpuState,
-) {
+fn initialize_local(index: usize, processor_uid: u32, lapic_id: u32, state: CpuState) {
     let pointer = local_ptr(index);
     unsafe {
         ptr::addr_of_mut!((*pointer).self_pointer).write(pointer as usize);
@@ -182,9 +174,7 @@ fn initialize_local(
         ptr::addr_of_mut!((*pointer).processor_uid).write(processor_uid);
         ptr::addr_of_mut!((*pointer).lapic_id).write(lapic_id);
         (*pointer).interrupt_depth.store(0, Ordering::Relaxed);
-        (*pointer)
-            .ipi_acknowledgements
-            .store(0, Ordering::Relaxed);
+        (*pointer).ipi_acknowledgements.store(0, Ordering::Relaxed);
         (*pointer).state.store(state as u8, Ordering::Release);
     }
 }
@@ -236,10 +226,7 @@ pub fn current_cpu() -> Option<&'static CpuLocal> {
     let start = CPU_LOCALS.0.get() as usize;
     let length = size_of::<CpuLocal>() * MAX_CPUS;
     let end = start.checked_add(length)?;
-    if pointer < start
-        || pointer >= end
-        || (pointer - start) % size_of::<CpuLocal>() != 0
-    {
+    if pointer < start || pointer >= end || (pointer - start) % size_of::<CpuLocal>() != 0 {
         return None;
     }
 
@@ -260,9 +247,7 @@ pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
 pub fn handle_ipi() {
     if let Some(local) = current_cpu() {
         if local.state() == CpuState::Online {
-            local
-                .ipi_acknowledgements
-                .fetch_add(1, Ordering::Release);
+            local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
         }
     }
 }
@@ -414,8 +399,7 @@ pub fn initialize_bsp(
 
 fn acpi_topology_matches(info: &AcpiInfo) -> bool {
     let count = CPU_COUNT.load(Ordering::Acquire);
-    let madt_count = (info.processor_apic_count as usize)
-        .min(info.processor_apics.len());
+    let madt_count = (info.processor_apic_count as usize).min(info.processor_apics.len());
 
     for index in 0..count {
         let Some(local) = local_at(index) else {
@@ -573,11 +557,7 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
 
         let mut acknowledged = false;
         for _ in 0..IPI_ACK_TIMEOUT {
-            if local
-                .ipi_acknowledgements
-                .load(Ordering::Acquire)
-                >= target_ack
-            {
+            if local.ipi_acknowledgements.load(Ordering::Acquire) >= target_ack {
                 acknowledged = true;
                 break;
             }
@@ -598,9 +578,7 @@ pub fn summary() -> SmpSummary {
     SmpSummary {
         discovered_cpus: CPU_COUNT.load(Ordering::Acquire),
         online_cpus: (0..CPU_COUNT.load(Ordering::Acquire))
-            .filter(|&index| {
-                local_at(index).is_some_and(|local| local.state() == CpuState::Online)
-            })
+            .filter(|&index| local_at(index).is_some_and(|local| local.state() == CpuState::Online))
             .count(),
         ipi_acknowledgements: IPI_ACK_COUNT.load(Ordering::Acquire),
     }
