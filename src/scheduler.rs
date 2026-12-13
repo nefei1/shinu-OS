@@ -3933,26 +3933,37 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
 
     let _ = crate::smp::take_reschedule_pending();
     // A processor that halts after a fatal kernel exception can no longer
-    // own a runnable task. Reap its current user context on a surviving CPU.
-    let mut failed_tasks = [None; crate::smp::MAX_CPUS];
+    // own any task pinned to it, including tasks that were ready or blocked.
+    let mut failed_cpus = [false; crate::smp::MAX_CPUS];
     for failed_cpu in 1..crate::smp::MAX_CPUS {
-        if !crate::smp::cpu_failed(failed_cpu) {
+        if crate::smp::cpu_failed(failed_cpu) {
+            failed_cpus[failed_cpu] = true;
+            state.current_tasks[failed_cpu] = MAX_TASKS;
+        }
+    }
+
+    let mut failed_tasks = [None; MAX_TASKS];
+    for slot in 0..state.task_count {
+        let owner = state.tasks[slot].owner_cpu;
+        if owner >= crate::smp::MAX_CPUS
+            || !failed_cpus[owner]
+            || state.tasks[slot].state == TaskState::Empty
+        {
             continue;
         }
-        let slot = state.current_tasks[failed_cpu];
-        if slot >= state.task_count {
-            continue;
-        }
-        let task_id = TaskId { slot, generation: state.tasks[slot].generation };
-        failed_tasks[failed_cpu] = Some(task_id);
+
+        failed_tasks[slot] = Some(TaskId {
+            slot,
+            generation: state.tasks[slot].generation,
+        });
         if state.tasks[slot].state != TaskState::Terminated {
             state.tasks[slot].state = TaskState::Terminated;
             state.tasks[slot].exit_code = Some(-255);
             state.tasks[slot].waiting_for = None;
             state.tasks[slot].waiting_pipe = None;
         }
-        state.current_tasks[failed_cpu] = MAX_TASKS;
     }
+
     for failed_id in failed_tasks.iter().flatten().copied() {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.parent == Some(failed_id) {
