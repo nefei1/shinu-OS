@@ -14,7 +14,7 @@ The existing scheduler and most kernel services are deliberately single-CPU. Ena
 
 1. Request Limine's MP feature with flags zero. This keeps the kernel in xAPIC mode; x2APIC and APIC IDs above 255 remain unsupported.
 2. Request 64 KiB boot stacks. AP startup is disabled if Limine does not acknowledge the stack-size request.
-3. Validate the complete MP response before releasing any AP: CPU count is bounded to 16, processor UIDs and APIC IDs must be unique, APIC IDs must fit xAPIC, and the reported BSP ID must match CPUID. When a legacy MADT processor record represents an MP entry, its UID/APIC-ID pair must agree and be enabled.
+3. Validate the complete MP response before releasing any AP: CPU count is bounded to 16, processor UIDs and APIC IDs must be unique, APIC IDs must fit xAPIC, and the reported BSP ID must match CPUID. When a legacy MADT processor record represents an MP entry, its UID/APIC-ID pair must agree and the record must be enabled or online-capable.
 4. Initialize a GS-based CPU-local record on the BSP before loading its GDT or IDT. User transitions use SWAPGS based on the saved CS privilege level. Each CPU has its own interrupt nesting depth and FXSAVE scratch image.
 5. Give every logical CPU a private GDT, TSS, ring-0 stack, and IST stacks. The immutable IDT is shared and loaded on each AP.
 6. Release APs through the Limine MP hand-off. Each AP enables the required CPU features and FPU/SSE state, installs its private GDT/TSS and shared IDT, verifies its Local APIC identity, applies its MADT-described local NMI configuration, and enables its Local APIC with the timer masked.
