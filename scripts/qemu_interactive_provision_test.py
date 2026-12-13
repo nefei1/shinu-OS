@@ -33,9 +33,14 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     raise TimeoutError(f"serial log missing {markers!r}; last output:\n{last}")
 
 
-def connect_qmp(path: Path, timeout: float):
+def connect_qmp(path: Path, process: subprocess.Popen, debug: Path, timeout: float):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if process.poll() is not None:
+            details = debug.read_text(errors="replace") if debug.exists() else ""
+            raise RuntimeError(
+                f"QEMU exited before exposing QMP (status {process.returncode}):\\n{details}"
+            )
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(3)
         try:
@@ -49,7 +54,8 @@ def connect_qmp(path: Path, timeout: float):
         except OSError:
             connection.close()
             time.sleep(0.1)
-    raise TimeoutError(f"QMP socket did not become available: {path}")
+    details = debug.read_text(errors="replace") if debug.exists() else ""
+    raise TimeoutError(f"QMP socket did not become available: {path}\\nQEMU stderr:\\n{details}")
 
 
 def command(stream, name: str, arguments: dict | None = None) -> dict:
@@ -108,7 +114,7 @@ def run_qemu(qemu: str, iso: Path, image: Path, directory: Path, name: str,
         )
     connection = None
     try:
-        connection, stream = connect_qmp(qmp, timeout)
+        connection, stream = connect_qmp(qmp, process, debug, min(timeout, 20))
         for wait_markers, input_text, expected_markers in steps:
             wait_for_log(log, wait_markers, timeout)
             type_text(stream, input_text)
