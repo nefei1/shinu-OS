@@ -1229,7 +1229,6 @@ pub extern "C" fn kernel_main() -> ! {
     } else {
         smp::summary()
     };
-    smp_discovered = smp_summary.discovered_cpus;
     serial_write(b"SMP CPUs online: ");
     serial_write_u64(smp_summary.online_cpus as u64);
     serial_write(b"/");
