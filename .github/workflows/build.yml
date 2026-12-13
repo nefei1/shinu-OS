@@ -4180,6 +4180,9 @@ jobs:
               --qmp "$qmp_socket" --log "$log_file" --timeout 90
             grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=$cpus" "$log_file"
             grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
+            if [ "$cpus" -eq 4 ]; then
+              grep -Eq "SHINU_SMP_TLB_SHOOTDOWN_ACKS=[1-9][0-9]*" "$log_file"
+            fi
 
             cleanup_userland_qemu
             trap - EXIT

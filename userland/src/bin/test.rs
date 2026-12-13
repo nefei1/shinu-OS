@@ -1253,19 +1253,13 @@ fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, &base.to_le_bytes()) != 8 {
         return 143;
     }
-    let mut command = [0u8; 16];
-    if shinu_userland::ipc_receive(&mut command, Some(&mut sender), 0) != 12
-        || sender != parent_pid || &command[..12] != b"revoke-write" {
-        return 144;
-    }
-    if shinu_userland::shm_map(handle, &mut rejected_base, &mut rejected_size) != -9 {
-        return 145;
-    }
 
-    // Revoke removed the mapping while this process was inactive. Reloading
-    // CR3 on resume must discard the old translation before this access.
-    unsafe { (base as *mut u8).write_volatile(b'X'); }
-    146
+    // Keep using the mapping while the parent revokes it. On a different CPU,
+    // the kernel must complete a remote TLB shootdown before returning.
+    loop {
+        unsafe { core::ptr::read_volatile(base as *const u8); }
+        core::hint::spin_loop();
+    }
 }
 
 fn shared_memory_hold_object(parent_pid: u64) -> i64 {
@@ -1461,9 +1455,8 @@ fn run_shared_memory_self_test() -> bool {
     if shinu_userland::shm_revoke(handle as u64) != 8 {
         return false;
     }
-    if shinu_userland::ipc_send(revoke_pid as u64, b"revoke-write") != 12 {
-        return false;
-    }
+    // The child is actively touching its mapping; revoke must invalidate the
+    // remote CPU's TLB before the backing frames can be released.
     child_status = -1;
     if shinu_userland::wait(revoke_pid as u64, &mut child_status) != 0 || child_status != -15 {
         return false;
