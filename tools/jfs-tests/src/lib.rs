@@ -242,11 +242,11 @@ mod tests {
 
     #[test]
     fn clean_volume_mounts_read_only_without_flush_or_write_access() {
-        for read_only_device in [true, false] {
+        for (device_read_only, flush_supported) in [(true, true), (false, false)] {
             let mut d = Disk::new(66_600 + 64);
             Volume::format(&mut d, 8, 66_600, [0x51; 16]).unwrap();
-            d.device_read_only = read_only_device;
-            d.flush_supported = !read_only_device;
+            d.device_read_only = device_read_only;
+            d.flush_supported = flush_supported;
             let mut volume = Volume::mount(&mut d, 8, 66_600).unwrap();
             assert!(volume.info().read_only);
             assert!(matches!(
