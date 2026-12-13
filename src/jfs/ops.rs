@@ -2081,8 +2081,6 @@ impl Volume {
             }
         }
     }
-
-
 }
 
 fn destination_parent_path(destination: &[u8]) -> Result<&[u8], Error> {

@@ -2432,10 +2432,7 @@ impl Volume {
 
 }
 
-
 #[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
-
-
 fn format_write_zero_run<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2462,7 +2459,6 @@ fn format_write_zero_run<B: BlockDevice>(
 }
 
 #[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
-
 fn format_write_sector<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2478,7 +2474,6 @@ fn format_write_sector<B: BlockDevice>(
 }
 
 #[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
-
 fn format_read_sector<B: BlockDevice>(
     device: &mut B,
     partition: Partition,
@@ -2495,7 +2490,6 @@ fn format_read_sector<B: BlockDevice>(
 }
 
 #[allow(dead_code)] // Used by host-side storage tests; the kernel ESP is preformatted.
-
 fn calculate_fat32_layout(total_sectors: u32) -> Result<(u8, u32, u32), Fat32Error> {
     for sectors_per_cluster in [1u8, 2, 4, 8, 16, 32, 64] {
         let mut fat_size = 1u32;
