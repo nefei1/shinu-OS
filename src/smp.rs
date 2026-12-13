@@ -605,7 +605,7 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
     let Some(local) = local_at(index) else {
         return false;
     };
-    if !local.scheduler_online.load(Ordering::Acquire) {
+    if !scheduler_online(index) {
         return false;
     }
     if current_cpu_index() == Some(index) {
