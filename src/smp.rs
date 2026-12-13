@@ -465,7 +465,9 @@ fn fail_cpu(index: usize) {
         local.scheduler_online.store(false, Ordering::Release);
         local.reschedule_pending.store(false, Ordering::Release);
         let request = local.reschedule_request_generation.load(Ordering::Acquire);
-        local.reschedule_ack_generation.store(request, Ordering::Release);
+        local
+            .reschedule_ack_generation
+            .store(request, Ordering::Release);
         let mut current = local.state();
         loop {
             if !is_valid_transition(current, CpuState::Failed) {
