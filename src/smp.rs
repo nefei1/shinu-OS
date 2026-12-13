@@ -52,6 +52,10 @@ pub struct CpuLocal {
     irq_fx_scratch: UnsafeCell<fpu::FxState>,
 }
 
+pub const IRQ_FX_SCRATCH_OFFSET: usize =
+    core::mem::offset_of!(CpuLocal, irq_fx_scratch);
+const _: () = assert!(IRQ_FX_SCRATCH_OFFSET & 0xF == 0);
+
 impl CpuLocal {
     const fn new() -> Self {
         Self {
