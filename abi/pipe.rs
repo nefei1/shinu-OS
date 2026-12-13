@@ -1,4 +1,7 @@
 //! Fixed-capacity policy and ABI definitions for anonymous byte-stream pipes.
+
+// The complete ABI surface is shared with separately compiled userland.
+#![allow(dead_code)]
 pub const MAX_PIPES: usize = 4;
 pub const PIPE_CAPACITY: usize = 4096;
 pub const MAX_PIPE_COMMANDS: usize = 4;

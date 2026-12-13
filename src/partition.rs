@@ -151,7 +151,7 @@ fn find_first_mbr_jfs(
     for index in 0..4 {
         let offset = MBR_PARTITION_TABLE_OFFSET + index * MBR_PARTITION_ENTRY_SIZE;
         let entry = &sector[offset..offset + MBR_PARTITION_ENTRY_SIZE];
-        if entry[4] != MBR_TYPE_SHINU_JFS {
+        if !PartitionType::Mbr(entry[4]).supports_jfs() {
             continue;
         }
         if entry[0] != 0 && entry[0] != 0x80 {
@@ -211,7 +211,7 @@ fn find_first_gpt_jfs_in_copy(copy: &GptCopy) -> Result<Option<Partition>, Parti
         let guid: [u8; 16] = entry[..16]
             .try_into()
             .map_err(|_| PartitionError::InvalidGptPartitionArray)?;
-        if guid != GPT_TYPE_SHINU_JFS {
+        if !PartitionType::Gpt(guid).supports_jfs() {
             continue;
         }
         if entry[16..32].iter().all(|byte| *byte == 0) {

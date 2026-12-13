@@ -20,9 +20,7 @@ use core::{
 const MAX_TASKS: usize = 8;
 const MAX_SHARED_OBJECTS: usize = 8;
 const MAX_SHARED_HANDLES: usize = 8;
-pub const SHM_MAX_OBJECT_SIZE: usize = crate::shared_memory_abi::MAX_OBJECT_SIZE;
 const SHM_MAX_OBJECT_PAGES: usize = crate::shared_memory_abi::MAX_OBJECT_PAGES;
-const SHM_MAX_TOTAL_PAGES: usize = crate::shared_memory_abi::MAX_TOTAL_PAGES;
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
 pub const SHM_RIGHT_GRANT: u64 = 4;
@@ -171,7 +169,7 @@ impl UserPage {
         let page = core::mem::ManuallyDrop::new(self);
         match unsafe { memory::free_page(page.0) } {
             Ok(()) => Ok(()),
-            Err(_) => Err(unsafe { core::mem::ManuallyDrop::into_inner(page) }),
+            Err(_) => Err(core::mem::ManuallyDrop::into_inner(page)),
         }
     }
 }
@@ -1689,13 +1687,6 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// are applied independently; the parser rejects overlapping pages and W+X.
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
     spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty()).map(|(task_id, _)| task_id)
-}
-
-/// Starts a child for the currently running user process and returns its opaque PID.
-pub fn spawn_child_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<ProcessId, SchedulerError> {
-    let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
-    spawn_elf_with_parent(bytes, argv, Some(parent), StdioBindings::empty())
-        .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
 }
 
 /// Starts a child while retaining validated pipe endpoints as its stdin/stdout.

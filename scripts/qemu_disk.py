@@ -173,7 +173,7 @@ def _read_sector(file, lba: int) -> bytes:
     return data
 
 
-def _validate_gpt(file, total_sectors: int) -> tuple[bytes, int, int]:
+def _validate_gpt(file, total_sectors: int) -> tuple[bytes, int, int, bytes]:
     primary = _read_sector(file, 1)
     backup = _read_sector(file, total_sectors - 1)
     copies = []

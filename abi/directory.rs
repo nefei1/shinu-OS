@@ -6,6 +6,9 @@
 //! Each record is padded with zeroes to an 8-byte boundary. Type values are
 //! stable Shinu ABI values: 0 unknown, 1 regular file, 2 directory.
 //! This is not a Linux dirent layout.
+
+// The complete ABI surface is shared with separately compiled userland.
+#![allow(dead_code)]
 pub const HEADER_SIZE: usize = 12;
 pub const RECORD_ALIGNMENT: usize = 8;
 pub const MAX_BUFFER_SIZE: usize = 1024;

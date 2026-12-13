@@ -582,7 +582,6 @@ struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
 static mut BOOTSTRAP_STACK: BootstrapStack = BootstrapStack([0; BOOTSTRAP_STACK_SIZE]);
 
 core::arch::global_asm!(
-    ".intel_syntax noprefix",
     ".section .text, \"ax\", @progbits",
     ".global _start",
     ".type _start,@function",

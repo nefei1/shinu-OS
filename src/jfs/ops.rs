@@ -46,18 +46,12 @@ pub struct DirectoryCursor {
 }
 
 impl DirectoryCursor {
-    pub const fn directory_identity(&self) -> (u64, u64) {
-        (self.inode, self.generation)
-    }
     pub const fn identity(&self, filesystem_uuid: [u8; 16]) -> ObjectIdentity {
         ObjectIdentity {
             filesystem_uuid,
             inode: self.inode,
             generation: self.generation,
         }
-    }
-    pub fn rewind(&mut self) {
-        self.offset = 0;
     }
 }
 
@@ -67,12 +61,6 @@ pub struct DirectoryEntryInfo {
     pub short_name: [u8; 11],
     pub attributes: u8,
     pub size: u32,
-}
-
-impl DirectoryEntryInfo {
-    pub const fn is_directory(&self) -> bool {
-        self.attributes & DIRECTORY_ATTRIBUTE != 0
-    }
 }
 
 impl Volume {
@@ -2094,14 +2082,7 @@ impl Volume {
         }
     }
 
-    pub fn inode_info<B: BlockDevice>(
-        &self,
-        device: &mut B,
-        path: &[u8],
-    ) -> Result<(u64, u64, u8), Error> {
-        let inode = self.resolve_path(device, path)?;
-        Ok((inode.number, inode.size, inode.kind))
-    }
+
 }
 
 fn destination_parent_path(destination: &[u8]) -> Result<&[u8], Error> {
