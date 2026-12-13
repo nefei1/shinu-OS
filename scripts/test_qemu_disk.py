@@ -22,6 +22,23 @@ class QemuDiskTests(unittest.TestCase):
                 self.assertEqual(qemu_disk._read_sector(image, 2)[0:16],
                                  qemu_disk.ESP_TYPE)
 
+    def test_new_images_receive_unique_gpt_identifiers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifiers = []
+            for name in ("first.img", "second.img"):
+                path = Path(directory) / name
+                qemu_disk.ensure_disk_image(path, 2, 128)
+                with path.open("rb") as image:
+                    disk_guid = qemu_disk._read_sector(image, 1)[56:72]
+                    esp_guid = qemu_disk._read_sector(image, 2)[16:32]
+                self.assertTrue(any(disk_guid))
+                self.assertTrue(any(esp_guid))
+                self.assertNotEqual(disk_guid, esp_guid)
+                identifiers.append((disk_guid, esp_guid))
+
+            self.assertNotEqual(identifiers[0][0], identifiers[1][0])
+            self.assertNotEqual(identifiers[0][1], identifiers[1][1])
+
     def test_existing_image_is_never_recreated_or_resized(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "disk.img"

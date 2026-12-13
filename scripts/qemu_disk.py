@@ -7,6 +7,7 @@ import argparse
 import os
 import struct
 import tempfile
+import uuid
 import zlib
 from pathlib import Path
 
@@ -18,8 +19,6 @@ GPT_ENTRY_COUNT = 128
 GPT_ENTRY_SIZE = 128
 GPT_ENTRY_SECTORS = GPT_ENTRY_COUNT * GPT_ENTRY_SIZE // SECTOR_SIZE
 ESP_TYPE = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
-DISK_GUID = bytes.fromhex("5a8e7d4c2b1a4938a7b6c5d4e3f20110")
-ESP_GUID = bytes.fromhex("1029384756ab4cde8f00112233445566")
 
 
 class ImageError(RuntimeError):
@@ -34,13 +33,14 @@ def _sector(file, lba: int, data: bytes) -> None:
 
 
 def _gpt_header(current: int, alternate: int, first_usable: int,
-                last_usable: int, entries_lba: int, entries_crc: int) -> bytes:
+                last_usable: int, entries_lba: int, entries_crc: int,
+                disk_guid: bytes) -> bytes:
     header = bytearray(SECTOR_SIZE)
     header[:8] = b"EFI PART"
     struct.pack_into("<II", header, 8, 0x00010000, 92)
     struct.pack_into("<QQQQ", header, 24, current, alternate,
                      first_usable, last_usable)
-    header[56:72] = DISK_GUID
+    header[56:72] = disk_guid
     struct.pack_into("<QIII", header, 72, entries_lba,
                      GPT_ENTRY_COUNT, GPT_ENTRY_SIZE, entries_crc)
     struct.pack_into("<I", header, 16, zlib.crc32(header[:92]) & 0xFFFFFFFF)
@@ -127,18 +127,24 @@ def _build_image(path: Path, size_gib: int, esp_size_mib: int) -> None:
     if size_gib < 2 or esp_size_mib < 128 or esp_end > last_usable:
         raise ImageError("disk must be at least 2 GiB and ESP at least 128 MiB")
 
+    disk_guid = uuid.uuid4().bytes_le
+    esp_guid = uuid.uuid4().bytes_le
+    while esp_guid == disk_guid:
+        esp_guid = uuid.uuid4().bytes_le
+
     entries = bytearray(GPT_ENTRY_COUNT * GPT_ENTRY_SIZE)
     entry = memoryview(entries)[:GPT_ENTRY_SIZE]
     entry[:16] = ESP_TYPE
-    entry[16:32] = ESP_GUID
+    entry[16:32] = esp_guid
     struct.pack_into("<QQQ", entry, 32, ESP_START_LBA, esp_end, 0)
     name = "Shinu EFI System".encode("utf-16le")
     entry[56:56 + len(name)] = name
     entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
     primary_header = _gpt_header(1, backup_header, first_usable,
-                                 last_usable, 2, entries_crc)
+                                 last_usable, 2, entries_crc, disk_guid)
     backup_header_data = _gpt_header(backup_header, 1, first_usable,
-                                     last_usable, backup_entries, entries_crc)
+                                     last_usable, backup_entries, entries_crc,
+                                     disk_guid)
 
     with path.open("w+b") as image:
         image.truncate(total_sectors * SECTOR_SIZE)
@@ -197,10 +203,13 @@ def _validate_gpt(file, total_sectors: int) -> tuple[bytes, int, int]:
         entries = file.read(entries_len)
         if len(entries) != entries_len or zlib.crc32(entries) & 0xFFFFFFFF != entries_crc:
             raise ImageError("GPT partition-entry array CRC mismatch")
-        copies.append((entries, first, last))
+        disk_guid = header[56:72]
+        if not any(disk_guid):
+            raise ImageError("GPT disk GUID is zero")
+        copies.append((entries, first, last, disk_guid))
     if copies[0] != copies[1]:
-        raise ImageError("GPT primary and backup partition arrays differ")
-    return copies[0][0], copies[0][1], copies[0][2]
+        raise ImageError("GPT primary and backup metadata differ")
+    return copies[0][0], copies[0][1], copies[0][2], copies[0][3]
 
 
 def validate_new_image(path: Path, expected_size: int | None = None) -> None:
@@ -214,10 +223,15 @@ def validate_new_image(path: Path, expected_size: int | None = None) -> None:
         if mbr[510:512] != b"\x55\xaa" or mbr[450] != 0xEE:
             raise ImageError("protective MBR is invalid")
         total_sectors = size // SECTOR_SIZE
-        entries, first_usable, last_usable = _validate_gpt(image, total_sectors)
+        entries, first_usable, last_usable, disk_guid = _validate_gpt(
+            image, total_sectors
+        )
         esp = entries[:GPT_ENTRY_SIZE]
         if esp[:16] != ESP_TYPE:
             raise ImageError("first GPT partition is not an EFI System Partition")
+        esp_guid = esp[16:32]
+        if not any(esp_guid) or esp_guid == disk_guid:
+            raise ImageError("EFI System Partition unique GUID is invalid")
         start, end = struct.unpack_from("<QQ", esp, 32)
         if start != ESP_START_LBA or start % 2048:
             raise ImageError("EFI System Partition alignment is invalid")
