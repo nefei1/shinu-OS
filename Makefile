@@ -8,6 +8,7 @@ LIMINE_DIR ?= tools/limine
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
+QEMU_CPUS ?= 1
 QEMU_DISK_IMAGE ?= .local/shinu-qemu-disk.img
 QEMU_DISK_SIZE_GIB ?= 8
 QEMU_ESP_SIZE_MIB ?= 512
@@ -68,12 +69,12 @@ install-disk: kernel limine qemu-disk
 
 run-disk: install-disk
 	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
-		--vars-image "$(OVMF_VARS_IMAGE)" --qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" \
+		--vars-image "$(OVMF_VARS_IMAGE)" --qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" --cpus "$(QEMU_CPUS)" \
 		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
 		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
 
 run: image qemu-disk
-	$(QEMU) -machine q35 -m $(QEMU_MEMORY) \
+	$(QEMU) -machine q35 -smp $(QEMU_CPUS) -m $(QEMU_MEMORY) \
 		-drive "id=shinu-disk,file=$(QEMU_DISK_IMAGE),if=none,format=raw" \
 		-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5,addr=0x5 \
 		-device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \

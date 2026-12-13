@@ -64,6 +64,23 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("order=c,strict=on", command)
         self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
         self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
+        self.assertEqual(command[command.index("-smp") + 1], "1")
+
+    def test_build_command_accepts_a_bounded_smp_topology(self):
+        command = qemu_uefi.build_command(
+            "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+            Path("OVMF_VARS.fd"), "512M", cpus=4,
+        )
+        self.assertEqual(command[command.index("-smp") + 1], "4")
+
+    def test_build_command_rejects_unsupported_cpu_counts(self):
+        for cpus in (0, 17):
+            with self.subTest(cpus=cpus):
+                with self.assertRaises(qemu_uefi.FirmwareError):
+                    qemu_uefi.build_command(
+                        "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+                        Path("OVMF_VARS.fd"), "512M", cpus=cpus,
+                    )
 
 
 if __name__ == "__main__":

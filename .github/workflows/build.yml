@@ -96,13 +96,17 @@ jobs:
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
             src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
-            tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
+            src/gdt.rs src/smp.rs src/smp_validation.rs \
+            tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs src/pipes.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
+
+      - name: Test SMP topology validation and AP lifecycle transitions
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
@@ -245,6 +249,57 @@ jobs:
           fi
           grep -Fq "SHINU_SHELL_READY" build/qemu-no-framebuffer.log
           grep -Fq "SHINU_KERNEL_READY" build/qemu-no-framebuffer.log
+          grep -Fq "SHINU_SMP_DISCOVERED_CPUS=1" build/qemu-no-framebuffer.log
+          grep -Fq "SHINU_SMP_ONLINE_CPUS=1" build/qemu-no-framebuffer.log
+          grep -Fq "SHINU_SMP_IPI_ACKS=0" build/qemu-no-framebuffer.log
+
+      - name: Verify two- and four-CPU Limine SMP bring-up and fixed IPIs
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          test -n "$ovmf_code"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars_template="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          test -f "$ovmf_vars_template"
+
+          for cpus in 2 4; do
+            vars_image="build/OVMF_VARS-smp-${cpus}.fd"
+            cp "$ovmf_vars_template" "$vars_image"
+
+            set +e
+            timeout --signal=TERM --kill-after=2s 45s qemu-system-x86_64 \
+              -machine q35 \
+              -smp "$cpus" \
+              -vga none \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -netdev user,id=net-rp1 \
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -m 512M \
+              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+              -drive if=pflash,format=raw,file="$vars_image" \
+              -cdrom build/shinu-normal.iso \
+              -boot order=d \
+              -serial stdio \
+              -monitor none \
+              -display none \
+              -no-reboot \
+              -no-shutdown \
+              > "build/qemu-smp-${cpus}.log" 2>&1
+            qemu_status=$?
+            set -e
+
+            cat "build/qemu-smp-${cpus}.log"
+            if [ "$qemu_status" -ne 124 ]; then
+              echo "QEMU SMP boot exited unexpectedly for ${cpus} CPUs (status: $qemu_status)." >&2
+              exit 1
+            fi
+            grep -Fq "SHINU_SMP_DISCOVERED_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
+            grep -Fq "SHINU_SMP_ONLINE_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
+            expected_acks=$((cpus - 1))
+            grep -Fq "SHINU_SMP_IPI_ACKS=${expected_acks}" "build/qemu-smp-${cpus}.log"
+            grep -Fq "SHINU_KERNEL_READY" "build/qemu-smp-${cpus}.log"
+          done
 
       - name: Build exception self-test image
         run: |
@@ -4186,16 +4241,19 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_qemu_esp.py' -v
           python3 -m unittest discover -s scripts -p 'test_qemu_uefi.py' -v
 
-      - name: Build and install UEFI boot files to a fresh persistent disk
-        run: make install-disk QEMU_DISK_IMAGE=build/uefi-disk-test.img
-
-      - name: Boot directly from the disk and verify JFS reboot persistence
+      - name: Boot directly from disk with one and four CPUs
         run: |
           set -euo pipefail
-          python3 scripts/qemu_uefi_disk_test.py \
-            --image build/uefi-disk-test.img \
-            --loader tools/limine/BOOTX64.EFI \
-            --kernel target/x86_64-unknown-none/release/shinu-kernel \
-            --config limine.conf \
-            --vars-image build/OVMF_VARS-uefi-disk-test.fd \
-            --timeout 240
+          for cpus in 1 4; do
+            image="build/uefi-disk-test-${cpus}cpu.img"
+            vars_image="build/OVMF_VARS-uefi-disk-test-${cpus}cpu.fd"
+            make install-disk QEMU_DISK_IMAGE="$image"
+            python3 scripts/qemu_uefi_disk_test.py \
+              --image "$image" \
+              --loader tools/limine/BOOTX64.EFI \
+              --kernel target/x86_64-unknown-none/release/shinu-kernel \
+              --config limine.conf \
+              --vars-image "$vars_image" \
+              --cpus "$cpus" \
+              --timeout 240
+          done

@@ -36,17 +36,17 @@ See [ADR 0003](decisions/0003-efi-system-partition-and-jfs-root.md), [ADR 0004](
 
 ### CPU tables, exceptions, and interrupts
 
-The kernel installs a private GDT and 64-bit TSS with a ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault. The IDT has stubs for CPU exception vectors 0–31, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector.
+Each logical CPU installs a private GDT and 64-bit TSS with its own ring-0 stack and dedicated IST stacks for double fault, NMI, machine check, and page fault. The IDT is immutable and shared. Interrupt entry establishes the CPU-local GS base with SWAPGS on user transitions; interrupt nesting and FXSAVE scratch storage are per CPU. The IDT includes the fixed IPI vector used by SMP bring-up, fatal exception diagnostics, page-fault address reporting, and the Local APIC spurious-interrupt vector. NMI and machine-check paths are terminal and do not touch the maskable-IRQ FPU scratch slot.
 
 The preferred interrupt path is xAPIC with a Local APIC periodic timer calibrated to approximately 100 Hz using PIT channel 2 and I/O APIC routing for PS/2 keyboard IRQ1. Local APIC LINT NMI inputs are configured from MADT records. The legacy 8259 PIC/PIT timer and keyboard path remains available as a fallback and can be forced with the shinu.apic=off boot argument. Platforms with I/O APIC NMI Source records currently retain firmware routing and use the PIC/PIT fallback; x2APIC mode is not enabled.
 
-The kernel enables x87/SSE and saves/restores x87, MMX, XMM, and MXCSR state with FXSAVE64/FXRSTOR64 on IRQ entry/return. AVX remains disabled until extended XSAVE state management is implemented.
+The kernel enables x87/SSE on the BSP and each released AP, and saves/restores x87, MMX, XMM, and MXCSR state with FXSAVE64/FXRSTOR64 using per-CPU IRQ scratch storage. Maskable IRQ entry disables further maskable interrupts; terminal NMI/machine-check handling never overwrites that storage. AVX remains disabled until extended XSAVE state management is implemented.
 
 The kernel clock exposes controller-independent 100 Hz scheduler ticks and a monotonic nanosecond API backed by invariant TSC when available, with PIT-calibrated frequency and a coarse tick fallback.
 
 ### Scheduling
 
-The current scheduler is fixed-capacity, single-CPU, round-robin, and preemptive, driven by the 100 Hz timer. It supports runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state. SMP scheduling is not implemented.
+The scheduler remains fixed-capacity, BSP-only, round-robin, and preemptive, driven by the BSP's 100 Hz timer. It supports runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state. Limine can release validated APs; each AP installs its private CPU tables and Local APIC state, acknowledges a targeted fixed IPI, and then remains idle. APs do not run scheduler tasks or own device interrupt routes.
 
 ### Physical memory, heap, and paging
 
@@ -221,14 +221,14 @@ The supported build environment is Linux or WSL2 with Ubuntu. Host requirements 
 | make userland-test | Builds the separate QEMU self-test userland bundle. |
 | make clean | Removes build/ and target/; preserves .local/. |
 
-Disk and firmware configuration is controlled by Make variables: QEMU_DISK_IMAGE, QEMU_DISK_SIZE_GIB, QEMU_ESP_SIZE_MIB, QEMU, QEMU_MEMORY, OVMF_CODE, OVMF_VARS_TEMPLATE, and OVMF_VARS_IMAGE. Size variables affect only a newly created disk. The writable OVMF variable store is initialized from its template only when absent and persists across make clean.
+Disk, firmware, and emulator topology are controlled by Make variables: QEMU_DISK_IMAGE, QEMU_DISK_SIZE_GIB, QEMU_ESP_SIZE_MIB, QEMU, QEMU_MEMORY, QEMU_CPUS, OVMF_CODE, OVMF_VARS_TEMPLATE, and OVMF_VARS_IMAGE. QEMU_CPUS defaults to 1; CI exercises 1-, 2-, and 4-CPU boots. Size variables affect only a newly created disk. The writable OVMF variable store is initialized from its template only when absent and persists across make clean.
 
 The direct-disk installer refuses symlink/non-regular disk images and validates GPT and FAT32 before modifying the ESP. Never point QEMU_DISK_IMAGE at a physical disk or host block device. Removing the configured image manually deletes its JFS data.
 
 ## Current limitations and deferred capabilities
 
 - Shinu is experimental and not suitable as a daily-use operating system.
-- The current scheduler and memory-sharing model are single-CPU; SMP, cross-core TLB shootdown, and PCID are not enabled.
+- AP bring-up is supported for up to 16 xAPIC processors with 8-bit APIC IDs, but scheduling, memory allocation, device routing, and user-task execution remain BSP-only. Cross-core TLB shootdown, PCID, and SMP-safe shared-memory scheduling are not implemented.
 - Direct disk boot is UEFI x86-64 under QEMU/OVMF only. Physical disks, BIOS direct-disk boot, Secure Boot, TPM measured boot, and real-hardware validation are unsupported.
 - The ESP installer is intentionally restricted to the configured regular-file QEMU image. It uses staged files and recovery copies but cannot promise power-loss-atomic multi-file updates on FAT32.
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
@@ -243,4 +243,5 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0003: EFI System Partition and JFS root](decisions/0003-efi-system-partition-and-jfs-root.md)
 - [ADR 0004: Built-in userland bundle and first-boot JFS installation](decisions/0004-userland-bootstrap.md)
 - [ADR 0005: UEFI disk boot](decisions/0005-uefi-disk-boot.md)
+- [ADR 0006: SMP processor bring-up](decisions/0006-smp-processor-bring-up.md)
 - [Technical debt register](technical-debt.md)
