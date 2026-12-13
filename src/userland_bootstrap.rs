@@ -31,11 +31,11 @@ struct BundleFile {
     expected_len: usize,
 }
 
-const SH: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/sh");
-const TEST: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/test");
+const SH: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/sh"));
+const TEST: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/test"));
 const CAPACITY: &[u8] =
-    include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/capacity");
-const FAULT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/fault");
+    include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/capacity"));
+const FAULT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/fault"));
 
 const SYSTEM_FILES: [BundleFile; 5] = [
     BundleFile {

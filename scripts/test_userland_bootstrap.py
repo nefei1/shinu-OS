@@ -20,7 +20,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         makefile = (ROOT / "Makefile").read_text()
         self.assertIn("USERLAND_NORMAL_TARGET_DIR ?= target/userland/normal", makefile)
         self.assertIn("USERLAND_TEST_TARGET_DIR ?= target/userland/test", makefile)
-        self.assertIn("CARGO_TARGET_DIR=../$(USERLAND_NORMAL_TARGET_DIR)", makefile)
+        self.assertIn('CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))"', makefile)
         self.assertIn("CARGO_TARGET_DIR=../$(USERLAND_TEST_TARGET_DIR)", makefile)
 
     def test_kernel_bundle_uses_the_configured_normal_build_directory(self) -> None:
