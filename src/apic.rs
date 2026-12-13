@@ -930,6 +930,14 @@ pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
     Err(ApicError::IpiDeliveryTimeout)
 }
 
+/// Reads the current processor's Local APIC ID from the active shared MMIO mapping.
+pub fn local_apic_id() -> Option<u8> {
+    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire);
+    (base != 0).then(|| {
+        (read_local_register(base as *const u8, LOCAL_APIC_ID) >> 24) as u8
+    })
+}
+
 /// True once timer/device IRQs are delivered through the Local APIC.
 pub fn is_active() -> bool {
     APIC_ACTIVE.load(Ordering::Acquire)
