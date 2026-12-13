@@ -241,6 +241,22 @@ mod tests {
     }
 
     #[test]
+    fn clean_volume_mounts_read_only_without_flush_or_write_access() {
+        for read_only_device in [true, false] {
+            let mut d = Disk::new(66_600 + 64);
+            Volume::format(&mut d, 8, 66_600, [0x51; 16]).unwrap();
+            d.device_read_only = read_only_device;
+            d.flush_supported = !read_only_device;
+            let mut volume = Volume::mount(&mut d, 8, 66_600).unwrap();
+            assert!(volume.info().read_only);
+            assert!(matches!(
+                volume.create(&mut d, b"/tmp/read-only-rejected"),
+                Err(Error::ReadOnly)
+            ));
+        }
+    }
+
+    #[test]
     fn committed_metadata_is_not_replayed_on_a_read_only_device() {
         let mut d = Disk::new(66_600 + 64);
         let mut volume = Volume::format(&mut d, 8, 66_600, [0x39; 16]).unwrap();
