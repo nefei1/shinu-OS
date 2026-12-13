@@ -894,6 +894,14 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         halt();
     }
 
+    if crate::smp::current_cpu_index().is_some_and(|index| index != 0) {
+        crate::smp::mark_current_cpu_failed();
+        exception_raw_byte(b"Fatal exception on AP; stopping processor. Vector=");
+        exception_raw_hex(vector);
+        exception_raw_byte(b"\r\n");
+        halt();
+    }
+
     if code_segment & 0x3 == 0x3 {
         serial_write(b"SHINU_USER_EXCEPTION_VECTOR=");
         serial_write_u64(vector);
