@@ -3908,7 +3908,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     // own a runnable task. Reap its current user context on a surviving CPU.
     let mut failed_tasks = [None; crate::smp::MAX_CPUS];
     for failed_cpu in 1..crate::smp::MAX_CPUS {
-        if crate::smp::cpu_state(failed_cpu) != Some(crate::smp::CpuState::Failed) {
+        if !crate::smp::cpu_failed(failed_cpu) {
             continue;
         }
         let slot = state.current_tasks[failed_cpu];

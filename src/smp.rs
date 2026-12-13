@@ -479,8 +479,8 @@ pub fn scheduler_online(index: usize) -> bool {
     })
 }
 
-pub fn cpu_state(index: usize) -> Option<CpuState> {
-    local_at(index).map(CpuLocal::state)
+pub fn cpu_failed(index: usize) -> bool {
+    local_at(index).is_some_and(|local| local.state() == CpuState::Failed)
 }
 
 pub fn tlb_shootdown_acknowledgements() -> u64 {
