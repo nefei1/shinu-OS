@@ -998,13 +998,12 @@ pub fn reap_terminated_tasks() {
         }
 
         release_terminated_task_shared_handles(state, slot);
-        let task = &state.tasks[slot];
-        if !task.completion_consumed {
+        if !state.tasks[slot].completion_consumed {
             continue;
         }
         let task_id = TaskId {
             slot,
-            generation: task.generation,
+            generation: state.tasks[slot].generation,
         };
         let has_waiter = state.tasks.iter().take(state.task_count)
             .any(|waiter| waiter.waiting_for == Some(task_id));
@@ -3730,22 +3729,26 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                 None => Err(WaitError::InvalidTaskId),
                 Some(slot) if slot == current => Err(WaitError::SelfWait),
                 Some(slot) => {
-                    let child = &state.tasks[slot];
+                    let child_generation = state.tasks[slot].generation;
+                    let child_parent = state.tasks[slot].parent;
+                    let child_consumed = state.tasks[slot].completion_consumed;
+                    let child_state = state.tasks[slot].state;
+                    let child_owner_cpu = state.tasks[slot].owner_cpu;
+                    let child_exit_code = state.tasks[slot].exit_code;
                     let child_id = TaskId {
                         slot,
-                        generation: child.generation,
+                        generation: child_generation,
                     };
-                    if child.parent != Some(parent_id) || child.completion_consumed {
+                    if child_parent != Some(parent_id) || child_consumed {
                         Err(WaitError::NotChild)
-                    } else if child.state == TaskState::Terminated
+                    } else if child_state == TaskState::Terminated
                         && (!state.current_tasks.contains(&slot)
-                            || crate::smp::cpu_failed(child.owner_cpu))
+                            || crate::smp::cpu_failed(child_owner_cpu))
                     {
-                        match child.exit_code {
+                        match child_exit_code {
                             Some(exit_code) => {
-                                // The parent is current and the child is no longer executing,
-                                // so its files, address space, and user frames can be reaped now.
-                                if crate::smp::cpu_failed(child.owner_cpu) {
+                                // A healthy child must leave its stack before resources are released.
+                                if crate::smp::cpu_failed(child_owner_cpu) {
                                     state.tasks[slot].completion_consumed = true;
                                 } else {
                                     release_user_resources(state, slot);
@@ -3826,9 +3829,13 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                 return Err(WaitError::MissingExitCode);
             };
             state.tasks[current].waiting_for = None;
-            // The scheduler has switched back to the parent's CR3 and kernel
-            // stack. Releasing the terminated child's resources is now safe.
-            release_user_resources(state, child_id.slot);
+            // The scheduler has switched away from a healthy child. Failed-CPU
+            // resources remain quarantined because their old CR3 may still be loaded.
+            if crate::smp::cpu_failed(state.tasks[child_id.slot].owner_cpu) {
+                state.tasks[child_id.slot].completion_consumed = true;
+            } else {
+                release_user_resources(state, child_id.slot);
+            }
             unsafe {
                 asm!("sti", options(nostack));
             }
