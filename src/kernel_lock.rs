@@ -65,6 +65,15 @@ pub fn try_acquire() -> Option<KernelLockGuard> {
     acquired.then_some(KernelLockGuard { owner })
 }
 
+/// One bounded lock attempt from a timer/IRQ dispatcher. The caller already
+/// runs with maskable interrupts disabled; this never spins or enables them.
+pub fn try_acquire_irq() -> Option<KernelLockGuard> {
+    let owner = current_owner();
+    OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed)
+        .ok()
+        .map(|owner| KernelLockGuard { owner })
+}
+
 /// Releases the current task's lock ownership before it blocks.
 pub fn suspend_current() -> bool {
     let owner = current_owner();

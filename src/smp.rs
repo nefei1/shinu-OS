@@ -487,6 +487,12 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
     apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_ok()
 }
 
+pub fn mark_current_reschedule_pending() {
+    if let Some(local) = current_cpu() {
+        local.reschedule_pending.store(true, Ordering::Release);
+    }
+}
+
 pub fn take_reschedule_pending() -> bool {
     current_cpu().is_some_and(|local| local.reschedule_pending.swap(false, Ordering::AcqRel))
 }

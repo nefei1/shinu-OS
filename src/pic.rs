@@ -217,9 +217,11 @@ fn acknowledge(vector: u64) {
 
 fn handle_irq(vector: u64) {
     match vector {
-        IRQ_BASE | LOCAL_APIC_TIMER_VECTOR => {
+        IRQ_BASE => {
+            // Only the BSP's PIT/PIC clock source advances global time.
             clock::on_timer_interrupt();
         }
+        LOCAL_APIC_TIMER_VECTOR => {}
         vector if vector == IRQ_BASE + 1 => {
             if keyboard::handle_interrupt() {
                 crate::scheduler::notify_input_ready();
@@ -278,10 +280,15 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     handle_irq(vector);
 
     if matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR) {
-        let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
-        IrqReturn {
-            stack_pointer: switch.stack_pointer,
-            fx_state: switch.fx_state,
+        if let Some(_kernel_lock) = crate::kernel_lock::try_acquire_irq() {
+            let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
+            IrqReturn {
+                stack_pointer: switch.stack_pointer,
+                fx_state: switch.fx_state,
+            }
+        } else {
+            crate::smp::mark_current_reschedule_pending();
+            IrqReturn { stack_pointer: frame, fx_state: saved_fx_state }
         }
     } else {
         IrqReturn {
