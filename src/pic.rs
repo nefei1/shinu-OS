@@ -294,8 +294,14 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     }
 
     handle_irq(vector);
+    if vector == LOCAL_APIC_TIMER_VECTOR
+        && !TIMER_LOCK_DIAGNOSTIC_EMITTED.load(Ordering::Acquire)
+    {
+        crate::serial_write_irq_safe(b"SHINU_TIMER_DISPATCH_VECTOR=34\\r\\n");
+    }
 
-    let scheduler_interrupt = matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR)
+    let scheduler_interrupt = vector == IRQ_BASE
+        || vector == LOCAL_APIC_TIMER_VECTOR
         || (vector == u64::from(interrupts::IPI_VECTOR) && crate::smp::take_reschedule_pending());
     if scheduler_interrupt {
         if let Some(_kernel_lock) = crate::kernel_lock::try_acquire_irq() {
