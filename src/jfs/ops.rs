@@ -1665,7 +1665,10 @@ impl Volume {
                     .checked_mul(bits_per_bitmap_block)
                     .and_then(|base| base.checked_add(bit_index))
                     .ok_or(Error::ArithmeticOverflow)?;
-                if inode_number == 0 || inode_number >= geometry.inode_count {
+                if inode_number == 0 {
+                    continue;
+                }
+                if inode_number >= geometry.inode_count {
                     break;
                 }
                 let bit = bit_index as usize;
