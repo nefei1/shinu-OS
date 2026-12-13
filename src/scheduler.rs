@@ -320,6 +320,7 @@ static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
     state.user_heap_pages
@@ -1281,19 +1282,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
 /// The input producer must publish the character before calling this method.
 /// This function is intended for the IRQ path and performs no allocation.
 pub fn notify_input_ready() {
-    let state = unsafe { &mut *SCHEDULER.0.get() };
-    if !state.active {
-        return;
-    }
-
-    if let Some(waiter) = state
-        .tasks
-        .iter_mut()
-        .take(state.task_count)
-        .find(|task| task.state == TaskState::WaitingInput)
-    {
-        waiter.state = TaskState::Ready;
-    }
+    // IRQ context only publishes an atomic event. Scheduler state is changed
+    // later by the process-context/timer path under kernel serialization.
+    INPUT_PENDING.store(true, Ordering::Release);
 }
 
 
@@ -3835,6 +3826,14 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if !state.active || state.task_count < 2 {
         return unchanged();
+    }
+
+    if INPUT_PENDING.swap(false, Ordering::AcqRel) {
+        if let Some(waiter) = state.tasks.iter_mut().take(state.task_count)
+            .find(|task| task.state == TaskState::WaitingInput)
+        {
+            waiter.state = TaskState::Ready;
+        }
     }
 
     let current = state.current_task;

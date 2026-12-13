@@ -36,13 +36,7 @@ fn acquire_raw() -> Result<usize, LockError> {
                 if restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
                 return Err(LockError::RecursiveAcquisition);
             }
-            Err(_) => {
-                if restore_interrupts {
-                    unsafe { asm!("sti", "pause", "cli", options(nomem, nostack)); }
-                } else {
-                    unsafe { asm!("pause", options(nomem, nostack)); }
-                }
-            }
+            Err(_) => unsafe { asm!("sti", "pause", "cli", options(nomem, nostack)); }
         }
     }
 }
