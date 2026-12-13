@@ -2604,6 +2604,24 @@ fn run_user_shell_if_available() {
         }
     }
 
+    let mut ap_user_execution = false;
+    for cpu in 0..crate::smp::MAX_CPUS {
+        let count = scheduler::user_execution_count(cpu);
+        if count != 0 && cpu != 0 { ap_user_execution = true; }
+        if crate::smp::scheduler_online(cpu) {
+            serial_write(b"SHINU_SMP_USER_EXECUTION_CPU_");
+            serial_write_u64(cpu as u64);
+            serial_write(b"=");
+            serial_write_u64(count);
+            serial_write(b"\\r\\n");
+        }
+    }
+    serial_write(b"SHINU_SMP_USER_EXECUTION_AP=");
+    serial_write_u64(u64::from(ap_user_execution));
+    serial_write(b"\\r\\nSHINU_SMP_TLB_SHOOTDOWN_ACKS=");
+    serial_write_u64(crate::smp::tlb_shootdown_acknowledgements());
+    serial_write(b"\\r\\n");
+
     if scheduler::ipc_wait_spurious_resumes() == 0 {
         serial_write(b"SHINU_IPC_WAIT_WAKEUP_OK\r\n");
     } else {

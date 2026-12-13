@@ -330,6 +330,8 @@ static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTION_DISABLE_DEPTH: [AtomicUsize; crate::smp::MAX_CPUS] =
     [const { AtomicUsize::new(0) }; crate::smp::MAX_CPUS];
 static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn current_cpu_index() -> usize {
@@ -4014,11 +4016,19 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     state.tasks[next].state = TaskState::Running;
+    if state.tasks[next].user_mode {
+        USER_TASK_DISPATCHES[cpu].fetch_add(1, Ordering::AcqRel);
+    }
     state.current_tasks[cpu] = next;
     TaskSwitch {
         stack_pointer: state.tasks[next].saved_stack_pointer as *const u64,
         fx_state: core::ptr::addr_of!(state.tasks[next].fx_state),
     }
+}
+
+/// Number of ring-3 dispatches performed by the requested logical CPU.
+pub fn user_execution_count(cpu: usize) -> u64 {
+    USER_TASK_DISPATCHES.get(cpu).map_or(0, |count| count.load(Ordering::Acquire))
 }
 
 /// Verifies preemption, progress by both workers, and a complete sleep/wakeup cycle.

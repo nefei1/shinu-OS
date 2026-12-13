@@ -261,6 +261,7 @@ pub fn handle_ipi() {
                     core::arch::asm!("mov cr3, {}", in(reg) root, options(nomem, nostack, preserves_flags));
                 }
                 local.tlb_ack_generation.store(request, Ordering::Release);
+                TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
         }
@@ -469,6 +470,10 @@ pub fn scheduler_online(index: usize) -> bool {
     local_at(index).is_some_and(|local| local.scheduler_online.load(Ordering::Acquire))
 }
 
+pub fn tlb_shootdown_acknowledgements() -> u64 {
+    TLB_SHOOTDOWN_ACK_COUNT.load(Ordering::Acquire)
+}
+
 pub fn scheduler_online_cpu_count() -> usize {
     (0..CPU_COUNT.load(Ordering::Acquire)).filter(|&index| scheduler_online(index)).count()
 }
@@ -537,7 +542,12 @@ pub fn prepare_scheduler_aps() -> usize {
         }
         if !ready { fail_cpu(index); }
     }
-    scheduler_online_cpu_count()
+    1 + (1..discovered).filter(|&index| {
+        local_at(index).is_some_and(|local| {
+            local.state() == CpuState::Online
+                && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY
+        })
+    }).count()
 }
 
 /// Releases only APs whose timer calibration and BSP scheduler preparation succeeded.

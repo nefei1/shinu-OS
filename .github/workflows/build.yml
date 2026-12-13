@@ -4127,6 +4127,7 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
 
           for transport in modern transitional; do
+            if [ "$transport" = modern ]; then cpus=2; else cpus=4; fi
             vars_file="build/OVMF_VARS-userland-${transport}.fd"
             log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.log"
             debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}-debug.log"
@@ -4146,6 +4147,7 @@ jobs:
 
             qemu-system-x86_64 \
               -machine q35 \
+              -smp "$cpus" \
               -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
               -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
               -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
@@ -4176,6 +4178,8 @@ jobs:
 
             python3 scripts/qemu_userland_test.py \
               --qmp "$qmp_socket" --log "$log_file" --timeout 90
+            grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=$cpus" "$log_file"
+            grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
 
             cleanup_userland_qemu
             trap - EXIT
