@@ -332,6 +332,7 @@ static PREEMPTION_DISABLE_DEPTH: [AtomicUsize; crate::smp::MAX_CPUS] =
 static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static SCHEDULER_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn current_cpu_index() -> usize {
@@ -3896,10 +3897,25 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     let unchanged = || TaskSwitch { stack_pointer: frame, fx_state: saved_fx_state as *const FxState };
     if frame.is_null() { return unchanged(); }
     let cpu = current_cpu_index();
-    if PREEMPTION_DISABLE_DEPTH[cpu].load(Ordering::Acquire) != 0 { return unchanged(); }
+    if PREEMPTION_DISABLE_DEPTH[cpu].load(Ordering::Acquire) != 0 {
+        if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+            crate::serial_write(b"SHINU_SCHEDULER_TIMER_BLOCKED=PREEMPTION\\r\\n");
+        }
+        return unchanged();
+    }
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if !state.active || state.task_count < 2 || !crate::smp::scheduler_online(cpu) {
+        if !SCHEDULER_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+            crate::serial_write(b"SHINU_SCHEDULER_TIMER_BLOCKED=STATE\\r\\n");
+            crate::serial_write(b"SHINU_SCHEDULER_ACTIVE=");
+            crate::serial_write_u64(state.active as u64);
+            crate::serial_write(b"\\r\\nSHINU_SCHEDULER_TASK_COUNT=");
+            crate::serial_write_u64(state.task_count as u64);
+            crate::serial_write(b"\\r\\nSHINU_SCHEDULER_CPU_ONLINE=");
+            crate::serial_write_u64(crate::smp::scheduler_online(cpu) as u64);
+            crate::serial_write(b"\\r\\n");
+        }
         return unchanged();
     }
 

@@ -2,6 +2,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 static BSP_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
+static TIMER_LOCK_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
 
@@ -298,12 +299,23 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
         || (vector == u64::from(interrupts::IPI_VECTOR) && crate::smp::take_reschedule_pending());
     if scheduler_interrupt {
         if let Some(_kernel_lock) = crate::kernel_lock::try_acquire_irq() {
+            if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+                crate::serial_write(b"SHINU_TIMER_KERNEL_LOCK=ACQUIRED\\r\\n");
+                crate::serial_write(b"SHINU_TIMER_SCHEDULER_ONLINE=");
+                crate::serial_write_u64(crate::smp::scheduler_online(
+                    crate::smp::current_cpu_index().unwrap_or(0),
+                ) as u64);
+                crate::serial_write(b"\\r\\n");
+            }
             let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
             IrqReturn {
                 stack_pointer: switch.stack_pointer,
                 fx_state: switch.fx_state,
             }
         } else {
+            if !TIMER_LOCK_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
+                crate::serial_write(b"SHINU_TIMER_KERNEL_LOCK=BUSY\\r\\n");
+            }
             crate::smp::mark_current_reschedule_pending();
             IrqReturn {
                 stack_pointer: frame,
