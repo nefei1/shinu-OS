@@ -290,12 +290,13 @@ pub fn initialize_bsp(
     response: Option<&MpResponse>,
     observed_lapic_id: Option<u8>,
 ) -> Result<usize, SmpError> {
-    let observed = observed_lapic_id.ok_or(SmpError::LocalApicIdentityUnavailable);
-    if observed.is_err() {
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    let Some(observed) = observed_lapic_id else {
         use_bsp_only(0, 0);
         return Err(SmpError::LocalApicIdentityUnavailable);
-    }
-    let observed = observed.unwrap();
+    };
 
     let Some(response) = response else {
         use_bsp_only(0, observed);
@@ -426,13 +427,16 @@ fn acpi_topology_matches(info: &AcpiInfo) -> bool {
             return false;
         };
 
-        let matching = info.processor_apics[..madt_count]
-            .iter()
-            .flatten()
-            .find(|entry| {
-                entry.processor_uid as u32 == local.processor_uid
-                    || entry.apic_id as u32 == local.lapic_id
-            });
+        let mut matching = None;
+        for entry in info.processor_apics[..madt_count].iter().flatten() {
+            if entry.processor_uid as u32 == local.processor_uid
+                || entry.apic_id as u32 == local.lapic_id
+            {
+                if matching.replace(entry).is_some() {
+                    return false;
+                }
+            }
+        }
 
         if let Some(entry) = matching {
             if entry.processor_uid as u32 != local.processor_uid
