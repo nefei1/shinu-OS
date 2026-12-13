@@ -35,6 +35,13 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         ):
             self.assertIn(destination, source)
 
+    def test_jfs_not_found_maps_to_the_userland_create_fallback_errno(self) -> None:
+        syscall = (ROOT / "src/syscall.rs").read_text()
+        self.assertIn(
+            "VfsError::Jfs(crate::jfs::Error::NotFound)",
+            syscall,
+        )
+
     def test_qemu_run_prioritizes_the_iso(self) -> None:
         makefile = (ROOT / "Makefile").read_text()
         self.assertIn("-cdrom $(ISO_IMAGE) -boot order=d", makefile)
