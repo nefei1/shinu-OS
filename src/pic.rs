@@ -2,6 +2,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 static BSP_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
+static BSP_TIMER_IRQ_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TIMER_LOCK_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
@@ -229,6 +230,12 @@ fn handle_irq(vector: u64) {
             let cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
             if cpu == 0 {
                 clock::on_timer_interrupt();
+                let tick = BSP_TIMER_IRQ_COUNT.fetch_add(1, Ordering::AcqRel) + 1;
+                if tick <= 8 {
+                    crate::serial_write_irq_safe(b"SHINU_BSP_TIMER_TICK=");
+                    crate::serial_write_u64_irq_safe(tick as u64);
+                    crate::serial_write_irq_safe(b"\\r\\n");
+                }
                 if !BSP_TIMER_DIAGNOSTIC_EMITTED.swap(true, Ordering::AcqRel) {
                     crate::serial_write_irq_safe(b"SHINU_BSP_TIMER_IRQ=1\\r\\n");
                 }

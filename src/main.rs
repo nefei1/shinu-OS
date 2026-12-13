@@ -120,8 +120,10 @@ static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 static TASK_LIFECYCLE_PROGRESS: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn task_lifecycle_test(_argument: usize) {
+    crate::serial_write_irq_safe(b"SHINU_LIFECYCLE_TASK_STARTED\\r\\n");
     for _ in 0..2 {
         TASK_LIFECYCLE_PROGRESS.fetch_add(1, Ordering::Release);
+        crate::serial_write_irq_safe(b"SHINU_LIFECYCLE_TASK_PROGRESS\\r\\n");
         unsafe {
             asm!("hlt", options(nomem, nostack));
         }
