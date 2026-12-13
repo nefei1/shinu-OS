@@ -1,6 +1,6 @@
 use core::{
     cell::UnsafeCell,
-    mem::{MaybeUninit, size_of},
+    mem::{MaybeUninit, align_of, size_of},
     ptr,
     sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
@@ -143,11 +143,6 @@ pub enum SmpError {
     MissingBootstrapProcessor,
     AmbiguousBootstrapProcessor,
     BootstrapIdentityMismatch,
-    AcpiIdentityMismatch,
-    ApicUnavailable,
-    InvalidCpuIndex,
-    CpuInitializationFailed,
-    IpiDeliveryFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,7 +313,7 @@ pub fn initialize_bsp(
         use_bsp_only(0, observed);
         return Err(SmpError::InvalidCpuCount);
     }
-    if cpus.is_null() {
+    if cpus.is_null() || (cpus as usize) % align_of::<*const MpInfo>() != 0 {
         use_bsp_only(0, observed);
         return Err(SmpError::NullCpuArray);
     }
@@ -337,7 +332,7 @@ pub fn initialize_bsp(
 
     for index in 0..count {
         let info = unsafe { ptr::read_volatile(cpus.add(index)) };
-        if info.is_null() {
+        if info.is_null() || (info as usize) % align_of::<MpInfo>() != 0 {
             use_bsp_only(0, observed);
             return Err(SmpError::NullCpuRecord);
         }
@@ -493,7 +488,8 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
         return summary();
     }
 
-    if !acpi_topology_matches(info) {
+    let bsp_lapic_id = local_at(0).map(|local| local.lapic_id as u8);
+    if bsp_lapic_id != apic::local_apic_id() || !acpi_topology_matches(info) {
         for index in 1..discovered {
             fail_cpu(index);
         }
