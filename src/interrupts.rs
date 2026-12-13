@@ -889,6 +889,11 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
     let instruction_pointer = unsafe { frame.add(17).read_volatile() };
     let code_segment = unsafe { frame.add(18).read_volatile() };
 
+    if vector == 2 {
+        exception_raw_byte(b"NMI on CPU; stopping this processor.\r\n");
+        halt();
+    }
+
     if code_segment & 0x3 == 0x3 {
         serial_write(b"SHINU_USER_EXCEPTION_VECTOR=");
         serial_write_u64(vector);
