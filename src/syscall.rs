@@ -102,6 +102,14 @@ pub extern "C" fn dispatch(frame: *const u64) {
         return;
     }
 
+    let _kernel_lock = match crate::kernel_lock::acquire() {
+        Ok(guard) => guard,
+        Err(_) => {
+            unsafe { frame.add(14).write_volatile(ERROR_BUSY); }
+            return;
+        }
+    };
+
     let number = unsafe { frame.add(14).read_volatile() };
     let first_argument = unsafe { frame.add(9).read_volatile() };
     let second_argument = unsafe { frame.add(10).read_volatile() };

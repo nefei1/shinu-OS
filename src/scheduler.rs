@@ -999,6 +999,9 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         }
     }
 
+    // This path never returns to the syscall dispatcher.
+    let _ = crate::kernel_lock::release_current();
+
     // The timer interrupt moves execution to another runnable thread. If none
     // exists yet, this terminated context remains parked until one is ready.
     loop {

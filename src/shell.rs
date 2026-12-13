@@ -2686,7 +2686,10 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 for character in &mut input[..command_end] {
                     *character = character.to_ascii_lowercase();
                 }
-                execute_command(&input[..command_length]);
+                match crate::kernel_lock::acquire() {
+                    Ok(_kernel_lock) => execute_command(&input[..command_length]),
+                    Err(_) => serial_write(b"ERROR: kernel command lock unavailable.\\r\\n"),
+                }
                 print_prompt();
             }
             Err(tty::TtyError::DeviceUnavailable) => {
