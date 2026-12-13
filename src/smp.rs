@@ -111,8 +111,11 @@ static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
 static MP_INFO_POINTERS: [AtomicUsize; MAX_CPUS] =
     [const { AtomicUsize::new(0) }; MAX_CPUS];
-static ACPI_INFO: UnsafeCell<MaybeUninit<AcpiInfo>> =
-    UnsafeCell::new(MaybeUninit::uninit());
+struct AcpiInfoStorage(UnsafeCell<MaybeUninit<AcpiInfo>>);
+unsafe impl Sync for AcpiInfoStorage {}
+
+static ACPI_INFO: AcpiInfoStorage =
+    AcpiInfoStorage(UnsafeCell::new(MaybeUninit::uninit()));
 static ACPI_INFO_READY: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
