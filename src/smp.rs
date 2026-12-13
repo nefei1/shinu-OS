@@ -10,11 +10,13 @@ use limine::{
     request::MpResponse,
 };
 
+pub use crate::smp_validation::MAX_CPUS;
+
 use crate::{
     acpi::AcpiInfo,
     apic, cpu, fpu, gdt, interrupts,
     smp_validation::{
-        CpuIdentity, CpuState, MAX_CPUS, SmpError, is_valid_transition, madt_processor_matches,
+        CpuIdentity, CpuState, SmpError, is_valid_transition, madt_processor_matches,
         validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
     },
 };
