@@ -29,7 +29,7 @@ all: image
 # The kernel embeds the validated normal userland bundle, so even a direct
 # kernel build must produce those artifacts first.
 kernel: userland
-	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE)
+	SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE)
 
 limine:
 	@if [ ! -d "$(LIMINE_DIR)/.git" ]; then \
@@ -76,7 +76,7 @@ USERLAND_RUSTFLAGS = -C target-feature=-avx,-avx2,-avx512f,-fma -C relocation-mo
 # embeds only this directory, preventing make userland-test from contaminating
 # a subsequent normal image.
 userland:
-	cd userland && CARGO_TARGET_DIR=../$(USERLAND_NORMAL_TARGET_DIR) CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
+	cd userland && CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
 	python3 userland/scripts/validate_elf.py $(USERLAND_NORMAL_BIN_DIR)/sh $(USERLAND_NORMAL_BIN_DIR)/test $(USERLAND_NORMAL_BIN_DIR)/capacity $(USERLAND_NORMAL_BIN_DIR)/fault
 
 userland-test:
