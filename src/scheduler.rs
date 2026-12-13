@@ -188,9 +188,8 @@ impl Drop for UserPage {
 struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity> }
 impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None } } }
 
-// The kernel stack grows downward inside this struct. Keep it physically
-// first so stack exhaustion cannot overwrite the task's descriptors and state.
-// Rust's default representation may reorder fields by size/alignment.
+// Keep the downward-growing embedded kernel stack physically first. Rust's
+// default representation may reorder fields and let stack use corrupt task state.
 #[repr(C)]
 struct Task {
     stack: ThreadStack,
@@ -732,52 +731,9 @@ fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::Pipe
     }
 }
 
-pub(crate) fn debug_check_user_descriptors(syscall_number: u64) {
-    let state = unsafe { &*SCHEDULER.0.get() };
-    let slot = state.current_task;
-    if slot >= state.task_count || !state.tasks[slot].user_mode {
-        return;
-    }
-    for (index, descriptor) in state.tasks[slot].user_files.iter().enumerate() {
-        let Some(UserDescriptor::Directory(directory)) = descriptor else {
-            continue;
-        };
-        if index == 0 && directory.registry_slot_for_debug() == 0 {
-            continue;
-        }
-        crate::serial_write(b"SHINU_SCHEDULER_DIRECTORY_DESCRIPTOR_ANOMALY_PID=");
-        crate::serial_write_u64(state.tasks[slot].process_id);
-        crate::serial_write(b" FD=");
-        crate::serial_write_u64(index as u64);
-        crate::serial_write(b" REG=");
-        crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
-        crate::serial_write(b" SYSCALL=");
-        crate::serial_write_u64(syscall_number);
-        crate::serial_write(b"\\r\\n");
-    }
-}
-
 fn close_user_files(state: &mut SchedulerState, slot: usize) {
     for index in 0..MAX_USER_FILES {
         let descriptor = state.tasks[slot].user_files[index].take();
-        if let Some(descriptor) = &descriptor {
-            crate::serial_write(b"SHINU_SCHEDULER_DESCRIPTOR_REAP_TASK=");
-            crate::serial_write_u64(slot as u64);
-            crate::serial_write(b" PID=");
-            crate::serial_write_u64(state.tasks[slot].process_id);
-            crate::serial_write(b" FD=");
-            crate::serial_write_u64(index as u64);
-            match descriptor {
-                UserDescriptor::File(_) => crate::serial_write(b" KIND=FILE\r\n"),
-                UserDescriptor::Directory(directory) => {
-                    crate::serial_write(b" KIND=DIRECTORY REG=");
-                    crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
-                    crate::serial_write(b"\r\n");
-                }
-                UserDescriptor::PipeRead(_) => crate::serial_write(b" KIND=PIPE_READ\r\n"),
-                UserDescriptor::PipeWrite(_) => crate::serial_write(b" KIND=PIPE_WRITE\r\n"),
-            }
-        }
         match descriptor {
             Some(UserDescriptor::PipeRead(identity)) => {
                 if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
@@ -2305,22 +2261,6 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
         return Err(UserFileError::DescriptorTableFull);
     };
-    crate::serial_write(b"SHINU_SCHEDULER_DESCRIPTOR_OPEN_TASK=");
-    crate::serial_write_u64(current as u64);
-    crate::serial_write(b" PID=");
-    crate::serial_write_u64(state.tasks[current].process_id);
-    crate::serial_write(b" FD=");
-    crate::serial_write_u64(descriptor as u64);
-    match &opened {
-        UserDescriptor::File(_) => crate::serial_write(b" KIND=FILE\r\n"),
-        UserDescriptor::Directory(directory) => {
-            crate::serial_write(b" KIND=DIRECTORY REG=");
-            crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
-            crate::serial_write(b"\r\n");
-        }
-        UserDescriptor::PipeRead(_) => crate::serial_write(b" KIND=PIPE_READ\r\n"),
-        UserDescriptor::PipeWrite(_) => crate::serial_write(b" KIND=PIPE_WRITE\r\n"),
-    }
     state.tasks[current].user_files[descriptor] = Some(opened);
     Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
@@ -2473,17 +2413,6 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
     let descriptor = state.tasks[current].user_files[descriptor_slot]
         .take()
         .ok_or(UserFileError::InvalidDescriptor)?;
-    if let UserDescriptor::Directory(directory) = &descriptor {
-        crate::serial_write(b"SHINU_SCHEDULER_DIRECTORY_CLOSE_TASK=");
-        crate::serial_write_u64(current as u64);
-        crate::serial_write(b" PID=");
-        crate::serial_write_u64(state.tasks[current].process_id);
-        crate::serial_write(b" FD=");
-        crate::serial_write_u64(descriptor_slot as u64);
-        crate::serial_write(b" REG=");
-        crate::serial_write_u64(directory.registry_slot_for_debug() as u64);
-        crate::serial_write(b"\r\n");
-    }
     let result = match descriptor {
         UserDescriptor::PipeRead(identity) => {
             let result = crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read)
