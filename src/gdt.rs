@@ -1,9 +1,4 @@
-use core::{
-    arch::global_asm,
-    cell::UnsafeCell,
-    mem::size_of,
-    ptr,
-};
+use core::{arch::global_asm, cell::UnsafeCell, mem::size_of, ptr};
 
 use crate::smp::{self, MAX_CPUS};
 
@@ -154,17 +149,13 @@ fn stack_top(stack: *mut Stack) -> u64 {
 
 fn write_tss_u64(base: *mut u8, offset: usize, value: u64) {
     unsafe {
-        base.add(offset)
-            .cast::<u64>()
-            .write_unaligned(value);
+        base.add(offset).cast::<u64>().write_unaligned(value);
     }
 }
 
 fn write_tss_u16(base: *mut u8, offset: usize, value: u16) {
     unsafe {
-        base.add(offset)
-            .cast::<u16>()
-            .write_unaligned(value);
+        base.add(offset).cast::<u16>().write_unaligned(value);
     }
 }
 
@@ -208,11 +199,31 @@ pub fn initialize_cpu(index: usize) -> bool {
     // TSS offsets follow the 64-bit layout: RSP0 at 0x04, IST1 at 0x24,
     // IST2 at 0x2C, IST3 at 0x34, IST4 at 0x3C, and I/O-map base at 0x66.
     unsafe {
-        write_tss_u64(tss_base, 0x04, stack_top(ptr::addr_of_mut!((*cpu).ring0_stack)));
-        write_tss_u64(tss_base, 0x24, stack_top(ptr::addr_of_mut!((*cpu).double_fault_stack)));
-        write_tss_u64(tss_base, 0x2C, stack_top(ptr::addr_of_mut!((*cpu).nmi_stack)));
-        write_tss_u64(tss_base, 0x34, stack_top(ptr::addr_of_mut!((*cpu).machine_check_stack)));
-        write_tss_u64(tss_base, 0x3C, stack_top(ptr::addr_of_mut!((*cpu).page_fault_stack)));
+        write_tss_u64(
+            tss_base,
+            0x04,
+            stack_top(ptr::addr_of_mut!((*cpu).ring0_stack)),
+        );
+        write_tss_u64(
+            tss_base,
+            0x24,
+            stack_top(ptr::addr_of_mut!((*cpu).double_fault_stack)),
+        );
+        write_tss_u64(
+            tss_base,
+            0x2C,
+            stack_top(ptr::addr_of_mut!((*cpu).nmi_stack)),
+        );
+        write_tss_u64(
+            tss_base,
+            0x34,
+            stack_top(ptr::addr_of_mut!((*cpu).machine_check_stack)),
+        );
+        write_tss_u64(
+            tss_base,
+            0x3C,
+            stack_top(ptr::addr_of_mut!((*cpu).page_fault_stack)),
+        );
     }
 
     // No I/O permission bitmap is present; user-mode I/O is denied by default.
@@ -246,10 +257,7 @@ pub fn initialize_cpu(index: usize) -> bool {
         );
     }
 
-    let mut observed = Gdtr {
-        limit: 0,
-        base: 0,
-    };
+    let mut observed = Gdtr { limit: 0, base: 0 };
     unsafe {
         core::arch::asm!(
             "sgdt [{}]",
