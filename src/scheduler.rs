@@ -333,6 +333,13 @@ static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static SCHEDULER_TIMER_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
+static SLEEP_DIAGNOSTIC_STAGE: AtomicUsize = AtomicUsize::new(0);
+
+fn sleep_diagnostic(stage: usize, marker: &[u8]) {
+    if SLEEP_DIAGNOSTIC_STAGE.swap(stage, Ordering::AcqRel) != stage {
+        crate::serial_write_irq_safe(marker);
+    }
+}
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn current_cpu_index() -> usize {
@@ -1055,6 +1062,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
 }
 
 extern "C" fn worker_task(argument: usize) {
+    crate::serial_write_irq_safe(b"SHINU_WORKER_TASK_STARTED\\r\\n");
     let (progress, xmm0_marker) = match argument {
         0 => (&WORKER_PROGRESS[0], 0x1357_9BDF_2468_ACE0u64),
         1 => (&WORKER_PROGRESS[1], 0xFEDC_BA98_7654_3210u64),
@@ -1101,7 +1109,9 @@ extern "C" fn worker_task(argument: usize) {
 /// current implementation uses the shared 100 Hz clock and scans its fixed task
 /// table during each timer interrupt; it does not allocate or use a wait queue.
 pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
+    sleep_diagnostic(1, b"SHINU_SLEEP_TICKS_ENTER\\r\\n");
     let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    sleep_diagnostic(2, b"SHINU_SLEEP_TICKS_LOCKED\\r\\n");
     if ticks == 0 {
         return Ok(());
     }
@@ -1137,6 +1147,7 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
     };
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
+    sleep_diagnostic(3, b"SHINU_SLEEP_TICKS_SUSPENDED\\r\\n");
 
     // Keep the state check and the STI; HLT pair atomic with respect to IRQs:
     // this prevents a timer tick from being lost between checking and sleeping.
@@ -1152,6 +1163,7 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
         };
 
         if is_running {
+            sleep_diagnostic(4, b"SHINU_SLEEP_TICKS_RESUMED\\r\\n");
             unsafe {
                 asm!("sti", options(nostack));
             }
