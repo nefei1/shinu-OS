@@ -111,6 +111,7 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
 // Limine's MP records reside in bootloader-reclaimable memory. The physical
 // allocator currently admits only MEMMAP_USABLE ranges, so these pointers stay

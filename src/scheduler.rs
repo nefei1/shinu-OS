@@ -1145,7 +1145,6 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
         }
 
         let _ = crate::kernel_lock::resume_current(lock_suspended);
-        lock_suspended = false;
         let is_running = {
             let state = unsafe { &*SCHEDULER.0.get() };
             state.current_tasks[current_cpu_index()] == current && state.tasks[current].state == TaskState::Running
@@ -1275,7 +1274,6 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         }
 
         let _ = crate::kernel_lock::resume_current(lock_suspended);
-        lock_suspended = false;
         let input_ready = {
             let state = unsafe { &mut *SCHEDULER.0.get() };
             if state.current_tasks[current_cpu_index()] == current && input_available() {
@@ -1388,7 +1386,6 @@ pub fn wait_for_pipe(
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
         let _ = crate::kernel_lock::resume_current(lock_suspended);
-        lock_suspended = false;
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if state.current_tasks[current_cpu_index()] == current && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
@@ -3554,7 +3551,6 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
         let _ = crate::kernel_lock::resume_current(lock_suspended);
-        lock_suspended = false;
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let message_ready = state.current_tasks[current_cpu_index()] == current
@@ -3665,7 +3661,6 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
     loop {
         unsafe { asm!("cli", options(nostack)); }
         let _ = crate::kernel_lock::resume_current(lock_suspended);
-        lock_suspended = false;
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let child_is_valid = child_id.slot < state.task_count
@@ -3788,7 +3783,6 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
     loop {
         unsafe { asm!("cli", options(nostack)); }
         let _ = crate::kernel_lock::resume_current(lock_suspended);
-        lock_suspended = false;
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let target_is_valid = task_id.slot < state.task_count

@@ -2531,7 +2531,7 @@ fn serial_write_i64(value: i64) {
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
 fn run_user_shell_if_available() {
-    let kernel_lock = match crate::kernel_lock::acquire() {
+    let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
         Err(_) => {
             serial_write(b"Unable to acquire kernel lock for user-shell startup.\\r\\n");
