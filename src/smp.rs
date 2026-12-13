@@ -515,9 +515,15 @@ pub fn take_reschedule_pending() -> bool {
 }
 
 pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
-    let Some(local) = local_at(index) else { return false; };
-    if !local.scheduler_online.load(Ordering::Acquire) { return false; }
-    if current_cpu_index() == Some(index) { return true; }
+    let Some(local) = local_at(index) else {
+        return false;
+    };
+    if !local.scheduler_online.load(Ordering::Acquire) {
+        return false;
+    }
+    if current_cpu_index() == Some(index) {
+        return true;
+    }
     local
         .tlb_request_generation
         .store(generation, Ordering::Release);
@@ -551,8 +557,12 @@ pub fn prepare_scheduler_aps() -> usize {
         }
     }
     for index in 1..discovered {
-        let Some(local) = local_at(index) else { continue; };
-        if local.state() != CpuState::Online { continue; }
+        let Some(local) = local_at(index) else {
+            continue;
+        };
+        if local.state() != CpuState::Online {
+            continue;
+        }
         let mut ready = false;
         for _ in 0..AP_SCHEDULER_TIMEOUT {
             if local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY {
@@ -606,10 +616,14 @@ pub fn start_scheduler_aps() -> usize {
                 ready = true;
                 break;
             }
-            if local.state() == CpuState::Failed { break; }
+            if local.state() == CpuState::Failed {
+                break;
+            }
             core::hint::spin_loop();
         }
-        if !ready { fail_cpu(index); }
+        if !ready {
+            fail_cpu(index);
+        }
     }
     scheduler_online_cpu_count()
 }
@@ -638,8 +652,8 @@ pub(crate) fn mark_cpu_failed_by_apic_id(apic_id: u8) {
 }
 
 /// Releases validated APs, waits for their private initialization, and probes
-/// each online processor with one targeted fixed IPI. Shared kernel services
-/// and the scheduler remain owned exclusively by the BSP.
+/// each online processor with one targeted fixed IPI. APs remain in their
+/// private idle loops until the scheduler activation protocol releases them.
 pub fn start_aps(
     info: &AcpiInfo,
     stack_size_supported: bool,
@@ -876,16 +890,16 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         }
         match local.scheduler_phase.load(Ordering::Acquire) {
             AP_SCHEDULER_CALIBRATE => match apic::calibrate_ap_scheduler_timer() {
-                    Ok(count) => {
-                        local.scheduler_timer_count.store(count, Ordering::Relaxed);
-                        local
-                            .scheduler_phase
-                            .store(AP_SCHEDULER_TIMER_READY, Ordering::Release);
-                    }
-                    Err(_) => {
-                        fail_cpu(index);
-                        offline_halt();
-                    }
+                Ok(count) => {
+                    local.scheduler_timer_count.store(count, Ordering::Relaxed);
+                    local
+                        .scheduler_phase
+                        .store(AP_SCHEDULER_TIMER_READY, Ordering::Release);
+                }
+                Err(_) => {
+                    fail_cpu(index);
+                    offline_halt();
+                }
             },
             AP_SCHEDULER_START => {
                 let count = local.scheduler_timer_count.load(Ordering::Acquire);
@@ -895,8 +909,8 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
                 }
                 local.scheduler_online.store(true, Ordering::Release);
                 local
-            .scheduler_phase
-            .store(AP_SCHEDULER_ONLINE, Ordering::Release);
+                    .scheduler_phase
+                    .store(AP_SCHEDULER_ONLINE, Ordering::Release);
             }
             _ => unsafe {
                 core::arch::asm!("hlt", options(nomem, nostack));
