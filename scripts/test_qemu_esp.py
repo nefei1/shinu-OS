@@ -97,7 +97,7 @@ class QemuEspTests(unittest.TestCase):
             qemu_disk.ensure_disk_image(image, 3, 128)
             with image.open("r+b") as stream:
                 stream.truncate(image.stat().st_size - qemu_disk.SECTOR_SIZE)
-            with self.assertRaises(qemu_disk.ImageError):
+            with self.assertRaises(qemu_esp.InstallError):
                 qemu_esp._read_gpt(image)
 
     def test_rejects_invalid_fat32_geometry(self):
