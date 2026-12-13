@@ -1231,11 +1231,15 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
         return 227;
     }
 
+    let pipe_message = [b'W', index as u8];
+    if shinu_userland::write(1, &pipe_message) != pipe_message.len() as i64 {
+        return 228;
+    }
     shared.finished.fetch_or(bit, Ordering::Release);
     let unmap_result = shinu_userland::shm_unmap(handle);
     let close_result = shinu_userland::shm_close(handle);
     if unmap_result != 0 || close_result != 0 {
-        return 228;
+        return 229;
     }
     0
 }
@@ -1266,6 +1270,15 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         (base as *mut SmpConcurrencyState).write(SmpConcurrencyState::new());
     }
 
+    let (pipe_read, pipe_write) = match shinu_userland::pipe_create() {
+        Ok(descriptors) => descriptors,
+        Err(_) => {
+            let _ = shinu_userland::shm_unmap(creator_handle as u64);
+            let _ = shinu_userland::shm_close(creator_handle as u64);
+            return false;
+        }
+    };
+
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
     let worker_zero_arguments = [
@@ -1280,13 +1293,25 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         parent_argument.as_ptr(),
         b"1\0".as_ptr(),
     ];
-    let worker_zero = shinu_userland::spawn(b"/BIN/TEST.ELF", &worker_zero_arguments);
+    let worker_zero = shinu_userland::spawn_with_stdio(
+        b"/BIN/TEST.ELF",
+        &worker_zero_arguments,
+        None,
+        Some(pipe_write),
+    );
     if worker_zero <= 0 {
+        let _ = shinu_userland::close(pipe_read);
+        let _ = shinu_userland::close(pipe_write);
         let _ = shinu_userland::shm_unmap(creator_handle as u64);
         let _ = shinu_userland::shm_close(creator_handle as u64);
         return false;
     }
-    let worker_one = shinu_userland::spawn(b"/BIN/TEST.ELF", &worker_one_arguments);
+    let worker_one = shinu_userland::spawn_with_stdio(
+        b"/BIN/TEST.ELF",
+        &worker_one_arguments,
+        None,
+        Some(pipe_write),
+    );
     if worker_one <= 0 {
         let mut ready = [0u8; 2];
         let mut sender = 0u64;
@@ -1298,10 +1323,13 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
             let mut status = -1i64;
             let _ = shinu_userland::wait(worker_zero as u64, &mut status);
         }
+        let _ = shinu_userland::close(pipe_read);
+        let _ = shinu_userland::close(pipe_write);
         let _ = shinu_userland::shm_unmap(creator_handle as u64);
         let _ = shinu_userland::shm_close(creator_handle as u64);
         return false;
     }
+    let parent_write_closed = shinu_userland::close(pipe_write) == 0;
 
     let mut ready_mask = 0u64;
     for _ in 0..2 {
@@ -1317,6 +1345,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
             let mut status = -1i64;
             let _ = shinu_userland::wait(worker_zero as u64, &mut status);
             let _ = shinu_userland::wait(worker_one as u64, &mut status);
+            let _ = shinu_userland::close(pipe_read);
             let _ = shinu_userland::shm_unmap(creator_handle as u64);
             let _ = shinu_userland::shm_close(creator_handle as u64);
             return false;
@@ -1331,6 +1360,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
             let mut status = -1i64;
             let _ = shinu_userland::wait(worker_zero as u64, &mut status);
             let _ = shinu_userland::wait(worker_one as u64, &mut status);
+            let _ = shinu_userland::close(pipe_read);
             let _ = shinu_userland::shm_unmap(creator_handle as u64);
             let _ = shinu_userland::shm_close(creator_handle as u64);
             return false;
@@ -1363,6 +1393,24 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         == worker_zero_message.len() as i64;
     let sent_one = shinu_userland::ipc_send(worker_one as u64, &worker_one_message)
         == worker_one_message.len() as i64;
+    if sent_zero && sent_one && worker_zero_handle > 0 && worker_one_handle > 0 {
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_IPC_OK\n");
+    } else {
+        let abort = 0u64.to_le_bytes();
+        let _ = shinu_userland::ipc_send(worker_zero as u64, &abort);
+        let _ = shinu_userland::ipc_send(worker_one as u64, &abort);
+    }
+
+    let mut pipe_output = [0u8; 4];
+    let mut pipe_offset = 0usize;
+    while pipe_offset < pipe_output.len() {
+        let read = shinu_userland::read(pipe_read, &mut pipe_output[pipe_offset..]);
+        if read <= 0 {
+            break;
+        }
+        pipe_offset += read as usize;
+    }
+    let pipe_read_closed = shinu_userland::close(pipe_read) == 0;
 
     let mut worker_zero_status = -1i64;
     let mut worker_one_status = -1i64;
@@ -1379,7 +1427,13 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     let unmap_result = shinu_userland::shm_unmap(creator_handle as u64);
     let close_result = shinu_userland::shm_close(creator_handle as u64);
 
-    let passed = sent_zero
+    let pipe_messages_valid = pipe_output == [b'W', 0, b'W', 1]
+        || pipe_output == [b'W', 1, b'W', 0];
+    let passed = parent_write_closed
+        && pipe_read_closed
+        && pipe_offset == pipe_output.len()
+        && pipe_messages_valid
+        && sent_zero
         && sent_one
         && worker_zero_handle > 0
         && worker_one_handle > 0
@@ -1395,11 +1449,14 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         && unmap_result == 0
         && close_result == 0;
     if passed {
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_PIPE_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_SHARED_MEMORY_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_WORKERS_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_OK\n");
     }
     passed
 }
+
 
 const SHM_TEST_SIZE: usize = 2 * 1024 * 1024 + 1;
 const SHM_TEST_MAPPED_SIZE: u64 = 2 * 1024 * 1024 + 4096;
@@ -2224,7 +2281,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
     if should_run_ipc_self_test {
         if !run_smp_ring3_concurrency_self_test() {
-            let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\\n");
+            let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
             return 230;
         }
         if !run_ipc_self_test() {
