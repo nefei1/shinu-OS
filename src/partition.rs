@@ -305,8 +305,6 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
     device: &mut B,
     copy: &GptCopy,
 ) -> Result<Option<Partition>, PartitionError> {
-    let mut basic_data_fat32 = None;
-    let mut efi_system_fat32 = None;
     for entry in copy.entries.chunks_exact(copy.entry_size) {
         let type_guid: [u8; 16] = entry[..16]
             .try_into()
@@ -317,6 +315,7 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
         if entry[16..32].iter().all(|byte| *byte == 0) {
             return Err(PartitionError::InvalidGptPartitionArray);
         }
+
         let start_lba = read_u64(entry, 32)?;
         let last_partition_lba = read_u64(entry, 40)?;
         if start_lba < copy.first_usable
@@ -325,11 +324,12 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
         {
             return Err(PartitionError::InvalidGptPartitionArray);
         }
-        let is_basic_data = type_guid == GPT_TYPE_BASIC_DATA;
-        let is_efi_system = type_guid == GPT_TYPE_EFI_SYSTEM;
-        if !is_basic_data && !is_efi_system {
+
+        // The EFI System Partition belongs to firmware, not the VFS root.
+        if type_guid != GPT_TYPE_BASIC_DATA {
             continue;
         }
+
         let sector_count = last_partition_lba
             .checked_sub(start_lba)
             .and_then(|length| length.checked_add(1))
@@ -337,20 +337,14 @@ fn find_first_gpt_fat32_in_copy<B: BlockDevice>(
         if !looks_like_fat32(device, start_lba, sector_count)? {
             continue;
         }
-        let candidate = Partition {
+
+        return Ok(Some(Partition {
             start_lba,
             sector_count,
             kind: PartitionType::Gpt(type_guid),
-        };
-        if is_basic_data {
-            if basic_data_fat32.is_none() {
-                basic_data_fat32 = Some(candidate);
-            }
-        } else if efi_system_fat32.is_none() {
-            efi_system_fat32 = Some(candidate);
-        }
+        }));
     }
-    Ok(basic_data_fat32.or(efi_system_fat32))
+    Ok(None)
 }
 
 pub(crate) fn read_gpt_copy<B: BlockDevice>(

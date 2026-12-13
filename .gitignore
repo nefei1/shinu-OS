@@ -1,6 +1,9 @@
 # Rust build output
 /target/
 
+# Persistent local QEMU storage (outside build/ so make clean preserves it)
+/.local/
+
 # Generated boot images and ISO staging
 /build/
 /*.iso

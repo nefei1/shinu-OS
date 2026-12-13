@@ -8,13 +8,16 @@ LIMINE_DIR ?= tools/limine
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
+QEMU_DISK_IMAGE ?= .local/shinu-qemu-disk.img
+QEMU_DISK_SIZE_GIB ?= 8
+QEMU_ESP_SIZE_MIB ?= 512
 
 KERNEL := target/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
 
-.PHONY: all kernel userland userland-test validate-userland limine image run clean
+.PHONY: all kernel userland userland-test validate-userland limine image qemu-disk run clean
 
 all: image
 
@@ -45,8 +48,17 @@ image: kernel limine
 		$(ISO_ROOT) -o $(ISO_IMAGE)
 	$(LIMINE_DIR)/limine bios-install $(ISO_IMAGE)
 
-run: image
-	$(QEMU) -machine q35 -m $(QEMU_MEMORY) -cdrom $(ISO_IMAGE) -serial stdio -no-reboot
+qemu-disk:
+	python3 scripts/qemu_disk.py --path "$(QEMU_DISK_IMAGE)" --size-gib "$(QEMU_DISK_SIZE_GIB)" --esp-size-mib "$(QEMU_ESP_SIZE_MIB)"
+
+run: image qemu-disk
+	$(QEMU) -machine q35 -m $(QEMU_MEMORY) \
+		-drive "id=shinu-disk,file=$(QEMU_DISK_IMAGE),if=none,format=raw" \
+		-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+		-device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+		-device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+		-device virtio-blk-pci,drive=shinu-disk,bus=pci.1,addr=0x0,disable-legacy=on \
+		-cdrom $(ISO_IMAGE) -serial stdio -no-reboot
 
 clean:
 	rm -rf build target

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Exercise normal interactive JFS provisioning, cancellation, and reboot in QEMU."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import qemu_disk
+
+SECTOR_SIZE = 512
+JFS_TYPE = bytes.fromhex("8053279dad40324a9a2f53484a465331")
+
+
+def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        if all(marker in last for marker in markers):
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(f"serial log missing {markers!r}; last output:\n{last}")
+
+
+def connect_qmp(path: Path, timeout: float):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.settimeout(3)
+        try:
+            connection.connect(str(path))
+            stream = connection.makefile("rwb", buffering=0)
+            greeting = json.loads(stream.readline())
+            if "QMP" not in greeting:
+                raise RuntimeError(f"unexpected QMP greeting: {greeting}")
+            command(stream, "qmp_capabilities")
+            return connection, stream
+        except OSError:
+            connection.close()
+            time.sleep(0.1)
+    raise TimeoutError(f"QMP socket did not become available: {path}")
+
+
+def command(stream, name: str, arguments: dict | None = None) -> dict:
+    payload = {"execute": name}
+    if arguments is not None:
+        payload["arguments"] = arguments
+    stream.write((json.dumps(payload) + "\r\n").encode())
+    while True:
+        response = json.loads(stream.readline())
+        if "return" in response:
+            return response
+        if "error" in response:
+            raise RuntimeError(f"QMP {name} failed: {response['error']}")
+
+
+def press_key(stream, key: str) -> None:
+    command(stream, "send-key", {
+        "keys": [{"type": "qcode", "data": key}],
+        "hold-time": 80,
+    })
+
+
+def type_text(stream, value: str) -> None:
+    for character in value:
+        press_key(stream, {" ": "spc"}.get(character, character))
+        time.sleep(0.025)
+
+
+def qemu_command(qemu: str, iso: Path, image: Path, qmp: Path, log: Path) -> list[str]:
+    return [
+        qemu, "-machine", "q35", "-m", "512M",
+        "-drive", f"id=shinu-disk,file={image},if=none,format=raw",
+        "-device", "pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
+        "-device", "pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3",
+        "-device", "pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1",
+        "-device", "virtio-blk-pci,drive=shinu-disk,bus=pci.1,addr=0x0,disable-legacy=on",
+        "-cdrom", str(iso), "-boot", "order=d",
+        "-serial", f"file:{log}",
+        "-qmp", f"unix:{qmp},server=on,wait=off",
+        "-monitor", "none", "-display", "none",
+        "-no-reboot", "-no-shutdown",
+    ]
+
+
+def run_qemu(qemu: str, iso: Path, image: Path, directory: Path, name: str,
+             steps: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...],
+             final_markers: tuple[str, ...], timeout: float) -> str:
+    log = directory / f"{name}.serial.log"
+    qmp = directory / f"{name}.qmp"
+    debug = directory / f"{name}.debug.log"
+    with debug.open("wb") as debug_file:
+        process = subprocess.Popen(
+            qemu_command(qemu, iso, image, qmp, log),
+            stdout=subprocess.DEVNULL,
+            stderr=debug_file,
+        )
+    connection = None
+    try:
+        connection, stream = connect_qmp(qmp, timeout)
+        for wait_markers, input_text, expected_markers in steps:
+            wait_for_log(log, wait_markers, timeout)
+            type_text(stream, input_text)
+            press_key(stream, "ret")
+            wait_for_log(log, expected_markers, timeout)
+        return wait_for_log(log, final_markers, timeout)
+    finally:
+        if connection is not None:
+            connection.close()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+def hash_extent(path: Path, start_lba: int, sector_count: int) -> str:
+    digest = hashlib.sha256()
+    remaining = sector_count * SECTOR_SIZE
+    with path.open("rb") as image:
+        image.seek(start_lba * SECTOR_SIZE)
+        while remaining:
+            chunk = image.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise RuntimeError("disk image was truncated while hashing ESP")
+            digest.update(chunk)
+            remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def gpt_state(path: Path) -> tuple[bytes, int, int]:
+    with path.open("rb") as image:
+        sectors = path.stat().st_size // SECTOR_SIZE
+        return qemu_disk._validate_gpt(image, sectors)
+
+
+def assert_jfs_partition(path: Path) -> None:
+    entries, _, last_usable = gpt_state(path)
+    esp, root = entries[:128], entries[128:256]
+    if esp[:16] != qemu_disk.ESP_TYPE or root[:16] != JFS_TYPE:
+        raise AssertionError("ESP or JFS GPT type GUID is incorrect")
+    start, end = struct.unpack_from("<QQ", root, 32)
+    esp_start, esp_end = struct.unpack_from("<QQ", esp, 32)
+    if start <= esp_end or start % 2048 or end < start or end > last_usable:
+        raise AssertionError("JFS partition overlaps the ESP or has invalid bounds")
+    if end - start + 1 != 2_097_152:
+        raise AssertionError("selected JFS partition is not exactly 1 GiB")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", required=True, type=Path)
+    parser.add_argument("--image", required=True, type=Path)
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--timeout", type=float, default=180)
+    args = parser.parse_args()
+    if not args.iso.is_file():
+        parser.error(f"boot ISO does not exist: {args.iso}")
+    args.image.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="shinu-first-boot-") as temporary:
+        directory = Path(temporary)
+        qemu_disk.ensure_disk_image(args.image, 8, 512)
+        qemu_disk.validate_existing_image(args.image)
+        initial_entries, _, _ = gpt_state(args.image)
+        esp_before = hash_extent(args.image, qemu_disk.ESP_START_LBA, 512 * 1024 * 2)
+
+        first = run_qemu(
+            args.qemu, args.iso, args.image, directory, "first-boot",
+            (
+                (("Enter size in whole GiB",), "1",
+                 ("Type 'yes' to commit partition metadata and format",)),
+                (("Type 'yes' to commit partition metadata and format",), "yes",
+                 ("SHINU_VFS_JFS_READY", "SHINU_VFS_JFS_PROVISIONED")),
+            ),
+            ("SHINU_VFS_JFS_READY", "SHINU_VFS_JFS_PROVISIONED"),
+            args.timeout,
+        )
+        if "Enter size in whole GiB" not in first:
+            raise AssertionError("first boot did not enter the interactive provisioning flow")
+        qemu_disk.validate_existing_image(args.image)
+        assert_jfs_partition(args.image)
+        if hash_extent(args.image, qemu_disk.ESP_START_LBA, 512 * 1024 * 2) != esp_before:
+            raise AssertionError("JFS provisioning modified the EFI System Partition")
+
+        reboot = run_qemu(
+            args.qemu, args.iso, args.image, directory, "reboot",
+            (),
+            ("SHINU_VFS_JFS_READY",),
+            args.timeout,
+        )
+        if "Enter size in whole GiB" in reboot or "SHINU_VFS_JFS_PROVISIONED" in reboot:
+            raise AssertionError("reboot repeated first-run JFS provisioning")
+
+        cancel_image = directory / "cancel-disk.img"
+        qemu_disk.ensure_disk_image(cancel_image, 2, 128)
+        cancel_entries, _, _ = gpt_state(cancel_image)
+        with cancel_image.open("rb") as image_file:
+            cancel_mbr = image_file.read(SECTOR_SIZE)
+        cancel_esp = hash_extent(cancel_image, qemu_disk.ESP_START_LBA, 128 * 1024 * 2)
+        cancelled = run_qemu(
+            args.qemu, args.iso, cancel_image, directory, "cancel",
+            ((("Enter size in whole GiB",), "cancel",
+              ("Provisioning cancelled; disk left unchanged.",)),),
+            ("Provisioning cancelled; disk left unchanged.",),
+            args.timeout,
+        )
+        if "SHINU_VFS_JFS_PROVISIONED" in cancelled:
+            raise AssertionError("cancelled provisioning unexpectedly created JFS")
+        after_entries, _, _ = gpt_state(cancel_image)
+        with cancel_image.open("rb") as image_file:
+            after_cancel_mbr = image_file.read(SECTOR_SIZE)
+        if after_entries != cancel_entries or after_cancel_mbr != cancel_mbr:
+            raise AssertionError("cancelled provisioning modified partition metadata")
+        if hash_extent(cancel_image, qemu_disk.ESP_START_LBA, 128 * 1024 * 2) != cancel_esp:
+            raise AssertionError("cancelled provisioning modified the ESP")
+        if initial_entries == gpt_state(args.image)[0]:
+            raise AssertionError("successful provisioning did not update GPT")
+
+    print("Verified normal interactive JFS first boot, ESP preservation, cancellation, and reboot persistence.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
