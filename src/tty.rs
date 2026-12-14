@@ -90,14 +90,15 @@ pub fn release_reader_for_process(process_id: u64) {
         return;
     }
     if READER_OWNER
-        .compare_exchange(process_id, 0, Ordering::AcqRel, Ordering::Relaxed)
+        .compare_exchange(process_id, u64::MAX, Ordering::AcqRel, Ordering::Relaxed)
         .is_ok()
     {
-        // The terminated reader no longer accesses the canonical buffer.
-        // Discard its incomplete line so the next reader starts cleanly.
+        // Keep the gate closed while resetting the canonical buffer. Otherwise
+        // a new reader could enter between releasing the owner and this write.
         unsafe {
             *STATE.0.get() = TtyState::new();
         }
+        READER_OWNER.store(0, Ordering::Release);
     }
 }
 
