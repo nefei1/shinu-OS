@@ -182,7 +182,9 @@ fn reader_gate_self_test() -> bool {
         .compare_exchange(first.owner, 0, Ordering::AcqRel, Ordering::Relaxed)
         .is_ok();
     if released {
-        unsafe { *STATE.0.get() = TtyState::new(); }
+        unsafe {
+            *STATE.0.get() = TtyState::new();
+        }
     }
     drop(first);
 
