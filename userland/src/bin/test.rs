@@ -674,6 +674,39 @@ fn run_user_mapping_self_test() -> bool {
         && aggregate_status == 0
 }
 
+fn write_debug_i64(label: &[u8], value: i64) {
+    let mut buffer = [0u8; 48];
+    let mut length = 0usize;
+    for byte in label {
+        if length == buffer.len() { break; }
+        buffer[length] = *byte;
+        length += 1;
+    }
+    let mut magnitude = value.unsigned_abs();
+    if value < 0 && length < buffer.len() {
+        buffer[length] = b'-';
+        length += 1;
+    }
+    let mut reverse = [0u8; 20];
+    let mut digits = 0usize;
+    loop {
+        reverse[digits] = b'0' + (magnitude % 10) as u8;
+        digits += 1;
+        magnitude /= 10;
+        if magnitude == 0 { break; }
+    }
+    for index in 0..digits {
+        if length == buffer.len() { break; }
+        buffer[length] = reverse[digits - index - 1];
+        length += 1;
+    }
+    if length < buffer.len() {
+        buffer[length] = b'\n';
+        length += 1;
+    }
+    let _ = write_all(STDERR, &buffer[..length]);
+}
+
 fn write_pid_argument(process_id: u64, output: &mut [u8; 21]) {
     let mut value = process_id;
     let mut reverse = [0u8; 20];
@@ -1576,6 +1609,10 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\\n"); }
     if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\\n"); }
     if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\\n"); }
+    for index in 0..worker_count {
+        write_debug_i64(b"SHINU_SMP_DIAG_CHILD_STATUS_", worker_statuses[index]);
+    }
+    write_debug_i64(b"SHINU_SMP_DIAG_REVOKED_HANDLES_", revoked_handles);
     if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\\n"); }
     if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\\n"); }
     if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\\n"); }
