@@ -2563,6 +2563,36 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_06\n"); return false;
     }
 
+    let race_child = process_supervision_spawn(
+        b"race-exit-child\0", Some(parent_pid), None, None,
+    );
+    if race_child <= 0
+        || shinu_userland::ipc_allow(race_child as u64) != 0
+        || !process_supervision_wait_marker(race_child as u64, b'R')
+    {
+        if race_child > 0 {
+            let _ = process_supervision_cancel_and_wait(race_child as u64);
+        }
+        return false;
+    }
+    // The child exits naturally after publishing its marker. Depending on CPU
+    // placement, kill either wins the race or observes an already-exited child.
+    // Both outcomes must preserve one stable status and one cleanup.
+    if shinu_userland::terminate_child(race_child as u64) != 0
+        || shinu_userland::terminate_child(race_child as u64) != 0
+    {
+        return false;
+    }
+    let mut race_status = 0i64;
+    if shinu_userland::wait(race_child as u64, &mut race_status) != 0
+        || (race_status != 43 && race_status != -125)
+        || shinu_userland::wait(race_child as u64, &mut race_status) != -10
+        || shinu_userland::terminate_child(race_child as u64) != -10
+    {
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_PROCESS_EXIT_KILL_RACE_OK\n");
+
     let running = process_supervision_spawn(b"background-spin\0", None, None, None);
     if running <= 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_07\n"); return false; }
     let owner = process_supervision_wait_state(
@@ -2719,6 +2749,18 @@ fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Optio
     }
     if argc == 2 && argument_equals(arguments[1], b"background-spin") {
         loop { core::hint::spin_loop(); }
+    }
+    if argc == 3 && argument_equals(arguments[1], b"race-exit-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
+            return Some(254);
+        };
+        if !process_supervision_notify_parent(parent_pid, b"R") {
+            return Some(255);
+        }
+        for _ in 0..50_000 {
+            core::hint::spin_loop();
+        }
+        return Some(43);
     }
     if argc == 2 && argument_equals(arguments[1], b"sleeping-child") {
         let _ = shinu_userland::sleep_millis(30_000);

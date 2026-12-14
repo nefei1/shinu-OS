@@ -431,7 +431,15 @@ def main() -> int:
 
         type_text(stream, "test cancel-selftest")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_PROCESS_CANCELLATION_SELFTEST_OK", "exit status: 0"), args.timeout)
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_PROCESS_CANCELLATION_SELFTEST_OK",
+                "SHINU_PROCESS_EXIT_KILL_RACE_OK",
+                "exit status: 0",
+            ),
+            args.timeout,
+        )
         if args.cpus > 1:
             wait_for_log(args.log, ("SHINU_PROCESS_REMOTE_CANCELLATION_OK",), args.timeout)
 
@@ -525,13 +533,19 @@ def main() -> int:
         task_table = ""
         for _ in range(30):
             task_table = read_recovery_tasks()
-            if f"PID {pending_pid}" not in task_table:
+            pending_visible = f"PID {pending_pid}" in task_table
+            orphan_visible = f"PID {orphan_pid}" in task_table
+            kernel_visible = "KERNEL" in task_table
+            if not pending_visible and orphan_visible and kernel_visible:
                 break
             time.sleep(0.1)
         else:
-            raise RuntimeError("pending cancellation was lost when the parent exited")
-        if f"PID {orphan_pid}" not in task_table or "KERNEL" not in task_table:
-            raise RuntimeError("recovery shell task table omitted kernel tasks or a detached user process")
+            raise RuntimeError(
+                "recovery shell task table did not converge: "
+                f"pending PID {pending_pid} visible={pending_visible}, "
+                f"orphan PID {orphan_pid} visible={orphan_visible}, "
+                f"kernel tasks visible={kernel_visible}; table={task_table!r}"
+            )
 
         type_text(stream, f"kill {orphan_pid}")
         press_key(stream, "ret")
