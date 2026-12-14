@@ -1421,13 +1421,7 @@ pub fn publish_temporary_file_for_process(
                 volume,
                 device: &mut device,
             };
-            publication::publish(
-                &mut operations,
-                temporary_path,
-                target_path,
-                None,
-                false,
-            )
+            publication::publish(&mut operations, temporary_path, target_path, None, false)
         };
         output.outcome = match report.outcome {
             PublicationOutcome::Published => {

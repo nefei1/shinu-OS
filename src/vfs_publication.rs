@@ -141,11 +141,7 @@ pub fn publish<Ops: PublicationOps>(
                 staged_after_rollback,
                 target_after_rollback,
                 backup_after_rollback,
-            ) == (
-                PathState::Present,
-                PathState::Present,
-                PathState::Absent,
-            ) {
+            ) == (PathState::Present, PathState::Present, PathState::Absent) {
                 PublicationOutcome::NotPublished
             } else {
                 PublicationOutcome::RecoveryRequired
