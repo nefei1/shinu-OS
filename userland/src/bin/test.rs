@@ -2400,11 +2400,15 @@ fn process_supervision_cancel_and_wait(process_id: u64) -> bool {
 }
 
 fn process_supervision_notify_parent(parent_pid: u64, marker: &[u8]) -> bool {
-    for _ in 0..5_000_000 {
+    // The receiver may need a scheduling opportunity to publish ipc_allow().
+    // Yield instead of exhausting a short spin budget on another CPU.
+    for _ in 0..500 {
         if shinu_userland::ipc_send(parent_pid, marker) == marker.len() as i64 {
             return true;
         }
-        core::hint::spin_loop();
+        if shinu_userland::sleep_millis(1) < 0 {
+            return false;
+        }
     }
     false
 }
@@ -2501,13 +2505,24 @@ fn process_supervision_cancellation_selftest() -> bool {
         parent_pid,
         sibling as u64,
     );
-    if authorization_child <= 0
-        || shinu_userland::ipc_allow(authorization_child as u64) != 0
-        || !process_supervision_wait_marker(authorization_child as u64, b'A')
-    {
+    if authorization_child <= 0 {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_SPAWN_FAILED\n");
         let _ = process_supervision_cancel_and_wait(sibling as u64);
-        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_02\n"); return false;
+        return false;
     }
+    if shinu_userland::ipc_allow(authorization_child as u64) != 0 {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_ALLOW_FAILED\n");
+        let _ = process_supervision_cancel_and_wait(authorization_child as u64);
+        let _ = process_supervision_cancel_and_wait(sibling as u64);
+        return false;
+    }
+    if !process_supervision_wait_marker(authorization_child as u64, b'A') {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_MARKER_FAILED\n");
+        let _ = process_supervision_cancel_and_wait(authorization_child as u64);
+        let _ = process_supervision_cancel_and_wait(sibling as u64);
+        return false;
+    }
+
     let mut authorization_status = 0i64;
     if shinu_userland::wait(authorization_child as u64, &mut authorization_status) != 0
         || authorization_status != 0
@@ -2575,9 +2590,15 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_13\n"); return false;
     }
     let owner = process_supervision_wait_state(ipc_blocked as u64, &[State::Blocked as u32]);
+    if owner.is_none() {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_IPC_STATE_TIMEOUT\n");
+        let _ = process_supervision_cancel_and_wait(ipc_blocked as u64);
+        return false;
+    }
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
-    if owner.is_none() || !process_supervision_cancel_and_wait(ipc_blocked as u64) {
-        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_14\n"); return false;
+    if !process_supervision_cancel_and_wait(ipc_blocked as u64) {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_IPC_WAIT_FAILED\n");
+        return false;
     }
 
     let (pipe_read, pipe_write) = match shinu_userland::pipe_create() {
