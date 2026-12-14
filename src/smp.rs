@@ -24,7 +24,7 @@ use crate::{
 const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 const AP_START_TIMEOUT: usize = 20_000_000;
-const IPI_ACK_TIMEOUT: usize = 10_000_000;
+const IPI_ACK_TIMEOUT: usize = 100_000_000;
 #[cfg(feature = "smp-test-hooks")]
 const AP_TIMEOUT_TEST_HANDSHAKE_TIMEOUT: usize = 20_000_000;
 
