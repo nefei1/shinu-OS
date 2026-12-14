@@ -118,7 +118,7 @@ The TTY provides shared canonical input for the kernel shell and ring-3 programs
 
 The kernel shell remains a recovery environment and includes commands for diagnostics, memory/PCI/block information, filesystem inspection and mutation, process execution, uptime, sleep, a global task/process table, privileged user-process termination, and version information.
 
-After the root filesystem is mounted, the kernel attempts to launch /bin/sh.elf. Missing, invalid, oversized, or failed user-shell startup returns to the kernel shell. The ring-3 shell provides help, echo, pwd, cd, cat, ls, touch, write, append, truncate, mkdir, rm, rmdir, mv, cp, lsof, and exit. It supports quoted arguments and resolves bare executable names under /bin/<name>.elf. Programs are started by path and waited on synchronously; exit status is reported.
+After the root filesystem is mounted, the kernel attempts to launch /bin/sh.elf. Missing, invalid, oversized, or failed user-shell startup returns to the kernel shell. The ring-3 shell provides help, echo, pwd, cd, cat, ls, touch, write, append, truncate, mkdir, rm, rmdir, mv, cp, lsof, jobs, wait, kill, and exit. It supports quoted arguments and resolves bare executable names under /bin/<name>.elf. Foreground programs and pipelines are started by path and waited on synchronously; background external commands return the prompt immediately, and their direct-child status is collected with wait.
 
 Each ring-3 process owns a canonical absolute current working directory, inherited by children at spawn time and isolated from later parent/child changes. Relative file opens and executable loading resolve from the calling process's CWD. Path normalization handles repeated separators, ., and .., clamps traversal at root, preserves UTF-8 bytes, and rejects NUL and paths exceeding 255 bytes.
 
@@ -252,4 +252,6 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0004: Built-in userland bundle and first-boot JFS installation](decisions/0004-userland-bootstrap.md)
 - [ADR 0005: UEFI disk boot](decisions/0005-uefi-disk-boot.md)
 - [ADR 0006: SMP processor bring-up](decisions/0006-smp-processor-bring-up.md)
+- [ADR 0007: SMP user-process execution](decisions/0007-smp-user-process-execution.md)
+- [ADR 0008: User-process supervision and console multitasking](decisions/0008-user-process-supervision.md)
 - [Technical debt register](technical-debt.md)
