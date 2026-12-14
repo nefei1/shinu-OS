@@ -476,7 +476,9 @@ fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
         local.scheduler_online.store(false, Ordering::Release);
         local.scheduler_phase.store(0, Ordering::Release);
-        local.scheduler_online_generation.store(0, Ordering::Release);
+        local
+            .scheduler_online_generation
+            .store(0, Ordering::Release);
         local.reschedule_pending.store(false, Ordering::Release);
         let request = local.reschedule_request_generation.load(Ordering::Acquire);
         local
@@ -757,7 +759,9 @@ pub fn start_scheduler_aps() -> usize {
             continue;
         }
         requested[index] = true;
-        local.scheduler_online_generation.store(0, Ordering::Relaxed);
+        local
+            .scheduler_online_generation
+            .store(0, Ordering::Relaxed);
         local
             .scheduler_activation_generation
             .store(generation, Ordering::Release);
@@ -803,7 +807,9 @@ pub fn start_scheduler_aps() -> usize {
 /// not yet captured an idle interrupt frame for the activation generation.
 pub(crate) fn scheduler_activation_pending() -> bool {
     current_cpu().is_some_and(|local| {
-        let generation = local.scheduler_activation_generation.load(Ordering::Acquire);
+        let generation = local
+            .scheduler_activation_generation
+            .load(Ordering::Acquire);
         local.state() == CpuState::Online
             && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_STARTED
             && generation != 0
@@ -1117,7 +1123,9 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
                 }
             },
             AP_SCHEDULER_START => {
-                let generation = local.scheduler_activation_generation.load(Ordering::Acquire);
+                let generation = local
+                    .scheduler_activation_generation
+                    .load(Ordering::Acquire);
                 if generation == 0
                     || generation != SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
                 {

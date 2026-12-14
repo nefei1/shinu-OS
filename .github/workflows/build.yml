@@ -96,7 +96,7 @@ jobs:
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
             src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
-            src/gdt.rs src/smp.rs src/smp_validation.rs \
+            src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
@@ -4233,6 +4233,7 @@ jobs:
             grep -Fq "SHINU_SMP_IPC_SENDER_EXIT_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_PIPE_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_SHARED_MEMORY_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_TLB_SHOOTDOWN_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_WORKERS_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_CONCURRENCY_OK" "$log_file"
             if [ "$cpus" -eq 4 ]; then

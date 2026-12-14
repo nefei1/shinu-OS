@@ -1,5 +1,5 @@
-use core::arch::asm;
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
+use core::arch::asm;
 
 #[repr(C)]
 pub struct IrqReturn {

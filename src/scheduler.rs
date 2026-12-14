@@ -333,6 +333,7 @@ static INPUT_WAIT_TIMER_RESUMES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
+static REAP_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static PREEMPTION_DISABLE_DEPTH: [AtomicUsize; crate::smp::MAX_CPUS] =
     [const { AtomicUsize::new(0) }; crate::smp::MAX_CPUS];
 static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -4257,6 +4258,13 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             return TaskSwitch { stack_pointer: frame, fx_state: core::ptr::addr_of!(state.tasks[current].fx_state) };
         }
         if cpu != 0 && state.idle_frames[cpu] != 0 {
+            // A user CR3 must not remain loaded after the CPU stops owning its task.
+            // Otherwise another CPU could reap the task and free page tables that
+            // are still active on this idle processor.
+            if paging::activate_root_physical(state.kernel_root_physical).is_err() {
+                crate::smp::mark_current_cpu_failed();
+                crate::halt();
+            }
             state.current_tasks[cpu] = MAX_TASKS;
             state.current_generations[cpu] = 0;
             return TaskSwitch {

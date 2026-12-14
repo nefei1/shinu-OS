@@ -1159,6 +1159,7 @@ fn run_ipc_self_test() -> bool {
 struct SmpConcurrencyState {
     started: AtomicU64,
     finished: AtomicU64,
+    revoke_requested: AtomicU64,
     cpu_ids: [AtomicU64; 2],
 }
 
@@ -1167,6 +1168,7 @@ impl SmpConcurrencyState {
         Self {
             started: AtomicU64::new(0),
             finished: AtomicU64::new(0),
+            revoke_requested: AtomicU64::new(0),
             cpu_ids: [AtomicU64::new(u64::MAX), AtomicU64::new(u64::MAX)],
         }
     }
@@ -1236,12 +1238,16 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
         return 228;
     }
     shared.finished.fetch_or(bit, Ordering::Release);
-    let unmap_result = shinu_userland::shm_unmap(handle);
-    let close_result = shinu_userland::shm_close(handle);
-    if unmap_result != 0 || close_result != 0 {
-        return 229;
+    while shared.revoke_requested.load(Ordering::Acquire) == 0 {
+        core::hint::spin_loop();
     }
-    0
+    // Keep touching the mapped page while another CPU holds the kernel lock
+    // and revokes this handle. Without a serviced remote TLB IPI, this loop
+    // completes and reports failure instead of hanging the QEMU test forever.
+    for _ in 0..20_000_000 {
+        black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
+    }
+    230
 }
 
 fn run_smp_ring3_concurrency_self_test() -> bool {
@@ -1412,6 +1418,11 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     }
     let pipe_read_closed = shinu_userland::close(pipe_read) == 0;
 
+    let shared = unsafe { &*(base as *const SmpConcurrencyState) };
+    let parent_cpu = shinu_userland::current_cpu_id();
+    shared.revoke_requested.store(1, Ordering::Release);
+    let revoked_handles = shinu_userland::shm_revoke(creator_handle as u64);
+
     let mut worker_zero_status = -1i64;
     let mut worker_one_status = -1i64;
     let waited_zero =
@@ -1457,7 +1468,6 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         let _ = write_all(STDOUT, b"SHINU_SMP_IPC_SENDER_EXIT_OK\n");
     }
 
-    let shared = unsafe { &*(base as *const SmpConcurrencyState) };
     let started = shared.started.load(Ordering::Acquire);
     let finished = shared.finished.load(Ordering::Acquire);
     let cpu_zero = shared.cpu_ids[0].load(Ordering::Acquire);
@@ -1477,19 +1487,23 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         && worker_one_handle > 0
         && waited_zero
         && waited_one
-        && worker_zero_status == 0
-        && worker_one_status == 0
+        && worker_zero_status == -15
+        && worker_one_status == -15
         && ipc_sender_exit_passed
         && started == 0b11
         && finished == 0b11
         && cpu_zero != u64::MAX
         && cpu_one != u64::MAX
         && cpu_zero != cpu_one
+        && parent_cpu >= 0
+        && (cpu_zero != parent_cpu as u64 || cpu_one != parent_cpu as u64)
+        && revoked_handles == 2
         && unmap_result == 0
         && close_result == 0;
     if passed {
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_PIPE_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_SHARED_MEMORY_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_SHOOTDOWN_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_WORKERS_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_OK\n");
     }

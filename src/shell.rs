@@ -2745,8 +2745,8 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
             }
             Err(tty::TtyError::DeviceUnavailable) => {
                 {
-                    let _kernel_lock = crate::kernel_lock::acquire()
-                        .unwrap_or_else(|_| crate::halt());
+                    let _kernel_lock =
+                        crate::kernel_lock::acquire().unwrap_or_else(|_| crate::halt());
                     serial_write(b"ERROR: keyboard input is unavailable; shell halted.\r\n");
                 }
                 loop {
@@ -2756,8 +2756,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 }
             }
             Err(tty::TtyError::ReaderBusy | tty::TtyError::SchedulerUnavailable) => {
-                let _kernel_lock = crate::kernel_lock::acquire()
-                    .unwrap_or_else(|_| crate::halt());
+                let _kernel_lock = crate::kernel_lock::acquire().unwrap_or_else(|_| crate::halt());
                 serial_write(b"ERROR: console input is temporarily unavailable.\r\n");
                 print_prompt();
             }
