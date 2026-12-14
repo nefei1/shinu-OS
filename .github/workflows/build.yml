@@ -143,6 +143,8 @@ jobs:
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
+            src/scheduler.rs src/syscall.rs src/terminal.rs abi/temporary_file.rs \
+            userland/src/lib.rs userland/src/bin/sh.rs userland/src/bin/edit.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \

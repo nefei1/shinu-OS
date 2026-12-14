@@ -7,7 +7,10 @@ use shinu_userland::{
     close, create_temporary_file, discard_temporary_file, getpid, open, publish_temporary_file,
     read, write_all, TemporaryPublicationResult, Vec, OPEN_READ, STDIN, STDERR, STDOUT,
     PUBLICATION_NOT_PUBLISHED, PUBLICATION_PUBLISHED, PUBLICATION_PUBLISHED_WITH_BACKUP,
-    PUBLICATION_RECOVERY_REQUIRED,
+    PUBLICATION_RECOVERY_REQUIRED, PUBLICATION_FLAG_BACKUP_PRESENT,
+    PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN, PUBLICATION_FLAG_STAGED_PRESENT,
+    PUBLICATION_FLAG_STAGED_STATE_UNKNOWN, PUBLICATION_FLAG_TARGET_PRESENT,
+    PUBLICATION_FLAG_TARGET_STATE_UNKNOWN,
 };
 
 const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -118,8 +121,9 @@ impl Document {
     fn delete_line(&mut self, index: usize) -> Result<(), i64> {
         let (start, _, end) = self.line_bounds(index).ok_or(-22)?;
         let removed = end - start;
-        self.bytes.copy_within(end..self.bytes.len(), start);
-        self.bytes.truncate(self.bytes.len() - removed);
+        let old_length = self.bytes.len();
+        self.bytes.copy_within(end..old_length, start);
+        self.bytes.truncate(old_length - removed);
         self.modified = true;
         Ok(())
     }
@@ -337,6 +341,17 @@ fn make_temporary_path(
     Ok(length)
 }
 
+fn report_path_state(label: &[u8], present_flag: u32, unknown_flag: u32, flags: u32) {
+    write_error(label);
+    if flags & present_flag != 0 {
+        write_error(b"present\n");
+    } else if flags & unknown_flag != 0 {
+        write_error(b"unknown\n");
+    } else {
+        write_error(b"absent\n");
+    }
+}
+
 fn save_document(
     document: &mut Document,
     target: &[u8],
@@ -441,6 +456,24 @@ fn save_document(
             write_error(b"target path: ");
             write_error(&publication.target_path[..publication.target_path_length as usize]);
             write_error(b"\n");
+            report_path_state(
+                b"target state: ",
+                PUBLICATION_FLAG_TARGET_PRESENT,
+                PUBLICATION_FLAG_TARGET_STATE_UNKNOWN,
+                publication.flags,
+            );
+            report_path_state(
+                b"staged state: ",
+                PUBLICATION_FLAG_STAGED_PRESENT,
+                PUBLICATION_FLAG_STAGED_STATE_UNKNOWN,
+                publication.flags,
+            );
+            report_path_state(
+                b"backup state: ",
+                PUBLICATION_FLAG_BACKUP_PRESENT,
+                PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN,
+                publication.flags,
+            );
             Ok(false)
         }
         _ => Err(-5),

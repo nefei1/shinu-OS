@@ -1454,8 +1454,8 @@ pub fn publish_temporary_file_for_process(
         (Ok(None), Ok(Some(_))) => {}
         _ => {
             unsafe {
-            (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
-        }
+                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+            }
             output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
             set_publication_observations(
                 volume,
@@ -1474,7 +1474,11 @@ pub fn publish_temporary_file_for_process(
     let target_after_publish = optional_file_identity(volume, &mut device, target_path);
     let backup_after_publish = optional_file_identity(volume, &mut device, backup_path);
 
-    match (staged_after_publish, target_after_publish, backup_after_publish) {
+    match (
+        staged_after_publish,
+        target_after_publish,
+        backup_after_publish,
+    ) {
         (Ok(None), Ok(Some(_)), Ok(Some(_))) => {
             unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
@@ -1501,8 +1505,7 @@ pub fn publish_temporary_file_for_process(
         }
         (Ok(Some(_)), Ok(None), Ok(Some(_))) => {
             let _rollback_result = volume.rename(&mut device, backup_path, target_path);
-            let staged_after_rollback =
-                optional_file_identity(volume, &mut device, temporary_path);
+            let staged_after_rollback = optional_file_identity(volume, &mut device, temporary_path);
             let target_after_rollback = optional_file_identity(volume, &mut device, target_path);
             let backup_after_rollback = optional_file_identity(volume, &mut device, backup_path);
             if matches!(
@@ -1543,7 +1546,6 @@ pub fn publish_temporary_file_for_process(
     );
     Ok(())
 }
-
 
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
