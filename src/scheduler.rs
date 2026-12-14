@@ -1053,17 +1053,17 @@ pub fn reap_terminated_tasks() {
         }
 
         let owner_failed = crate::smp::cpu_failed(state.tasks[slot].owner_cpu);
-        // A killed process may have abandoned tty::read while holding the
-        // canonical-input reader gate. Its stack will never unwind, so release
-        // that task-owned resource after the owner CPU has switched away.
-        crate::tty::release_reader_for_process(state.tasks[slot].process_id);
         close_terminated_user_io(state, slot);
-        if !owner_failed {
-            release_terminated_task_shared_handles(state, slot);
-        }
         if owner_failed {
+            // Preserve all task-owned resources when the owner CPU is failed;
+            // its execution state cannot be proven quiescent.
             continue;
         }
+        // A killed process may have abandoned tty::read while holding the
+        // canonical-input reader gate. Its stack will never unwind, so release
+        // that task-owned resource only after a healthy owner CPU switched away.
+        crate::tty::release_reader_for_process(state.tasks[slot].process_id);
+        release_terminated_task_shared_handles(state, slot);
         if !state.tasks[slot].completion_consumed {
             continue;
         }

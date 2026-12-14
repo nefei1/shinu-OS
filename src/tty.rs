@@ -181,10 +181,15 @@ fn reader_gate_self_test() -> bool {
     let second = ReaderGuard::acquire();
     let busy = matches!(second, Err(TtyError::ReaderBusy));
     drop(second);
-    release_reader_for_process(first.owner);
+    let released = READER_OWNER
+        .compare_exchange(first.owner, 0, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok();
+    if released {
+        unsafe { *STATE.0.get() = TtyState::new(); }
+    }
     drop(first);
 
-    busy && ReaderGuard::acquire().is_ok()
+    busy && released && ReaderGuard::acquire().is_ok()
 }
 
 /// Pure boundary checks for the fixed-size canonical line representation.
