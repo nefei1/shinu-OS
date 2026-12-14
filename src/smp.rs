@@ -2,7 +2,7 @@ use core::{
     cell::UnsafeCell,
     mem::{MaybeUninit, align_of, size_of},
     ptr,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use limine::{
@@ -25,6 +25,8 @@ const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 const AP_START_TIMEOUT: usize = 20_000_000;
 const IPI_ACK_TIMEOUT: usize = 10_000_000;
+#[cfg(feature = "smp-test-hooks")]
+const AP_TIMEOUT_TEST_HANDSHAKE_TIMEOUT: usize = 20_000_000;
 
 #[repr(C, align(64))]
 pub struct CpuLocal {
@@ -35,6 +37,16 @@ pub struct CpuLocal {
     state: AtomicU8,
     interrupt_depth: AtomicUsize,
     ipi_acknowledgements: AtomicU64,
+    scheduler_phase: AtomicU8,
+    scheduler_timer_count: AtomicU32,
+    scheduler_activation_generation: AtomicU64,
+    scheduler_online_generation: AtomicU64,
+    scheduler_online: AtomicBool,
+    reschedule_pending: AtomicBool,
+    reschedule_request_generation: AtomicU64,
+    reschedule_ack_generation: AtomicU64,
+    tlb_request_generation: AtomicU64,
+    tlb_ack_generation: AtomicU64,
     irq_fx_scratch: UnsafeCell<fpu::FxState>,
 }
 
@@ -51,6 +63,16 @@ impl CpuLocal {
             state: AtomicU8::new(CpuState::Empty as u8),
             interrupt_depth: AtomicUsize::new(0),
             ipi_acknowledgements: AtomicU64::new(0),
+            scheduler_phase: AtomicU8::new(0),
+            scheduler_timer_count: AtomicU32::new(0),
+            scheduler_activation_generation: AtomicU64::new(0),
+            scheduler_online_generation: AtomicU64::new(0),
+            scheduler_online: AtomicBool::new(false),
+            reschedule_pending: AtomicBool::new(false),
+            reschedule_request_generation: AtomicU64::new(0),
+            reschedule_ack_generation: AtomicU64::new(0),
+            tlb_request_generation: AtomicU64::new(0),
+            tlb_ack_generation: AtomicU64::new(0),
             irq_fx_scratch: UnsafeCell::new(fpu::FxState::initial()),
         }
     }
@@ -97,6 +119,14 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
+static NEXT_RESCHEDULE_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
+static SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMER_FAILURE_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMER_FAILURE_TEST_AP_FAILED: AtomicBool = AtomicBool::new(false);
 static TOPOLOGY_VALID: AtomicBool = AtomicBool::new(false);
 // Limine's MP records reside in bootloader-reclaimable memory. The physical
 // allocator currently admits only MEMMAP_USABLE ranges, so these pointers stay
@@ -107,6 +137,22 @@ unsafe impl Sync for AcpiInfoStorage {}
 
 static ACPI_INFO: AcpiInfoStorage = AcpiInfoStorage(UnsafeCell::new(MaybeUninit::uninit()));
 static ACPI_INFO_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_AP_ENTERED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_AP_OBSERVED_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static TLB_ACK_TIMEOUT_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static TLB_ACK_TIMEOUT_TEST_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct RawMpRespData {
@@ -143,6 +189,28 @@ fn initialize_local(index: usize, processor_uid: u32, lapic_id: u32, state: CpuS
         ptr::addr_of_mut!((*pointer).lapic_id).write(lapic_id);
         (*pointer).interrupt_depth.store(0, Ordering::Relaxed);
         (*pointer).ipi_acknowledgements.store(0, Ordering::Relaxed);
+        (*pointer).scheduler_phase.store(0, Ordering::Relaxed);
+        (*pointer).scheduler_timer_count.store(0, Ordering::Relaxed);
+        (*pointer)
+            .scheduler_activation_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer)
+            .scheduler_online_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer).scheduler_online.store(false, Ordering::Relaxed);
+        (*pointer)
+            .reschedule_pending
+            .store(false, Ordering::Relaxed);
+        (*pointer)
+            .reschedule_request_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer)
+            .reschedule_ack_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer)
+            .tlb_request_generation
+            .store(0, Ordering::Relaxed);
+        (*pointer).tlb_ack_generation.store(0, Ordering::Relaxed);
         (*pointer).state.store(state as u8, Ordering::Release);
     }
 }
@@ -226,6 +294,29 @@ pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
 pub fn handle_ipi() {
     if let Some(local) = current_cpu() {
         if local.state() == CpuState::Online {
+            let request = local.tlb_request_generation.load(Ordering::Acquire);
+            let acknowledged = local.tlb_ack_generation.load(Ordering::Acquire);
+            if request != acknowledged {
+                unsafe {
+                    let root: u64;
+                    core::arch::asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags));
+                    core::arch::asm!("mov cr3, {}", in(reg) root, options(nomem, nostack, preserves_flags));
+                }
+                #[cfg(feature = "smp-test-hooks")]
+                let suppress_ack = {
+                    if TLB_ACK_TIMEOUT_TEST_ARMED.swap(false, Ordering::AcqRel) {
+                        TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION
+                            .store(request, Ordering::Release);
+                    }
+                    TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.load(Ordering::Acquire) == request
+                };
+                #[cfg(not(feature = "smp-test-hooks"))]
+                let suppress_ack = false;
+                if !suppress_ack {
+                    local.tlb_ack_generation.store(request, Ordering::Release);
+                    TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+                }
+            }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
         }
     }
@@ -405,6 +496,16 @@ fn transition_cpu_state(local: &CpuLocal, from: CpuState, to: CpuState) -> bool 
 
 fn fail_cpu(index: usize) {
     if let Some(local) = local_at(index) {
+        local.scheduler_online.store(false, Ordering::Release);
+        local.scheduler_phase.store(0, Ordering::Release);
+        local
+            .scheduler_online_generation
+            .store(0, Ordering::Release);
+        local.reschedule_pending.store(false, Ordering::Release);
+        let request = local.reschedule_request_generation.load(Ordering::Acquire);
+        local
+            .reschedule_ack_generation
+            .store(request, Ordering::Release);
         let mut current = local.state();
         loop {
             if !is_valid_transition(current, CpuState::Failed) {
@@ -423,11 +524,422 @@ fn fail_cpu(index: usize) {
     }
 }
 
+/// Enables the AP timer-failure scenario only in the isolated test kernel.
+pub fn set_ap_timer_failure_test_requested(requested: bool) {
+    #[cfg(feature = "smp-test-hooks")]
+    AP_TIMER_FAILURE_TEST_REQUESTED.store(requested, Ordering::Release);
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let _ = requested;
+}
+
+/// Reports whether the isolated AP timer-failure scenario reached degraded BSP-only operation.
+pub fn finish_ap_timer_failure_test() -> Option<bool> {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !AP_TIMER_FAILURE_TEST_REQUESTED.load(Ordering::Acquire) {
+            return None;
+        }
+        return Some(
+            CPU_COUNT.load(Ordering::Acquire) == 2
+                && AP_TIMER_FAILURE_TEST_AP_FAILED.load(Ordering::Acquire)
+                && cpu_failed(1)
+                && scheduler_online_cpu_count() == 1,
+        );
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        None
+    }
+}
+
+fn force_ap_timer_failure(index: usize) -> bool {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        return index == 1 && AP_TIMER_FAILURE_TEST_REQUESTED.load(Ordering::Acquire);
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        let _ = index;
+        false
+    }
+}
+
+const AP_SCHEDULER_CALIBRATE: u8 = 1;
+const AP_SCHEDULER_TIMER_READY: u8 = 2;
+const AP_SCHEDULER_START: u8 = 3;
+const AP_SCHEDULER_TIMER_STARTED: u8 = 4;
+const AP_SCHEDULER_ONLINE: u8 = 5;
+const AP_SCHEDULER_TIMEOUT: usize = 2_000_000_000;
+
+pub fn scheduler_online(index: usize) -> bool {
+    local_at(index).is_some_and(|local| {
+        local.state() == CpuState::Online && local.scheduler_online.load(Ordering::Acquire)
+    })
+}
+
+pub fn cpu_failed(index: usize) -> bool {
+    local_at(index).is_some_and(|local| local.state() == CpuState::Failed)
+}
+
+pub fn tlb_shootdown_acknowledgements() -> u64 {
+    TLB_SHOOTDOWN_ACK_COUNT.load(Ordering::Acquire)
+}
+
+pub fn set_tlb_ack_timeout_test_requested(requested: bool) {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        TLB_ACK_TIMEOUT_TEST_REQUESTED.store(requested, Ordering::Release);
+        TLB_ACK_TIMEOUT_TEST_ARMED.store(false, Ordering::Release);
+        TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.store(0, Ordering::Release);
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let _ = requested;
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn arm_tlb_ack_timeout_test() -> bool {
+    if !TLB_ACK_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+        || CPU_COUNT.load(Ordering::Acquire) != 2
+        || scheduler_online_cpu_count() != 2
+    {
+        return false;
+    }
+    TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.store(0, Ordering::Release);
+    TLB_ACK_TIMEOUT_TEST_ARMED.store(true, Ordering::Release);
+    true
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn tlb_ack_timeout_test_suppressed() -> bool {
+    TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.load(Ordering::Acquire) != 0
+}
+
+pub fn scheduler_online_cpu_count() -> usize {
+    (0..CPU_COUNT.load(Ordering::Acquire))
+        .filter(|&index| scheduler_online(index))
+        .count()
+}
+
+pub fn scheduler_online_cpu_mask() -> u64 {
+    let mut mask = 0u64;
+    for index in 0..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if scheduler_online(index) {
+            mask |= 1u64 << index;
+        }
+    }
+    mask
+}
+
+pub fn set_bsp_scheduler_online(online: bool) {
+    if let Some(local) = local_at(0) {
+        local.scheduler_online.store(online, Ordering::Release);
+    }
+}
+
+fn request_reschedule(local: &CpuLocal) {
+    let generation = NEXT_RESCHEDULE_GENERATION.fetch_add(1, Ordering::Relaxed);
+    local
+        .reschedule_request_generation
+        .store(generation, Ordering::Release);
+    local.reschedule_pending.store(true, Ordering::Release);
+}
+
+pub fn send_reschedule_ipi(index: usize) -> bool {
+    let Some(local) = local_at(index) else {
+        return false;
+    };
+    if !scheduler_online(index) {
+        return false;
+    }
+    request_reschedule(local);
+    if current_cpu_index() == Some(index) {
+        return true;
+    }
+    apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
+}
+
+pub fn mark_current_reschedule_pending() {
+    if let Some(local) = current_cpu() {
+        request_reschedule(local);
+    }
+}
+
+pub fn take_reschedule_pending() -> bool {
+    current_cpu().is_some_and(|local| {
+        if !local.reschedule_pending.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let request = local.reschedule_request_generation.load(Ordering::Acquire);
+        let acknowledged = local.reschedule_ack_generation.load(Ordering::Acquire);
+        if request == acknowledged {
+            return false;
+        }
+        local
+            .reschedule_ack_generation
+            .store(request, Ordering::Release);
+        true
+    })
+}
+
+fn report_tlb_shootdown_failure(
+    reason: &[u8],
+    cpu_index: usize,
+    generation: u64,
+    lapic_id: Option<u32>,
+) {
+    crate::serial_write(b"SHINU_TLB_SHOOTDOWN_FAILURE reason=");
+    crate::serial_write(reason);
+    crate::serial_write(b" cpu_index=");
+    crate::serial_write_u64(cpu_index as u64);
+    if let Some(lapic_id) = lapic_id {
+        crate::serial_write(b" lapic_id=");
+        crate::serial_write_u64(lapic_id as u64);
+    }
+    crate::serial_write(b" request_generation=");
+    crate::serial_write_u64(generation);
+    crate::serial_write(b"\r\n");
+}
+
+/// Sends a bounded TLB shootdown request. Failure diagnostics include the
+/// target CPU and generation; callers must quarantine mappings on failure.
+pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
+    let Some(local) = local_at(index) else {
+        report_tlb_shootdown_failure(b"CPU_LOCAL_UNAVAILABLE", index, generation, None);
+        return false;
+    };
+    if !scheduler_online(index) {
+        report_tlb_shootdown_failure(
+            b"TARGET_NOT_SCHEDULER_ONLINE",
+            index,
+            generation,
+            Some(local.lapic_id),
+        );
+        return false;
+    }
+    if current_cpu_index() == Some(index) {
+        return true;
+    }
+    local
+        .tlb_request_generation
+        .store(generation, Ordering::Release);
+    if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+        report_tlb_shootdown_failure(b"IPI_SEND_FAILED", index, generation, Some(local.lapic_id));
+        return false;
+    }
+    for _ in 0..IPI_ACK_TIMEOUT {
+        if local.tlb_ack_generation.load(Ordering::Acquire) == generation {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    report_tlb_shootdown_failure(b"ACK_TIMEOUT", index, generation, Some(local.lapic_id));
+    false
+}
+
+/// Requests independent AP timer calibration while APs remain outside scheduling.
+pub fn prepare_scheduler_aps() -> usize {
+    const TIMER_RATE_TOLERANCE_PERCENT: u64 = 20;
+    let Some(bsp_timer_count) = apic::bsp_scheduler_timer_initial_count() else {
+        for index in 1..CPU_COUNT.load(Ordering::Acquire) {
+            fail_cpu(index);
+        }
+        return 1;
+    };
+    let discovered = CPU_COUNT.load(Ordering::Acquire);
+    let bsp_lapic_id = local_at(0).map(|local| local.lapic_id);
+
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else {
+            continue;
+        };
+        if local.state() != CpuState::Online {
+            continue;
+        }
+        if local.lapic_id > u8::MAX as u32 || Some(local.lapic_id) == bsp_lapic_id {
+            fail_cpu(index);
+            continue;
+        }
+        local
+            .scheduler_phase
+            .store(AP_SCHEDULER_CALIBRATE, Ordering::Release);
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            fail_cpu(index);
+        }
+    }
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else {
+            continue;
+        };
+        if local.state() != CpuState::Online {
+            continue;
+        }
+        let mut ready = false;
+        for _ in 0..AP_SCHEDULER_TIMEOUT {
+            if local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY {
+                let ap_count = local.scheduler_timer_count.load(Ordering::Acquire) as u64;
+                let bsp_count = bsp_timer_count as u64;
+                let difference = ap_count.abs_diff(bsp_count);
+                if difference.saturating_mul(100)
+                    > bsp_count.saturating_mul(TIMER_RATE_TOLERANCE_PERCENT)
+                {
+                    fail_cpu(index);
+                    break;
+                }
+                ready = true;
+                break;
+            }
+            if local.state() == CpuState::Failed {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !ready {
+            fail_cpu(index);
+        }
+    }
+    1 + (1..discovered)
+        .filter(|&index| {
+            local_at(index).is_some_and(|local| {
+                local.state() == CpuState::Online
+                    && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_READY
+            })
+        })
+        .count()
+}
+
+/// Releases only APs whose timer calibration and BSP scheduler preparation succeeded.
+pub fn start_scheduler_aps() -> usize {
+    if SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire) != 0 {
+        return scheduler_online_cpu_count();
+    }
+    let discovered = CPU_COUNT.load(Ordering::Acquire);
+    let generation = match NEXT_SCHEDULER_ACTIVATION_GENERATION.fetch_update(
+        Ordering::AcqRel,
+        Ordering::Acquire,
+        |current| current.checked_add(1),
+    ) {
+        Ok(generation) => generation,
+        Err(_) => {
+            for index in 1..discovered {
+                fail_cpu(index);
+            }
+            return scheduler_online_cpu_count();
+        }
+    };
+    if SCHEDULER_ACTIVATION_GENERATION
+        .compare_exchange(0, generation, Ordering::Release, Ordering::Acquire)
+        .is_err()
+    {
+        return scheduler_online_cpu_count();
+    }
+    if let Some(bsp) = local_at(0) {
+        bsp.scheduler_activation_generation
+            .store(generation, Ordering::Release);
+        bsp.scheduler_online_generation
+            .store(generation, Ordering::Release);
+    }
+
+    let mut requested = [false; MAX_CPUS];
+    for index in 1..discovered {
+        let Some(local) = local_at(index) else {
+            continue;
+        };
+        if local.state() != CpuState::Online
+            || local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_TIMER_READY
+        {
+            continue;
+        }
+        requested[index] = true;
+        local
+            .scheduler_online_generation
+            .store(0, Ordering::Relaxed);
+        local
+            .scheduler_activation_generation
+            .store(generation, Ordering::Release);
+        local
+            .scheduler_phase
+            .store(AP_SCHEDULER_START, Ordering::Release);
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            fail_cpu(index);
+        }
+    }
+
+    for index in 1..discovered {
+        if !requested[index] {
+            continue;
+        }
+        let Some(local) = local_at(index) else {
+            fail_cpu(index);
+            continue;
+        };
+        let mut ready = false;
+        for _ in 0..AP_SCHEDULER_TIMEOUT {
+            if local.state() == CpuState::Online
+                && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_ONLINE
+                && local.scheduler_online.load(Ordering::Acquire)
+                && local.scheduler_online_generation.load(Ordering::Acquire) == generation
+            {
+                ready = true;
+                break;
+            }
+            if local.state() == CpuState::Failed {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !ready {
+            fail_cpu(index);
+        }
+    }
+    scheduler_online_cpu_count()
+}
+
+/// Returns true only for the AP that has started its calibrated timer but has
+/// not yet captured an idle interrupt frame for the activation generation.
+pub(crate) fn scheduler_activation_pending() -> bool {
+    current_cpu().is_some_and(|local| {
+        let generation = local
+            .scheduler_activation_generation
+            .load(Ordering::Acquire);
+        local.state() == CpuState::Online
+            && local.scheduler_phase.load(Ordering::Acquire) == AP_SCHEDULER_TIMER_STARTED
+            && generation != 0
+            && generation == SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
+    })
+}
+
+/// Publishes scheduler-online only after the scheduler has stored the AP's
+/// first idle interrupt frame for the matching activation generation.
+pub(crate) fn publish_scheduler_online() -> bool {
+    let Some(local) = current_cpu() else {
+        return false;
+    };
+    let generation = local
+        .scheduler_activation_generation
+        .load(Ordering::Acquire);
+    if generation == 0
+        || generation != SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
+        || local.state() != CpuState::Online
+        || local.scheduler_phase.load(Ordering::Acquire) != AP_SCHEDULER_TIMER_STARTED
+    {
+        return false;
+    }
+    local
+        .scheduler_online_generation
+        .store(generation, Ordering::Release);
+    local.scheduler_online.store(true, Ordering::Release);
+    local
+        .scheduler_phase
+        .store(AP_SCHEDULER_ONLINE, Ordering::Release);
+    true
+}
+
 /// Marks the current AP failed when a fatal CPU exception is dispatched.
 pub(crate) fn mark_current_cpu_failed() {
     if let Some(index) = current_cpu_index() {
         if index != 0 {
             fail_cpu(index);
+            let _ = crate::kernel_lock::release_cpu(index);
         }
     }
 }
@@ -440,6 +952,7 @@ pub(crate) fn mark_cpu_failed_by_apic_id(apic_id: u8) {
         if let Some(local) = local_at(index) {
             if local.lapic_id == apic_id as u32 {
                 fail_cpu(index);
+                let _ = crate::kernel_lock::release_cpu(index);
                 return;
             }
         }
@@ -447,9 +960,29 @@ pub(crate) fn mark_cpu_failed_by_apic_id(apic_id: u8) {
 }
 
 /// Releases validated APs, waits for their private initialization, and probes
-/// each online processor with one targeted fixed IPI. Shared kernel services
-/// and the scheduler remain owned exclusively by the BSP.
-pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
+/// each online processor with one targeted fixed IPI. APs remain in their
+/// private idle loops until the scheduler activation protocol releases them.
+pub fn start_aps(
+    info: &AcpiInfo,
+    stack_size_supported: bool,
+    timeout_test_requested: bool,
+    timeout_test_late_entry_requested: bool,
+) -> SmpSummary {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        AP_TIMEOUT_TEST_AP_ENTERED.store(false, Ordering::Relaxed);
+        AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.store(false, Ordering::Relaxed);
+        AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED
+            .store(timeout_test_late_entry_requested, Ordering::Release);
+        AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.store(false, Ordering::Release);
+        AP_TIMEOUT_TEST_REQUESTED.store(timeout_test_requested, Ordering::Release);
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    {
+        let _ = timeout_test_requested;
+        let _ = timeout_test_late_entry_requested;
+    }
+
     let discovered = CPU_COUNT.load(Ordering::Acquire);
     if discovered <= 1
         || !stack_size_supported
@@ -488,7 +1021,7 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
             continue;
         }
         let mp_info = unsafe { &*(pointer as *const MpInfo) };
-        mp_info.bootstrap(ap_entry, index as u64);
+        mp_info.bootstrap(ap_entry_dispatch, index as u64);
     }
 
     for index in 1..discovered {
@@ -547,6 +1080,52 @@ pub fn start_aps(info: &AcpiInfo, stack_size_supported: bool) -> SmpSummary {
     summary()
 }
 
+/// Completes the isolated AP startup-timeout fault-injection handshake.
+///
+/// The AP-side gate is compiled only with `smp-test-hooks`; normal kernel
+/// builds always return `None` and contain no active injection path.
+#[cfg(feature = "smp-test-hooks")]
+pub fn finish_ap_timeout_test() -> Option<bool> {
+    if !AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire) {
+        return None;
+    }
+    if CPU_COUNT.load(Ordering::Acquire) != 2 {
+        return Some(false);
+    }
+
+    if AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire) {
+        let ap_failed_before_entry =
+            local_at(1).is_some_and(|local| local.state() == CpuState::Failed);
+        if !ap_failed_before_entry {
+            return Some(false);
+        }
+        AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.store(true, Ordering::Release);
+    }
+
+    for _ in 0..AP_TIMEOUT_TEST_HANDSHAKE_TIMEOUT {
+        if AP_TIMEOUT_TEST_AP_ENTERED.load(Ordering::Acquire)
+            && AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.load(Ordering::Acquire)
+        {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+
+    let ap_failed = local_at(1).is_some_and(|local| local.state() == CpuState::Failed);
+    Some(
+        AP_TIMEOUT_TEST_AP_ENTERED.load(Ordering::Acquire)
+            && AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.load(Ordering::Acquire)
+            && ap_failed
+            && summary().online_cpus == 1
+            && IPI_ACK_COUNT.load(Ordering::Acquire) == 0,
+    )
+}
+
+#[cfg(not(feature = "smp-test-hooks"))]
+pub fn finish_ap_timeout_test() -> Option<bool> {
+    None
+}
+
 pub fn summary() -> SmpSummary {
     SmpSummary {
         discovered_cpus: CPU_COUNT.load(Ordering::Acquire),
@@ -565,6 +1144,24 @@ fn offline_halt() -> ! {
     }
 }
 
+unsafe extern "C" fn ap_entry_dispatch(info: &MpInfo) -> ! {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
+        if info.extra_argument() == 1
+            && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+            && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)
+        {
+            while !AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.load(Ordering::Acquire) {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    unsafe { ap_entry(info) }
+}
+
 unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
     unsafe {
         core::arch::asm!("cli", "cld", options(nomem, nostack));
@@ -581,6 +1178,20 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
     let Some(local) = local_at(index) else {
         offline_halt();
     };
+
+    // The test-only gate is deliberately inside the real Limine AP entry path,
+    // before the normal Starting-state check. This also records an AP that
+    // reaches Rust only after the BSP has already timed out and marked it Failed.
+    #[cfg(feature = "smp-test-hooks")]
+    if index == 1 && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire) {
+        AP_TIMEOUT_TEST_AP_ENTERED.store(true, Ordering::Release);
+        while local.state() != CpuState::Failed {
+            core::hint::spin_loop();
+        }
+        AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.store(true, Ordering::Release);
+        offline_halt();
+    }
+
     if local.state() != CpuState::Starting {
         offline_halt();
     }
@@ -619,8 +1230,47 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         if local.state() == CpuState::Failed {
             offline_halt();
         }
-        unsafe {
-            core::arch::asm!("hlt", options(nomem, nostack));
+        match local.scheduler_phase.load(Ordering::Acquire) {
+            AP_SCHEDULER_CALIBRATE if force_ap_timer_failure(index) => {
+                #[cfg(feature = "smp-test-hooks")]
+                AP_TIMER_FAILURE_TEST_AP_FAILED.store(true, Ordering::Release);
+                fail_cpu(index);
+                offline_halt();
+            }
+            AP_SCHEDULER_CALIBRATE => match apic::calibrate_ap_scheduler_timer() {
+                Ok(count) => {
+                    local.scheduler_timer_count.store(count, Ordering::Relaxed);
+                    local
+                        .scheduler_phase
+                        .store(AP_SCHEDULER_TIMER_READY, Ordering::Release);
+                }
+                Err(_) => {
+                    fail_cpu(index);
+                    offline_halt();
+                }
+            },
+            AP_SCHEDULER_START => {
+                let generation = local
+                    .scheduler_activation_generation
+                    .load(Ordering::Acquire);
+                if generation == 0
+                    || generation != SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
+                {
+                    fail_cpu(index);
+                    offline_halt();
+                }
+                let count = local.scheduler_timer_count.load(Ordering::Acquire);
+                if apic::start_ap_scheduler_timer(count).is_err() {
+                    fail_cpu(index);
+                    offline_halt();
+                }
+                local
+                    .scheduler_phase
+                    .store(AP_SCHEDULER_TIMER_STARTED, Ordering::Release);
+            }
+            _ => unsafe {
+                core::arch::asm!("hlt", options(nomem, nostack));
+            },
         }
     }
 }

@@ -46,7 +46,9 @@ The kernel clock exposes controller-independent 100 Hz scheduler ticks and a mon
 
 ### Scheduling
 
-The scheduler remains fixed-capacity, BSP-only, round-robin, and preemptive, driven by the BSP's 100 Hz timer. It supports runtime thread creation, automatic termination, blocking wait/join, generation-safe slot reuse, dedicated static stacks, tick-based sleep/wakeup, and per-thread x87/SSE state. Limine can release validated APs; each AP installs its private CPU tables and Local APIC state, acknowledges a targeted fixed IPI, and then remains idle. APs do not run scheduler tasks or own device interrupt routes.
+The scheduler is fixed-capacity, per-CPU, round-robin, and preemptive. Ring-3 processes are pinned to one scheduler-online CPU for their lifetime; the BSP retains kernel threads, the privileged recovery shell, and device interrupt routing. Each scheduler-online CPU uses its own calibrated Local APIC timer, while only the BSP advances the global 100 Hz clock. Process-context kernel operations remain serialized by the global kernel lock; timer, reschedule, and TLB IPI paths remain non-blocking and lock-free. Cross-CPU address-space invalidation uses generation-tagged TLB shootdowns and quarantines backing resources if a required acknowledgement times out.
+
+[ADR 0007](decisions/0007-smp-user-process-execution.md) records the implemented SMP user-process architecture, its coarse-lock performance trade-off, and the verification requirements. QEMU coverage exercises 1/2/4-CPU scheduling, cross-CPU IPC/pipes/shared-memory revocation, AP startup/timer failures, and isolated AP/TLB fault-injection scenarios.
 
 ### Physical memory, heap, and paging
 
@@ -154,7 +156,7 @@ Ring-3 processes exchange short messages through PID-addressed kernel mailboxes 
 - Revocation prevents new enqueues but does not remove already queued messages. Process termination removes its PID from live permission lists before task-slot reuse.
 - The syscall boundary validates complete user ranges and copies payloads; the kernel never retains user pointers.
 
-PIDs remain process identifiers rather than unforgeable capabilities. The receiver-owned allowlist provides mailbox access control within the current single-CPU scheduler model; it is not a complete process security model or general capability framework.
+PIDs remain process identifiers rather than unforgeable capabilities. The receiver-owned allowlist provides mailbox access control within the pinned per-CPU scheduler model; it is not a complete process security model or general capability framework.
 
 ### Shared-memory objects
 
@@ -166,7 +168,7 @@ Processes can create bounded, zero-initialized shared-memory objects and explici
 - The kernel chooses a 2 MiB-aligned virtual range inside the reserved 128 MiB shared-memory arena. Applications never supply virtual or physical addresses.
 - shm_unmap removes a mapping but retains its handle; shm_close unmaps and releases the handle; a GRANT holder can shm_revoke other process-local handles for the object, including existing mappings.
 - Handles are process-local and are not inherited by children. Frames remain owned by the shared object until its last handle is released and every mapping is removed.
-- Shared memory does not synchronize concurrent access. Applications must use IPC for ownership handoff; the initial implementation is single-CPU and provides no futexes or locks.
+- Shared memory does not synchronize concurrent access. Applications must use IPC for ownership handoff; no futexes or shared-memory locks are provided. Cross-CPU revocation performs a TLB shootdown before frame reuse and quarantines the object if an acknowledgement is missing.
 
 The bounded kernel metadata includes eight object records, each reserving 4096 64-bit frame references (256 KiB total), plus task-local handle tables. Each task also reserves 16 anonymous-mapping descriptors and 1024 optional page-owner slots. Address spaces retain a fixed 256-entry intermediate page-table ownership bound; page-table frames are allocated only as mappings require them.
 
@@ -228,7 +230,7 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 ## Current limitations and deferred capabilities
 
 - Shinu is experimental and not suitable as a daily-use operating system.
-- AP bring-up is supported for up to 16 xAPIC processors with 8-bit APIC IDs, but scheduling, memory allocation, device routing, and user-task execution remain BSP-only. Cross-core TLB shootdown, PCID, and SMP-safe shared-memory scheduling are not implemented.
+- SMP user-mode execution is supported on scheduler-online xAPIC CPUs with pinned tasks and serialized process-context kernel operations. The BSP retains device IRQ routing and the privileged recovery shell. Cross-core TLB shootdown and quarantine-on-timeout are implemented; PCID and task migration remain deferred.
 - Direct disk boot is UEFI x86-64 under QEMU/OVMF only. Physical disks, BIOS direct-disk boot, Secure Boot, TPM measured boot, and real-hardware validation are unsupported.
 - The ESP installer is intentionally restricted to the configured regular-file QEMU image. It uses staged files and recovery copies but cannot promise power-loss-atomic multi-file updates on FAT32.
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.

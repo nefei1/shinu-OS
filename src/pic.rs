@@ -1,6 +1,5 @@
-use core::arch::asm;
-
 use crate::{clock, fpu::FxState, interrupts, keyboard, mouse};
+use core::arch::asm;
 
 #[repr(C)]
 pub struct IrqReturn {
@@ -217,8 +216,14 @@ fn acknowledge(vector: u64) {
 
 fn handle_irq(vector: u64) {
     match vector {
-        IRQ_BASE | LOCAL_APIC_TIMER_VECTOR => {
+        IRQ_BASE => {
+            // Only the BSP's PIT/PIC clock source advances global time.
             clock::on_timer_interrupt();
+        }
+        LOCAL_APIC_TIMER_VECTOR => {
+            if crate::smp::current_cpu_index() == Some(0) {
+                clock::on_timer_interrupt();
+            }
         }
         vector if vector == IRQ_BASE + 1 => {
             if keyboard::handle_interrupt() {
@@ -276,12 +281,24 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     }
 
     handle_irq(vector);
-
-    if matches!(vector, IRQ_BASE | LOCAL_APIC_TIMER_VECTOR) {
-        let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
-        IrqReturn {
-            stack_pointer: switch.stack_pointer,
-            fx_state: switch.fx_state,
+    let scheduler_interrupt = vector == IRQ_BASE
+        || vector == LOCAL_APIC_TIMER_VECTOR
+        || (vector == u64::from(interrupts::IPI_VECTOR) && crate::smp::take_reschedule_pending());
+    if scheduler_interrupt {
+        if let Some(kernel_lock) = crate::kernel_lock::try_acquire_irq() {
+            let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
+            // Release before the assembly epilogue switches to another task.
+            drop(kernel_lock);
+            IrqReturn {
+                stack_pointer: switch.stack_pointer,
+                fx_state: switch.fx_state,
+            }
+        } else {
+            crate::smp::mark_current_reschedule_pending();
+            IrqReturn {
+                stack_pointer: frame,
+                fx_state: saved_fx_state,
+            }
         }
     } else {
         IrqReturn {

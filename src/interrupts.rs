@@ -907,15 +907,15 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         halt();
     }
 
-    if crate::smp::current_cpu_index().is_some_and(|index| index != 0) {
-        crate::smp::mark_current_cpu_failed();
-        exception_raw_write(b"Fatal exception on AP; stopping processor. Vector=");
-        exception_raw_hex(vector);
-        exception_raw_write(b"\r\n");
-        halt();
-    }
-
     if code_segment & 0x3 == 0x3 {
+        drop(interrupt_context);
+        let _kernel_lock = match crate::kernel_lock::acquire() {
+            Ok(guard) => guard,
+            Err(_) => {
+                exception_raw_write(b"Unable to acquire kernel lock during user exception.\r\n");
+                halt();
+            }
+        };
         serial_write(b"SHINU_USER_EXCEPTION_VECTOR=");
         serial_write_u64(vector);
         if vector == 14 {
@@ -935,8 +935,15 @@ pub extern "C" fn shinu_exception_dispatch(frame: *const u64) -> ! {
         serial_write(b"\r\nSHINU_USER_EXCEPTION_RIP=0x");
         serial_write_hex(instruction_pointer);
         serial_write(b"\r\n");
-        drop(interrupt_context);
         crate::scheduler::exit_current_with_code(-((vector + 1) as i64));
+    }
+
+    if crate::smp::current_cpu_index().is_some_and(|index| index != 0) {
+        crate::smp::mark_current_cpu_failed();
+        exception_raw_write(b"Fatal exception on AP; stopping processor. Vector=");
+        exception_raw_hex(vector);
+        exception_raw_write(b"\r\n");
+        halt();
     }
 
     // A kernel page fault may be caused by an absent .rodata mapping. Emit

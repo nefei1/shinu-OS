@@ -42,6 +42,9 @@ const SYSCALL_VM_MAP: u64 = 30;
 const SYSCALL_VM_UNMAP: u64 = 31;
 const SYSCALL_PIPE: u64 = 32;
 const SYSCALL_SPAWN_WITH_STDIO: u64 = 33;
+const SYSCALL_SMP_INFO: u64 = 34;
+#[cfg(feature = "smp-test-hooks")]
+const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
@@ -101,6 +104,15 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         return;
     }
+
+    let _kernel_lock = match crate::kernel_lock::acquire() {
+        Ok(guard) => guard,
+        Err(_) => {
+            unsafe { frame.add(14).write_volatile(ERROR_BUSY); }
+            return;
+        }
+    };
+    crate::scheduler::reap_terminated_tasks();
 
     let number = unsafe { frame.add(14).read_volatile() };
     let first_argument = unsafe { frame.add(9).read_volatile() };
@@ -326,6 +338,28 @@ pub extern "C" fn dispatch(frame: *const u64) {
             );
             unsafe { frame.add(14).write_volatile(result); }
         }
+        SYSCALL_SMP_INFO => {
+            let result = match first_argument {
+                0 => crate::smp::current_cpu_index()
+                    .map_or(ERROR_NOT_PERMITTED, |cpu| cpu as u64),
+                1 => crate::smp::scheduler_online_cpu_count() as u64,
+                2 => crate::smp::scheduler_online_cpu_mask(),
+                _ => ERROR_INVALID_ARGUMENT,
+            };
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        #[cfg(feature = "smp-test-hooks")]
+        SYSCALL_SMP_TEST_HOOK => {
+            let result = match first_argument {
+                1 => if crate::smp::arm_tlb_ack_timeout_test() { 0 } else { ERROR_NOT_PERMITTED },
+                2 => {
+                    if crate::smp::tlb_ack_timeout_test_suppressed()
+                        && scheduler::tlb_ack_timeout_quarantine_valid() { 0 } else { ERROR_IO }
+                }
+                _ => ERROR_INVALID_ARGUMENT,
+            };
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
@@ -441,6 +475,7 @@ fn send_ipc_message(raw_target_pid: u64, address: u64, raw_length: u64) -> u64 {
 fn map_ipc_wait_error(error: scheduler::IpcWaitError) -> u64 {
     match error {
         scheduler::IpcWaitError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::IpcWaitError::NoAuthorizedSenders => ERROR_NO_SUCH_PROCESS,
         scheduler::IpcWaitError::SchedulerInactive
         | scheduler::IpcWaitError::InvalidCurrentTask => ERROR_IO,
     }

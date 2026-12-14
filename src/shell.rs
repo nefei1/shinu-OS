@@ -2069,7 +2069,7 @@ fn execute_ls(argument: &[u8]) {
 
 fn execute_cat(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: cat <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: cat <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2196,7 +2196,7 @@ fn execute_exec(argument: &[u8]) {
 
 fn execute_touch(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: touch <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: touch <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2352,7 +2352,7 @@ fn execute_mv(argument: &[u8]) {
 
 fn execute_mkdir(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: mkdir <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2370,7 +2370,7 @@ fn execute_mkdir(argument: &[u8]) {
 
 fn execute_rm(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: rm <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: rm <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2389,7 +2389,7 @@ fn execute_rm(argument: &[u8]) {
 
 fn execute_rmdir(argument: &[u8]) {
     let Some(path) = parse_path_argument(argument) else {
-        serial_write(b"Usage: rmdir <path> (quote paths containing spaces)\\r\\n");
+        serial_write(b"Usage: rmdir <path> (quote paths containing spaces)\r\n");
         return;
     };
     if path.is_empty() {
@@ -2531,6 +2531,13 @@ fn serial_write_i64(value: i64) {
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
 fn run_user_shell_if_available() {
+    let _kernel_lock = match crate::kernel_lock::acquire() {
+        Ok(guard) => guard,
+        Err(_) => {
+            crate::halt();
+        }
+    };
+    crate::scheduler::reap_terminated_tasks();
     let mut file = match vfs::open(b"/bin/sh.elf") {
         Ok(file) => file,
         Err(_) => {
@@ -2596,6 +2603,26 @@ fn run_user_shell_if_available() {
             serial_write(b"User shell wait failed; using kernel shell.\r\n");
         }
     }
+
+    let mut ap_user_execution = false;
+    for cpu in 0..crate::smp::MAX_CPUS {
+        let count = scheduler::user_execution_count(cpu);
+        if count != 0 && cpu != 0 {
+            ap_user_execution = true;
+        }
+        if crate::smp::scheduler_online(cpu) {
+            serial_write(b"SHINU_SMP_USER_EXECUTION_CPU_");
+            serial_write_u64(cpu as u64);
+            serial_write(b"=");
+            serial_write_u64(count);
+            serial_write(b"\r\n");
+        }
+    }
+    serial_write(b"SHINU_SMP_USER_EXECUTION_AP=");
+    serial_write_u64(u64::from(ap_user_execution));
+    serial_write(b"\r\nSHINU_SMP_TLB_SHOOTDOWN_ACKS=");
+    serial_write_u64(crate::smp::tlb_shootdown_acknowledgements());
+    serial_write(b"\r\n");
 
     if scheduler::ipc_wait_spurious_resumes() == 0 {
         serial_write(b"SHINU_IPC_WAIT_WAKEUP_OK\r\n");
@@ -2669,10 +2696,31 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         }
     }
 
+    let calibrated_aps = crate::smp::prepare_scheduler_aps();
+    let scheduler_online_cpus = crate::smp::start_scheduler_aps();
+    serial_write(b"SMP scheduler-online CPUs: ");
+    serial_write_u64(scheduler_online_cpus as u64);
+    serial_write(b" (AP timer-calibrated CPUs including BSP: ");
+    serial_write_u64(calibrated_aps as u64);
+    serial_write(b")\r\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
+    serial_write_u64(scheduler_online_cpus as u64);
+    serial_write(b"\r\n");
+    if let Some(passed) = crate::smp::finish_ap_timer_failure_test() {
+        serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_RESULT=");
+        serial_write(if passed { b"PASS" } else { b"FAIL" });
+        serial_write(b"\r\n");
+    }
+
     run_user_shell_if_available();
 
-    serial_write(b"SHINU_SHELL_READY\r\n");
-    print_prompt();
+    match crate::kernel_lock::acquire() {
+        Ok(_kernel_lock) => {
+            crate::scheduler::reap_terminated_tasks();
+            serial_write(b"SHINU_SHELL_READY\r\n");
+            print_prompt();
+        }
+        Err(_) => crate::halt(),
+    }
 
     loop {
         match tty::read(&mut input) {
@@ -2686,11 +2734,21 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 for character in &mut input[..command_end] {
                     *character = character.to_ascii_lowercase();
                 }
-                execute_command(&input[..command_length]);
-                print_prompt();
+                match crate::kernel_lock::acquire() {
+                    Ok(_kernel_lock) => {
+                        crate::scheduler::reap_terminated_tasks();
+                        execute_command(&input[..command_length]);
+                        print_prompt();
+                    }
+                    Err(_) => crate::halt(),
+                }
             }
             Err(tty::TtyError::DeviceUnavailable) => {
-                serial_write(b"ERROR: keyboard input is unavailable; shell halted.\r\n");
+                {
+                    let _kernel_lock =
+                        crate::kernel_lock::acquire().unwrap_or_else(|_| crate::halt());
+                    serial_write(b"ERROR: keyboard input is unavailable; shell halted.\r\n");
+                }
                 loop {
                     unsafe {
                         core::arch::asm!("hlt", options(nomem, nostack));
@@ -2698,6 +2756,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 }
             }
             Err(tty::TtyError::ReaderBusy | tty::TtyError::SchedulerUnavailable) => {
+                let _kernel_lock = crate::kernel_lock::acquire().unwrap_or_else(|_| crate::halt());
                 serial_write(b"ERROR: console input is temporarily unavailable.\r\n");
                 print_prompt();
             }

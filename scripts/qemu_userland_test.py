@@ -82,6 +82,7 @@ def main() -> int:
     parser.add_argument("--qmp", required=True, type=Path)
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--tlb-timeout-test", action="store_true")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -131,6 +132,15 @@ def main() -> int:
             ),
             args.timeout,
         )
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        # Let the shell park in TTY input wait before injecting the first key.
+        time.sleep(0.1)
+
+        if args.tlb_timeout_test:
+            type_text(stream, "test tlb-timeout-selftest")
+            press_key(stream, "ret")
+            wait_for_log(args.log, ("SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK", "exit status: 0"), args.timeout)
+            return 0
 
         type_text(stream, "echo 'hello world'")
         press_key(stream, "ret")

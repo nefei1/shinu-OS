@@ -31,3 +31,13 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Dependencies:** JFS v1 implementation (Architecture Brief 017).
 - **Remediation direction:** Introduce a typed FAT32/JFS mounted-volume enum and backend-neutral file, directory, identity, and directory-entry contracts while preserving the existing syscall and userland ABI.
 - **Status:** resolved on `jfs-native-filesystem`. Host-side JFS/VFS suites and the full QEMU regression workflow pass, including safe MBR/GPT provisioning, ring-3 filesystem operations, process teardown, CWD safety, and directory-handle lifecycle. A scheduler stack-layout/size defect that corrupted directory descriptors under deep filesystem calls was fixed by placing the embedded stack first with `#[repr(C)]` and increasing per-task kernel stack capacity to 64 KiB.
+
+## TD-004 — Global kernel lock serializes process-context operations
+
+- **Location:** `src/kernel_lock.rs` and the outer process-context entry paths, including syscall dispatch, user-exception teardown, and privileged shell command execution.
+- **Cause:** The first SMP user-process execution stage uses one non-reentrant, IRQ-aware global lock to protect shared scheduler, process, memory, filesystem, IPC, pipe, TTY, and device-request state.
+- **Impact:** User-mode instructions can execute concurrently on multiple CPUs, but kernel service operations remain serialized. Contention can increase syscall latency and limit throughput as concurrent process activity grows.
+- **Priority:** medium.
+- **Dependencies:** The SMP-02 correctness and QEMU regression suite.
+- **Remediation direction:** Keep the coarse lock while it provides the simplest safe synchronization boundary. Consider fine-grained subsystem synchronization only after reproducible lock-contention and syscall-latency measurements demonstrate a material bottleneck under SMP-03.
+- **Status:** planned — intentional performance trade-off; no correctness work is blocked by its replacement.

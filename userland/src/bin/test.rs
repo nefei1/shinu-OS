@@ -1,7 +1,13 @@
 #![no_std]
 #![no_main]
 
-use core::{arch::asm, cell::Cell, hint::black_box, slice};
+use core::{
+    arch::asm,
+    cell::Cell,
+    hint::black_box,
+    slice,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use shinu_userland::{Box, String, Vec};
 
@@ -668,6 +674,39 @@ fn run_user_mapping_self_test() -> bool {
         && aggregate_status == 0
 }
 
+fn write_debug_i64(label: &[u8], value: i64) {
+    let mut buffer = [0u8; 48];
+    let mut length = 0usize;
+    for byte in label {
+        if length == buffer.len() { break; }
+        buffer[length] = *byte;
+        length += 1;
+    }
+    let mut magnitude = value.unsigned_abs();
+    if value < 0 && length < buffer.len() {
+        buffer[length] = b'-';
+        length += 1;
+    }
+    let mut reverse = [0u8; 20];
+    let mut digits = 0usize;
+    loop {
+        reverse[digits] = b'0' + (magnitude % 10) as u8;
+        digits += 1;
+        magnitude /= 10;
+        if magnitude == 0 { break; }
+    }
+    for index in 0..digits {
+        if length == buffer.len() { break; }
+        buffer[length] = reverse[digits - index - 1];
+        length += 1;
+    }
+    if length < buffer.len() {
+        buffer[length] = b'\n';
+        length += 1;
+    }
+    let _ = write_all(STDERR, &buffer[..length]);
+}
+
 fn write_pid_argument(process_id: u64, output: &mut [u8; 21]) {
     let mut value = process_id;
     let mut reverse = [0u8; 20];
@@ -1149,6 +1188,468 @@ fn run_ipc_self_test() -> bool {
     ipc_passed && tty_passed
 }
 
+const MAX_SMP_WORKERS: usize = 3;
+
+#[repr(C, align(8))]
+struct SmpConcurrencyState {
+    worker_count: AtomicU64,
+    started: AtomicU64,
+    finished: AtomicU64,
+    revoke_requested: AtomicU64,
+    revoke_complete: AtomicU64,
+    syscall_started: AtomicU64,
+    cpu_ids: [AtomicU64; MAX_SMP_WORKERS],
+}
+
+impl SmpConcurrencyState {
+    const fn new() -> Self {
+        Self {
+            worker_count: AtomicU64::new(0),
+            started: AtomicU64::new(0),
+            finished: AtomicU64::new(0),
+            revoke_requested: AtomicU64::new(0),
+            revoke_complete: AtomicU64::new(0),
+            syscall_started: AtomicU64::new(0),
+            cpu_ids: [
+                AtomicU64::new(u64::MAX),
+                AtomicU64::new(u64::MAX),
+                AtomicU64::new(u64::MAX),
+            ],
+        }
+    }
+}
+
+fn abort_smp_workers(worker_pids: &[i64; MAX_SMP_WORKERS], count: usize) {
+    let abort = 0u64.to_le_bytes();
+    for &pid in worker_pids.iter().take(count) {
+        if pid > 0 {
+            let _ = shinu_userland::ipc_send(pid as u64, &abort);
+        }
+    }
+    for &pid in worker_pids.iter().take(count) {
+        if pid > 0 {
+            let mut status = -1i64;
+            let _ = shinu_userland::wait(pid as u64, &mut status);
+        }
+    }
+}
+
+fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
+    if index >= MAX_SMP_WORKERS as u64 || shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 220;
+    }
+    let ready = [b'R', index as u8];
+    if shinu_userland::ipc_send(parent_pid, &ready) != ready.len() as i64 {
+        return 221;
+    }
+
+    let mut handle_message = [0u8; 8];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(
+        &mut handle_message,
+        Some(&mut sender),
+        0,
+    ) != handle_message.len() as i64
+        || sender != parent_pid
+    {
+        return 222;
+    }
+    let handle = u64::from_le_bytes(handle_message);
+    if handle == 0 {
+        return 223;
+    }
+
+    let mut base = 0u64;
+    let mut mapped_size = 0u64;
+    if shinu_userland::shm_map(handle, &mut base, &mut mapped_size) != 0
+        || mapped_size < core::mem::size_of::<SmpConcurrencyState>() as u64
+    {
+        return 224;
+    }
+    let shared = unsafe { &*(base as *const SmpConcurrencyState) };
+    let worker_count = usize::try_from(shared.worker_count.load(Ordering::Acquire)).unwrap_or(0);
+    if worker_count < 2
+        || worker_count > MAX_SMP_WORKERS
+        || index as usize >= worker_count
+    {
+        return 225;
+    }
+    let cpu_id = shinu_userland::current_cpu_id();
+    if cpu_id < 0 {
+        return 226;
+    }
+    let bit = 1u64 << index;
+    let required_mask = (1u64 << worker_count) - 1;
+    shared.cpu_ids[index as usize].store(cpu_id as u64, Ordering::Release);
+    shared.started.fetch_or(bit, Ordering::AcqRel);
+
+    let mut spins = 0u64;
+    while shared.started.load(Ordering::Acquire) & required_mask != required_mask {
+        spins = spins.wrapping_add(1);
+        if spins >= 100_000_000 {
+            return 227;
+        }
+        core::hint::spin_loop();
+    }
+
+    let mut checksum = 0u64;
+    for value in 0..2_000_000u64 {
+        checksum = checksum.wrapping_add(value.wrapping_mul(index + 1));
+    }
+    black_box(checksum);
+    if shinu_userland::current_cpu_id() != cpu_id {
+        return 228;
+    }
+
+    shared.finished.fetch_or(bit, Ordering::Release);
+    let pipe_message = [b'W', index as u8];
+    if shinu_userland::write(1, &pipe_message) != pipe_message.len() as i64 {
+        return 229;
+    }
+
+    let mut revoke_wait_spins = 0u64;
+    while shared.revoke_requested.load(Ordering::Acquire) == 0 {
+        revoke_wait_spins = revoke_wait_spins.wrapping_add(1);
+        if revoke_wait_spins >= 100_000_000 {
+            return 230;
+        }
+        core::hint::spin_loop();
+    }
+
+    // Repeated syscall entry deliberately contends on the global kernel lock
+    // while the parent revokes this mapping. The syscall wait path must still
+    // service the remote TLB IPI without acquiring that lock.
+    shared.syscall_started.fetch_or(bit, Ordering::Release);
+    let mut syscall_wait_spins = 0u64;
+    while shared.revoke_complete.load(Ordering::Acquire) == 0 {
+        if shinu_userland::getpid() <= 0 {
+            return 232;
+        }
+        syscall_wait_spins = syscall_wait_spins.wrapping_add(1);
+        if syscall_wait_spins >= 100_000_000 {
+            return 230;
+        }
+        core::hint::spin_loop();
+    }
+    // Keep touching the mapped page after the revocation handshake. Without
+    // a serviced remote TLB IPI, stale translations remain usable and this
+    // bounded loop completes instead of hanging the QEMU test forever.
+    for _ in 0..20_000_000 {
+        black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
+    }
+    231
+}
+
+fn run_smp_ring3_concurrency_self_test() -> bool {
+    let online_cpus = shinu_userland::smp_online_cpu_count();
+    let online_cpu_mask = shinu_userland::smp_online_cpu_mask();
+    if online_cpus < 2 {
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_SKIPPED\n");
+        return true;
+    }
+
+    if online_cpu_mask.count_ones() as usize != online_cpus {
+        return false;
+    }
+
+    // The three pre-created kernel task slots (including the privileged
+    // recovery-shell context) remain BSP-only. The user shell, test process,
+    // and up to three workers fit the fixed eight-slot task table.
+    let worker_count = online_cpus.saturating_sub(1).max(2).min(MAX_SMP_WORKERS);
+    let required_mask = (1u64 << worker_count) - 1;
+    let parent_pid = shinu_userland::getpid();
+    if parent_pid <= 0 {
+        return false;
+    }
+    let creator_handle = shinu_userland::shm_create(4096);
+    if creator_handle <= 0 {
+        return false;
+    }
+    let mut base = 0u64;
+    let mut mapped_size = 0u64;
+    if shinu_userland::shm_map(creator_handle as u64, &mut base, &mut mapped_size) != 0
+        || mapped_size < core::mem::size_of::<SmpConcurrencyState>() as u64
+    {
+        let _ = shinu_userland::shm_close(creator_handle as u64);
+        return false;
+    }
+    unsafe {
+        (base as *mut SmpConcurrencyState).write(SmpConcurrencyState::new());
+    }
+    let shared = unsafe { &*(base as *const SmpConcurrencyState) };
+    shared.worker_count.store(worker_count as u64, Ordering::Release);
+
+    let (pipe_read, pipe_write) = match shinu_userland::pipe_create() {
+        Ok(descriptors) => descriptors,
+        Err(_) => {
+            let _ = shinu_userland::shm_unmap(creator_handle as u64);
+            let _ = shinu_userland::shm_close(creator_handle as u64);
+            return false;
+        }
+    };
+
+    let mut parent_argument = [0u8; 21];
+    write_pid_argument(parent_pid as u64, &mut parent_argument);
+    let worker_index_arguments = [b"0\0".as_ptr(), b"1\0".as_ptr(), b"2\0".as_ptr()];
+    let mut worker_pids = [0i64; MAX_SMP_WORKERS];
+
+    // Wait for each child to authorize the parent before creating the next one.
+    // Waiting children still count as assigned load, which gives deterministic
+    // round-robin placement across every scheduler-online CPU.
+    for index in 0..worker_count {
+        let arguments = [
+            b"test.elf\0".as_ptr(),
+            b"smp-worker\0".as_ptr(),
+            parent_argument.as_ptr(),
+            worker_index_arguments[index],
+        ];
+        let pid = shinu_userland::spawn_with_stdio(
+            b"/BIN/TEST.ELF",
+            &arguments,
+            None,
+            Some(pipe_write),
+        );
+        if pid <= 0 {
+            abort_smp_workers(&worker_pids, index);
+            let _ = shinu_userland::close(pipe_read);
+            let _ = shinu_userland::close(pipe_write);
+            let _ = shinu_userland::shm_unmap(creator_handle as u64);
+            let _ = shinu_userland::shm_close(creator_handle as u64);
+            return false;
+        }
+        worker_pids[index] = pid;
+
+        let mut ready = [0u8; 2];
+        let mut sender = 0u64;
+        if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 2
+            || ready != [b'R', index as u8]
+            || sender != pid as u64
+        {
+            abort_smp_workers(&worker_pids, index + 1);
+            let _ = shinu_userland::close(pipe_read);
+            let _ = shinu_userland::close(pipe_write);
+            let _ = shinu_userland::shm_unmap(creator_handle as u64);
+            let _ = shinu_userland::shm_close(creator_handle as u64);
+            return false;
+        }
+    }
+
+    let parent_write_closed = shinu_userland::close(pipe_write) == 0;
+    let rights = shinu_userland::SHM_RIGHT_READ | shinu_userland::SHM_RIGHT_WRITE;
+    let mut grants_sent = 0usize;
+    for index in 0..worker_count {
+        let handle = shinu_userland::shm_grant(
+            worker_pids[index] as u64,
+            creator_handle as u64,
+            rights,
+        );
+        if handle <= 0 {
+            break;
+        }
+        let message = (handle as u64).to_le_bytes();
+        if shinu_userland::ipc_send(worker_pids[index] as u64, &message)
+            != message.len() as i64
+        {
+            break;
+        }
+        grants_sent += 1;
+    }
+    if grants_sent == worker_count {
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_IPC_OK\n");
+    } else {
+        let abort = 0u64.to_le_bytes();
+        for &pid in worker_pids.iter().take(worker_count) {
+            let _ = shinu_userland::ipc_send(pid as u64, &abort);
+        }
+    }
+
+    let pipe_length = worker_count * 2;
+    let mut pipe_output = [0u8; MAX_SMP_WORKERS * 2];
+    let mut pipe_offset = 0usize;
+    while pipe_offset < pipe_length {
+        let read = shinu_userland::read(pipe_read, &mut pipe_output[pipe_offset..pipe_length]);
+        if read <= 0 {
+            break;
+        }
+        pipe_offset += read as usize;
+    }
+    let pipe_read_closed = shinu_userland::close(pipe_read) == 0;
+
+    let mut finish_wait_spins = 0u64;
+    while shared.finished.load(Ordering::Acquire) & required_mask != required_mask {
+        finish_wait_spins = finish_wait_spins.wrapping_add(1);
+        if finish_wait_spins >= 100_000_000 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let workers_finished_before_revoke =
+        shared.finished.load(Ordering::Acquire) & required_mask == required_mask;
+
+    let parent_cpu = shinu_userland::current_cpu_id();
+    let remote_worker_index = (0..worker_count).find(|&index| {
+        parent_cpu < 0
+            || shared.cpu_ids[index].load(Ordering::Acquire) != parent_cpu as u64
+    });
+    let remote_worker_bit = remote_worker_index.map_or(0, |index| 1u64 << index);
+    shared.revoke_requested.store(1, Ordering::Release);
+    let mut syscall_start_spins = 0u64;
+    while remote_worker_bit != 0
+        && shared.syscall_started.load(Ordering::Acquire) & remote_worker_bit == 0
+    {
+        syscall_start_spins = syscall_start_spins.wrapping_add(1);
+        if syscall_start_spins >= 100_000_000 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let remote_syscall_started = remote_worker_bit != 0
+        && shared.syscall_started.load(Ordering::Acquire) & remote_worker_bit != 0;
+    let revoked_handles = shinu_userland::shm_revoke(creator_handle as u64);
+    shared.revoke_complete.store(1, Ordering::Release);
+
+    let mut worker_statuses = [-1i64; MAX_SMP_WORKERS];
+    let mut waited_mask = 0u64;
+    for index in 0..worker_count {
+        if shinu_userland::wait(worker_pids[index] as u64, &mut worker_statuses[index]) == 0 {
+            waited_mask |= 1u64 << index;
+        }
+    }
+
+    let exit_worker_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"ipc-exit-worker\0".as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let exit_worker = shinu_userland::spawn(b"/BIN/TEST.ELF", &exit_worker_arguments);
+    let mut ready_message = [0u8; 1];
+    let mut ready_sender = 0u64;
+    let ready_received = exit_worker > 0
+        && shinu_userland::ipc_receive(
+            &mut ready_message,
+            Some(&mut ready_sender),
+            0,
+        ) == 1
+        && ready_message[0] == b'E'
+        && ready_sender == exit_worker as u64;
+    let mut unexpected_message = [0u8; 1];
+    let mut unexpected_sender = 0u64;
+    let receive_after_sender_exit = if ready_received {
+        shinu_userland::ipc_receive(
+            &mut unexpected_message,
+            Some(&mut unexpected_sender),
+            0,
+        )
+    } else {
+        0
+    };
+    let mut exit_worker_status = -1i64;
+    let waited_exit_worker = exit_worker > 0
+        && shinu_userland::wait(exit_worker as u64, &mut exit_worker_status) == 0;
+    let ipc_sender_exit_passed = ready_received
+        && receive_after_sender_exit == -3
+        && waited_exit_worker
+        && exit_worker_status == 0;
+    if ipc_sender_exit_passed {
+        let _ = write_all(STDOUT, b"SHINU_SMP_IPC_SENDER_EXIT_OK\n");
+    }
+
+    let started = shared.started.load(Ordering::Acquire);
+    let finished = shared.finished.load(Ordering::Acquire);
+    let mut worker_cpu_mask = 0u64;
+    let mut worker_cpus_valid = true;
+    for index in 0..worker_count {
+        let cpu = shared.cpu_ids[index].load(Ordering::Acquire);
+        if cpu == u64::MAX || cpu >= 64 || online_cpu_mask & (1u64 << cpu) == 0 {
+            worker_cpus_valid = false;
+            continue;
+        }
+        let bit = 1u64 << cpu;
+        if worker_cpu_mask & bit != 0 {
+            worker_cpus_valid = false;
+        }
+        worker_cpu_mask |= bit;
+    }
+    let parent_cpu_valid = parent_cpu >= 0
+        && parent_cpu < 64
+        && online_cpu_mask & (1u64 << parent_cpu as u64) != 0;
+    let covered_cpus = if parent_cpu_valid {
+        worker_cpu_mask | (1u64 << parent_cpu as u64)
+    } else {
+        worker_cpu_mask
+    };
+    let expected_cpu_mask = online_cpu_mask;
+    let cpu_coverage_valid =
+        worker_cpus_valid && parent_cpu_valid && covered_cpus == expected_cpu_mask;
+
+    let mut pipe_mask = 0u64;
+    let mut pipe_messages_valid = pipe_offset == pipe_length;
+    for message in pipe_output[..pipe_offset].chunks_exact(2) {
+        if message[0] != b'W' || message[1] as usize >= worker_count {
+            pipe_messages_valid = false;
+            continue;
+        }
+        let bit = 1u64 << message[1];
+        if pipe_mask & bit != 0 {
+            pipe_messages_valid = false;
+        }
+        pipe_mask |= bit;
+    }
+    pipe_messages_valid &= pipe_mask == required_mask;
+
+    let unmap_result = shinu_userland::shm_unmap(creator_handle as u64);
+    let close_result = shinu_userland::shm_close(creator_handle as u64);
+    let worker_statuses_valid = worker_statuses
+        .iter()
+        .take(worker_count)
+        .all(|&status| status == -15);
+    if !parent_write_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_PIPE_CLOSE_FAILED\\n"); }
+    if !pipe_read_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_READER_PIPE_CLOSE_FAILED\\n"); }
+    if grants_sent != worker_count { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_HANDLE_GRANTS_FAILED\\n"); }
+    if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\\n"); }
+    if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\\n"); }
+    if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\\n"); }
+    for index in 0..worker_count {
+        write_debug_i64(b"SHINU_SMP_DIAG_CHILD_STATUS_", worker_statuses[index]);
+    }
+    write_debug_i64(b"SHINU_SMP_DIAG_REVOKED_HANDLES_", revoked_handles);
+    if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\\n"); }
+    if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\\n"); }
+    if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\\n"); }
+    if !workers_finished_before_revoke { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_FINISH_TIMEOUT\\n"); }
+    if !cpu_coverage_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CPU_COVERAGE_FAILED\\n"); }
+    if !remote_syscall_started { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REMOTE_SYSCALL_NOT_STARTED\\n"); }
+    if revoked_handles != worker_count as i64 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REVOKED_HANDLE_COUNT_FAILED\\n"); }
+    if unmap_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_UNMAP_FAILED\\n"); }
+    if close_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_CLOSE_FAILED\\n"); }
+
+    let passed = parent_write_closed
+        && pipe_read_closed
+        && grants_sent == worker_count
+        && pipe_messages_valid
+        && waited_mask == required_mask
+        && worker_statuses_valid
+        && ipc_sender_exit_passed
+        && started == required_mask
+        && finished == required_mask
+        && workers_finished_before_revoke
+        && cpu_coverage_valid
+        && remote_syscall_started
+        && revoked_handles == worker_count as i64
+        && unmap_result == 0
+        && close_result == 0;
+    if passed {
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_PIPE_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_SHARED_MEMORY_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_SHOOTDOWN_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_SYSCALL_IPI_FORWARD_PROGRESS_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CPU_COVERAGE_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_WORKERS_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_OK\n");
+    }
+    passed
+}
+
 const SHM_TEST_SIZE: usize = 2 * 1024 * 1024 + 1;
 const SHM_TEST_MAPPED_SIZE: u64 = 2 * 1024 * 1024 + 4096;
 
@@ -1253,19 +1754,77 @@ fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, &base.to_le_bytes()) != 8 {
         return 143;
     }
-    let mut command = [0u8; 16];
-    if shinu_userland::ipc_receive(&mut command, Some(&mut sender), 0) != 12
-        || sender != parent_pid || &command[..12] != b"revoke-write" {
-        return 144;
-    }
-    if shinu_userland::shm_map(handle, &mut rejected_base, &mut rejected_size) != -9 {
-        return 145;
-    }
 
-    // Revoke removed the mapping while this process was inactive. Reloading
-    // CR3 on resume must discard the old translation before this access.
-    unsafe { (base as *mut u8).write_volatile(b'X'); }
-    146
+    // Keep using the mapping while the parent revokes it. On a different CPU,
+    // the kernel must complete a remote TLB shootdown before returning.
+    loop {
+        unsafe { core::ptr::read_volatile(base as *const u8); }
+        core::hint::spin_loop();
+    }
+}
+
+fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || shinu_userland::ipc_send(parent_pid, b"tlb-ready") != 9 { return 246; }
+    let mut message = [0u8; 8];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 8
+        || sender != parent_pid { return 247; }
+    let handle = u64::from_le_bytes(message);
+    let mut base = 0u64;
+    let mut size = 0u64;
+    if shinu_userland::shm_map(handle, &mut base, &mut size) != 0 || size != 4096 { return 248; }
+    unsafe { (base as *mut u8).write_volatile(b'T'); }
+    let cpu_id = shinu_userland::current_cpu_id();
+    if cpu_id < 0 { return 249; }
+    let mut response = [0u8; 16];
+    response[..8].copy_from_slice(&base.to_le_bytes());
+    response[8..].copy_from_slice(&(cpu_id as u64).to_le_bytes());
+    if shinu_userland::ipc_send(parent_pid, &response) != 16 { return 250; }
+    loop {
+        black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
+        core::hint::spin_loop();
+    }
+}
+
+fn run_tlb_ack_timeout_self_test() -> i64 {
+    let parent_pid = shinu_userland::getpid();
+    let parent_cpu = shinu_userland::current_cpu_id();
+    if parent_pid <= 0 || parent_cpu < 0 { return 251; }
+    let handle = shinu_userland::shm_create(4096);
+    if handle <= 0 { return 252; }
+    let mut parent_argument = [0u8; 21];
+    write_pid_argument(parent_pid as u64, &mut parent_argument);
+    let arguments = [b"test.elf\0".as_ptr(), b"shm-tlb-timeout-child\0".as_ptr(), parent_argument.as_ptr()];
+    let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
+    if child_pid <= 0 { return 253; }
+    let mut ready = [0u8; 9];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 9
+        || sender != child_pid as u64 || &ready != b"tlb-ready" { return 254; }
+    let child_handle = shinu_userland::shm_grant(
+        child_pid as u64, handle as u64,
+        shinu_userland::SHM_RIGHT_READ | shinu_userland::SHM_RIGHT_WRITE,
+    );
+    if child_handle <= 0
+        || shinu_userland::ipc_send(child_pid as u64, &(child_handle as u64).to_le_bytes()) != 8 {
+        return 255;
+    }
+    let mut response = [0u8; 16];
+    if shinu_userland::ipc_receive(&mut response, Some(&mut sender), 0) != 16
+        || sender != child_pid as u64 { return 256; }
+    let child_base = u64::from_le_bytes(response[..8].try_into().unwrap());
+    let child_cpu = u64::from_le_bytes(response[8..].try_into().unwrap());
+    if child_base == 0 || child_cpu == parent_cpu as u64 { return 257; }
+    if raw_syscall(35, 1, 0) != 0 { return 258; }
+    if shinu_userland::shm_revoke(handle as u64) != -5 { return 259; }
+    let mut child_status = 0i64;
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
+        return 260;
+    }
+    if raw_syscall(35, 2, 0) != 0 { return 261; }
+    let _ = write_all(STDOUT, b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK\n");
+    0
 }
 
 fn shared_memory_hold_object(parent_pid: u64) -> i64 {
@@ -1461,9 +2020,8 @@ fn run_shared_memory_self_test() -> bool {
     if shinu_userland::shm_revoke(handle as u64) != 8 {
         return false;
     }
-    if shinu_userland::ipc_send(revoke_pid as u64, b"revoke-write") != 12 {
-        return false;
-    }
+    // The child is actively touching its mapping; revoke must invalidate the
+    // remote CPU's TLB before the backing frames can be released.
     child_status = -1;
     if shinu_userland::wait(revoke_pid as u64, &mut child_status) != 0 || child_status != -15 {
         return false;
@@ -1472,15 +2030,48 @@ fn run_shared_memory_self_test() -> bool {
         return false;
     }
 
-    if shinu_userland::shm_unmap(handle as u64) != 0
+    // Reuse the same virtual range for a distinct, zeroed object. Mapping
+    // itself does not invalidate TLB entries, so observing the new frame here
+    // proves that the local unmap issued INVLPG before the range was reused.
+    let local_base = base;
+    if shinu_userland::shm_unmap(handle as u64) != 0 {
+        return false;
+    }
+    let local_probe = shinu_userland::shm_create(4096);
+    if local_probe <= 0 {
+        return false;
+    }
+    let mut local_probe_base = 0u64;
+    let mut local_probe_size = 0u64;
+    if shinu_userland::shm_map(
+        local_probe as u64,
+        &mut local_probe_base,
+        &mut local_probe_size,
+    ) != 0
+        || local_probe_base != local_base
+        || local_probe_size != 4096
+        || unsafe { (local_probe_base as *const u8).read_volatile() } != 0
+    {
+        return false;
+    }
+    unsafe {
+        (local_probe_base as *mut u8).write_volatile(b'L');
+    }
+    if unsafe { (local_probe_base as *const u8).read_volatile() } != b'L'
+        || shinu_userland::shm_unmap(local_probe as u64) != 0
+        || shinu_userland::shm_close(local_probe as u64) != 0
         || shinu_userland::shm_map(handle as u64, &mut base, &mut size) != 0
+        || base != local_base
         || size != SHM_TEST_MAPPED_SIZE
+        || unsafe { (base as *const u8).read_volatile() } != b'R'
         || shinu_userland::shm_close(handle as u64) != 0
         || shinu_userland::shm_map(handle as u64, &mut base, &mut size) != -9
         || shinu_userland::shm_close(dummy_handle as u64) != 0
-        || shinu_userland::shm_map(dummy_handle as u64, &mut dummy_base, &mut dummy_size) != -9 {
+        || shinu_userland::shm_map(dummy_handle as u64, &mut dummy_base, &mut dummy_size) != -9
+    {
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK\n");
 
     // The global quota is shared across objects and is restored after close.
     let quota_a = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
@@ -1721,6 +2312,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
     if argc == 2 {
+        if argument_equals(arguments[1], b"tlb-timeout-selftest") {
+            return run_tlb_ack_timeout_self_test();
+        }
         if argument_equals(arguments[1], b"pipe-producer") { return pipe_producer(); }
         if argument_equals(arguments[1], b"pipe-copy") { return pipe_copy(); }
         if argument_equals(arguments[1], b"pipe-consumer") { return pipe_consumer(); }
@@ -1755,17 +2349,43 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return parse_pid_argument(arguments[2]).map_or(212, vm_aggregate_probe_child);
     }
     let should_run_ipc_self_test = argc == 4 && argument_equals(arguments[3], b"ipc-selftest");
+    let is_smp_worker = argc == 4 && argument_equals(arguments[1], b"smp-worker");
+    let is_ipc_exit_worker = argc == 3 && argument_equals(arguments[1], b"ipc-exit-worker");
     let is_ipc_hold = argc == 4 && argument_equals(arguments[1], b"ipc-hold");
     let is_ipc_deny_helper = argc == 4 && argument_equals(arguments[1], b"ipc-deny-helper");
-    if argc == 4 && !(should_run_ipc_self_test || is_ipc_hold || is_ipc_deny_helper) {
+    if argc == 4 && !(should_run_ipc_self_test || is_ipc_hold || is_ipc_deny_helper || is_smp_worker) {
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
+    }
+    if is_ipc_exit_worker {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
+            return 231;
+        };
+        if shinu_userland::ipc_send(parent_pid, b"E") != 1 {
+            return 232;
+        }
+        for _ in 0..50_000_000 {
+            core::hint::spin_loop();
+        }
+        return 0;
+    }
+    if is_smp_worker {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
+            return 229;
+        };
+        let Some(index) = parse_pid_argument(arguments[3]) else {
+            return 229;
+        };
+        return smp_concurrency_worker(parent_pid, index);
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-child") {
         return parse_pid_argument(arguments[2]).map_or(129, shared_memory_child);
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-revoke-child") {
         return parse_pid_argument(arguments[2]).map_or(139, shared_memory_revoke_child);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"shm-tlb-timeout-child") {
+        return parse_pid_argument(arguments[2]).map_or(262, tlb_ack_timeout_child);
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-hold-object") {
         return parse_pid_argument(arguments[2]).map_or(149, shared_memory_hold_object);
@@ -1968,6 +2588,10 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
 
     if should_run_ipc_self_test {
+        if !run_smp_ring3_concurrency_self_test() {
+            let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
+            return 230;
+        }
         if !run_ipc_self_test() {
             let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
             return 119;

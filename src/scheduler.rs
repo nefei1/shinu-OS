@@ -14,7 +14,7 @@ use core::{
     cell::UnsafeCell,
     mem::size_of,
     ptr::NonNull,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 const MAX_TASKS: usize = 8;
@@ -220,6 +220,8 @@ struct Task {
     user_mode: bool,
     exit_code: Option<i64>,
     state: TaskState,
+    owner_cpu: usize,
+    terminated_cleanup_done: bool,
 }
 
 impl Task {
@@ -255,6 +257,8 @@ impl Task {
             user_mode: false,
             exit_code: None,
             state: TaskState::Empty,
+            owner_cpu: 0,
+            terminated_cleanup_done: false,
         }
     }
 }
@@ -262,7 +266,12 @@ impl Task {
 struct SchedulerState {
     initialized: bool,
     active: bool,
-    current_task: usize,
+    current_tasks: [usize; crate::smp::MAX_CPUS],
+    current_generations: [u64; crate::smp::MAX_CPUS],
+    runnable_sets: [u64; crate::smp::MAX_CPUS],
+    idle_frames: [usize; crate::smp::MAX_CPUS],
+    idle_fx_states: [FxState; crate::smp::MAX_CPUS],
+    next_cpu_assignment: usize,
     task_count: usize,
     kernel_root_physical: u64,
     tasks: [Task; MAX_TASKS],
@@ -279,7 +288,12 @@ impl SchedulerState {
         Self {
             initialized: false,
             active: false,
-            current_task: 0,
+            current_tasks: [MAX_TASKS; crate::smp::MAX_CPUS],
+            current_generations: [0; crate::smp::MAX_CPUS],
+            runnable_sets: [0; crate::smp::MAX_CPUS],
+            idle_frames: [0; crate::smp::MAX_CPUS],
+            idle_fx_states: [const { FxState::initial() }; crate::smp::MAX_CPUS],
+            next_cpu_assignment: 0,
             task_count: 0,
             kernel_root_physical: 0,
             shared_objects: [const { SharedObject::new() }; MAX_SHARED_OBJECTS],
@@ -304,9 +318,9 @@ impl SchedulerState {
 
 struct SchedulerCell(UnsafeCell<SchedulerState>);
 
-// SAFETY: Shinu currently runs on one CPU. Bootstrap and runtime task-table
-// operations disable local interrupts, and timer scheduling runs through an
-// interrupt gate with IF cleared. SMP synchronization is not implemented yet.
+// SAFETY: Process-context scheduler mutations are serialized by kernel_lock.
+// Timer/IRQ mutations use one bounded try-acquire; AP idle state is published
+// before its scheduler-online flag becomes visible.
 unsafe impl Sync for SchedulerCell {}
 
 static SCHEDULER: SchedulerCell = SchedulerCell(UnsafeCell::new(SchedulerState::new()));
@@ -319,7 +333,56 @@ static INPUT_WAIT_TIMER_RESUMES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_PROGRESS_FAILURES: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
 static IPC_WAIT_SPURIOUS_RESUMES: AtomicU64 = AtomicU64::new(0);
-static PREEMPTION_DISABLE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static REAP_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static PREEMPTION_DISABLE_DEPTH: [AtomicUsize; crate::smp::MAX_CPUS] =
+    [const { AtomicUsize::new(0) }; crate::smp::MAX_CPUS];
+static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn current_cpu_index() -> usize {
+    crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
+}
+
+fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
+    let mut loads = [0usize; crate::smp::MAX_CPUS];
+    // Kernel threads and the recovery shell are deliberately pinned to the BSP;
+    // they are infrastructure, not user-process load for placement purposes.
+    for task in state.tasks.iter().take(state.task_count) {
+        if task.user_mode
+            && task.state != TaskState::Empty
+            && task.state != TaskState::Terminated
+            && task.owner_cpu < crate::smp::MAX_CPUS
+        {
+            loads[task.owner_cpu] = loads[task.owner_cpu].saturating_add(1);
+        }
+    }
+    let start = state.next_cpu_assignment % crate::smp::MAX_CPUS;
+    let mut selected = 0usize;
+    let mut selected_load = usize::MAX;
+    for offset in 0..crate::smp::MAX_CPUS {
+        let cpu = (start + offset) % crate::smp::MAX_CPUS;
+        if !crate::smp::scheduler_online(cpu) { continue; }
+        if loads[cpu] < selected_load { selected = cpu; selected_load = loads[cpu]; }
+    }
+    state.next_cpu_assignment = (selected + 1) % crate::smp::MAX_CPUS;
+    selected
+}
+
+/// Rebuilds the bounded per-CPU runnable set from authoritative task states.
+/// The global kernel lock is held by every caller; pinned ownership prevents
+/// a task from appearing in more than one CPU's set.
+fn refresh_runnable_set(state: &mut SchedulerState, cpu: usize) -> u64 {
+    let mut runnable = 0u64;
+    for (slot, task) in state.tasks.iter().take(state.task_count).enumerate() {
+        if task.owner_cpu == cpu && task.state == TaskState::Ready && task.saved_stack_pointer != 0 {
+            runnable |= 1u64 << slot;
+        }
+    }
+    state.runnable_sets[cpu] = runnable;
+    runnable
+}
 
 fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
     state.user_heap_pages
@@ -329,7 +392,7 @@ fn dynamic_user_page_accounting_valid(state: &SchedulerState) -> bool {
 }
 
 
-/// Prevents the single-CPU scheduler from switching tasks while a short,
+/// Prevents the local CPU scheduler from switching tasks while a short,
 /// non-sleeping critical section is active. Hardware interrupts and clock ticks
 /// remain enabled; only context switching is deferred.
 #[must_use = "preemption is re-enabled when the guard is dropped"]
@@ -341,7 +404,7 @@ impl PreemptionGuard {
         unsafe {
             asm!("cli", options(nomem, nostack));
         }
-        PREEMPTION_DISABLE_DEPTH.fetch_add(1, Ordering::AcqRel);
+        PREEMPTION_DISABLE_DEPTH[current_cpu_index()].fetch_add(1, Ordering::AcqRel);
         if restore_interrupts {
             unsafe {
                 asm!("sti", options(nomem, nostack));
@@ -357,10 +420,10 @@ impl Drop for PreemptionGuard {
         unsafe {
             asm!("cli", options(nomem, nostack));
         }
-        let previous = PREEMPTION_DISABLE_DEPTH.fetch_sub(1, Ordering::AcqRel);
+        let previous = PREEMPTION_DISABLE_DEPTH[current_cpu_index()].fetch_sub(1, Ordering::AcqRel);
         if previous == 0 {
             // Recover from a corrupted nesting count without wrapping to usize::MAX.
-            PREEMPTION_DISABLE_DEPTH.store(0, Ordering::Release);
+            PREEMPTION_DISABLE_DEPTH[current_cpu_index()].store(0, Ordering::Release);
         }
         if restore_interrupts {
             unsafe {
@@ -461,6 +524,7 @@ pub enum IpcWaitError {
     SchedulerInactive,
     InvalidCurrentTask,
     NotUserTask,
+    NoAuthorizedSenders,
 }
 
 #[inline]
@@ -541,6 +605,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = false;
+    task.terminated_cleanup_done = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
     true
@@ -716,6 +781,7 @@ fn prepare_user_task(
     task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = true;
+    task.terminated_cleanup_done = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
     true
@@ -725,7 +791,12 @@ fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::Pipe
     for task in state.tasks.iter_mut().take(state.task_count) {
         if task.waiting_pipe == Some(identity)
             && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
-        { task.state = TaskState::Ready; }
+        {
+            task.state = TaskState::Ready;
+            if task.owner_cpu != current_cpu_index() {
+                let _ = crate::smp::send_reschedule_ipi(task.owner_cpu);
+            }
+        }
     }
 }
 
@@ -751,7 +822,6 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     let stdin = state.tasks[slot].stdin_pipe.take();
     let stdout = state.tasks[slot].stdout_pipe.take();
     if let Some(identity) = stdin {
-        crate::serial_write(b"SHINU_PIPE_STDIO_READER_CLOSED\n");
         if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
             crate::pipes::quarantine(identity);
         }
@@ -765,15 +835,46 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     }
 }
 
-fn release_user_resources(state: &mut SchedulerState, slot: usize) {
-    // Remove the terminating identity from every receiver before its task slot
-    // can be reused. Messages already queued in other mailboxes are untouched.
-    let process_id = state.tasks[slot].process_id;
-    if process_id != 0 {
-        for task in state.tasks.iter_mut().take(state.task_count) {
-            task.ipc_senders.remove(process_id);
+fn revoke_process_ipc_permissions(state: &mut SchedulerState, process_id: u64) {
+    if process_id == 0 {
+        return;
+    }
+    for slot in 0..state.task_count {
+        let owner_to_wake = {
+            let receiver = &mut state.tasks[slot];
+            let removed = receiver.ipc_senders.remove(process_id);
+            if removed
+                && receiver.state == TaskState::WaitingIpc
+                && (!receiver.mailbox.is_empty() || receiver.ipc_senders.is_empty())
+            {
+                receiver.state = TaskState::Ready;
+                Some(receiver.owner_cpu)
+            } else {
+                None
+            }
+        };
+        if let Some(owner) = owner_to_wake {
+            if owner != current_cpu_index() {
+                let _ = crate::smp::send_reschedule_ipi(owner);
+            }
         }
     }
+}
+
+fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
+    if state.tasks[slot].terminated_cleanup_done {
+        return;
+    }
+    let process_id = state.tasks[slot].process_id;
+    revoke_process_ipc_permissions(state, process_id);
+    close_user_files(state, slot);
+    state.tasks[slot].mailbox.clear();
+    state.tasks[slot].ipc_senders.clear();
+    state.tasks[slot].terminated_cleanup_done = true;
+}
+
+fn release_user_resources(state: &mut SchedulerState, slot: usize) {
+    close_terminated_user_io(state, slot);
 
     let heap_owned = state.tasks[slot]
         .user_heap_page_owners.iter().filter(|owner| owner.is_some()).count();
@@ -791,7 +892,6 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
 
     let mut released_heap_pages = 0usize;
     let mut released_mapping_pages = 0usize;
-    close_user_files(state, slot);
     let handles = {
         let task = &mut state.tasks[slot];
         // Drop the address space before releasing private frames. No stale PTE
@@ -874,6 +974,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         task.process_id = 0;
         task.parent = None;
         task.completion_consumed = true;
+        task.terminated_cleanup_done = true;
         task.exit_code = None;
         handles
     };
@@ -910,14 +1011,77 @@ fn release_terminated_task_shared_handles(state: &mut SchedulerState, slot: usiz
     }
 }
 
+/// Reclaims terminated user-process resources from process context only.
+/// Callers may already own the global kernel lock; IRQ handlers must never call this.
+pub fn reap_terminated_tasks() {
+    if !REAP_PENDING.load(Ordering::Acquire) {
+        return;
+    }
+    if crate::interrupts::in_interrupt_context() {
+        crate::halt();
+    }
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
+    if !REAP_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let mut pending = false;
+    for slot in 0..state.task_count {
+        if state.tasks[slot].state != TaskState::Terminated || !state.tasks[slot].user_mode {
+            continue;
+        }
+        if state.current_tasks.contains(&slot) {
+            pending = true;
+            continue;
+        }
+
+        let owner_failed = crate::smp::cpu_failed(state.tasks[slot].owner_cpu);
+        close_terminated_user_io(state, slot);
+        if !owner_failed {
+            release_terminated_task_shared_handles(state, slot);
+        }
+        if owner_failed {
+            continue;
+        }
+        if !state.tasks[slot].completion_consumed {
+            continue;
+        }
+        let task_id = TaskId {
+            slot,
+            generation: state.tasks[slot].generation,
+        };
+        let has_waiter = state.tasks.iter().take(state.task_count)
+            .any(|waiter| waiter.waiting_for == Some(task_id));
+        if !has_waiter {
+            release_user_resources(state, slot);
+        }
+    }
+
+    if pending {
+        REAP_PENDING.store(true, Ordering::Release);
+    }
+}
+
 fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
     (1..state.task_count).find(|&slot| {
-        if slot == state.current_task {
+        if state.current_tasks.contains(&slot) {
             return false;
         }
 
         let task = &state.tasks[slot];
-        if task.user_heap_quarantined
+        if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
+            return false;
+        }
+        if task.user_mode
+            || task.address_space.is_some()
+            || task.user_pages.iter().any(Option::is_some)
+            || task.shared_handles.iter().any(Option::is_some)
+            || task.user_files.iter().any(Option::is_some)
+            || !task.mailbox.is_empty()
+            || !task.ipc_senders.is_empty()
+            || task.user_heap_quarantined
             || task.user_heap_page_owners.iter().any(Option::is_some)
             || task.user_mapping_quarantined
             || task.user_mapping_page_count != 0
@@ -963,13 +1127,14 @@ pub fn exit_current() -> ! {
 
 /// Terminates the current task and records the status for a waiter.
 pub fn exit_current_with_code(exit_code: i64) -> ! {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     unsafe {
         asm!("cli", options(nostack));
     }
 
     {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if state.initialized && current < state.task_count {
             let exiting_id = TaskId {
                 slot: current,
@@ -988,16 +1153,26 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 state.tasks[child_slot].parent = None;
                 state.tasks[child_slot].completion_consumed = true;
                 if state.tasks[child_slot].state == TaskState::Terminated {
-                    release_user_resources(state, child_slot);
+                    if crate::smp::cpu_failed(state.tasks[child_slot].owner_cpu) {
+                        state.tasks[child_slot].completion_consumed = true;
+                    } else if state.current_tasks.contains(&child_slot) {
+                        REAP_PENDING.store(true, Ordering::Release);
+                    } else {
+                        release_user_resources(state, child_slot);
+                    }
                 }
             }
 
-            close_user_files(state, current);
+            close_terminated_user_io(state, current);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
             state.tasks[current].state = TaskState::Terminated;
+            REAP_PENDING.store(true, Ordering::Release);
         }
     }
+
+    // This path never returns to the syscall dispatcher.
+    let _ = crate::kernel_lock::release_current();
 
     // The timer interrupt moves execution to another runnable thread. If none
     // exists yet, this terminated context remains parked until one is ready.
@@ -1028,6 +1203,7 @@ extern "C" fn worker_task(argument: usize) {
 
     loop {
         progress.fetch_add(1, Ordering::Relaxed);
+        reap_terminated_tasks();
         let observed_xmm0: u64;
         unsafe {
             // Keep the marker in XMM0 across HLT so timer-driven switches must
@@ -1055,6 +1231,7 @@ extern "C" fn worker_task(argument: usize) {
 /// current implementation uses the shared 100 Hz clock and scans its fixed task
 /// table during each timer interrupt; it does not allocate or use a wait queue.
 pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     if ticks == 0 {
         return Ok(());
     }
@@ -1076,7 +1253,7 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
             return Err(SleepError::SchedulerInactive);
         }
 
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if current >= state.task_count || state.tasks[current].state != TaskState::Running {
             unsafe {
                 asm!("sti", options(nostack));
@@ -1089,6 +1266,11 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
         current
     };
 
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
+
     // Keep the state check and the STI; HLT pair atomic with respect to IRQs:
     // this prevents a timer tick from being lost between checking and sleeping.
     loop {
@@ -1096,9 +1278,12 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
             asm!("cli", options(nostack));
         }
 
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
         let is_running = {
             let state = unsafe { &*SCHEDULER.0.get() };
-            state.current_task == current && state.tasks[current].state == TaskState::Running
+            state.current_tasks[current_cpu_index()] == current && state.tasks[current].state == TaskState::Running
         };
 
         if is_running {
@@ -1108,9 +1293,11 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
             return Ok(());
         }
 
-        unsafe {
-            asm!("sti", "hlt", options(nostack));
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
         }
+        unsafe { asm!("sti", "hlt", options(nostack)); }
     }
 }
 
@@ -1172,6 +1359,7 @@ pub fn input_wait_verification() -> Option<bool> {
 /// routine temporarily enables interrupts while parked, then restores the
 /// caller's original IF state before returning to the syscall dispatcher.
 pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
         asm!("cli", options(nostack));
@@ -1182,7 +1370,7 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         if !state.active {
             Err(InputWaitError::SchedulerInactive)
         } else {
-            let current = state.current_task;
+            let current = state.current_tasks[current_cpu_index()];
             if current >= state.task_count || state.tasks[current].state != TaskState::Running {
                 Err(InputWaitError::InvalidCurrentTask)
             } else if input_available() {
@@ -1210,6 +1398,10 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         Ok(Some(current)) => current,
     };
 
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     let worker_progress_before = worker_progress_snapshot();
     let tick_at_wait_start = clock::ticks();
     INPUT_WAIT_CALLS.fetch_add(1, Ordering::AcqRel);
@@ -1223,9 +1415,12 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             asm!("cli", options(nostack));
         }
 
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
         let input_ready = {
             let state = unsafe { &mut *SCHEDULER.0.get() };
-            if state.current_task == current && input_available() {
+            if state.current_tasks[current_cpu_index()] == current && input_available() {
                 // The IRQ may have marked this task Ready before the timer
                 // switched away from it. It is still the executing context.
                 state.tasks[current].state = TaskState::Running;
@@ -1233,7 +1428,7 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             } else {
                 // A timer can return to this context when no other task is
                 // runnable. Keep it parked rather than making it runnable.
-                if state.current_task == current
+                if state.current_tasks[current_cpu_index()] == current
                     && state.tasks[current].state == TaskState::Running
                 {
                     INPUT_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
@@ -1263,6 +1458,10 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         if clock::ticks() > tick_before_halt {
             INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
         }
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
+        }
     }
 }
 
@@ -1271,19 +1470,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
 /// The input producer must publish the character before calling this method.
 /// This function is intended for the IRQ path and performs no allocation.
 pub fn notify_input_ready() {
-    let state = unsafe { &mut *SCHEDULER.0.get() };
-    if !state.active {
-        return;
-    }
-
-    if let Some(waiter) = state
-        .tasks
-        .iter_mut()
-        .take(state.task_count)
-        .find(|task| task.state == TaskState::WaitingInput)
-    {
-        waiter.state = TaskState::Ready;
-    }
+    // IRQ context only publishes an atomic event. Scheduler state is changed
+    // later by the process-context/timer path under kernel serialization.
+    INPUT_PENDING.store(true, Ordering::Release);
 }
 
 
@@ -1299,7 +1488,12 @@ pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.waiting_pipe == Some(identity)
                 && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
-            { task.state = TaskState::Ready; }
+            {
+                task.state = TaskState::Ready;
+                if task.owner_cpu != current_cpu_index() {
+                    let _ = crate::smp::send_reschedule_ipi(task.owner_cpu);
+                }
+            }
         }
     }
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
@@ -1317,7 +1511,7 @@ pub fn wait_for_pipe(
     unsafe { asm!("cli", options(nostack)); }
     let setup = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if !state.active || current >= state.task_count
             || !state.tasks[current].user_mode
             || state.tasks[current].state != TaskState::Running
@@ -1334,18 +1528,29 @@ pub fn wait_for_pipe(
         Ok(None) => { if restore_interrupts { unsafe { asm!("sti", options(nostack)); } } return Ok(()); }
         Ok(Some(current)) => current,
     };
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        if state.current_task == current && ready(identity, required) {
+        if state.current_tasks[current_cpu_index()] == current && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
             state.tasks[current].waiting_pipe = None;
             if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
             return Ok(());
         }
-        if state.current_task == current && state.tasks[current].state == TaskState::Running {
+        if state.current_tasks[current_cpu_index()] == current && state.tasks[current].state == TaskState::Running {
             state.tasks[current].state = if writing { TaskState::WaitingPipeWrite } else { TaskState::WaitingPipeRead };
+        }
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
         }
     }
 }
@@ -1392,7 +1597,9 @@ pub fn initialize() -> Result<(), SchedulerError> {
 
     state.tasks[0].saved_stack_pointer = 0;
     state.tasks[0].state = TaskState::Running;
-    state.current_task = 0;
+    state.tasks[0].owner_cpu = 0;
+    state.current_tasks[0] = 0;
+    state.current_generations[0] = state.tasks[0].generation;
     state.task_count = MAX_TASKS;
     state.kernel_root_physical = kernel_root_physical;
     state.active = false;
@@ -1425,7 +1632,12 @@ pub fn start() -> Result<(), SchedulerError> {
         return Err(SchedulerError::AlreadyStarted);
     }
 
+    // Prefer the first scheduler-online AP for the first user process when
+    // available, keeping CPU 0 responsive for the privileged recovery shell
+    // and device IRQs. A BSP-only machine naturally falls back to CPU 0.
+    state.next_cpu_assignment = 1;
     state.active = true;
+    crate::smp::set_bsp_scheduler_online(true);
     Ok(())
 }
 
@@ -1455,6 +1667,7 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
                             release_user_resources(state, slot);
                             let task = &mut state.tasks[slot];
                             if prepare_task(task, entry, argument) {
+                                task.owner_cpu = 0;
                                 task.generation = generation;
                                 Ok(TaskId { slot, generation })
                             } else {
@@ -1504,7 +1717,7 @@ fn enqueue_user_task(
             Err(SchedulerError::SchedulerInactive)
         } else if parent.is_some_and(|parent_id| {
             parent_id.slot >= state.task_count
-                || state.current_task != parent_id.slot
+                || state.current_tasks[current_cpu_index()] != parent_id.slot
                 || state.tasks[parent_id.slot].generation != parent_id.generation
                 || !state.tasks[parent_id.slot].user_mode
                 || state.tasks[parent_id.slot].process_id == 0
@@ -1543,8 +1756,10 @@ fn enqueue_user_task(
                                     })
                                     .unwrap_or((root_cwd(), 1));
                                 release_user_resources(state, slot);
+                                let owner_cpu = choose_owner_cpu(state);
                                 let task = &mut state.tasks[slot];
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
+                                    task.owner_cpu = owner_cpu;
                                     task.address_space = address_space.take();
                                     task.user_pages = user_pages;
                                     task.user_mode = true;
@@ -1625,10 +1840,15 @@ fn enqueue_user_task(
         }
     };
 
-    if restore_interrupts {
-        unsafe {
-            asm!("sti", options(nostack));
+    if let Ok((task_id, _)) = &result {
+        let owner = unsafe { (*SCHEDULER.0.get()).tasks[task_id.slot].owner_cpu };
+        if owner != current_cpu_index() {
+            let _ = crate::smp::send_reschedule_ipi(owner);
         }
+    }
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
     }
 
     result
@@ -1703,7 +1923,7 @@ pub fn spawn_child_elf_with_stdio(
         let state = unsafe { &*SCHEDULER.0.get() };
         if parent.slot >= state.task_count
             || state.tasks[parent.slot].generation != parent.generation
-            || state.current_task != parent.slot
+            || state.current_tasks[current_cpu_index()] != parent.slot
             || state.tasks[parent.slot].state != TaskState::Running
         { return Err(SchedulerError::NotUserTask); }
         let task = &state.tasks[parent.slot];
@@ -1852,7 +2072,7 @@ pub fn resolve_current_path(
 ) -> Result<usize, CwdError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(CwdError::NotUserTask);
     }
@@ -1867,7 +2087,7 @@ pub fn resolve_current_path(
 pub fn change_directory(input: &[u8]) -> Result<(), CwdError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(CwdError::NotUserTask);
     }
@@ -1904,7 +2124,7 @@ pub fn change_directory(input: &[u8]) -> Result<(), CwdError> {
 pub fn copy_current_working_directory(output: &mut [u8]) -> Result<usize, CwdError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(CwdError::NotUserTask);
     }
@@ -1944,7 +2164,7 @@ fn is_live_user_process(task: &Task) -> bool {
 pub fn mkdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -1957,7 +2177,7 @@ pub fn mkdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
 pub fn unlink_user_path(input: &[u8]) -> Result<(), UserFileError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -1970,7 +2190,7 @@ pub fn unlink_user_path(input: &[u8]) -> Result<(), UserFileError> {
 pub fn rmdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -1997,7 +2217,7 @@ pub fn rmdir_user_path(input: &[u8]) -> Result<(), UserFileError> {
 pub fn rename_user_path(source: &[u8], destination: &[u8]) -> Result<(), UserFileError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2044,7 +2264,7 @@ pub fn rename_user_path(source: &[u8], destination: &[u8]) -> Result<(), UserFil
 pub fn copy_user_path(source: &[u8], destination: &[u8]) -> Result<u64, UserFileError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2076,7 +2296,7 @@ pub fn truncate_user_file(descriptor: u64, new_length: u64) -> Result<(), UserFi
         .ok_or(UserFileError::InvalidDescriptor)?;
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2102,7 +2322,7 @@ pub fn list_user_open_handles(
     *output = OpenHandleList::empty();
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2175,7 +2395,7 @@ fn map_pipe_io_error(error: crate::pipes::PipeIoError) -> UserFileError {
 pub fn create_user_pipe() -> Result<(u64, u64), UserFileError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2207,7 +2427,7 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2249,7 +2469,6 @@ pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
         })
     };
     let Some(descriptor) = state.tasks[current].user_files.iter().position(Option::is_none) else {
-        crate::serial_write(b"SHINU_USER_DESCRIPTOR_TABLE_FULL\r\n");
         return Err(UserFileError::DescriptorTableFull);
     };
     state.tasks[current].user_files[descriptor] = Some(opened);
@@ -2267,7 +2486,7 @@ pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserF
     let pipe_identity = {
         let _preemption = PreemptionGuard::new();
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if current >= state.task_count || !state.tasks[current].user_mode {
             return Err(UserFileError::NotUserTask);
         }
@@ -2284,7 +2503,7 @@ pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserF
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2314,7 +2533,7 @@ pub fn write_user_file(descriptor: u64, input: &[u8]) -> Result<usize, UserFileE
     let pipe_identity = {
         let _preemption = PreemptionGuard::new();
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if current >= state.task_count || !state.tasks[current].user_mode {
             return Err(UserFileError::NotUserTask);
         }
@@ -2331,7 +2550,7 @@ pub fn write_user_file(descriptor: u64, input: &[u8]) -> Result<usize, UserFileE
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2367,7 +2586,7 @@ pub fn getdents_user_directory(
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2396,7 +2615,7 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
 
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode {
         return Err(UserFileError::NotUserTask);
     }
@@ -2429,7 +2648,7 @@ pub fn current_stdin_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     let result = if current < state.task_count && state.tasks[current].user_mode {
         state.tasks[current].stdin_pipe
     } else {
@@ -2444,7 +2663,7 @@ pub fn current_stdout_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     let result = if current < state.task_count && state.tasks[current].user_mode {
         state.tasks[current].stdout_pipe
     } else {
@@ -2462,7 +2681,7 @@ pub fn current_user_task_id() -> Option<TaskId> {
     }
 
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     let result = (current < state.task_count
         && state.tasks[current].user_mode
         && state.tasks[current].process_id != 0
@@ -2497,7 +2716,7 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
 
     let result = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
 
         if current >= state.task_count
             || !state.tasks[current].user_mode
@@ -2653,7 +2872,7 @@ pub enum UserMappingError {
 pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappingError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count
         || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0
@@ -2789,7 +3008,7 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
 pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappingError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count
         || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0
@@ -2969,7 +3188,7 @@ fn release_shared_handle_reference(state: &mut SchedulerState, handle: SharedHan
 pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
         return Err(SharedMemoryError::NotUserTask);
@@ -3038,7 +3257,7 @@ pub fn shared_memory_create(byte_size: usize) -> Result<u64, SharedMemoryError> 
 pub fn shared_memory_grant(target_pid: ProcessId, token: u64, rights: u64) -> Result<u64, SharedMemoryError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
         return Err(SharedMemoryError::NotUserTask);
@@ -3075,7 +3294,7 @@ pub fn shared_memory_grant(target_pid: ProcessId, token: u64, rights: u64) -> Re
 pub fn shared_memory_map(token: u64) -> Result<(u64, u64), SharedMemoryError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
         return Err(SharedMemoryError::NotUserTask);
@@ -3112,7 +3331,7 @@ pub fn shared_memory_map(token: u64) -> Result<(u64, u64), SharedMemoryError> {
 pub fn shared_memory_unmap(token: u64) -> Result<(), SharedMemoryError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
         return Err(SharedMemoryError::NotUserTask);
@@ -3145,7 +3364,7 @@ fn unmap_shared_handle(state: &mut SchedulerState, task_slot: usize, token: u64)
 pub fn shared_memory_close(token: u64) -> Result<(), SharedMemoryError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
         return Err(SharedMemoryError::NotUserTask);
@@ -3171,7 +3390,7 @@ pub fn shared_memory_close(token: u64) -> Result<(), SharedMemoryError> {
 pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
     let _preemption = PreemptionGuard::new();
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     if current >= state.task_count || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
         return Err(SharedMemoryError::NotUserTask);
@@ -3200,6 +3419,24 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                     state.shared_objects[source.object_slot].quarantined = true;
                     return Err(SharedMemoryError::MappingInconsistent);
                 }
+                let owner = state.tasks[slot].owner_cpu;
+                if owner != current_cpu_index()
+                    && state.current_tasks.get(owner).is_some_and(|&running| running == slot)
+                {
+                    let generation = NEXT_TLB_GENERATION.fetch_update(
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                        |current| current.checked_add(1),
+                    );
+                    let Ok(generation) = generation else {
+                        state.shared_objects[source.object_slot].quarantined = true;
+                        return Err(SharedMemoryError::MappingInconsistent);
+                    };
+                    if !crate::smp::send_tlb_shootdown(owner, generation) {
+                        state.shared_objects[source.object_slot].quarantined = true;
+                        return Err(SharedMemoryError::MappingInconsistent);
+                    }
+                }
             }
             state.tasks[slot].shared_handles[handle_index] = None;
             release_shared_handle_reference(state, handle);
@@ -3207,6 +3444,22 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
         }
     }
     Ok(revoked)
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn tlb_ack_timeout_quarantine_valid() -> bool {
+    let state = unsafe { &*SCHEDULER.0.get() };
+    dynamic_user_page_accounting_valid(state)
+        && state.shared_objects.iter().any(|object| {
+            if !object.active || !object.quarantined || object.handle_count == 0 || object.page_count == 0 {
+                return false;
+            }
+            let owned_frames = object.frames[..object.page_count].iter()
+                .filter(|&&address| address != 0).count();
+            owned_frames == object.page_count
+                && state.shared_pages >= owned_frames
+                && state.dynamic_user_pages >= owned_frames
+        })
 }
 
 /// Returns the opaque PID of the currently running user process.
@@ -3217,7 +3470,7 @@ pub fn current_process_id() -> Option<ProcessId> {
     }
 
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     let result = if current < state.task_count
         && state.tasks[current].user_mode
         && state.tasks[current].state == TaskState::Running
@@ -3247,7 +3500,7 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
 
     let result = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if current >= state.task_count
             || !state.tasks[current].user_mode
             || state.tasks[current].process_id == 0
@@ -3282,6 +3535,10 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
                         Ok(()) => {
                             if target.state == TaskState::WaitingIpc {
                                 target.state = TaskState::Ready;
+                                let owner = target.owner_cpu;
+                                if owner != current_cpu_index() {
+                                    let _ = crate::smp::send_reschedule_ipi(owner);
+                                }
                             }
                             Ok(())
                         }
@@ -3307,7 +3564,7 @@ pub fn ipc_allow_sender(raw_sender_pid: u64) -> Result<(), IpcPermissionError> {
 
     let result = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if current >= state.task_count
             || !state.tasks[current].user_mode
             || state.tasks[current].process_id == 0
@@ -3347,7 +3604,7 @@ pub fn ipc_deny_sender(raw_sender_pid: u64) -> Result<(), IpcPermissionError> {
 
     let result = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if current >= state.task_count
             || !state.tasks[current].user_mode
             || state.tasks[current].process_id == 0
@@ -3372,7 +3629,7 @@ pub fn peek_current_ipc() -> Result<Option<Message>, IpcError> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
     let state = unsafe { &*SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     let result = if current >= state.task_count
         || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0
@@ -3391,7 +3648,7 @@ pub fn consume_current_ipc() -> Result<Option<Message>, IpcError> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    let current = state.current_task;
+    let current = state.current_tasks[current_cpu_index()];
     let result = if current >= state.task_count
         || !state.tasks[current].user_mode
         || state.tasks[current].process_id == 0
@@ -3427,12 +3684,13 @@ pub fn ipc_wait_spurious_resumes() -> u64 {
 
 /// Atomically checks the mailbox and parks the current process when it is empty.
 pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
 
     let setup = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
         if !state.active {
             Err(IpcWaitError::SchedulerInactive)
         } else if current >= state.task_count || state.tasks[current].state != TaskState::Running {
@@ -3441,6 +3699,8 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
             Err(IpcWaitError::NotUserTask)
         } else if !state.tasks[current].mailbox.is_empty() {
             Ok(None)
+        } else if state.tasks[current].ipc_senders.is_empty() {
+            Err(IpcWaitError::NoAuthorizedSenders)
         } else {
             state.tasks[current].state = TaskState::WaitingIpc;
             Ok(Some(current))
@@ -3463,29 +3723,46 @@ pub fn wait_for_ipc() -> Result<(), IpcWaitError> {
         Ok(Some(current)) => current,
     };
 
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
         unsafe { asm!("sti", "hlt", options(nostack)); }
         unsafe { asm!("cli", options(nostack)); }
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let message_ready = state.current_task == current
-            && state.tasks[current].state == TaskState::Running
-            && !state.tasks[current].mailbox.is_empty();
-        if message_ready {
+        let current_is_running = state.current_tasks[current_cpu_index()] == current
+            && state.tasks[current].state == TaskState::Running;
+        if current_is_running && !state.tasks[current].mailbox.is_empty() {
             if restore_interrupts {
                 unsafe { asm!("sti", options(nostack)); }
             }
             return Ok(());
         }
-        if state.current_task == current && state.tasks[current].state == TaskState::Running {
+        if current_is_running && state.tasks[current].ipc_senders.is_empty() {
+            if restore_interrupts {
+                unsafe { asm!("sti", options(nostack)); }
+            }
+            return Err(IpcWaitError::NoAuthorizedSenders);
+        }
+        if current_is_running {
             IPC_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
             state.tasks[current].state = TaskState::WaitingIpc;
+        }
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
         }
     }
 }
 
 /// Blocks until the caller's direct child exits, then consumes its completion once.
 pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }
@@ -3496,7 +3773,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 
     let setup = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
 
         if !state.active {
             Err(WaitError::SchedulerInactive)
@@ -3526,19 +3803,30 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                 None => Err(WaitError::InvalidTaskId),
                 Some(slot) if slot == current => Err(WaitError::SelfWait),
                 Some(slot) => {
-                    let child = &state.tasks[slot];
+                    let child_generation = state.tasks[slot].generation;
+                    let child_parent = state.tasks[slot].parent;
+                    let child_consumed = state.tasks[slot].completion_consumed;
+                    let child_state = state.tasks[slot].state;
+                    let child_owner_cpu = state.tasks[slot].owner_cpu;
+                    let child_exit_code = state.tasks[slot].exit_code;
                     let child_id = TaskId {
                         slot,
-                        generation: child.generation,
+                        generation: child_generation,
                     };
-                    if child.parent != Some(parent_id) || child.completion_consumed {
+                    if child_parent != Some(parent_id) || child_consumed {
                         Err(WaitError::NotChild)
-                    } else if child.state == TaskState::Terminated {
-                        match child.exit_code {
+                    } else if child_state == TaskState::Terminated
+                        && (!state.current_tasks.contains(&slot)
+                            || crate::smp::cpu_failed(child_owner_cpu))
+                    {
+                        match child_exit_code {
                             Some(exit_code) => {
-                                // The parent is current and the child is no longer executing,
-                                // so its files, address space, and user frames can be reaped now.
-                                release_user_resources(state, slot);
+                                // A healthy child must leave its stack before resources are released.
+                                if crate::smp::cpu_failed(child_owner_cpu) {
+                                    state.tasks[slot].completion_consumed = true;
+                                } else {
+                                    release_user_resources(state, slot);
+                                }
                                 Ok((current, child_id, Some(exit_code)))
                             }
                             None => Err(WaitError::MissingExitCode),
@@ -3570,9 +3858,14 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
         return Ok(exit_code);
     }
 
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
-        unsafe {
-            asm!("cli", options(nostack));
+        unsafe { asm!("cli", options(nostack)); }
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
         }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -3595,9 +3888,11 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             return Err(WaitError::NotChild);
         }
 
-        let current_is_running = state.current_task == current
+        let current_is_running = state.current_tasks[current_cpu_index()] == current
             && state.tasks[current].state == TaskState::Running;
-        let child_has_terminated = state.tasks[child_id.slot].state == TaskState::Terminated;
+        let child_has_terminated = state.tasks[child_id.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&child_id.slot)
+                || crate::smp::cpu_failed(state.tasks[child_id.slot].owner_cpu));
 
         if current_is_running && child_has_terminated {
             let Some(exit_code) = state.tasks[child_id.slot].exit_code else {
@@ -3608,9 +3903,13 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                 return Err(WaitError::MissingExitCode);
             };
             state.tasks[current].waiting_for = None;
-            // The scheduler has switched back to the parent's CR3 and kernel
-            // stack. Releasing the terminated child's resources is now safe.
-            release_user_resources(state, child_id.slot);
+            // The scheduler has switched away from a healthy child. Failed-CPU
+            // resources remain quarantined because their old CR3 may still be loaded.
+            if crate::smp::cpu_failed(state.tasks[child_id.slot].owner_cpu) {
+                state.tasks[child_id.slot].completion_consumed = true;
+            } else {
+                release_user_resources(state, child_id.slot);
+            }
             unsafe {
                 asm!("sti", options(nostack));
             }
@@ -3622,9 +3921,11 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
         }
 
         // The timer wakes this parent only after its exact child generation exits.
-        unsafe {
-            asm!("sti", "hlt", options(nostack));
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
         }
+        unsafe { asm!("sti", "hlt", options(nostack)); }
     }
 }
 
@@ -3633,6 +3934,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 /// Returns the exit code captured while the target slot is still protected from
 /// reuse. Multiple waiters independently receive the same completion status.
 pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }
@@ -3643,7 +3945,7 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
 
     let setup = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_task;
+        let current = state.current_tasks[current_cpu_index()];
 
         if !state.active {
             Err(WaitError::SchedulerInactive)
@@ -3658,11 +3960,18 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             Err(WaitError::InvalidTaskId)
         } else if task_id.slot == current {
             Err(WaitError::SelfWait)
-        } else if state.tasks[task_id.slot].state == TaskState::Terminated {
+        } else if state.tasks[task_id.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&task_id.slot)
+                || crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu))
+        {
             match state.tasks[task_id.slot].exit_code {
                 Some(exit_code) => {
                     if state.tasks[task_id.slot].user_mode {
-                        release_user_resources(state, task_id.slot);
+                        if crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu) {
+                            state.tasks[task_id.slot].completion_consumed = true;
+                        } else {
+                            release_user_resources(state, task_id.slot);
+                        }
                     }
                     Ok((current, Some(exit_code)))
                 }
@@ -3692,9 +4001,14 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
         return Ok(exit_code);
     }
 
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended {
+        crate::halt();
+    }
     loop {
-        unsafe {
-            asm!("cli", options(nostack));
+        unsafe { asm!("cli", options(nostack)); }
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
         }
 
         let state = unsafe { &mut *SCHEDULER.0.get() };
@@ -3710,9 +4024,11 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             return Err(WaitError::InvalidTaskId);
         }
 
-        let current_is_running = state.current_task == current
+        let current_is_running = state.current_tasks[current_cpu_index()] == current
             && state.tasks[current].state == TaskState::Running;
-        let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated;
+        let target_has_terminated = state.tasks[task_id.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&task_id.slot)
+                || crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu));
 
         if current_is_running && target_has_terminated {
             // Copy the result before dropping the wait reference. User tasks
@@ -3720,7 +4036,11 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
             let exit_code = state.tasks[task_id.slot].exit_code;
             state.tasks[current].waiting_for = None;
             if state.tasks[task_id.slot].user_mode {
-                release_user_resources(state, task_id.slot);
+                if crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu) {
+                    state.tasks[task_id.slot].completion_consumed = true;
+                } else {
+                    release_user_resources(state, task_id.slot);
+                }
             }
             unsafe {
                 asm!("sti", options(nostack));
@@ -3734,9 +4054,11 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
 
         // The timer wakes this thread after observing the target's matching
         // generation in Terminated state. STI;HLT avoids a lost wakeup.
-        unsafe {
-            asm!("sti", "hlt", options(nostack));
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended {
+            crate::halt();
         }
+        unsafe { asm!("sti", "hlt", options(nostack)); }
     }
 }
 
@@ -3803,14 +4125,14 @@ pub struct TaskSwitch {
     pub fx_state: *const FxState,
 }
 
-/// Saves the interrupted task's FPU state, chooses the next ready thread, and
-/// returns matching stack/FPU contexts. Runs only with maskable IRQs disabled.
+/// Saves the interrupted CPU/task context and schedules only tasks pinned to
+/// this logical CPU. The caller holds the non-blocking IRQ acquisition of the
+/// global kernel lock and maskable interrupts are disabled.
 pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSwitch {
-    let unchanged = || TaskSwitch {
-        stack_pointer: frame,
-        fx_state: saved_fx_state as *const FxState,
-    };
-    if frame.is_null() || PREEMPTION_DISABLE_DEPTH.load(Ordering::Acquire) != 0 {
+    let unchanged = || TaskSwitch { stack_pointer: frame, fx_state: saved_fx_state as *const FxState };
+    if frame.is_null() { return unchanged(); }
+    let cpu = current_cpu_index();
+    if PREEMPTION_DISABLE_DEPTH[cpu].load(Ordering::Acquire) != 0 {
         return unchanged();
     }
 
@@ -3818,111 +4140,181 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     if !state.active || state.task_count < 2 {
         return unchanged();
     }
-
-    let current = state.current_task;
-    if current >= state.task_count {
+    if !crate::smp::scheduler_online(cpu) {
+        if cpu != 0 && crate::smp::scheduler_activation_pending() {
+            state.idle_frames[cpu] = frame as usize;
+            state.idle_fx_states[cpu] = *saved_fx_state;
+            let _ = crate::smp::publish_scheduler_online();
+        }
         return unchanged();
     }
 
-    state.tasks[current].fx_state = *saved_fx_state;
+    let _ = crate::smp::take_reschedule_pending();
+    // A processor that halts after a fatal kernel exception can no longer
+    // own any task pinned to it, including tasks that were ready or blocked.
+    let mut failed_cpus = [false; crate::smp::MAX_CPUS];
+    for failed_cpu in 1..crate::smp::MAX_CPUS {
+        if crate::smp::cpu_failed(failed_cpu) {
+            failed_cpus[failed_cpu] = true;
+            state.current_tasks[failed_cpu] = MAX_TASKS;
+            state.current_generations[failed_cpu] = 0;
+            state.runnable_sets[failed_cpu] = 0;
+        }
+    }
 
-    // Reap only tasks that are not executing on the current kernel stack.
-    // A live parent keeps completion_consumed=false until wait consumes the
-    // status; kernel-shell waiters additionally hold an exact TaskId reference.
+    let mut failed_tasks = [None; MAX_TASKS];
     for slot in 0..state.task_count {
-        if slot == current {
-            continue;
-        }
-
-        if state.tasks[slot].state == TaskState::Terminated && state.tasks[slot].user_mode {
-            release_terminated_task_shared_handles(state, slot);
-        }
-        let task = &state.tasks[slot];
-        if task.state != TaskState::Terminated
-            || !task.user_mode
-            || !task.completion_consumed
+        let owner = state.tasks[slot].owner_cpu;
+        if owner >= crate::smp::MAX_CPUS
+            || !failed_cpus[owner]
+            || state.tasks[slot].state == TaskState::Empty
         {
             continue;
         }
 
-        let task_id = TaskId {
+        failed_tasks[slot] = Some(TaskId {
             slot,
-            generation: task.generation,
-        };
-        let has_waiter = state
-            .tasks
-            .iter()
-            .take(state.task_count)
-            .any(|waiter| waiter.waiting_for == Some(task_id));
-        if !has_waiter {
-            // CR3 belongs to the current task; the target process's kernel
-            // stack is no longer active, so its address space and user frames
-            // can now be returned to the allocator safely.
-            release_user_resources(state, slot);
+            generation: state.tasks[slot].generation,
+        });
+        state.tasks[slot].terminated_cleanup_done = false;
+        if state.tasks[slot].state != TaskState::Terminated {
+            state.tasks[slot].state = TaskState::Terminated;
+            state.tasks[slot].exit_code = Some(-255);
+            state.tasks[slot].waiting_for = None;
+            state.tasks[slot].waiting_pipe = None;
         }
+    }
+
+    for failed_id in failed_tasks.iter().flatten().copied() {
+        for task in state.tasks.iter_mut().take(state.task_count) {
+            if task.parent == Some(failed_id) {
+                task.parent = None;
+                task.completion_consumed = true;
+            }
+        }
+    }
+    for failed_id in failed_tasks.iter().flatten().copied() {
+        let parent = state.tasks[failed_id.slot].parent;
+        let parent_terminated = parent.is_none_or(|parent_id| {
+            parent_id.slot >= state.task_count
+                || state.tasks[parent_id.slot].generation != parent_id.generation
+                || state.tasks[parent_id.slot].state == TaskState::Terminated
+        });
+        if parent_terminated {
+            state.tasks[failed_id.slot].completion_consumed = true;
+        }
+    }
+
+    let current = state.current_tasks[cpu];
+    if current < state.task_count
+        && (state.current_generations[cpu] != state.tasks[current].generation
+            || state.tasks[current].owner_cpu != cpu)
+    {
+        if cpu != 0 {
+            crate::smp::mark_current_cpu_failed();
+        }
+        crate::halt();
+    }
+    if current < state.task_count {
+        state.tasks[current].fx_state = *saved_fx_state;
+        state.tasks[current].saved_stack_pointer = frame as usize;
+    } else {
+        state.idle_frames[cpu] = frame as usize;
+        state.idle_fx_states[cpu] = *saved_fx_state;
+    }
+
+    if INPUT_PENDING.swap(false, Ordering::AcqRel)
+        && crate::keyboard::has_pending_tty_event()
+    {
+        for task in state.tasks.iter_mut().take(state.task_count) {
+            if task.state == TaskState::WaitingInput {
+                task.state = TaskState::Ready;
+                if task.owner_cpu != cpu { let _ = crate::smp::send_reschedule_ipi(task.owner_cpu); }
+            }
+        }
+    }
+
+    if state.tasks.iter().take(state.task_count)
+        .any(|task| task.state == TaskState::Terminated
+            && task.user_mode
+            && !task.terminated_cleanup_done)
+    {
+        REAP_PENDING.store(true, Ordering::Release);
     }
 
     let now = clock::ticks();
     for task in state.tasks.iter_mut().take(state.task_count) {
         if task.state == TaskState::Sleeping && now >= task.wake_at_tick {
             task.state = TaskState::Ready;
+            if task.owner_cpu != cpu { let _ = crate::smp::send_reschedule_ipi(task.owner_cpu); }
         }
     }
 
     for waiter_index in 0..state.task_count {
-        let Some(target) = state.tasks[waiter_index].waiting_for else {
-            continue;
-        };
-
+        let Some(target) = state.tasks[waiter_index].waiting_for else { continue; };
         let target_has_terminated = target.slot < state.task_count
             && state.tasks[target.slot].generation == target.generation
-            && state.tasks[target.slot].state == TaskState::Terminated;
-
+            && state.tasks[target.slot].state == TaskState::Terminated
+            && (!state.current_tasks.contains(&target.slot)
+                || crate::smp::cpu_failed(state.tasks[target.slot].owner_cpu));
         if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
             state.tasks[waiter_index].state = TaskState::Ready;
+            let owner = state.tasks[waiter_index].owner_cpu;
+            if owner != cpu { let _ = crate::smp::send_reschedule_ipi(owner); }
         }
     }
 
-    state.tasks[current].saved_stack_pointer = frame as usize;
-    if state.tasks[current].state == TaskState::Running {
+    if current < state.task_count && state.tasks[current].state == TaskState::Running {
         state.tasks[current].state = TaskState::Ready;
     }
 
+    let runnable = refresh_runnable_set(state, cpu);
     let mut next = None;
-    for offset in 1..=state.task_count {
-        let candidate = (current + offset) % state.task_count;
-        let task = &state.tasks[candidate];
-        if task.state == TaskState::Ready && task.saved_stack_pointer != 0 {
+    let start_offset = if current < state.task_count { (current + 1) % state.task_count } else { 0 };
+    for offset in 0..state.task_count {
+        let candidate = (start_offset + offset) % state.task_count;
+        if runnable & (1u64 << candidate) != 0 {
             next = Some(candidate);
             break;
         }
     }
 
     let Some(next) = next else {
-        // No other thread is runnable. If the interrupted thread was running,
-        // keep it Running rather than leaving the current task marked Ready.
-        if state.tasks[current].state == TaskState::Ready {
+        if current < state.task_count && state.tasks[current].state == TaskState::Ready {
             state.tasks[current].state = TaskState::Running;
+            state.runnable_sets[cpu] &= !(1u64 << current);
+            return TaskSwitch { stack_pointer: frame, fx_state: core::ptr::addr_of!(state.tasks[current].fx_state) };
         }
-        // A sleeping current thread remains asleep and retries STI; HLT.
-        return TaskSwitch {
-            stack_pointer: frame,
-            fx_state: core::ptr::addr_of!(state.tasks[current].fx_state),
-        };
+        if cpu != 0 && state.idle_frames[cpu] != 0 {
+            // A user CR3 must not remain loaded after the CPU stops owning its task.
+            // Otherwise another CPU could reap the task and free page tables that
+            // are still active on this idle processor.
+            if paging::activate_root_physical(state.kernel_root_physical).is_err() {
+                crate::smp::mark_current_cpu_failed();
+                crate::halt();
+            }
+            state.current_tasks[cpu] = MAX_TASKS;
+            state.current_generations[cpu] = 0;
+            return TaskSwitch {
+                stack_pointer: state.idle_frames[cpu] as *const u64,
+                fx_state: core::ptr::addr_of!(state.idle_fx_states[cpu]),
+            };
+        }
+        return unchanged();
     };
+
 
     if state.tasks[next].user_mode {
         if state.tasks[next].address_space.is_none() {
-            if state.tasks[current].state == TaskState::Ready {
+            if current < state.task_count && state.tasks[current].state == TaskState::Ready {
                 state.tasks[current].state = TaskState::Running;
+                state.runnable_sets[cpu] &= !(1u64 << current);
             }
             return unchanged();
         }
-
-        let kernel_stack_top =
-            state.tasks[next].stack.0.as_mut_ptr() as u64 + TASK_STACK_SIZE as u64;
+        let kernel_stack_top = state.tasks[next].stack.0.as_mut_ptr() as u64 + TASK_STACK_SIZE as u64;
         if !gdt::set_ring0_stack(kernel_stack_top) {
-            if state.tasks[current].state == TaskState::Ready {
+            if current < state.task_count && state.tasks[current].state == TaskState::Ready {
                 state.tasks[current].state = TaskState::Running;
             }
             return unchanged();
@@ -3931,18 +4323,28 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             address_space.activate();
         }
     } else if paging::activate_root_physical(state.kernel_root_physical).is_err() {
-        if state.tasks[current].state == TaskState::Ready {
+        if current < state.task_count && state.tasks[current].state == TaskState::Ready {
             state.tasks[current].state = TaskState::Running;
         }
         return unchanged();
     }
 
     state.tasks[next].state = TaskState::Running;
-    state.current_task = next;
+    state.runnable_sets[cpu] &= !(1u64 << next);
+    if state.tasks[next].user_mode {
+        USER_TASK_DISPATCHES[cpu].fetch_add(1, Ordering::AcqRel);
+    }
+    state.current_tasks[cpu] = next;
+    state.current_generations[cpu] = state.tasks[next].generation;
     TaskSwitch {
         stack_pointer: state.tasks[next].saved_stack_pointer as *const u64,
         fx_state: core::ptr::addr_of!(state.tasks[next].fx_state),
     }
+}
+
+/// Number of ring-3 dispatches performed by the requested logical CPU.
+pub fn user_execution_count(cpu: usize) -> u64 {
+    USER_TASK_DISPATCHES.get(cpu).map_or(0, |count| count.load(Ordering::Acquire))
 }
 
 /// Verifies preemption, progress by both workers, and a complete sleep/wakeup cycle.
