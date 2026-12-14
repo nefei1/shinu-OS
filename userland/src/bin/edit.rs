@@ -21,6 +21,7 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 struct Document {
     bytes: Vec<u8>,
     modified: bool,
+    recovery_required: bool,
 }
 
 impl Document {
@@ -30,6 +31,7 @@ impl Document {
         Ok(Self {
             bytes,
             modified: false,
+            recovery_required: false,
         })
     }
 
@@ -38,7 +40,7 @@ impl Document {
             return 0;
         }
         let newlines = self.bytes.iter().filter(|byte| **byte == b'\n').count();
-        newlines + usize::from(self.bytes.last() != Some(&b'\n'))
+        newlines + if self.bytes.last() != Some(&b'\n') { 1 } else { 0 }
     }
 
     fn line_bounds(&self, requested: usize) -> Option<(usize, usize, usize)> {
@@ -304,7 +306,7 @@ fn make_temporary_path(
     output[length..length + prefix.len()].copy_from_slice(prefix);
     length += prefix.len();
 
-    for value in [process_id, sequence] {
+    for (index, value) in [process_id, sequence].into_iter().enumerate() {
         let mut digits = [0u8; 20];
         let mut count = 0usize;
         let mut remaining = value;
@@ -316,7 +318,7 @@ fn make_temporary_path(
                 break;
             }
         }
-        let separator_length = usize::from(value == process_id);
+        let separator_length = if value == process_id { 1 } else { 0 };
         if length + count + separator_length > output.len() {
             return Err(-36);
         }
@@ -324,7 +326,7 @@ fn make_temporary_path(
             output[length] = *digit;
             length += 1;
         }
-        if value == process_id {
+        if index == 0 {
             output[length] = b'-';
             length += 1;
         }
@@ -341,6 +343,10 @@ fn save_document(
     pending_temporary_path: &mut [u8; 256],
     pending_temporary_length: &mut usize,
 ) -> Result<bool, i64> {
+    if document.recovery_required {
+        write_error(b"edit: resolve the reported recovery paths before another save\n");
+        return Err(-16);
+    }
     if *pending_temporary_length != 0 {
         let result = discard_temporary_file(
             &pending_temporary_path[..*pending_temporary_length],
@@ -374,7 +380,13 @@ fn save_document(
     let write_result = write_all(descriptor as u64, &document.bytes);
     let close_result = close(descriptor as u64);
     if write_result < 0 || close_result < 0 {
-        let _ = discard_temporary_file(&temporary_path[..temporary_length]);
+        let discard_result = discard_temporary_file(&temporary_path[..temporary_length]);
+        if discard_result < 0 {
+            pending_temporary_path[..temporary_length]
+                .copy_from_slice(&temporary_path[..temporary_length]);
+            *pending_temporary_length = temporary_length;
+            write_error(b"edit: failed staging file retained for process-exit cleanup\n");
+        }
         return Err(if write_result < 0 { write_result } else { close_result });
     }
 
@@ -414,6 +426,7 @@ fn save_document(
         PUBLICATION_RECOVERY_REQUIRED => {
             *pending_temporary_length = 0;
             document.modified = true;
+            document.recovery_required = true;
             write_error(b"edit: publication state requires manual recovery.\n");
             if publication.temporary_path_length != 0 {
                 write_error(b"staged candidate: ");
