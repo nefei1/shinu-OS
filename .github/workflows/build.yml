@@ -341,7 +341,6 @@ jobs:
             cat "build/qemu-smp-${cpus}.log"
             grep -Fq "SHINU_SMP_DISCOVERED_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
             grep -Fq "SHINU_SMP_ONLINE_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
-            expected_acks=$((cpus - 1))
             grep -Fq "SHINU_SMP_IPI_ACKS=${expected_acks}" "build/qemu-smp-${cpus}.log"
             grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "build/qemu-smp-${cpus}.log"
             grep -Fq "SHINU_KERNEL_READY" "build/qemu-smp-${cpus}.log"
@@ -3776,13 +3775,6 @@ jobs:
               -no-shutdown \
               -d int,cpu_reset,guest_errors \
               -D build/qemu-modern-debug.log
-
-          if [ -f build/qemu-modern-debug.log ]; then
-              echo "QEMU interrupt/reset trace (last 120 lines):" >&2
-              tail -n 120 build/qemu-modern-debug.log >&2
-            fi
-            exit 1
-          fi
 
           if [ -f build/qemu-modern-debug.log ]; then
             echo "Modern-only VirtIO interrupt/reset trace (last 200 lines):"

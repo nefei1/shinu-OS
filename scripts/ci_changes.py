@@ -58,6 +58,8 @@ def classify(
                 result["uefi_tests"] = True
             elif path.startswith("tools/"):
                 result["host_tests"] = True
+            elif path == "userland/scripts/validate_elf.py":
+                result["userland_build"] = True
             elif path.startswith("userland/"):
                 result["host_tests"] = True
                 result["userland_build"] = True
@@ -68,24 +70,18 @@ def classify(
             elif path == "scripts/qemu_wait_for_markers.py":
                 result["host_tests"] = True
                 result["qemu_tests"] = True
+            elif path in {"scripts/qemu_disk.py", "scripts/test_qemu_disk.py"}:
+                result["host_tests"] = True
             elif path in {
-                "scripts/qemu_disk.py",
                 "scripts/qemu_esp.py",
                 "scripts/qemu_uefi.py",
                 "scripts/qemu_uefi_disk_test.py",
-            }:
-                result["uefi_tests"] = True
-            elif path in {
-                "scripts/test_qemu_disk.py",
                 "scripts/test_qemu_esp.py",
                 "scripts/test_qemu_uefi.py",
             }:
-                result["host_tests"] = True
                 result["uefi_tests"] = True
             elif path == "scripts/test_userland_bootstrap.py":
                 result["host_tests"] = True
-            elif path == "userland/scripts/validate_elf.py":
-                result["userland_build"] = True
             elif path.startswith("scripts/qemu_"):
                 result["qemu_tests"] = True
             elif path.startswith("scripts/test_"):

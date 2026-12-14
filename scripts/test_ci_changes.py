@@ -7,7 +7,7 @@ from ci_changes import classify
 
 class CiChangeClassificationTests(unittest.TestCase):
     def test_documentation_only_changes_skip_expensive_checks(self) -> None:
-        result = classify(["README.md", "docs/architecture/overview.md"])
+        result = classify(["README.md", "docs/architecture/overview.md", "LICENSE", "LICENSE.thirdparty"])
         self.assertEqual(
             result,
             {
@@ -113,6 +113,31 @@ class CiChangeClassificationTests(unittest.TestCase):
         self.assertTrue(result["userland_build"])
         self.assertTrue(result["qemu_tests"])
         self.assertTrue(result["uefi_tests"])
+
+    def test_userland_validator_change_runs_only_userland_build(self) -> None:
+        result = classify(["userland/scripts/validate_elf.py"])
+        self.assertFalse(result["host_tests"])
+        self.assertTrue(result["userland_build"])
+        self.assertFalse(result["qemu_tests"])
+        self.assertFalse(result["uefi_tests"])
+
+    def test_qemu_disk_module_and_unit_test_run_host_checks_only(self) -> None:
+        for path in ("scripts/qemu_disk.py", "scripts/test_qemu_disk.py"):
+            with self.subTest(path=path):
+                result = classify([path])
+                self.assertTrue(result["host_tests"])
+                self.assertFalse(result["userland_build"])
+                self.assertFalse(result["qemu_tests"])
+                self.assertFalse(result["uefi_tests"])
+
+    def test_uefi_unit_test_files_run_the_uefi_group_only(self) -> None:
+        for path in ("scripts/test_qemu_esp.py", "scripts/test_qemu_uefi.py"):
+            with self.subTest(path=path):
+                result = classify([path])
+                self.assertFalse(result["host_tests"])
+                self.assertFalse(result["userland_build"])
+                self.assertFalse(result["qemu_tests"])
+                self.assertTrue(result["uefi_tests"])
 
     def test_manual_full_run_can_rebuild_the_ci_image_deliberately(self) -> None:
         result = classify([], force_all=True, rebuild_ci_image=True)
