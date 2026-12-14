@@ -139,6 +139,29 @@ pub fn close(identity: PipeIdentity, direction: EndpointDirection) -> Result<(),
     })
 }
 
+/// Removes one waiter reference. The scheduler calls this from process
+/// context after completion or cancellation, never from an interrupt handler.
+pub(crate) fn remove_waiter(identity: PipeIdentity) -> Result<(), PipeIoError> {
+    with_interrupts_disabled(|pipes| {
+        let pipe = pipes
+            .get_mut(identity.slot)
+            .ok_or(PipeIoError::InvalidDescriptor)?;
+        if let Err(error) = pipe.lifecycle.remove_waiter(identity) {
+            if matches!(error, PipeError::NoReferences)
+                && pipe.lifecycle.generation == identity.generation
+            {
+                pipe.lifecycle.state = PipeSlotState::Quarantined;
+            }
+            return Err(map_error(error));
+        }
+        if pipe.lifecycle.reusable() {
+            pipe.lifecycle.state = PipeSlotState::Free;
+            pipe.buffer = PipeBuffer::new();
+        }
+        Ok(())
+    })
+}
+
 fn read_ready(identity: PipeIdentity, _required: usize) -> bool {
     with_interrupts_disabled(|pipes| {
         pipes.get(identity.slot).map_or(true, |pipe| {
@@ -203,27 +226,9 @@ pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoEr
             }
             ReadAction::Wait => {
                 let waited = crate::scheduler::wait_for_pipe(identity, false, 1, read_ready);
-                let released = with_interrupts_disabled(|pipes| {
-                    let Some(pipe) = pipes.get_mut(identity.slot) else {
-                        return Err(PipeIoError::Invariant);
-                    };
-                    if let Err(error) = pipe.lifecycle.remove_waiter(identity) {
-                        if matches!(error, PipeError::NoReferences)
-                            && pipe.lifecycle.generation == identity.generation
-                        {
-                            pipe.lifecycle.state = PipeSlotState::Quarantined;
-                        }
-                        return Err(map_error(error));
-                    }
-                    if pipe.lifecycle.reusable() {
-                        pipe.lifecycle.state = PipeSlotState::Free;
-                        pipe.buffer = PipeBuffer::new();
-                    }
-                    Ok(())
-                });
-                if let Err(error) = released {
+                if crate::scheduler::complete_pipe_wait(identity).is_err() {
                     crate::scheduler::notify_pipe_ready(identity);
-                    return Err(error);
+                    return Err(PipeIoError::Invariant);
                 }
                 waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
             }
@@ -281,23 +286,9 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
             WriteAction::Wait => {
                 let waited =
                     crate::scheduler::wait_for_pipe(identity, true, input.len(), write_ready);
-                let released = with_interrupts_disabled(|pipes| {
-                    let Some(pipe) = pipes.get_mut(identity.slot) else {
-                        return Err(PipeIoError::Invariant);
-                    };
-                    if let Err(error) = pipe.lifecycle.remove_waiter(identity) {
-                        pipe.lifecycle.state = PipeSlotState::Quarantined;
-                        return Err(map_error(error));
-                    }
-                    if pipe.lifecycle.reusable() {
-                        pipe.lifecycle.state = PipeSlotState::Free;
-                        pipe.buffer = PipeBuffer::new();
-                    }
-                    Ok(())
-                });
-                if let Err(error) = released {
+                if crate::scheduler::complete_pipe_wait(identity).is_err() {
                     crate::scheduler::notify_pipe_ready(identity);
-                    return Err(error);
+                    return Err(PipeIoError::Invariant);
                 }
                 waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
             }

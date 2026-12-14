@@ -875,6 +875,11 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
     }
     let process_id = state.tasks[slot].process_id;
     revoke_process_ipc_permissions(state, process_id);
+    if let Some(identity) = state.tasks[slot].waiting_pipe.take() {
+        if crate::pipes::remove_waiter(identity).is_err() {
+            crate::pipes::quarantine(identity);
+        }
+    }
     close_user_files(state, slot);
     state.tasks[slot].mailbox.clear();
     state.tasks[slot].ipc_senders.clear();
@@ -1551,7 +1556,8 @@ pub fn wait_for_pipe(
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if state.current_tasks[current_cpu_index()] == current && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
-            state.tasks[current].waiting_pipe = None;
+            // Keep waiting_pipe registered until the pipe layer atomically
+            // releases its waiter reference through complete_pipe_wait().
             if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
             return Ok(());
         }
@@ -1563,6 +1569,27 @@ pub fn wait_for_pipe(
             crate::halt();
         }
     }
+}
+
+/// Completes the waiter reference for a pipe operation and clears the
+/// current task's scheduler registration atomically with respect to cancellation.
+pub fn complete_pipe_wait(identity: crate::pipe_abi::PipeIdentity) -> Result<(), ()> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let current = current_cpu_index();
+    let released = crate::pipes::remove_waiter(identity);
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if current < crate::smp::MAX_CPUS {
+        let slot = state.current_tasks[current];
+        if slot < state.task_count && state.tasks[slot].waiting_pipe == Some(identity) {
+            state.tasks[slot].waiting_pipe = None;
+        }
+    }
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    released.map_err(|_| ())
 }
 
 /// Sleeps for at least the requested number of milliseconds.
@@ -4443,7 +4470,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             task.state = TaskState::Terminated;
             task.exit_code = Some(-125);
             task.waiting_for = None;
-            task.waiting_pipe = None;
+            // Keep a blocked pipe identity for process-context waiter cleanup.
             task.terminated_cleanup_done = false;
             REAP_PENDING.store(true, Ordering::Release);
         }

@@ -2654,6 +2654,27 @@ fn process_supervision_cancellation_selftest() -> bool {
     }
     if shinu_userland::close(pipe_read) != 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_19\n"); return false; }
 
+    // Cancelled pipe readers/writers must release their waiter references.
+    let mut reclaimed_pipes = [(0u64, 0u64); 4];
+    for pair in &mut reclaimed_pipes {
+        match shinu_userland::pipe_create() {
+            Ok(value) => *pair = value,
+            Err(_) => {
+                for (read_fd, write_fd) in reclaimed_pipes.iter().copied() {
+                    if read_fd != 0 { let _ = shinu_userland::close(read_fd); }
+                    if write_fd != 0 { let _ = shinu_userland::close(write_fd); }
+                }
+                let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_PIPE_WAITER_LEAK\n");
+                return false;
+            }
+        }
+    }
+    for (read_fd, write_fd) in reclaimed_pipes {
+        if shinu_userland::close(read_fd) != 0 || shinu_userland::close(write_fd) != 0 {
+            return false;
+        }
+    }
+
     let child_waiter = process_supervision_spawn(
         b"blocked-child-wait\0", Some(parent_pid), None, None,
     );
