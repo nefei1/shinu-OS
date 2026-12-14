@@ -4207,7 +4207,9 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         state.idle_fx_states[cpu] = *saved_fx_state;
     }
 
-    if INPUT_PENDING.swap(false, Ordering::AcqRel) {
+    if INPUT_PENDING.swap(false, Ordering::AcqRel)
+        && crate::keyboard::has_pending_tty_event()
+    {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.state == TaskState::WaitingInput {
                 task.state = TaskState::Ready;

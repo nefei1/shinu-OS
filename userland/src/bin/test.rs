@@ -1268,11 +1268,11 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
         return 228;
     }
 
+    shared.finished.fetch_or(bit, Ordering::Release);
     let pipe_message = [b'W', index as u8];
     if shinu_userland::write(1, &pipe_message) != pipe_message.len() as i64 {
         return 229;
     }
-    shared.finished.fetch_or(bit, Ordering::Release);
 
     let mut revoke_wait_spins = 0u64;
     while shared.revoke_requested.load(Ordering::Acquire) == 0 {

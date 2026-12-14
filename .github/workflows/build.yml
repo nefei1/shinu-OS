@@ -3438,6 +3438,9 @@ jobs:
                       raise SystemExit("The ring-3 process did not reach its blocking stdin read.")
                   time.sleep(0.05)
 
+              # The marker is emitted immediately before the blocking read;
+              # let the reader park before injecting input from QMP.
+              time.sleep(0.1)
               for index, key in enumerate(["h", "e", "l", "x", "backspace", "l", "o"]):
                   command({
                       "execute": "human-monitor-command",
@@ -3471,6 +3474,7 @@ jobs:
                       raise SystemExit("The ring-3 process did not reach the maximum-length stdin read.")
                   time.sleep(0.05)
 
+              time.sleep(0.1)
               for index in range(256):
                   command({
                       "execute": "human-monitor-command",
@@ -3509,6 +3513,7 @@ jobs:
                       time.sleep(0.05)
 
                   process_wait_marker_count = log_count(b"SHINU_PROCESS_CHILD_WAITING")
+                  time.sleep(0.1)
                   for key_index, key in enumerate(["c", "h", "i", "l", "d"]):
                       command({
                           "execute": "human-monitor-command",
