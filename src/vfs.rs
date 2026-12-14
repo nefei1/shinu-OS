@@ -1321,6 +1321,31 @@ fn set_publication_observations<B: BlockDevice>(
 /// Publishes a process-owned temporary sibling while holding the VFS namespace lock.
 /// The output distinguishes completed publication, restored original state, and
 /// uncertain states whose candidate files must be retained for manual recovery.
+struct MountedVolumePublicationOps<'a> {
+    volume: &'a mut MountedVolume,
+    device: &'a mut VirtioBlockDevice,
+}
+
+impl PublicationOps for MountedVolumePublicationOps<'_> {
+    fn path_state(&mut self, path: &[u8]) -> PathState {
+        match optional_file_identity(self.volume, self.device, path) {
+            Ok(Some(_)) => PathState::Present,
+            Ok(None) => PathState::Absent,
+            Err(_) => PathState::Unknown,
+        }
+    }
+
+    fn rename(&mut self, source: &[u8], destination: &[u8]) -> Result<(), ()> {
+        self.volume
+            .rename(self.device, source, destination)
+            .map_err(|_| ())
+    }
+
+    fn remove_file(&mut self, path: &[u8]) -> Result<(), ()> {
+        self.volume.remove_file(self.device, path).map_err(|_| ())
+    }
+}
+
 pub fn publish_temporary_file_for_process(
     owner_pid: u64,
     temporary_path: &[u8],
@@ -1386,26 +1411,34 @@ pub fn publish_temporary_file_for_process(
     }
 
     if original_target.is_none() {
-        let _rename_result = volume.rename(&mut device, temporary_path, target_path);
-        let staged_now = optional_file_identity(volume, &mut device, temporary_path);
-        let target_now = optional_file_identity(volume, &mut device, target_path);
-        match (staged_now, target_now) {
-            (Ok(None), Ok(Some(_))) => {
+        let report = {
+            let mut operations = MountedVolumePublicationOps {
+                volume,
+                device: &mut device,
+            };
+            publication::publish(
+                &mut operations,
+                temporary_path,
+                target_path,
+                None,
+                false,
+            )
+        };
+        output.outcome = match report.outcome {
+            PublicationOutcome::Published => {
                 unsafe {
                     (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
                 }
-                output.outcome = abi::PUBLICATION_PUBLISHED;
+                abi::PUBLICATION_PUBLISHED
             }
-            (Ok(Some(_)), Ok(None)) => {
-                output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
-            }
-            _ => {
+            PublicationOutcome::NotPublished => abi::PUBLICATION_NOT_PUBLISHED,
+            PublicationOutcome::PublishedWithBackup | PublicationOutcome::RecoveryRequired => {
                 unsafe {
                     (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
                 }
-                output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
+                abi::PUBLICATION_RECOVERY_REQUIRED
             }
-        }
+        };
         set_publication_observations(
             volume,
             &mut device,
@@ -1429,119 +1462,47 @@ pub fn publish_temporary_file_for_process(
     let backup_length = backup_length.ok_or(VfsError::Busy)?;
     let backup_path = &backup_buffer[..backup_length];
 
-    let _backup_rename_result = volume.rename(&mut device, target_path, backup_path);
-    let target_after_backup = optional_file_identity(volume, &mut device, target_path);
-    let backup_after_backup = optional_file_identity(volume, &mut device, backup_path);
-    match (target_after_backup, backup_after_backup) {
-        (Ok(Some(target_identity)), Ok(None))
-            if Some(target_identity) == original_target
-                && matches!(
-                    optional_file_identity(volume, &mut device, temporary_path),
-                    Ok(Some(_))
-                ) =>
-        {
-            output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
-            set_publication_observations(
-                volume,
-                &mut device,
-                temporary_path,
-                target_path,
-                None,
-                output,
-            );
-            return Ok(());
-        }
-        (Ok(None), Ok(Some(_))) => {}
-        _ => {
+    let report = {
+        let mut operations = MountedVolumePublicationOps {
+            volume,
+            device: &mut device,
+        };
+        publication::publish(
+            &mut operations,
+            temporary_path,
+            target_path,
+            Some(backup_path),
+            true,
+        )
+    };
+    let (outcome, reported_backup) = match report.outcome {
+        PublicationOutcome::Published => {
             unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
             }
-            output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
-            set_publication_observations(
-                volume,
-                &mut device,
-                temporary_path,
-                target_path,
-                Some(backup_path),
-                output,
-            );
-            return Ok(());
+            (abi::PUBLICATION_PUBLISHED, None)
         }
-    }
-
-    let _staged_rename_result = volume.rename(&mut device, temporary_path, target_path);
-    let staged_after_publish = optional_file_identity(volume, &mut device, temporary_path);
-    let target_after_publish = optional_file_identity(volume, &mut device, target_path);
-    let backup_after_publish = optional_file_identity(volume, &mut device, backup_path);
-
-    match (
-        staged_after_publish,
-        target_after_publish,
-        backup_after_publish,
-    ) {
-        (Ok(None), Ok(Some(_)), Ok(Some(_))) => {
+        PublicationOutcome::PublishedWithBackup => {
             unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
             }
-            let _ = volume.remove_file(&mut device, backup_path);
-            let backup_remains = match path_is_absent(volume, &mut device, backup_path) {
-                Ok(absent) => !absent,
-                Err(_) => true,
-            };
-            output.outcome = if backup_remains {
-                abi::PUBLICATION_PUBLISHED_WITH_BACKUP
-            } else {
-                abi::PUBLICATION_PUBLISHED
-            };
-            set_publication_observations(
-                volume,
-                &mut device,
-                temporary_path,
-                target_path,
-                backup_remains.then_some(backup_path),
-                output,
-            );
-            return Ok(());
+            (abi::PUBLICATION_PUBLISHED_WITH_BACKUP, Some(backup_path))
         }
-        (Ok(Some(_)), Ok(None), Ok(Some(_))) => {
-            let _rollback_result = volume.rename(&mut device, backup_path, target_path);
-            let staged_after_rollback = optional_file_identity(volume, &mut device, temporary_path);
-            let target_after_rollback = optional_file_identity(volume, &mut device, target_path);
-            let backup_after_rollback = optional_file_identity(volume, &mut device, backup_path);
-            if matches!(
-                (
-                    staged_after_rollback,
-                    target_after_rollback,
-                    backup_after_rollback
-                ),
-                (Ok(Some(_)), Ok(Some(_)), Ok(None))
-            ) {
-                output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
-                set_publication_observations(
-                    volume,
-                    &mut device,
-                    temporary_path,
-                    target_path,
-                    None,
-                    output,
-                );
-                return Ok(());
+        PublicationOutcome::NotPublished => (abi::PUBLICATION_NOT_PUBLISHED, None),
+        PublicationOutcome::RecoveryRequired => {
+            unsafe {
+                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
             }
+            (abi::PUBLICATION_RECOVERY_REQUIRED, Some(backup_path))
         }
-        _ => {}
-    }
-
-    // Preserve every candidate and remove the dead PID's automatic-cleanup claim.
-    unsafe {
-        (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
-    }
-    output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
+    };
+    output.outcome = outcome;
     set_publication_observations(
         volume,
         &mut device,
         temporary_path,
         target_path,
-        Some(backup_path),
+        reported_backup,
         output,
     );
     Ok(())
