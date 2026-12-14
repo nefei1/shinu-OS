@@ -1163,6 +1163,8 @@ struct SmpConcurrencyState {
     started: AtomicU64,
     finished: AtomicU64,
     revoke_requested: AtomicU64,
+    revoke_complete: AtomicU64,
+    syscall_started: AtomicU64,
     cpu_ids: [AtomicU64; MAX_SMP_WORKERS],
 }
 
@@ -1173,6 +1175,8 @@ impl SmpConcurrencyState {
             started: AtomicU64::new(0),
             finished: AtomicU64::new(0),
             revoke_requested: AtomicU64::new(0),
+            revoke_complete: AtomicU64::new(0),
+            syscall_started: AtomicU64::new(0),
             cpu_ids: [
                 AtomicU64::new(u64::MAX),
                 AtomicU64::new(u64::MAX),
@@ -1279,9 +1283,24 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
         core::hint::spin_loop();
     }
 
-    // Keep touching the mapped page while another CPU holds the kernel lock
-    // and revokes this handle. Without a serviced remote TLB IPI, this loop
-    // completes and reports failure instead of hanging the QEMU test forever.
+    // Repeated syscall entry deliberately contends on the global kernel lock
+    // while the parent revokes this mapping. The syscall wait path must still
+    // service the remote TLB IPI without acquiring that lock.
+    shared.syscall_started.fetch_or(bit, Ordering::Release);
+    let mut syscall_wait_spins = 0u64;
+    while shared.revoke_complete.load(Ordering::Acquire) == 0 {
+        if shinu_userland::getpid() <= 0 {
+            return 232;
+        }
+        syscall_wait_spins = syscall_wait_spins.wrapping_add(1);
+        if syscall_wait_spins >= 100_000_000 {
+            return 230;
+        }
+        core::hint::spin_loop();
+    }
+    // Keep touching the mapped page after the revocation handshake. Without
+    // a serviced remote TLB IPI, stale translations remain usable and this
+    // bounded loop completes instead of hanging the QEMU test forever.
     for _ in 0..20_000_000 {
         black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
     }
@@ -1424,8 +1443,26 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     let pipe_read_closed = shinu_userland::close(pipe_read) == 0;
 
     let parent_cpu = shinu_userland::current_cpu_id();
+    let remote_worker_index = (0..worker_count).find(|&index| {
+        parent_cpu < 0
+            || shared.cpu_ids[index].load(Ordering::Acquire) != parent_cpu as u64
+    });
+    let remote_worker_bit = remote_worker_index.map_or(0, |index| 1u64 << index);
     shared.revoke_requested.store(1, Ordering::Release);
+    let mut syscall_start_spins = 0u64;
+    while remote_worker_bit != 0
+        && shared.syscall_started.load(Ordering::Acquire) & remote_worker_bit == 0
+    {
+        syscall_start_spins = syscall_start_spins.wrapping_add(1);
+        if syscall_start_spins >= 100_000_000 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let remote_syscall_started = remote_worker_bit != 0
+        && shared.syscall_started.load(Ordering::Acquire) & remote_worker_bit != 0;
     let revoked_handles = shinu_userland::shm_revoke(creator_handle as u64);
+    shared.revoke_complete.store(1, Ordering::Release);
 
     let mut worker_statuses = [-1i64; MAX_SMP_WORKERS];
     let mut waited_mask = 0u64;
@@ -1532,6 +1569,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         && started == required_mask
         && finished == required_mask
         && cpu_coverage_valid
+        && remote_syscall_started
         && revoked_handles == worker_count as i64
         && unmap_result == 0
         && close_result == 0;
@@ -1539,6 +1577,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_PIPE_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_SHARED_MEMORY_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_SHOOTDOWN_OK\n");
+        let _ = write_all(STDOUT, b"SHINU_SMP_RING3_SYSCALL_IPI_FORWARD_PROGRESS_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CPU_COVERAGE_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_WORKERS_OK\n");
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_OK\n");
