@@ -523,8 +523,7 @@ pub fn handle_scancode(byte: u8) -> bool {
     };
     let _ = input::KEY_EVENTS.push(event);
     let tty_input = event.state == KeyState::Pressed
-        && (event.character.is_some()
-            || matches!(event.code, KeyCode::Up | KeyCode::Down));
+        && (event.character.is_some() || matches!(event.code, KeyCode::Up | KeyCode::Down));
     if tty_input {
         if !input::TTY_EVENTS.push(event) {
             return false;

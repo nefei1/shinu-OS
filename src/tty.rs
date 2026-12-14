@@ -237,7 +237,6 @@ pub fn self_test_passed() -> bool {
     state.line_length == 0 && state.committed_length == 0 && state.read_offset == 0
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,7 +279,10 @@ mod tests {
         state.line_length = 1;
         state.remember_submitted_line();
         assert_eq!(state.history_count, HISTORY_CAPACITY);
-        assert_eq!(state.history[(state.history_next + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY][0], newest_byte);
+        assert_eq!(
+            state.history[(state.history_next + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY][0],
+            newest_byte
+        );
     }
 
     #[test]

@@ -977,7 +977,7 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
     if let Some(temporary_slot) = find_temporary_file(path) {
-        let entry = unsafe { &*TEMPORARY_FILES.0.get() }[temporary_slot];
+        let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
         if entry.owner_pid != owner_pid || entry.quarantined {
             return Err(VfsError::PermissionDenied);
         }
@@ -1026,7 +1026,7 @@ pub fn create_temporary_for_process(
     entry.path[..path.len()].copy_from_slice(path);
     entry.path_length = path.len();
     entry.identity = Some(identity);
-    unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = entry;
+    unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = entry; }
     Ok(register_open_file(inner, identity, open_slot, owner_pid, access))
 }
 
@@ -1047,7 +1047,7 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
     let mut complete = true;
 
     for slot in 0..TEMPORARY_FILE_CAPACITY {
-        let entry = unsafe { &*TEMPORARY_FILES.0.get() }[slot];
+        let entry = unsafe { (&*TEMPORARY_FILES.0.get())[slot] };
         if !entry.active || entry.owner_pid != owner_pid || entry.quarantined {
             continue;
         }
@@ -1062,7 +1062,7 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
         }
         match volume.file_identity(&mut device, path) {
             Err(error) if is_not_found(error) => {
-                unsafe { &mut *TEMPORARY_FILES.0.get() }[slot] = TemporaryFileEntry::EMPTY;
+                unsafe { (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY; }
                 continue;
             }
             Ok(current) if current != identity => {
@@ -1076,12 +1076,12 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
             Ok(_) => {}
         }
         if volume.remove_file(&mut device, path).is_ok() {
-            unsafe { &mut *TEMPORARY_FILES.0.get() }[slot] = TemporaryFileEntry::EMPTY;
+            unsafe { (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY; }
             continue;
         }
         match volume.file_identity(&mut device, path) {
             Err(error) if is_not_found(error) => {
-                unsafe { &mut *TEMPORARY_FILES.0.get() }[slot] = TemporaryFileEntry::EMPTY;
+                unsafe { (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY; }
             }
             Ok(current) if current != identity => quarantine_temporary_file(slot),
             _ => complete &= retry_temporary_cleanup(slot),
@@ -1253,7 +1253,7 @@ pub fn publish_temporary_file_for_process(
         return Err(VfsError::NotMounted);
     }
     let temporary_slot = find_temporary_file(temporary_path).ok_or(VfsError::PermissionDenied)?;
-    let entry = unsafe { &*TEMPORARY_FILES.0.get() }[temporary_slot];
+    let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
     if entry.owner_pid != owner_pid || entry.quarantined {
         return Err(VfsError::PermissionDenied);
     }
@@ -1296,12 +1296,12 @@ pub fn publish_temporary_file_for_process(
         let staged_now = optional_file_identity(volume, &mut device, temporary_path)?;
         let target_now = optional_file_identity(volume, &mut device, target_path)?;
         if staged_now.is_none() && target_now.is_some() {
-            unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = TemporaryFileEntry::EMPTY;
+            unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY; }
             output.outcome = abi::PUBLICATION_PUBLISHED;
         } else if staged_now.is_some() && target_now.is_none() {
             output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
         } else {
-            unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = TemporaryFileEntry::EMPTY;
+            unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY; }
             output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
         }
         set_publication_observations(volume, &mut device, temporary_path, target_path, None, output);
@@ -1333,7 +1333,7 @@ pub fn publish_temporary_file_for_process(
             );
             return Ok(());
         }
-        unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = TemporaryFileEntry::EMPTY;
+        unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY; }
         output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
         set_publication_observations(
             volume, &mut device, temporary_path, target_path, Some(backup_path), output,
@@ -1341,7 +1341,7 @@ pub fn publish_temporary_file_for_process(
         return Ok(());
     }
     if target_after_backup.is_some() || backup_after_backup.is_none() {
-        unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = TemporaryFileEntry::EMPTY;
+        unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY; }
         output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
         set_publication_observations(
             volume, &mut device, temporary_path, target_path, Some(backup_path), output,
@@ -1355,7 +1355,7 @@ pub fn publish_temporary_file_for_process(
     let backup_after_publish = optional_file_identity(volume, &mut device, backup_path)?;
 
     if staged_after_publish.is_none() && target_after_publish.is_some() {
-        unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = TemporaryFileEntry::EMPTY;
+        unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY; }
         if backup_after_publish.is_some() {
             let _ = volume.remove_file(&mut device, backup_path);
         }
@@ -1393,7 +1393,7 @@ pub fn publish_temporary_file_for_process(
     }
 
     // Preserve every candidate and remove the dead PID's automatic-cleanup claim.
-    unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = TemporaryFileEntry::EMPTY;
+    unsafe { (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY; }
     output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
     set_publication_observations(
         volume, &mut device, temporary_path, target_path, Some(backup_path), output,

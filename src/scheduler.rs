@@ -14,7 +14,7 @@ use core::{
     cell::UnsafeCell,
     mem::size_of,
     ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 const MAX_TASKS: usize = 8;
