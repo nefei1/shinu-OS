@@ -2709,6 +2709,8 @@ fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Optio
     }
     if argc == 3 && argument_equals(arguments[1], b"blocked-ipc-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(241); };
+        // ipc_receive blocks only when at least one sender is authorized.
+        if shinu_userland::ipc_allow(parent_pid) != 0 { return Some(253); }
         if !process_supervision_notify_parent(parent_pid, b"I") { return Some(242); }
         let mut message = [0u8; 64];
         let _ = shinu_userland::ipc_receive(&mut message, None, 0);
