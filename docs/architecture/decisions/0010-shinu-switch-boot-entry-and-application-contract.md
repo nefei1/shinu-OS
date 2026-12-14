@@ -1,6 +1,6 @@
 # ADR 0010: Shinu Switch boot-entry and application contract
 
-- **Status:** accepted
+- **Status:** superseded for product identity, frontend, and delivery by [ADR 0011](0011-bootlane-cross-platform-product.md). Its UEFI boot-entry and BootNext contracts remain applicable.
 - **Date:** 2026-12-14
 
 ## Context
