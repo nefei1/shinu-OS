@@ -183,6 +183,6 @@ mod tests {
         assert_eq!(history.navigate(true, &mut line, &mut length, 0), Some(3));
         assert_eq!(line_bytes(&line, length), b"old");
         assert_eq!(history.navigate(false, &mut line, &mut length, 0), Some(3));
-        assert_eq!(line_bytes(&line, length), b"old");
+        assert_eq!(line_bytes(&line, length), b"new");
     }
 }

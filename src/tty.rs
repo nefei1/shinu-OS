@@ -7,7 +7,7 @@ use core::{
 mod history;
 
 use crate::{keyboard, scheduler, serial_write};
-use history::CommandHistory;
+use self::history::CommandHistory;
 
 pub const LINE_CAPACITY: usize = 256;
 
