@@ -212,4 +212,4 @@ userland:
 
 userland-test:
 	cd userland && CARGO_TARGET_DIR="$(USERLAND_TEST_TARGET_DIR_ABS)" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
-	python3 userland/scripts/validate_elf.py $(USERLAND_TEST_BIN_DIR)/sh $(USERLAND_TEST_BIN_DIR)/test $(USERLAND_TEST_BIN_DIR)/capacity $(USERLAND_TEST_BIN_DIR)/fault
+	python3 userland/scripts/validate_elf.py $(USERLAND_TEST_BIN_DIR)/sh $(USERLAND_TEST_BIN_DIR)/test $(USERLAND_TEST_BIN_DIR)/capacity $(USERLAND_TEST_BIN_DIR)/fault $(USERLAND_TEST_BIN_DIR)/edit

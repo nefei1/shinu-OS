@@ -218,7 +218,7 @@ fn parse_number(input: &[u8]) -> Option<usize> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value.checked_mul(10)?.checked_add((byte - b'0') as usize)?;
+        value = value.checked_mul(10)?.checked_add((*byte - b'0') as usize)?;
     }
     Some(value)
 }
@@ -262,11 +262,11 @@ fn collect_lines(document: &mut Document, mut insertion_index: usize) -> Result<
         let Some(length) = read_line(&mut input)? else {
             return Err(-1);
         };
-        if input[..length] == *b"." {
+        if &input[..length] == b"." {
             break;
         }
-        let line = if input[..length] == *b".." {
-            b".".as_slice()
+        let line = if &input[..length] == b".." {
+            &b"."[..]
         } else {
             &input[..length]
         };
@@ -316,7 +316,8 @@ fn make_temporary_path(
                 break;
             }
         }
-        if length + count + usize::from(value == process_id) > output.len() {
+        let separator_length = usize::from(value == process_id);
+        if length + count + separator_length > output.len() {
             return Err(-36);
         }
         for digit in digits[..count].iter().rev() {
@@ -327,6 +328,9 @@ fn make_temporary_path(
             output[length] = b'-';
             length += 1;
         }
+    }
+    if length > 255 {
+        return Err(-36);
     }
     Ok(length)
 }
@@ -525,7 +529,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             }
             print_document(&document, first_line - 1, last_line);
         } else if command == b"a" {
-            let result = collect_lines(&mut document, document.line_count());
+            let insertion_index = document.line_count();
+            let result = collect_lines(&mut document, insertion_index);
             if let Err(error) = result {
                 write_error(b"edit: append failed\n");
                 if error == -1 {
