@@ -119,6 +119,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             "/bin/test.elf",
             "/bin/capacity.elf",
             "/bin/fault.elf",
+            "/bin/edit.elf",
         ):
             self.assertIn(destination, source)
 

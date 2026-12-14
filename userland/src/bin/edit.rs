@@ -318,7 +318,7 @@ fn make_temporary_path(
                 break;
             }
         }
-        let separator_length = if value == process_id { 1 } else { 0 };
+        let separator_length = if index == 0 { 1 } else { 0 };
         if length + count + separator_length > output.len() {
             return Err(-36);
         }
