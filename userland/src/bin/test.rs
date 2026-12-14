@@ -2855,9 +2855,7 @@ fn temporary_owner_process() -> i64 {
         let _ = shinu_userland::close(descriptor as u64);
         return 241;
     }
-    if shinu_userland::close(descriptor as u64) < 0 {
-        return 242;
-    }
+    // Keep the descriptor open: process-exit cleanup must close it before unlinking.
     let _ = write_all(STDOUT, b"SHINU_TEMP_OWNER_READY\n");
     loop {
         core::hint::spin_loop();
