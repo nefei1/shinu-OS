@@ -48,7 +48,7 @@ Shinu currently has a console userland and no graphical session, application lau
 - The supported Shinu experience is a native graphical application with the same product identity and essential interaction flow as the Windows app.
 - Register Bootlane in the normal desktop application launcher. It must be discoverable and launchable like other built-in applications, not as a kernel-shell builtin or a command users must remember.
 - Use Shinu's native GUI toolkit and application lifecycle. Do not port a heavyweight external GUI runtime into the OS.
-- The Shinu GUI front end depends on DESK-04 (desktop shell/application launcher) and DESK-05 (GUI toolkit and essential application support). The complete Bootlane capability remains dependent on CON-03 and CON-05 for safe shutdown and the console release baseline.
+- The Shinu GUI front end depends on DESK-04 (desktop shell/application launcher) and DESK-05 (GUI toolkit and essential application support). The complete Bootlane capability depends on CON-03 and CON-05 for safe shutdown and the console release baseline, plus DESK-04 and DESK-05 for the Shinu GUI.
 - Do not ship a console-only `switch` command as a substitute for the agreed Shinu application. The Bootlane feature is not complete until the Shinu GUI application is integrated into the launcher.
 
 ### Download and installation semantics
