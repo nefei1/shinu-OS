@@ -1602,10 +1602,23 @@ impl VirtioBlock {
         Ok(device)
     }
     fn wait_for_request_completion(&mut self, start_tick: u64) -> Result<(), BlockError> {
+        let saved_flags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) saved_flags, options(preserves_flags));
+        }
+        let interrupts_were_enabled = saved_flags & (1 << 9) != 0;
+        let restore_interrupt_state = || unsafe {
+            if interrupts_were_enabled {
+                asm!("sti", options(nomem, nostack));
+            } else {
+                asm!("cli", options(nomem, nostack));
+            }
+        };
+
         if self.transport.msix_enabled() {
             loop {
-                // Pair the completion check with STI;HLT so an MSI-X arriving
-                // immediately after the check cannot be lost before the CPU sleeps.
+                // Check the used ring with interrupts masked, then briefly enable them
+                // between polls so an MSI-X arriving after the check is serviced.
                 unsafe {
                     asm!("cli", options(nomem, nostack));
                 }
@@ -1613,17 +1626,13 @@ impl VirtioBlock {
                 let status = self.transport.read_status();
                 if !device_status_is_operational(status) {
                     self.failed = true;
-                    unsafe {
-                        asm!("sti", options(nomem, nostack));
-                    }
+                    restore_interrupt_state();
                     return Err(BlockError::DeviceError);
                 }
 
                 fence(Ordering::Acquire);
                 if self.read_used_index() != self.used_index {
-                    unsafe {
-                        asm!("sti", options(nomem, nostack));
-                    }
+                    restore_interrupt_state();
                     return Ok(());
                 }
 
@@ -1634,9 +1643,7 @@ impl VirtioBlock {
 
                 if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
                     self.failed = true;
-                    unsafe {
-                        asm!("sti", options(nomem, nostack));
-                    }
+                    restore_interrupt_state();
                     return Err(BlockError::Timeout);
                 }
 
@@ -1654,16 +1661,23 @@ impl VirtioBlock {
             let status = self.transport.read_status();
             if !device_status_is_operational(status) {
                 self.failed = true;
+                restore_interrupt_state();
                 return Err(BlockError::DeviceError);
             }
             if self.read_used_index() != self.used_index {
+                restore_interrupt_state();
                 return Ok(());
             }
             if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
                 self.failed = true;
+                restore_interrupt_state();
                 return Err(BlockError::Timeout);
             }
-            spin_loop();
+            // Legacy polling has no completion IRQ to wait for, but timer and
+            // IPI delivery must remain serviceable while the global lock is held.
+            unsafe {
+                asm!("sti", "pause", "cli", options(nomem, nostack));
+            }
         }
     }
 
