@@ -2387,8 +2387,18 @@ fn process_supervision_wait_state(process_id: u64, states: &[u32]) -> Option<u32
 fn process_supervision_wait_marker(process_id: u64, marker: u8) -> bool {
     let mut message = [0u8; 64];
     let mut sender = 0u64;
-    let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-    length == 1 && sender == process_id && message[0] == marker
+    // Poll non-blockingly so a broken child fixture reports a bounded failure
+    // instead of leaving the integration parent parked forever.
+    for _ in 0..500 {
+        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 1);
+        if length == 1 {
+            return sender == process_id && message[0] == marker;
+        }
+        if length != -11 || shinu_userland::sleep_millis(1) < 0 {
+            return false;
+        }
+    }
+    false
 }
 
 fn process_supervision_cancel_and_wait(process_id: u64) -> bool {
