@@ -105,7 +105,7 @@ This is a bounded Shinu-specific parent/child model, not POSIX signals or comple
 
 The shell provides clear and sysinfo. The TTY keeps a bounded 16-command history; Up/Down navigate it and restore the draft line when moving past the newest entry. Backspace works across wrapped terminal rows.
 
-edit <path> starts the built-in line editor. It is intentionally line-oriented rather than a full-screen editor:
+edit PATH starts the built-in line editor. It is intentionally line-oriented rather than a full-screen editor:
 
 | Command | Action |
 | --- | --- |
