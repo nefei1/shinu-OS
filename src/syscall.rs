@@ -341,6 +341,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 0 => crate::smp::current_cpu_index()
                     .map_or(ERROR_NOT_PERMITTED, |cpu| cpu as u64),
                 1 => crate::smp::scheduler_online_cpu_count() as u64,
+                2 => crate::smp::scheduler_online_cpu_mask(),
                 _ => ERROR_INVALID_ARGUMENT,
             };
             unsafe { frame.add(14).write_volatile(result); }

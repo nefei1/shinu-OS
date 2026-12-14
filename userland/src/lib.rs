@@ -514,6 +514,11 @@ pub fn smp_online_cpu_count() -> usize {
     usize::try_from(syscall4(34, 1, 0, 0, 0)).unwrap_or(0)
 }
 
+/// Returns the logical-CPU bitmask for CPUs that completed scheduler activation.
+pub fn smp_online_cpu_mask() -> u64 {
+    syscall4(34, 2, 0, 0, 0) as u64
+}
+
 
 /// Sends a copied, bounded message to a live user process.
 pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {

@@ -1290,9 +1290,14 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
 
 fn run_smp_ring3_concurrency_self_test() -> bool {
     let online_cpus = shinu_userland::smp_online_cpu_count();
+    let online_cpu_mask = shinu_userland::smp_online_cpu_mask();
     if online_cpus < 2 {
         let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_SKIPPED\n");
         return true;
+    }
+
+    if online_cpu_mask.count_ones() as usize != online_cpus {
+        return false;
     }
 
     // Three kernel tasks and the recovery shell are BSP-only. The test process
@@ -1473,7 +1478,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     let mut worker_cpus_valid = true;
     for index in 0..worker_count {
         let cpu = shared.cpu_ids[index].load(Ordering::Acquire);
-        if cpu >= online_cpus as u64 || cpu == u64::MAX {
+        if cpu == u64::MAX || cpu >= 64 || online_cpu_mask & (1u64 << cpu) == 0 {
             worker_cpus_valid = false;
             continue;
         }
@@ -1483,13 +1488,15 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         }
         worker_cpu_mask |= bit;
     }
-    let parent_cpu_valid = parent_cpu >= 0 && parent_cpu < online_cpus as i64;
+    let parent_cpu_valid = parent_cpu >= 0
+        && parent_cpu < 64
+        && online_cpu_mask & (1u64 << parent_cpu as u64) != 0;
     let covered_cpus = if parent_cpu_valid {
         worker_cpu_mask | (1u64 << parent_cpu as u64)
     } else {
         worker_cpu_mask
     };
-    let expected_cpu_mask = (1u64 << online_cpus) - 1;
+    let expected_cpu_mask = online_cpu_mask;
     let cpu_coverage_valid =
         worker_cpus_valid && parent_cpu_valid && covered_cpus == expected_cpu_mask;
 

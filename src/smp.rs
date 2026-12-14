@@ -569,6 +569,16 @@ pub fn scheduler_online_cpu_count() -> usize {
         .count()
 }
 
+pub fn scheduler_online_cpu_mask() -> u64 {
+    let mut mask = 0u64;
+    for index in 0..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if scheduler_online(index) {
+            mask |= 1u64 << index;
+        }
+    }
+    mask
+}
+
 pub fn set_bsp_scheduler_online(online: bool) {
     if let Some(local) = local_at(0) {
         local.scheduler_online.store(online, Ordering::Release);
