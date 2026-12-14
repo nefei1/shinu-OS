@@ -7,8 +7,7 @@ use crate::{interrupts, smp};
 
 const UNLOCKED: usize = usize::MAX;
 static OWNER: AtomicUsize = AtomicUsize::new(UNLOCKED);
-static WAITING: [AtomicBool; smp::MAX_CPUS] =
-    [const { AtomicBool::new(false) }; smp::MAX_CPUS];
+static WAITING: [AtomicBool; smp::MAX_CPUS] = [const { AtomicBool::new(false) }; smp::MAX_CPUS];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LockError {
