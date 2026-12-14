@@ -3110,7 +3110,7 @@ pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappin
 pub enum SharedMemoryError {
     NotUserTask, InvalidArgument, InvalidHandle, HandleTableFull, ObjectTableFull,
     OutOfMemory, TokenExhausted, TargetNotFound, PermissionDenied, AlreadyMapped,
-    NotMapped, Paging(paging::PagingError), MappingInconsistent,
+    NotMapped, Paging(paging::PagingError), MappingInconsistent, TlbShootdownFailed,
 }
 
 fn next_shared_handle_token(state: &mut SchedulerState) -> Result<u64, SharedMemoryError> {
@@ -3434,7 +3434,7 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                     };
                     if !crate::smp::send_tlb_shootdown(owner, generation) {
                         state.shared_objects[source.object_slot].quarantined = true;
-                        return Err(SharedMemoryError::MappingInconsistent);
+                        return Err(SharedMemoryError::TlbShootdownFailed);
                     }
                 }
             }
