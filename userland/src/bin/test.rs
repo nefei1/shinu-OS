@@ -2448,9 +2448,9 @@ fn process_supervision_abi_selftest() -> bool {
     if raw_syscall4(36, &mut bad_size as *mut _ as u64, size as u64, 0, 0) != -22 {
         return false;
     }
-    let mut bad_reserved = ProcessSnapshot::empty();
-    bad_reserved.reserved = 1;
-    if raw_syscall4(36, &mut bad_reserved as *mut _ as u64, size as u64, 0, 0) != -22 {
+    let mut bad_record_size = ProcessSnapshot::empty();
+    bad_record_size.record_size = 24;
+    if raw_syscall4(36, &mut bad_record_size as *mut _ as u64, size as u64, 0, 0) != -22 {
         return false;
     }
 

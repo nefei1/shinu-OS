@@ -44,8 +44,8 @@ impl ProcessRecord {
 pub struct ProcessSnapshot {
     pub version: u64,
     pub size: u64,
+    pub record_size: u32,
     pub count: u32,
-    pub reserved: u32,
     pub records: [ProcessRecord; MAX_CHILDREN],
 }
 
@@ -54,8 +54,8 @@ impl ProcessSnapshot {
         Self {
             version: PROCESS_ABI_VERSION,
             size: core::mem::size_of::<Self>() as u64,
+            record_size: core::mem::size_of::<ProcessRecord>() as u32,
             count: 0,
-            reserved: 0,
             records: [ProcessRecord::EMPTY; MAX_CHILDREN],
         }
     }
@@ -92,6 +92,8 @@ const _: () = {
     assert!(core::mem::offset_of!(ProcessRecord, exit_code) == 16);
     assert!(core::mem::offset_of!(ProcessRecord, flags) == 24);
     assert!(core::mem::size_of::<ProcessSnapshot>() == 280);
+    assert!(core::mem::offset_of!(ProcessSnapshot, record_size) == 16);
+    assert!(core::mem::offset_of!(ProcessSnapshot, count) == 20);
     assert!(core::mem::offset_of!(ProcessSnapshot, records) == 24);
     assert!(core::mem::size_of::<SpawnOptions>() == 72);
     assert!(core::mem::offset_of!(SpawnOptions, flags) == 16);
@@ -113,8 +115,8 @@ mod tests {
         let snapshot = ProcessSnapshot::empty();
         assert_eq!(snapshot.version, PROCESS_ABI_VERSION);
         assert_eq!(snapshot.size, 280);
+        assert_eq!(snapshot.record_size, 32);
         assert_eq!(snapshot.count, 0);
-        assert_eq!(snapshot.reserved, 0);
     }
 
     #[test]

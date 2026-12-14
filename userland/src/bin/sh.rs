@@ -692,7 +692,7 @@ fn read_process_snapshot() -> Option<runtime::ProcessSnapshot> {
     }
     if snapshot.version != runtime::PROCESS_ABI_VERSION
         || snapshot.size != core::mem::size_of::<runtime::ProcessSnapshot>() as u64
-        || snapshot.reserved != 0
+        || snapshot.record_size != core::mem::size_of::<runtime::ProcessRecord>() as u32
         || snapshot.count as usize > snapshot.records.len()
         || result as u32 != snapshot.count
     {

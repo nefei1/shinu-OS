@@ -812,7 +812,7 @@ fn snapshot_user_processes(address: u64, raw_size: u64) -> u64 {
     };
     if requested.version != crate::process_abi::PROCESS_ABI_VERSION
         || requested.size != size as u64
-        || requested.reserved != 0
+        || requested.record_size != core::mem::size_of::<crate::process_abi::ProcessRecord>() as u32
     {
         return ERROR_INVALID_ARGUMENT;
     }
