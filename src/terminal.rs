@@ -162,14 +162,19 @@ impl Terminal {
     fn backspace(&mut self) {
         if self.cursor_x >= 16 + CELL_WIDTH {
             self.cursor_x -= CELL_WIDTH;
-            self.fill_rect(
-                self.cursor_x,
-                self.cursor_y,
-                CELL_WIDTH,
-                CELL_HEIGHT,
-                BACKGROUND,
-            );
+        } else if self.cursor_y >= CONTENT_TOP + 8 + CELL_HEIGHT {
+            self.cursor_y -= CELL_HEIGHT;
+            self.cursor_x = self.graphics.width().saturating_sub(CELL_WIDTH);
+        } else {
+            return;
         }
+        self.fill_rect(
+            self.cursor_x,
+            self.cursor_y,
+            CELL_WIDTH,
+            CELL_HEIGHT,
+            BACKGROUND,
+        );
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) {
@@ -178,6 +183,7 @@ impl Terminal {
                 b'\r' => self.cursor_x = 16,
                 b'\n' => self.new_line(),
                 0x08 => self.backspace(),
+                0x0C => self.clear_screen(),
                 b'\t' => {
                     for _ in 0..4 {
                         self.put_character(b' ');

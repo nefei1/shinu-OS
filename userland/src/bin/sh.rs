@@ -232,8 +232,25 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; append an unquoted & to start one in the background\nPipelines: command | command (up to four foreground external commands)\nBackground jobs use stdin-at-EOF; their output shares the console.\n",
+        b"Commands: help, clear, sysinfo, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; append an unquoted & to start one in the background\nPipelines: command | command (up to four foreground external commands)\nBackground jobs use stdin-at-EOF; their output shares the console.\n",
     );
+}
+
+fn execute_clear() {
+    let result = runtime::write_all(STDOUT, b"\x0C");
+    if result < 0 {
+        write_error(b"clear: terminal operation failed\n");
+    }
+}
+
+fn execute_sysinfo() {
+    let _ = runtime::write_all(STDOUT, b"Shinu OS | x86-64\nPID: ");
+    write_unsigned_to(STDOUT, runtime::getpid() as u64);
+    let _ = runtime::write_all(STDOUT, b" | CPU: ");
+    write_unsigned_to(STDOUT, runtime::current_cpu_id() as u64);
+    let _ = runtime::write_all(STDOUT, b" | online CPUs: ");
+    write_unsigned_to(STDOUT, runtime::smp_online_cpu_count() as u64);
+    let _ = runtime::write_all(STDOUT, b"\n");
 }
 
 fn execute_echo(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
@@ -654,7 +671,7 @@ fn build_executable_path(
 
 fn is_builtin_command(command: *const u8) -> bool {
     [
-        b"help".as_slice(), b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
+        b"help".as_slice(), b"clear", b"sysinfo", b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
         b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
         b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill",
     ].iter().any(|name| argument_equals(command, name))
@@ -1505,6 +1522,10 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
 
         if argument_equals(arguments[0], b"help") {
             print_help();
+        } else if argument_equals(arguments[0], b"clear") {
+            if count != 1 { write_error(b"Usage: clear\n"); } else { execute_clear(); }
+        } else if argument_equals(arguments[0], b"sysinfo") {
+            if count != 1 { write_error(b"Usage: sysinfo\n"); } else { execute_sysinfo(); }
         } else if argument_equals(arguments[0], b"exit") {
             return 0;
         } else if argument_equals(arguments[0], b"echo") {

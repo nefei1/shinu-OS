@@ -493,14 +493,12 @@ pub fn pop_event() -> Option<KeyEvent> {
     input::KEY_EVENTS.pop()
 }
 
-/// Pops only character-producing key presses for the canonical TTY.
+/// Pops character and history-navigation presses for the canonical TTY.
 pub fn pop_tty_event() -> Option<KeyEvent> {
     let event = input::TTY_EVENTS.pop()?;
-    if event.state == KeyState::Pressed && event.character.is_some() {
-        let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            Some(value.saturating_sub(1))
-        });
-    }
+    let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_sub(1))
+    });
     Some(event)
 }
 
@@ -524,7 +522,10 @@ pub fn handle_scancode(byte: u8) -> bool {
         return false;
     };
     let _ = input::KEY_EVENTS.push(event);
-    if event.state == KeyState::Pressed && event.character.is_some() {
+    let tty_input = event.state == KeyState::Pressed
+        && (event.character.is_some()
+            || matches!(event.code, KeyCode::Up | KeyCode::Down));
+    if tty_input {
         if !input::TTY_EVENTS.push(event) {
             return false;
         }

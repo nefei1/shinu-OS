@@ -259,8 +259,8 @@ pub struct PointerSnapshot {
 }
 
 pub static KEY_EVENTS: SpscQueue<KeyEvent, 128> = SpscQueue::new();
-/// Character-producing key presses for the canonical TTY; navigation traffic
-/// remains available through KEY_EVENTS without filling the blocking TTY queue.
+/// Character and Up/Down key presses for the canonical TTY. Releases and
+/// unrelated non-character keys remain available only through KEY_EVENTS.
 pub static TTY_EVENTS: SpscQueue<KeyEvent, 128> = SpscQueue::new();
 pub static POINTER_EVENTS: SpscQueue<PointerEvent, 128> = SpscQueue::new();
 
