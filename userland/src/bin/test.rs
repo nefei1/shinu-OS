@@ -2845,6 +2845,57 @@ fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Optio
     None
 }
 
+fn temporary_owner_process() -> i64 {
+    let path = b"/tmp/.shinu-temp-owner";
+    let descriptor = shinu_userland::create_temporary_file(path);
+    if descriptor < 0 {
+        return 240;
+    }
+    if shinu_userland::write_all(descriptor as u64, b"owned") != 5 {
+        let _ = shinu_userland::close(descriptor as u64);
+        return 241;
+    }
+    if shinu_userland::close(descriptor as u64) < 0 {
+        return 242;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TEMP_OWNER_READY\n");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+fn temporary_probe_process() -> i64 {
+    let descriptor = shinu_userland::open(b"/TMP/.SHINU-TEMP-OWNER", shinu_userland::OPEN_READ);
+    if descriptor == -13 {
+        let _ = write_all(STDOUT, b"SHINU_TEMP_OTHER_PROCESS_DENIED\n");
+        return 0;
+    }
+    if descriptor >= 0 {
+        let _ = shinu_userland::close(descriptor as u64);
+    }
+    let _ = write_all(STDERR, b"SHINU_TEMP_OTHER_PROCESS_ACCESS_FAILED\n");
+    243
+}
+
+fn temporary_discard_self_test() -> i64 {
+    let path = b"/tmp/.shinu-temp-discard";
+    let descriptor = shinu_userland::create_temporary_file(path);
+    if descriptor < 0 {
+        return 244;
+    }
+    if shinu_userland::close(descriptor as u64) < 0 {
+        return 245;
+    }
+    if shinu_userland::discard_temporary_file(path) != 0 {
+        return 246;
+    }
+    if shinu_userland::open(path, shinu_userland::OPEN_READ) != -2 {
+        return 247;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TEMP_DISCARD_OK\n");
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -2881,7 +2932,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"pipe-consumer") { return pipe_consumer(); }
         if argument_equals(arguments[1], b"pipe-early-consumer") { return pipe_early_consumer(); }
         if argument_equals(arguments[1], b"pipe-epipe-producer") { return pipe_epipe_producer(); }
+        if argument_equals(arguments[1], b"pipe-exit-0") { return 0; }
+        if argument_equals(arguments[1], b"pipe-exit-23") { return 23; }
         if argument_equals(arguments[1], b"pipe-resource-selftest") { return pipe_resource_self_test(); }
+        if argument_equals(arguments[1], b"temp-owner") { return temporary_owner_process(); }
+        if argument_equals(arguments[1], b"temp-probe") { return temporary_probe_process(); }
+        if argument_equals(arguments[1], b"temp-discard-selftest") { return temporary_discard_self_test(); }
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();
         }
