@@ -131,6 +131,9 @@ def main() -> int:
             ),
             args.timeout,
         )
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        # Let the shell park in TTY input wait before injecting the first key.
+        time.sleep(0.1)
 
         type_text(stream, "echo 'hello world'")
         press_key(stream, "ret")
