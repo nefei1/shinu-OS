@@ -630,11 +630,39 @@ pub fn take_reschedule_pending() -> bool {
     })
 }
 
+fn report_tlb_shootdown_failure(
+    reason: &[u8],
+    cpu_index: usize,
+    generation: u64,
+    lapic_id: Option<u32>,
+) {
+    crate::serial_write(b"SHINU_TLB_SHOOTDOWN_FAILURE reason=");
+    crate::serial_write(reason);
+    crate::serial_write(b" cpu_index=");
+    crate::serial_write_u64(cpu_index as u64);
+    if let Some(lapic_id) = lapic_id {
+        crate::serial_write(b" lapic_id=");
+        crate::serial_write_u64(lapic_id as u64);
+    }
+    crate::serial_write(b" request_generation=");
+    crate::serial_write_u64(generation);
+    crate::serial_write(b"\r\n");
+}
+
+/// Sends a bounded TLB shootdown request. Failure diagnostics include the
+/// target CPU and generation; callers must quarantine mappings on failure.
 pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
     let Some(local) = local_at(index) else {
+        report_tlb_shootdown_failure(b"CPU_LOCAL_UNAVAILABLE", index, generation, None);
         return false;
     };
     if !scheduler_online(index) {
+        report_tlb_shootdown_failure(
+            b"TARGET_NOT_SCHEDULER_ONLINE",
+            index,
+            generation,
+            Some(local.lapic_id),
+        );
         return false;
     }
     if current_cpu_index() == Some(index) {
@@ -644,6 +672,12 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         .tlb_request_generation
         .store(generation, Ordering::Release);
     if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+        report_tlb_shootdown_failure(
+            b"IPI_SEND_FAILED",
+            index,
+            generation,
+            Some(local.lapic_id),
+        );
         return false;
     }
     for _ in 0..IPI_ACK_TIMEOUT {
@@ -652,6 +686,12 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
+    report_tlb_shootdown_failure(
+        b"ACK_TIMEOUT",
+        index,
+        generation,
+        Some(local.lapic_id),
+    );
     false
 }
 

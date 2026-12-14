@@ -4239,6 +4239,7 @@ jobs:
           grep -Fq "SHINU_SMP_RING3_PIPE_OK" "$log_file"
           grep -Fq "SHINU_SMP_RING3_SHARED_MEMORY_OK" "$log_file"
           grep -Fq "SHINU_SMP_RING3_TLB_SHOOTDOWN_OK" "$log_file"
+          grep -Fq "SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK" "$log_file"
           grep -Fq "SHINU_SMP_RING3_SYSCALL_IPI_FORWARD_PROGRESS_OK" "$log_file"
           grep -Fq "SHINU_SMP_RING3_CPU_COVERAGE_OK" "$log_file"
           grep -Fq "SHINU_SMP_RING3_WORKERS_OK" "$log_file"

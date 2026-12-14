@@ -1966,15 +1966,48 @@ fn run_shared_memory_self_test() -> bool {
         return false;
     }
 
-    if shinu_userland::shm_unmap(handle as u64) != 0
+    // Reuse the same virtual range for a distinct, zeroed object. Mapping
+    // itself does not invalidate TLB entries, so observing the new frame here
+    // proves that the local unmap issued INVLPG before the range was reused.
+    let local_base = base;
+    if shinu_userland::shm_unmap(handle as u64) != 0 {
+        return false;
+    }
+    let local_probe = shinu_userland::shm_create(4096);
+    if local_probe <= 0 {
+        return false;
+    }
+    let mut local_probe_base = 0u64;
+    let mut local_probe_size = 0u64;
+    if shinu_userland::shm_map(
+        local_probe as u64,
+        &mut local_probe_base,
+        &mut local_probe_size,
+    ) != 0
+        || local_probe_base != local_base
+        || local_probe_size != 4096
+        || unsafe { (local_probe_base as *const u8).read_volatile() } != 0
+    {
+        return false;
+    }
+    unsafe {
+        (local_probe_base as *mut u8).write_volatile(b'L');
+    }
+    if unsafe { (local_probe_base as *const u8).read_volatile() } != b'L'
+        || shinu_userland::shm_unmap(local_probe as u64) != 0
+        || shinu_userland::shm_close(local_probe as u64) != 0
         || shinu_userland::shm_map(handle as u64, &mut base, &mut size) != 0
+        || base != local_base
         || size != SHM_TEST_MAPPED_SIZE
+        || unsafe { (base as *const u8).read_volatile() } != b'R'
         || shinu_userland::shm_close(handle as u64) != 0
         || shinu_userland::shm_map(handle as u64, &mut base, &mut size) != -9
         || shinu_userland::shm_close(dummy_handle as u64) != 0
-        || shinu_userland::shm_map(dummy_handle as u64, &mut dummy_base, &mut dummy_size) != -9 {
+        || shinu_userland::shm_map(dummy_handle as u64, &mut dummy_base, &mut dummy_size) != -9
+    {
         return false;
     }
+    let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK\n");
 
     // The global quota is shared across objects and is restored after close.
     let quota_a = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
