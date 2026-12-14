@@ -632,9 +632,11 @@ pub fn take_reschedule_pending() -> bool {
 
 pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
     let Some(local) = local_at(index) else {
+        crate::serial_write(b"SHINU_TLB_SHOOTDOWN_NO_LOCAL\\n");
         return false;
     };
     if !scheduler_online(index) {
+        crate::serial_write(b"SHINU_TLB_SHOOTDOWN_CPU_OFFLINE\\n");
         return false;
     }
     if current_cpu_index() == Some(index) {
@@ -644,6 +646,7 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         .tlb_request_generation
         .store(generation, Ordering::Release);
     if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+        crate::serial_write(b"SHINU_TLB_SHOOTDOWN_IPI_SEND_FAILED\\n");
         return false;
     }
     for _ in 0..IPI_ACK_TIMEOUT {
@@ -652,6 +655,17 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
+    crate::serial_write(b"SHINU_TLB_SHOOTDOWN_ACK_TIMEOUT_CPU=");
+    crate::serial_write_u64(index as u64);
+    crate::serial_write(b" REQUEST=");
+    crate::serial_write_u64(generation);
+    crate::serial_write(b" ACK=");
+    crate::serial_write_u64(local.tlb_ack_generation.load(Ordering::Acquire));
+    crate::serial_write(b" IPI_ACKS=");
+    crate::serial_write_u64(local.ipi_acknowledgements.load(Ordering::Acquire));
+    crate::serial_write(b" TLB_ACKS=");
+    crate::serial_write_u64(TLB_SHOOTDOWN_ACK_COUNT.load(Ordering::Acquire));
+    crate::serial_write(b"\\n");
     false
 }
 

@@ -292,17 +292,8 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_SHM_REVOKE => {
             interrupts::enable();
-            let result = scheduler::shared_memory_revoke(first_argument).map_or_else(
-                |error| {
-                    match error {
-                        scheduler::SharedMemoryError::TlbShootdownFailed => serial_write(b"SHM_REVOKE_TLB_SHOOTDOWN_FAILED\\n"),
-                        scheduler::SharedMemoryError::MappingInconsistent => serial_write(b"SHM_REVOKE_MAPPING_FAILED\\n"),
-                        _ => {}
-                    }
-                    map_shared_error(error)
-                },
-                |count| count as u64,
-            );
+            let result = scheduler::shared_memory_revoke(first_argument)
+                .map_or_else(map_shared_error, |count| count as u64);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_MKDIR => {
@@ -393,7 +384,7 @@ fn map_shared_error(error: scheduler::SharedMemoryError) -> u64 {
         scheduler::SharedMemoryError::AlreadyMapped => ERROR_BUSY,
         scheduler::SharedMemoryError::NotMapped => ERROR_INVALID_ARGUMENT,
         scheduler::SharedMemoryError::Paging(crate::paging::PagingError::OutOfMemory | crate::paging::PagingError::NoVirtualRegion) => ERROR_NO_MEMORY,
-        scheduler::SharedMemoryError::Paging(_) | scheduler::SharedMemoryError::MappingInconsistent | scheduler::SharedMemoryError::TlbShootdownFailed => ERROR_IO,
+        scheduler::SharedMemoryError::Paging(_) | scheduler::SharedMemoryError::MappingInconsistent => ERROR_IO,
     }
 }
 
