@@ -158,9 +158,9 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
             continue;
         }
         match event.code {
-            keyboard::KeyCode::Up | keyboard::KeyCode::Down => {
+            crate::input::KeyCode::Up | crate::input::KeyCode::Down => {
                 let previous_length = state.line_length;
-                let older = event.code == keyboard::KeyCode::Up;
+                let older = event.code == crate::input::KeyCode::Up;
                 let committed_length = state.committed_length;
                 if let Some(new_length) = state.history.navigate(
                     older,
