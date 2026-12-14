@@ -2499,6 +2499,40 @@ pub fn create_user_temporary_file(input: &[u8]) -> Result<u64, UserFileError> {
     Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
 }
 
+
+/// Publishes a caller-owned temporary file to a target in the same parent directory.
+pub fn publish_user_temporary_file(
+    temporary_input: &[u8],
+    target_input: &[u8],
+    output: &mut crate::temporary_file_abi::TemporaryPublicationResult,
+) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let cwd = &state.tasks[current].cwd[..state.tasks[current].cwd_length];
+    let mut temporary_path = [0u8; MAX_CWD_LENGTH + 1];
+    let mut target_path = [0u8; MAX_CWD_LENGTH + 1];
+    let temporary_length = path::normalize(cwd, temporary_input, &mut temporary_path)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    let target_length = path::normalize(cwd, target_input, &mut target_path)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    vfs::publish_temporary_file_for_process(
+        state.tasks[current].process_id,
+        &temporary_path[..temporary_length],
+        &target_path[..target_length],
+        output,
+    ).map_err(UserFileError::Vfs)
+}
+
 /// Opens a file or directory in the current user process and returns a
 /// process-local descriptor. File, directory, and pipe handles share the bounded slots.
 pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {

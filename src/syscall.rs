@@ -48,6 +48,7 @@ const SYSCALL_PROCESS_TERMINATE: u64 = 37;
 const SYSCALL_SPAWN_OPTIONS: u64 = 38;
 const SYSCALL_SLEEP: u64 = 39;
 const SYSCALL_TEMPORARY_CREATE: u64 = 40;
+const SYSCALL_TEMPORARY_PUBLISH: u64 = 41;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -284,6 +285,10 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_TEMPORARY_CREATE => {
             let result = create_user_temporary_file(first_argument, second_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_TEMPORARY_PUBLISH => {
+            let result = publish_user_temporary_file(first_argument, second_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_CREATE => {
@@ -898,6 +903,7 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::NotMounted) => ERROR_NO_DEVICE,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryRegistryFull) => ERROR_NO_SPACE,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryPathTooLong) => ERROR_NAME_TOO_LONG,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath)) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
@@ -923,6 +929,63 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         }
         scheduler::UserFileError::Vfs(_) => ERROR_IO,
     }
+}
+
+fn publish_user_temporary_file(request_address: u64, raw_request_length: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let expected_request_size = core::mem::size_of::<crate::temporary_file_abi::TemporaryPublicationRequest>();
+    if raw_request_length != expected_request_size as u64
+        || !paging::current_user_range_accessible(request_address, expected_request_size)
+    {
+        return if raw_request_length != expected_request_size as u64 {
+            ERROR_INVALID_ARGUMENT
+        } else {
+            ERROR_BAD_ADDRESS
+        };
+    }
+    let request = unsafe {
+        core::ptr::read_unaligned(
+            request_address as *const crate::temporary_file_abi::TemporaryPublicationRequest,
+        )
+    };
+    if request.version != crate::temporary_file_abi::TEMPORARY_FILE_ABI_VERSION
+        || request.size as usize != expected_request_size
+        || request.result_size
+            != core::mem::size_of::<crate::temporary_file_abi::TemporaryPublicationResult>() as u64
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let result_size = core::mem::size_of::<crate::temporary_file_abi::TemporaryPublicationResult>();
+    if !paging::current_user_range_writable(request.result_ptr, result_size) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let (temporary_path, temporary_length, target_path, target_length) =
+        match capture_user_two_paths(
+            request.temporary_path_ptr,
+            request.temporary_path_length,
+            request.target_path_ptr,
+            request.target_path_length,
+        ) {
+            Ok(paths) => paths,
+            Err(error) => return error,
+        };
+    let mut result = crate::temporary_file_abi::TemporaryPublicationResult::empty();
+    if let Err(error) = scheduler::publish_user_temporary_file(
+        &temporary_path[..temporary_length],
+        &target_path[..target_length],
+        &mut result,
+    ) {
+        return map_user_file_error(error);
+    }
+    unsafe {
+        core::ptr::write_unaligned(
+            request.result_ptr as *mut crate::temporary_file_abi::TemporaryPublicationResult,
+            result,
+        );
+    }
+    result.outcome as u64
 }
 
 fn create_user_temporary_file(address: u64, raw_length: u64) -> u64 {
