@@ -245,20 +245,24 @@ mod tests {
     #[test]
     fn history_navigation_preserves_the_unsubmitted_draft() {
         let mut state = TtyState::new();
-        state.line[..4].copy_from_slice(b"draft");
-        state.line_length = 4;
-        state.remember_submitted_line();
-        state.line[..5].copy_from_slice(b"older");
+        state.line[..5].copy_from_slice(b"first");
         state.line_length = 5;
         state.remember_submitted_line();
-        state.line[..5].copy_from_slice(b"draft");
-        state.line_length = 5;
+        state.line[..6].copy_from_slice(b"second");
+        state.line_length = 6;
+        state.remember_submitted_line();
+        state.line[..7].copy_from_slice(b"working");
+        state.line_length = 7;
 
-        assert_eq!(state.navigate_history(true), Some(5));
-        assert_eq!(&state.line[..state.line_length], b"older");
+        assert_eq!(state.navigate_history(true), Some(7));
+        assert_eq!(&state.line[..state.line_length], b"second");
+        assert_eq!(state.navigate_history(true), Some(6));
+        assert_eq!(&state.line[..state.line_length], b"first");
         assert_eq!(state.navigate_history(true), None);
         assert_eq!(state.navigate_history(false), Some(5));
-        assert_eq!(&state.line[..state.line_length], b"draft");
+        assert_eq!(&state.line[..state.line_length], b"second");
+        assert_eq!(state.navigate_history(false), Some(6));
+        assert_eq!(&state.line[..state.line_length], b"working");
     }
 
     #[test]
