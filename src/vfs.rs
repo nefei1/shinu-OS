@@ -35,6 +35,9 @@ static VFS_LOCK: AtomicBool = AtomicBool::new(false);
 const OPEN_FILE_CAPACITY: usize = 64;
 
 const OPEN_DIRECTORY_CAPACITY: usize = 64;
+const TEMPORARY_FILE_CAPACITY: usize = 16;
+const TEMPORARY_PATH_CAPACITY: usize = 256;
+const TEMPORARY_CLEANUP_RETRIES: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FileIdentity {
@@ -44,6 +47,38 @@ enum FileIdentity {
     },
     Jfs(jfs::ObjectIdentity),
 }
+
+#[derive(Clone, Copy)]
+struct TemporaryFileEntry {
+    active: bool,
+    owner_pid: u64,
+    path: [u8; TEMPORARY_PATH_CAPACITY],
+    path_length: usize,
+    identity: Option<FileIdentity>,
+    cleanup_retries: u8,
+    quarantined: bool,
+}
+
+impl TemporaryFileEntry {
+    const EMPTY: Self = Self {
+        active: false,
+        owner_pid: 0,
+        path: [0; TEMPORARY_PATH_CAPACITY],
+        path_length: 0,
+        identity: None,
+        cleanup_retries: 0,
+        quarantined: false,
+    };
+}
+
+struct TemporaryFileRegistry(UnsafeCell<[TemporaryFileEntry; TEMPORARY_FILE_CAPACITY]>);
+
+// The registry is protected by VFS_LOCK; no storage I/O occurs under a separate registry lock.
+unsafe impl Sync for TemporaryFileRegistry {}
+
+static TEMPORARY_FILES: TemporaryFileRegistry = TemporaryFileRegistry(UnsafeCell::new(
+    [TemporaryFileEntry::EMPTY; TEMPORARY_FILE_CAPACITY],
+));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DirectoryIdentity {
@@ -228,6 +263,40 @@ fn is_directory_open(identity: DirectoryIdentity) -> bool {
     entries
         .iter()
         .any(|entry| entry.active && entry.identity == Some(identity))
+}
+
+fn find_temporary_file(path: &[u8]) -> Option<usize> {
+    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
+    entries.iter().position(|entry| {
+        entry.active && entry.path_length == path.len() && &entry.path[..entry.path_length] == path
+    })
+}
+
+fn is_not_found(error: VfsError) -> bool {
+    matches!(
+        error,
+        VfsError::Fat32(Fat32Error::NotFound) | VfsError::Jfs(jfs::Error::NotFound)
+    )
+}
+
+fn quarantine_temporary_file(slot: usize) {
+    let entries = unsafe { &mut *TEMPORARY_FILES.0.get() };
+    if entries[slot].active && !entries[slot].quarantined {
+        entries[slot].quarantined = true;
+        crate::serial_write(b"SHINU_TEMP_CLEANUP_QUARANTINED\\r\\n");
+    }
+}
+
+fn retry_temporary_cleanup(slot: usize) -> bool {
+    let entries = unsafe { &mut *TEMPORARY_FILES.0.get() };
+    let retries = entries[slot].cleanup_retries.saturating_add(1);
+    entries[slot].cleanup_retries = retries;
+    if retries >= TEMPORARY_CLEANUP_RETRIES {
+        quarantine_temporary_file(slot);
+        true
+    } else {
+        false
+    }
 }
 
 impl FileInner {
@@ -652,6 +721,7 @@ pub enum VfsError {
     PermissionDenied,
     Busy,
     TooManyOpenFiles,
+    TemporaryRegistryFull,
     DirectoryBufferTooSmall,
     CorruptVolume,
 }
@@ -903,11 +973,118 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
+    if let Some(temporary_slot) = find_temporary_file(path) {
+        let entry = unsafe { &*TEMPORARY_FILES.0.get() }[temporary_slot];
+        if entry.owner_pid != owner_pid || entry.quarantined {
+            return Err(VfsError::PermissionDenied);
+        }
+        let current_identity = volume.file_identity(&mut VirtioBlockDevice, path)?;
+        if Some(current_identity) != entry.identity {
+            return Err(VfsError::PermissionDenied);
+        }
+    }
     let mut device = VirtioBlockDevice;
     let inner = volume.open(&mut device, path)?;
     let identity = inner.identity(volume);
     let slot = find_free_open_file_slot()?;
     Ok(register_open_file(inner, identity, slot, owner_pid, access))
+}
+
+
+/// Creates and registers a process-owned temporary regular file. The registry
+/// slot and open-file slot are reserved before the backend creates the file.
+pub fn create_temporary_for_process(
+    path: &[u8],
+    owner_pid: u64,
+    access: u8,
+) -> Result<File, VfsError> {
+    if owner_pid == 0 || path.is_empty() || path.len() >= TEMPORARY_PATH_CAPACITY
+        || path[0] != b'/' || path.contains(&0)
+    {
+        return Err(VfsError::PermissionDenied);
+    }
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
+    let temporary_slot = entries.iter().position(|entry| !entry.active)
+        .ok_or(VfsError::TemporaryRegistryFull)?;
+    let open_slot = find_free_open_file_slot()?;
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    let inner = volume.create(&mut device, path)?;
+    let identity = inner.identity(volume);
+    let mut entry = TemporaryFileEntry::EMPTY;
+    entry.active = true;
+    entry.owner_pid = owner_pid;
+    entry.path[..path.len()].copy_from_slice(path);
+    entry.path_length = path.len();
+    entry.identity = Some(identity);
+    unsafe { &mut *TEMPORARY_FILES.0.get() }[temporary_slot] = entry;
+    Ok(register_open_file(inner, identity, open_slot, owner_pid, access))
+}
+
+/// Removes only exact-identity temporary files owned by a terminated process.
+/// Returns false while bounded retries remain; quarantined entries are retained.
+pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
+    if owner_pid == 0 {
+        return true;
+    }
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return false;
+    }
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
+        .expect("mounted VFS volume disappeared");
+    let mut device = VirtioBlockDevice;
+    let mut complete = true;
+
+    for slot in 0..TEMPORARY_FILE_CAPACITY {
+        let entry = unsafe { &*TEMPORARY_FILES.0.get() }[slot];
+        if !entry.active || entry.owner_pid != owner_pid || entry.quarantined {
+            continue;
+        }
+        let path = &entry.path[..entry.path_length];
+        let Some(identity) = entry.identity else {
+            quarantine_temporary_file(slot);
+            continue;
+        };
+        if is_file_open(identity) {
+            complete &= retry_temporary_cleanup(slot);
+            continue;
+        }
+        match volume.file_identity(&mut device, path) {
+            Err(error) if is_not_found(error) => {
+                unsafe { &mut *TEMPORARY_FILES.0.get() }[slot] = TemporaryFileEntry::EMPTY;
+                continue;
+            }
+            Ok(current) if current != identity => {
+                quarantine_temporary_file(slot);
+                continue;
+            }
+            Err(_) => {
+                complete &= retry_temporary_cleanup(slot);
+                continue;
+            }
+            Ok(_) => {}
+        }
+        if volume.remove_file(&mut device, path).is_ok() {
+            unsafe { &mut *TEMPORARY_FILES.0.get() }[slot] = TemporaryFileEntry::EMPTY;
+            continue;
+        }
+        match volume.file_identity(&mut device, path) {
+            Err(error) if is_not_found(error) => {
+                unsafe { &mut *TEMPORARY_FILES.0.get() }[slot] = TemporaryFileEntry::EMPTY;
+            }
+            Ok(current) if current != identity => quarantine_temporary_file(slot),
+            _ => complete &= retry_temporary_cleanup(slot),
+        }
+    }
+    complete
 }
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
@@ -951,6 +1128,9 @@ pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError
         return Err(VfsError::NotMounted);
     }
 
+    if find_temporary_file(source_path).is_some() || find_temporary_file(destination_path).is_some() {
+        return Err(VfsError::Busy);
+    }
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
@@ -1035,6 +1215,9 @@ pub fn rename(source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
+    if find_temporary_file(source).is_some() || find_temporary_file(destination).is_some() {
+        return Err(VfsError::Busy);
+    }
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
@@ -1061,6 +1244,9 @@ pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
+    if find_temporary_file(path).is_some() {
+        return Err(VfsError::Busy);
+    }
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
         .ok_or(VfsError::NotMounted)?;

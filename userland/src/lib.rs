@@ -370,6 +370,16 @@ pub fn close(descriptor: u64) -> i64 {
     syscall4(4, descriptor, 0, 0, 0)
 }
 
+/// Creates an exclusively named, process-owned temporary regular file.
+/// The returned descriptor is writable and is removed by deferred process cleanup
+/// unless a later kernel publication operation retires its registration.
+pub fn create_temporary_file(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(40, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
 /// Creates a single directory. Negative results are returned unchanged.
 pub fn mkdir(path: &[u8]) -> i64 {
     if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {

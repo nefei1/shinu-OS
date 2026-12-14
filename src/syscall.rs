@@ -47,6 +47,7 @@ const SYSCALL_PROCESS_SNAPSHOT: u64 = 36;
 const SYSCALL_PROCESS_TERMINATE: u64 = 37;
 const SYSCALL_SPAWN_OPTIONS: u64 = 38;
 const SYSCALL_SLEEP: u64 = 39;
+const SYSCALL_TEMPORARY_CREATE: u64 = 40;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -279,6 +280,10 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_PIPE => {
             let result = create_user_pipe(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_TEMPORARY_CREATE => {
+            let result = create_user_temporary_file(first_argument, second_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_CREATE => {
@@ -892,6 +897,7 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::PipeDirectionMismatch => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::NotMounted) => ERROR_NO_DEVICE,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryRegistryFull) => ERROR_NO_SPACE,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath)) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
@@ -917,6 +923,19 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         }
         scheduler::UserFileError::Vfs(_) => ERROR_IO,
     }
+}
+
+fn create_user_temporary_file(address: u64, raw_length: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let mut path = [0u8; MAX_PROCESS_PATH_LENGTH];
+    let length = match copy_user_path(address, raw_length, &mut path) {
+        Ok(length) => length,
+        Err(error) => return error,
+    };
+    scheduler::create_user_temporary_file(&path[..length])
+        .map_or_else(map_user_file_error, |descriptor| descriptor)
 }
 
 /// Copies and validates a complete path into fixed kernel-owned storage.
