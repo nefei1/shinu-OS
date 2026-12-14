@@ -2894,6 +2894,20 @@ fn temporary_discard_self_test() -> i64 {
     0
 }
 
+fn temporary_cleanup_probe_process() -> i64 {
+    let descriptor =
+        shinu_userland::open(b"/tmp/.shinu-temp-owner", shinu_userland::OPEN_READ);
+    if descriptor == -2 {
+        let _ = write_all(STDOUT, b"SHINU_TEMP_CLEANUP_OK\n");
+        return 0;
+    }
+    if descriptor >= 0 {
+        let _ = shinu_userland::close(descriptor as u64);
+    }
+    let _ = write_all(STDERR, b"SHINU_TEMP_CLEANUP_FAILED\n");
+    248
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -2935,6 +2949,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"pipe-resource-selftest") { return pipe_resource_self_test(); }
         if argument_equals(arguments[1], b"temp-owner") { return temporary_owner_process(); }
         if argument_equals(arguments[1], b"temp-probe") { return temporary_probe_process(); }
+        if argument_equals(arguments[1], b"temp-cleanup-probe") { return temporary_cleanup_probe_process(); }
         if argument_equals(arguments[1], b"temp-discard-selftest") { return temporary_discard_self_test(); }
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();

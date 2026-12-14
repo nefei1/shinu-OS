@@ -84,6 +84,8 @@ The VFS dispatches through a filesystem-neutral volume and handle layer. FAT32 r
 
 The current VFS retains 64-file and 64-directory handle limits, process ownership/access tracking, stable object identities, open-handle protection, process-relative paths, CWD safety, and lsof behavior across filesystem backends.
 
+Process-owned temporary files use a fixed 16-entry kernel registry keyed by process ID, normalized path, and backend file identity. Only the owner can open a registered temporary file; identity checks also protect case-folded or otherwise aliased paths and directory operations. On process exit, the scheduler closes the process's descriptors before VFS cleanup removes registered files. Cleanup uses three bounded retries and quarantines an entry if identity or removal cannot be established. Explicit discard is available to the owner.
+
 ### JFS (Jidaifs) v1
 
 JFS is Shinu's native, project-specific filesystem format. It is not compatible with IBM JFS. Its v1 format uses 4096-byte logical blocks (eight sectors), little-endian fixed-width fields, CRC32C, redundant primary/backup superblocks, checked partition-relative geometry, 256-byte inodes, separate inode/data allocation bitmaps, and extent-based files.
@@ -194,7 +196,7 @@ Both interfaces reject invalid flags, overflowing or invalid ranges, and descrip
 
 ### Pipes and shell pipelines
 
-The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. The current pipeline behavior and bounds are defined by src/pipes.rs, src/shell.rs, and the corresponding host-side parser tests; no dedicated ADR has been recorded for this subsystem.
+The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. The shell supports up to four foreground stages. The parent closes each pipe endpoint as soon as the corresponding child has retained it, and the scheduler closes a child's inherited pipe endpoints on process exit before the child is reaped. If path resolution, pipe creation, or a later spawn fails, the shell closes the remaining parent endpoints and waits for every child already started. Pipeline status is taken from the final stage; built-ins and background pipelines are rejected. QEMU coverage exercises two-, three-, and four-stage pipelines, early consumer exit/EPIPE, final-stage status, and a later-stage spawn failure followed by a successful command.
 
 ## Graphics and input
 
@@ -210,7 +212,7 @@ The keyboard driver receives PS/2 set-1 scancodes through IRQ1 using I/O APIC ro
 
 A shared i8042 transport owns controller I/O and bounded device-command waits. The optional auxiliary PS/2 channel publishes standard three-byte, three-button mouse packets as relative pointer events. Pointer coordinates are maintained independently of framebuffer drawing and are clamped once a display size is known.
 
-Keyboard and pointer events use separate fixed-capacity single-producer/single-consumer queues. Queue overflow drops the newest event and increments a diagnostic counter. Queue operations in process context briefly mask local interrupts and restore the caller's prior IF state; IRQ producers never block or allocate. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior.
+Keyboard and pointer events use separate fixed-capacity single-producer/single-consumer queues. Queue overflow drops the newest event and increments a diagnostic counter. Queue operations in process context briefly mask local interrupts and restore the caller's prior IF state; IRQ producers never block or allocate. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior. It also maintains a bounded 16-entry command history with Up/Down navigation and restoration of the unsubmitted draft. Terminal backspace crosses wrapped rows correctly.
 
 The implementation is intentionally limited to the legacy i8042-compatible controller, translated set-1 keyboard input, and standard three-byte PS/2 mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are not implemented. Mouse initialization is optional and its absence does not prevent keyboard input or shell startup.
 
@@ -258,4 +260,6 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0009: UEFI Runtime Services after Limine handoff](decisions/0009-uefi-runtime-services-after-limine-handoff.md)
 - [ADR 0010: Shinu Switch boot-entry and application contract (superseded for product identity and frontend by ADR 0011)](decisions/0010-shinu-switch-boot-entry-and-application-contract.md)
 - [ADR 0011: Bootlane cross-platform product and delivery](decisions/0011-bootlane-cross-platform-product.md)
+- [ADR 0012: Process-owned temporary files](decisions/0012-process-owned-temporary-files.md)
+- [ADR 0013: Kernel-managed file publication](decisions/0013-kernel-managed-file-publication.md)
 - [Technical debt register](technical-debt.md)

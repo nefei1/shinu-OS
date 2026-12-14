@@ -13,7 +13,9 @@ The project is under active kernel and userland development. It can boot through
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
 - Bounded process IPC, shared-memory objects, anonymous mappings, and pipes; remote TLB shootdown and quarantine-on-timeout protect shared backing frames.
 - QEMU coverage includes opt-in AP late-entry and remote TLB acknowledgement fault-injection scenarios; the test hooks are absent from normal kernel builds.
-- A framebuffer text console and basic PS/2 keyboard and pointer input.
+- A framebuffer text console and basic PS/2 keyboard and pointer input, including a bounded 16-entry Up/Down command history with draft restoration.
+- A small interactive shell with clear and sysinfo commands, plus a bounded line-oriented /bin/edit.elf editor.
+- Process-owned temporary files with exit cleanup and a kernel-managed publication/rollback operation used by the editor.
 - ISO-first boot and direct UEFI boot from the configured QEMU disk image, with persistent JFS data.
 
 The [architecture overview](docs/architecture/overview.md) describes the current implementation and its limitations. Long-lived design decisions are recorded in the [ADRs](docs/architecture/decisions/).
@@ -99,6 +101,28 @@ jobs lists direct children without consuming completed statuses. wait PID collec
 
 This is a bounded Shinu-specific parent/child model, not POSIX signals or complete job control. Background pipelines and background built-ins are not supported. The privileged recovery shell's tasks and kill PID commands can inspect and terminate detached user processes. See [ADR 0008](docs/architecture/decisions/0008-user-process-supervision.md).
 
+## Interactive console and editor
+
+The shell provides clear and sysinfo. The TTY keeps a bounded 16-command history; Up/Down navigate it and restore the draft line when moving past the newest entry. Backspace works across wrapped terminal rows.
+
+edit <path> starts the built-in line editor. It is intentionally line-oriented rather than a full-screen editor:
+
+| Command | Action |
+| --- | --- |
+| p [first [last]] | Print all lines or a 1-based line range |
+| a | Append lines |
+| i N | Insert before 1-based line N |
+| d N | Delete line N |
+| w | Save |
+| wq | Save and quit |
+| q | Quit only when unchanged |
+| q! | Discard unsaved changes and quit |
+| help | Show command help |
+
+Append and insert mode ends when a line containing only a dot is entered; two dots insert a literal dot. The editor bounds files to 64 KiB, 1024 lines, and 255 bytes per line.
+
+Saving writes a registered process-owned temporary sibling, closes it, and asks the kernel to publish it. The VFS verifies namespace state, restores the original file when publication fails safely, and preserves candidate paths when recovery is uncertain. This protects against process termination during the operation, but it does not promise power-loss or whole-system-crash atomicity. See ADR 0012 and ADR 0013.
+
 ## Documentation
 
 - [Architecture overview](docs/architecture/overview.md) — current boot flow, kernel, storage, userland, IPC, graphics, and limitations.
@@ -110,4 +134,6 @@ This is a bounded Shinu-specific parent/child model, not POSIX signals or comple
 - [ADR 0006: SMP processor bring-up](docs/architecture/decisions/0006-smp-processor-bring-up.md)
 - [ADR 0007: SMP user-process execution](docs/architecture/decisions/0007-smp-user-process-execution.md)
 - [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
+- [ADR 0012: Process-owned temporary files](docs/architecture/decisions/0012-process-owned-temporary-files.md)
+- [ADR 0013: Kernel-managed file publication](docs/architecture/decisions/0013-kernel-managed-file-publication.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
