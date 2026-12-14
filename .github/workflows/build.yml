@@ -2310,6 +2310,74 @@ jobs:
           grep -Fq "SHINU_KERNEL_READY" build/qemu-smp-timeout.log
           grep -Fq "SHINU_SHELL_READY" build/qemu-smp-timeout.log
 
+      - name: Verify normal kernel ignores the AP timeout test argument
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-smp-timeout-normal-arg.fd
+
+          python3 scripts/qemu_wait_for_markers.py \
+            --log build/qemu-smp-timeout-normal-arg.log --timeout 45 \
+            --marker SHINU_SMP_DISCOVERED_CPUS=2 \
+            --marker SHINU_SMP_ONLINE_CPUS=2 \
+            --marker SHINU_KERNEL_READY \
+            --marker SHINU_SHELL_READY \
+            -- qemu-system-x86_64 \
+              -machine q35 \
+              -smp 2 \
+              -m 512M \
+              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+              -drive if=pflash,format=raw,file=build/OVMF_VARS-smp-timeout-normal-arg.fd \
+              -cdrom build/shinu-smp-timeout-normal-arg.iso \
+              -boot order=d \
+              -serial file:build/qemu-smp-timeout-normal-arg.log \
+              -monitor none \
+              -display none \
+              -no-reboot \
+              -no-shutdown
+
+          if grep -Fq "SHINU_SMP_FAULT_INJECTION_REQUESTED=1" build/qemu-smp-timeout-normal-arg.log; then
+            echo "A normal kernel unexpectedly enabled the AP timeout test hook." >&2
+            exit 1
+          fi
+
+      - name: Verify feature-enabled kernel starts normally without the AP timeout argument
+        run: |
+          set -euo pipefail
+
+          ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
+          ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
+          cp "$ovmf_vars" build/OVMF_VARS-smp-timeout-feature-no-arg.fd
+
+          python3 scripts/qemu_wait_for_markers.py \
+            --log build/qemu-smp-timeout-feature-no-arg.log --timeout 45 \
+            --marker SHINU_SMP_DISCOVERED_CPUS=2 \
+            --marker SHINU_SMP_ONLINE_CPUS=2 \
+            --marker SHINU_KERNEL_READY \
+            --marker SHINU_SHELL_READY \
+            -- qemu-system-x86_64 \
+              -machine q35 \
+              -smp 2 \
+              -m 512M \
+              -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
+              -drive if=pflash,format=raw,file=build/OVMF_VARS-smp-timeout-feature-no-arg.fd \
+              -cdrom build/shinu-smp-timeout-feature-no-arg.iso \
+              -boot order=d \
+              -serial file:build/qemu-smp-timeout-feature-no-arg.log \
+              -monitor none \
+              -display none \
+              -no-reboot \
+              -no-shutdown
+
+          if grep -Fq "SHINU_SMP_FAULT_INJECTION_REQUESTED=1" build/qemu-smp-timeout-feature-no-arg.log; then
+            echo "The feature-enabled kernel entered AP timeout test mode without its opt-in argument." >&2
+            exit 1
+          fi
+
       - name: Verify AP scheduler timer failure degrades to BSP-only operation
         run: |
           set -euo pipefail
