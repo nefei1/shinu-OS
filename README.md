@@ -9,6 +9,7 @@ The project is under active kernel and userland development. It can boot through
 - A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive per-CPU scheduling for pinned ring-3 processes. Process-context kernel entry is serialized by an IRQ-aware global lock.
 - Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing and the privileged recovery shell remain BSP-owned.
 - Isolated ring-3 ELF64 processes, a TTY, a user shell, and a small freestanding Rust userland.
+- Bounded background process supervision: command &, jobs, wait [PID], and direct-child kill PID; the privileged recovery shell can inspect and terminate detached user processes.
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
 - Bounded process IPC, shared-memory objects, anonymous mappings, and pipes; remote TLB shootdown and quarantine-on-timeout protect shared backing frames.
 - QEMU coverage includes opt-in AP late-entry and remote TLB acknowledgement fault-injection scenarios; the test hooks are absent from normal kernel builds.
@@ -85,6 +86,19 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 **Never set QEMU_DISK_IMAGE to a physical disk, host block device, removable drive, or other device containing data.** The installer is designed only for the project's regular-file QEMU image.
 
+## Shell process supervision
+
+The userland shell keeps foreground commands and foreground pipelines synchronous. Append one unquoted ampersand to an external command to start it in the background:
+
+    program &
+    jobs
+    wait 123
+    kill 456
+
+jobs lists direct children without consuming completed statuses. wait PID collects one direct child's exit status; wait collects the children present in its initial snapshot. kill PID requests asynchronous termination and does not promise that the process has already stopped. Background children receive EOF on stdin so they cannot consume interactive shell input. Their stdout/stderr remain attached to the shared console and may interleave with the prompt.
+
+This is a bounded Shinu-specific parent/child model, not POSIX signals or complete job control. Background pipelines and background built-ins are not supported. The privileged recovery shell's tasks and kill PID commands can inspect and terminate detached user processes. See [ADR 0008](docs/architecture/decisions/0008-user-process-supervision.md).
+
 ## Documentation
 
 - [Architecture overview](docs/architecture/overview.md) — current boot flow, kernel, storage, userland, IPC, graphics, and limitations.
@@ -95,4 +109,5 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 - [ADR 0005: UEFI disk boot](docs/architecture/decisions/0005-uefi-disk-boot.md)
 - [ADR 0006: SMP processor bring-up](docs/architecture/decisions/0006-smp-processor-bring-up.md)
 - [ADR 0007: SMP user-process execution](docs/architecture/decisions/0007-smp-user-process-execution.md)
+- [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
 - [Technical debt register](docs/architecture/technical-debt.md)

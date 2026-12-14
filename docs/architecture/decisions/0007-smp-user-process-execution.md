@@ -1,6 +1,6 @@
 # ADR 0007: SMP user-process execution with serialized kernel entry
 
-- **Status:** Accepted; implementation in progress
+- **Status:** Accepted; implementation complete
 - **Date:** 2026-12-13
 - **Scope:** Pinned ring-3 task scheduling, shared kernel-entry serialization, per-CPU timers, cross-CPU wakeups, and remote TLB invalidation
 
@@ -92,4 +92,4 @@ The implementation is not complete until the following are demonstrated by host-
 - A separate late-entry QEMU scenario delays the real AP entry function until after the BSP commits the AP's Failed state; the AP remains offline and BSP startup completes normally.
 - Existing one-CPU, storage, filesystem, userland, input, exception, provisioning, and direct-UEFI regressions remain green.
 
-**Implementation status:** the feature implementation provides pinned ring-3 scheduling, serialized kernel entry, per-CPU timers, cross-CPU TLB shootdown, and quarantine-on-timeout. The isolated QEMU fault-injection scenarios verify the rare failure paths independently of successful SMP boot.
+**Implementation status:** complete. PR #40 merged the pinned ring-3 scheduler, serialized kernel entry, per-CPU timers, cross-CPU TLB shootdown, and quarantine-on-timeout. The merge commit is d0667f2ae172c3a360a5923697237a4412868cc0; the push-triggered Build #1063 completed with all 19 applicable jobs and the required-checks gate succeeding. CON-01 builds on this completed foundation; it does not change the accepted SMP ownership or locking model.

@@ -106,11 +106,17 @@ Process lifecycle calls support spawn(path, path_len, argv, argc), wait(pid, sta
 
 The eight process-owned file/directory/pipe descriptor slots use a bounded process-local table and are exposed as descriptors 3–10. Standard descriptors 0, 1, and 2 provide shared TTY stdin, console stdout, and console stderr.
 
+### Process supervision and console multitasking
+
+The ring-3 shell supports bounded direct-child supervision. An external command followed by an unquoted ampersand starts a background child with stdin-at-EOF and returns the prompt; background output still shares the console and may interleave with shell output. The jobs command takes a non-consuming snapshot of direct children, wait PID collects one child's exit status, wait collects the children present in its initial snapshot, and kill PID publishes an asynchronous termination request. Background pipelines and background built-ins are deliberately unsupported.
+
+The versioned process ABI exposes only direct children to an unprivileged parent. Cancellation is finalized by the child's pinned owner CPU; process-context reaping releases descriptors, mappings, and address-space resources only after the task has been switched away. The privileged recovery shell can inspect the bounded global task table with tasks and request termination of detached user processes with kill PID. This is a Shinu-specific model, not POSIX signals or full job control. See [ADR 0008](decisions/0008-user-process-supervision.md).
+
 ### TTY and shell
 
 The TTY provides shared canonical input for the kernel shell and ring-3 programs. Descriptor 0 provides blocking stdin; descriptors 1 and 2 write to the common console. Line editing supports echo, Backspace, Enter, partial reads, empty lines, and a bounded 256-byte line including its newline. The keyboard driver is the character producer; the TTY owns the normal runtime queue consumer.
 
-The kernel shell remains a recovery environment and includes commands for diagnostics, memory/PCI/block information, filesystem inspection and mutation, process execution, uptime, sleep, tasks, and version information.
+The kernel shell remains a recovery environment and includes commands for diagnostics, memory/PCI/block information, filesystem inspection and mutation, process execution, uptime, sleep, a global task/process table, privileged user-process termination, and version information.
 
 After the root filesystem is mounted, the kernel attempts to launch /bin/sh.elf. Missing, invalid, oversized, or failed user-shell startup returns to the kernel shell. The ring-3 shell provides help, echo, pwd, cd, cat, ls, touch, write, append, truncate, mkdir, rm, rmdir, mv, cp, lsof, and exit. It supports quoted arguments and resolves bare executable names under /bin/<name>.elf. Programs are started by path and waited on synchronously; exit status is reported.
 

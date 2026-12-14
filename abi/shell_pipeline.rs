@@ -6,6 +6,54 @@ pub enum SplitError {
     EmptyCommand,
     TooManyCommands,
     UnmatchedQuote,
+    InvalidBackgroundOperator,
+}
+
+/// Removes one trailing unquoted background operator without changing quoted ampersands.
+pub fn split_background(input: &[u8]) -> Result<(usize, bool), SplitError> {
+    let mut quote = 0u8;
+    for byte in input.iter().copied() {
+        if quote == 0 && (byte == 39 || byte == b'"') {
+            quote = byte;
+        } else if quote != 0 && byte == quote {
+            quote = 0;
+        }
+    }
+    if quote != 0 {
+        return Err(SplitError::UnmatchedQuote);
+    }
+
+    let mut end = input.len();
+    while end > 0 && (input[end - 1] == b' ' || input[end - 1] == b'\t') {
+        end -= 1;
+    }
+    if end == 0 || input[end - 1] != b'&' {
+        return Ok((end, false));
+    }
+
+    let mut cursor = end;
+    let mut operators = 0usize;
+    loop {
+        while cursor > 0 && (input[cursor - 1] == b' ' || input[cursor - 1] == b'\t') {
+            cursor -= 1;
+        }
+        if cursor > 0 && input[cursor - 1] == b'&' {
+            operators += 1;
+            cursor -= 1;
+        } else {
+            break;
+        }
+    }
+    if operators != 1 {
+        return Err(SplitError::InvalidBackgroundOperator);
+    }
+    while cursor > 0 && (input[cursor - 1] == b' ' || input[cursor - 1] == 9) {
+        cursor -= 1;
+    }
+    if cursor == 0 {
+        return Err(SplitError::EmptyCommand);
+    }
+    Ok((cursor, true))
 }
 
 /// Splits a command line into trimmed byte ranges. Quotes are preserved for

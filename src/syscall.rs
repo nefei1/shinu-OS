@@ -43,6 +43,10 @@ const SYSCALL_VM_UNMAP: u64 = 31;
 const SYSCALL_PIPE: u64 = 32;
 const SYSCALL_SPAWN_WITH_STDIO: u64 = 33;
 const SYSCALL_SMP_INFO: u64 = 34;
+const SYSCALL_PROCESS_SNAPSHOT: u64 = 36;
+const SYSCALL_PROCESS_TERMINATE: u64 = 37;
+const SYSCALL_SPAWN_OPTIONS: u64 = 38;
+const SYSCALL_SLEEP: u64 = 39;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -171,12 +175,33 @@ pub extern "C" fn dispatch(frame: *const u64) {
             let result = spawn_user_process_with_stdio(first_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
+        SYSCALL_PROCESS_SNAPSHOT => {
+            let result = snapshot_user_processes(first_argument, second_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_PROCESS_TERMINATE => {
+            let result = scheduler::ProcessId::from_raw(first_argument)
+                .ok_or(scheduler::WaitError::InvalidTaskId)
+                .and_then(scheduler::request_child_termination)
+                .map_or_else(map_wait_error, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SPAWN_OPTIONS => {
+            interrupts::enable();
+            let result = spawn_user_process_with_options(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         SYSCALL_WAIT => {
             interrupts::enable();
             let result = wait_for_user_child(first_argument, second_argument);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
+        }
+        SYSCALL_SLEEP => {
+            interrupts::enable();
+            let result = scheduler::sleep_millis(first_argument).map_or(ERROR_IO, |_| 0);
+            unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_GETPID => {
             let result = scheduler::current_process_id()
@@ -636,7 +661,7 @@ fn spawn_user_process(
 ) -> u64 {
     spawn_user_process_with_bindings(
         path_address, raw_path_length, argv_address, raw_argc,
-        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false,
     )
 }
 
@@ -652,7 +677,7 @@ fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
     if !options.version_valid() { return ERROR_INVALID_ARGUMENT; }
     spawn_user_process_with_bindings(
         options.path_ptr, options.path_len, options.argv_ptr, options.argc,
-        options.stdin_read_fd, options.stdout_write_fd,
+        options.stdin_read_fd, options.stdout_write_fd, false,
     )
 }
 
@@ -663,6 +688,7 @@ fn spawn_user_process_with_bindings(
     raw_argc: u64,
     stdin_read_fd: u64,
     stdout_write_fd: u64,
+    stdin_at_eof: bool,
 ) -> u64 {
     // Reject kernel-owned ring-3 workers before allocating the large bounded
     // argument-capture buffers or touching any user-supplied pointer.
@@ -749,9 +775,54 @@ fn spawn_user_process_with_bindings(
     let argument_slices: [&[u8]; scheduler::MAX_PROCESS_ARGUMENTS] =
         core::array::from_fn(|index| &argument_storage[index][..argument_lengths[index]]);
 
-    process::spawn_with_stdio(
-        &path_storage[..path_length], &argument_slices[..argc], stdin_read_fd, stdout_write_fd,
+    process::spawn_with_options(
+        &path_storage[..path_length],
+        &argument_slices[..argc],
+        stdin_read_fd,
+        stdout_write_fd,
+        stdin_at_eof,
     ).map_or_else(map_process_error, |pid| pid.as_raw())
+}
+
+fn spawn_user_process_with_options(options_address: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    let size = core::mem::size_of::<crate::process_abi::SpawnOptions>();
+    if !paging::current_user_range_accessible(options_address, size) { return ERROR_BAD_ADDRESS; }
+    let options = unsafe { (options_address as *const crate::process_abi::SpawnOptions).read_unaligned() };
+    if !options.valid_header()
+        || (options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0
+            && options.stdin_read_fd != crate::pipe_abi::NO_PIPE_DESCRIPTOR)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    spawn_user_process_with_bindings(
+        options.path_ptr, options.path_len, options.argv_ptr, options.argc,
+        options.stdin_read_fd, options.stdout_write_fd,
+        options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
+    )
+}
+
+fn snapshot_user_processes(address: u64, raw_size: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    let size = core::mem::size_of::<crate::process_abi::ProcessSnapshot>();
+    if raw_size != size as u64 { return ERROR_INVALID_ARGUMENT; }
+    if address & 7 != 0 || !paging::current_user_range_writable(address, size) { return ERROR_BAD_ADDRESS; }
+    let requested = unsafe {
+        (address as *const crate::process_abi::ProcessSnapshot).read_unaligned()
+    };
+    if requested.version != crate::process_abi::PROCESS_ABI_VERSION
+        || requested.size != size as u64
+        || requested.reserved != 0
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    match scheduler::snapshot_direct_children() {
+        Ok(snapshot) => {
+            unsafe { core::ptr::write_unaligned(address as *mut crate::process_abi::ProcessSnapshot, snapshot); }
+            snapshot.count as u64
+        }
+        Err(error) => map_wait_error(error),
+    }
 }
 
 fn map_wait_error(error: scheduler::WaitError) -> u64 {
@@ -1092,6 +1163,7 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
         0 => match scheduler::current_stdin_pipe() {
             Some(identity) => crate::pipes::read(identity, output)
                 .map_or_else(map_pipe_io_error, |read| read as u64),
+            None if scheduler::current_stdin_at_eof() => 0,
             None => tty::read(output).map_or_else(map_tty_error, |read| read as u64),
         },
         1 | 2 => ERROR_BAD_FILE_DESCRIPTOR,

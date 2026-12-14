@@ -1,0 +1,133 @@
+//! Fixed-size, versioned process supervision ABI.
+#![allow(dead_code)]
+
+pub const PROCESS_ABI_VERSION: u64 = 1;
+pub const SPAWN_OPTIONS_VERSION: u64 = 1;
+pub const MAX_CHILDREN: usize = 8;
+pub const SPAWN_STDIN_AT_EOF: u64 = 1;
+pub const PROCESS_FLAG_EXIT_CODE_VALID: u64 = 1;
+pub const PROCESS_FLAG_TERMINATION_REQUESTED: u64 = 2;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PublicProcessState {
+    Ready = 1,
+    Running = 2,
+    Sleeping = 3,
+    Blocked = 4,
+    Terminating = 5,
+    Exited = 6,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessRecord {
+    pub process_id: u64,
+    pub owner_cpu: u32,
+    pub state: u32,
+    pub exit_code: i64,
+    pub flags: u64,
+}
+
+impl ProcessRecord {
+    pub const EMPTY: Self = Self {
+        process_id: 0,
+        owner_cpu: 0,
+        state: 0,
+        exit_code: 0,
+        flags: 0,
+    };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessSnapshot {
+    pub version: u64,
+    pub size: u64,
+    pub count: u32,
+    pub reserved: u32,
+    pub records: [ProcessRecord; MAX_CHILDREN],
+}
+
+impl ProcessSnapshot {
+    pub const fn empty() -> Self {
+        Self {
+            version: PROCESS_ABI_VERSION,
+            size: core::mem::size_of::<Self>() as u64,
+            count: 0,
+            reserved: 0,
+            records: [ProcessRecord::EMPTY; MAX_CHILDREN],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpawnOptions {
+    pub version: u64,
+    pub size: u64,
+    pub flags: u64,
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub argv_ptr: u64,
+    pub argc: u64,
+    pub stdin_read_fd: u64,
+    pub stdout_write_fd: u64,
+}
+
+impl SpawnOptions {
+    pub const fn valid_header(self) -> bool {
+        self.version == SPAWN_OPTIONS_VERSION
+            && self.size == core::mem::size_of::<Self>() as u64
+            && self.flags & !SPAWN_STDIN_AT_EOF == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layouts_are_stable() {
+        assert_eq!(core::mem::size_of::<ProcessRecord>(), 32);
+        assert_eq!(core::mem::size_of::<ProcessSnapshot>(), 280);
+        assert_eq!(core::mem::size_of::<SpawnOptions>(), 72);
+        assert_eq!(core::mem::offset_of!(ProcessSnapshot, records), 24);
+        let snapshot = ProcessSnapshot::empty();
+        assert_eq!(snapshot.version, PROCESS_ABI_VERSION);
+        assert_eq!(snapshot.size, 280);
+        assert_eq!(snapshot.count, 0);
+        assert_eq!(snapshot.reserved, 0);
+    }
+
+    #[test]
+    fn spawn_header_rejects_unknown_versions_and_flags() {
+        let options = SpawnOptions {
+            version: 1,
+            size: 72,
+            flags: SPAWN_STDIN_AT_EOF,
+            path_ptr: 1,
+            path_len: 1,
+            argv_ptr: 1,
+            argc: 1,
+            stdin_read_fd: u64::MAX,
+            stdout_write_fd: u64::MAX,
+        };
+        assert!(options.valid_header());
+        assert!(!SpawnOptions {
+            version: 2,
+            ..options
+        }
+        .valid_header());
+        assert!(!SpawnOptions {
+            flags: 2,
+            ..options
+        }
+        .valid_header());
+        assert!(!SpawnOptions {
+            size: 64,
+            ..options
+        }
+        .valid_header());
+    }
+}

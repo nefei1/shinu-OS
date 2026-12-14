@@ -43,7 +43,8 @@ fn print_help() {
     serial_write(b"  rmdir    Remove an empty directory (quote paths containing spaces)\r\n");
     serial_write(b"  uptime   Show time since kernel start\r\n");
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
-    serial_write(b"  tasks    Show active and terminated kernel tasks\r\n");
+    serial_write(b"  tasks    Show kernel tasks and supervised user processes\r\n");
+    serial_write(b"  kill     Request termination of a user process: kill <PID>\r\n");
     serial_write(b"  version  Show Shinu build information\r\n");
 }
 
@@ -2405,15 +2406,66 @@ fn execute_rmdir(argument: &[u8]) {
 
 fn print_task_info() {
     let (active, terminated, capacity) = scheduler::task_counts();
+    let (records, count) = scheduler::task_snapshot();
 
-    serial_write(b"Kernel tasks: ");
+    serial_write(b"Tasks: ");
     serial_write_u64(active as u64);
     serial_write(b" active, ");
     serial_write_u64(terminated as u64);
     serial_write(b" terminated, ");
     serial_write_u64(capacity as u64);
     serial_write(b" slots\r\n");
+    serial_write(b"SHINU_SHELL_TASKS_BEGIN\r\n");
+
+    for record in records.iter().take(count) {
+        if record.user_mode {
+            serial_write(b"  PID ");
+            serial_write_u64(record.process_id);
+        } else {
+            serial_write(b"  KERNEL");
+        }
+        serial_write(b" CPU ");
+        serial_write_u64(record.owner_cpu as u64);
+        serial_write(b" ");
+        let state: &[u8] = match record.state {
+            scheduler::TaskSnapshotState::Ready => b"Ready",
+            scheduler::TaskSnapshotState::Running => b"Running",
+            scheduler::TaskSnapshotState::Sleeping => b"Sleeping",
+            scheduler::TaskSnapshotState::Blocked => b"Blocked",
+            scheduler::TaskSnapshotState::Terminating => b"Terminating",
+            scheduler::TaskSnapshotState::Terminated => b"Terminated",
+        };
+        serial_write(state);
+        serial_write(b"\r\n");
+    }
+    serial_write(b"SHINU_SHELL_TASKS_END\r\n");
     serial_write(b"SHINU_SHELL_TASKS_OK\r\n");
+}
+
+fn execute_kill(argument: &[u8]) {
+    let Some(raw_pid) = parse_decimal_u64(argument) else {
+        serial_write(b"Usage: kill <PID> (PID must be a positive decimal integer)\r\n");
+        return;
+    };
+    let Some(process_id) = scheduler::ProcessId::from_raw(raw_pid) else {
+        serial_write(b"Usage: kill <PID> (PID must be a positive decimal integer)\r\n");
+        return;
+    };
+
+    match scheduler::request_process_termination(process_id) {
+        Ok(()) => {
+            serial_write(b"Termination requested for PID ");
+            serial_write_u64(raw_pid);
+            serial_write(b"\r\n");
+            serial_write(b"SHINU_SHELL_KILL_OK\r\n");
+        }
+        Err(scheduler::WaitError::InvalidTaskId) => {
+            serial_write(b"No such live user process.\r\n");
+        }
+        Err(_) => {
+            serial_write(b"Unable to request process termination.\r\n");
+        }
+    }
 }
 
 fn parse_decimal_u64(value: &[u8]) -> Option<u64> {
@@ -2509,7 +2561,8 @@ fn execute_command(command: &[u8]) {
         b"rmdir" => execute_rmdir(argument),
         b"uptime" => print_uptime(),
         b"sleep" => execute_sleep(argument),
-        b"tasks" => print_task_info(),
+        b"tasks" | b"ps" => print_task_info(),
+        b"kill" => execute_kill(argument),
         b"version" => serial_write(b"Shinu OS 0.1.0-dev (x86_64)\r\n"),
         _ => {
             serial_write(b"Unknown command: ");

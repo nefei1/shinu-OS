@@ -57,3 +57,22 @@ fn accepts_a_single_command_without_a_separator() {
     assert_eq!(split(input, &mut segments), Ok(1));
     assert_eq!(&input[segments[0].0..segments[0].1], input);
 }
+
+#[test]
+fn recognizes_only_one_trailing_unquoted_background_operator() {
+    use shell_pipeline::split_background;
+
+    assert_eq!(split_background(b"test quick &"), Ok((10, true)));
+    assert_eq!(split_background(b"test quick   "), Ok((10, false)));
+    assert_eq!(split_background(b"echo 'left&right'"), Ok((17, false)));
+    assert_eq!(split_background(b"echo \"left&right\" &"), Ok((17, true)));
+    assert_eq!(
+        split_background(b"test quick &&"),
+        Err(SplitError::InvalidBackgroundOperator)
+    );
+    assert_eq!(split_background(b"&"), Err(SplitError::EmptyCommand));
+    assert_eq!(
+        split_background(b"echo 'unfinished &"),
+        Err(SplitError::UnmatchedQuote)
+    );
+}

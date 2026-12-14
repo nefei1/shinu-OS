@@ -145,7 +145,8 @@ jobs:
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
-            abi/pipe.rs abi/shell_pipeline.rs src/pipes.rs \
+            abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \
+            tools/process-abi-tests/src/lib.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
 
       - name: Test SMP topology validation and AP lifecycle transitions
@@ -189,6 +190,9 @@ jobs:
 
       - name: Test shell pipeline parsing
         run: cargo +nightly-2026-06-07 test --manifest-path tools/shell-pipeline-tests/Cargo.toml
+
+      - name: Test process supervision ABI layouts and validation
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/process-abi-tests/Cargo.toml
 
       - name: Test CI change classification
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py' -v
@@ -4241,7 +4245,7 @@ jobs:
           if-no-files-found: ignore
 
   userland-integration-tests:
-    name: Ring-3 userland integration (${{ matrix.transport }})
+    name: Ring-3 userland integration (${{ matrix.variant }})
     needs: [changes, ci-image, qemu-fixtures]
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
     strategy:
@@ -4250,10 +4254,17 @@ jobs:
       matrix:
         include:
           - transport: modern
+            variant: single
+            cpus: 1
+            disk_image: build/virtio-userland-modern-disk.img
+            virtio_mode: disable-legacy=on
+          - transport: modern
+            variant: modern-smp
             cpus: 2
             disk_image: build/virtio-userland-modern-disk.img
             virtio_mode: disable-legacy=on
           - transport: transitional
+            variant: transitional-smp
             cpus: 4
             disk_image: build/virtio-userland-transitional-disk.img
             virtio_mode: disable-modern=on
@@ -4276,6 +4287,7 @@ jobs:
       - name: Test Ring-3 shell and SMP process execution
         env:
           TRANSPORT: ${{ matrix.transport }}
+          VARIANT: ${{ matrix.variant }}
           CPUS: ${{ matrix.cpus }}
           DISK_IMAGE: ${{ matrix.disk_image }}
           VIRTIO_MODE: ${{ matrix.virtio_mode }}
@@ -4283,15 +4295,16 @@ jobs:
           set -euo pipefail
 
           transport="$TRANSPORT"
+          variant="$VARIANT"
           cpus="$CPUS"
           disk_image="$DISK_IMAGE"
           virtio_mode="$VIRTIO_MODE"
           vars_file="build/OVMF_VARS-userland-${transport}.fd"
-          log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.log"
-          debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}-debug.log"
-          artifact_log="build/qemu-userland-${transport}.log"
-          artifact_debug="build/qemu-userland-${transport}-debug.log"
-          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${transport}.sock"
+          log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${variant}.log"
+          debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${variant}-debug.log"
+          artifact_log="build/qemu-userland-${variant}.log"
+          artifact_debug="build/qemu-userland-${variant}-debug.log"
+          qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-${variant}.sock"
           ovmf_code="$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_CODE*.fd' ! -name '*.secboot.fd' | sort | head -n 1)"
           ovmf_suffix="${ovmf_code##*/OVMF_CODE}"
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
@@ -4330,21 +4343,23 @@ jobs:
           trap cleanup_userland_qemu EXIT
 
           python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 90
+            --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus"
           grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "$log_file"
-          grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
-          grep -Fq "SHINU_SMP_USER_SHELL_AP=1" "$log_file"
-          grep -Fq "SHINU_SMP_CROSS_CPU_INPUT_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_IPC_OK" "$log_file"
-          grep -Fq "SHINU_SMP_IPC_SENDER_EXIT_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_PIPE_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_SHARED_MEMORY_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_TLB_SHOOTDOWN_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_SYSCALL_IPI_FORWARD_PROGRESS_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_CPU_COVERAGE_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_WORKERS_OK" "$log_file"
-          grep -Fq "SHINU_SMP_RING3_CONCURRENCY_OK" "$log_file"
+          if [ "$cpus" -gt 1 ]; then
+            grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
+            grep -Fq "SHINU_SMP_USER_SHELL_AP=1" "$log_file"
+            grep -Fq "SHINU_SMP_CROSS_CPU_INPUT_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_IPC_OK" "$log_file"
+            grep -Fq "SHINU_SMP_IPC_SENDER_EXIT_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_PIPE_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_SHARED_MEMORY_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_TLB_SHOOTDOWN_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_SYSCALL_IPI_FORWARD_PROGRESS_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_CPU_COVERAGE_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_WORKERS_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_CONCURRENCY_OK" "$log_file"
+          fi
           if [ "$cpus" -eq 4 ]; then
             grep -Eq "SHINU_SMP_TLB_SHOOTDOWN_ACKS=[1-9][0-9]*" "$log_file"
           fi
@@ -4352,7 +4367,7 @@ jobs:
           cleanup_userland_qemu
           trap - EXIT
 
-          if [ "$transport" = "modern" ]; then
+          if [ "$transport" = "modern" ] && [ "$cpus" -eq 2 ]; then
             vars_file="build/OVMF_VARS-smp-tlb-timeout.fd"
             log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout.log"
             debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout-debug.log"
@@ -4401,10 +4416,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: shinu-userland-${{ matrix.transport }}-integration-diagnostics
+          name: shinu-userland-${{ matrix.variant }}-integration-diagnostics
           path: |
-            build/qemu-userland-${{ matrix.transport }}.log
-            build/qemu-userland-${{ matrix.transport }}-debug.log
+            build/qemu-userland-${{ matrix.variant }}.log
+            build/qemu-userland-${{ matrix.variant }}-debug.log
           if-no-files-found: ignore
 
 

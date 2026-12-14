@@ -17,9 +17,18 @@ mod open_handle_abi;
 mod user_mapping_abi;
 #[path = "../../abi/pipe.rs"]
 mod pipe_abi;
+#[path = "../../abi/process.rs"]
+mod process_abi;
 #[path = "../../abi/shell_pipeline.rs"]
 mod shell_pipeline_abi;
-pub use shell_pipeline_abi::{split as split_pipeline, SplitError as PipelineSplitError};
+pub use shell_pipeline_abi::{
+    split as split_pipeline, split_background, SplitError as PipelineSplitError,
+};
+pub use process_abi::{
+    ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
+    PROCESS_ABI_VERSION, PROCESS_FLAG_EXIT_CODE_VALID, PROCESS_FLAG_TERMINATION_REQUESTED,
+    SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF,
+};
 
 pub use open_handle_abi::{
     OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
@@ -471,6 +480,62 @@ pub fn spawn_with_stdio(
         stdout_write_fd: stdout_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
     };
     syscall4(33, &options as *const _ as u64, 0, 0, 0)
+}
+
+/// Starts a direct child with a versioned set of standard-stream options.
+pub fn spawn_with_options(
+    path: &[u8],
+    argv: &[*const u8],
+    stdin_read_fd: Option<u64>,
+    stdout_write_fd: Option<u64>,
+    stdin_at_eof: bool,
+) -> i64 {
+    if path.is_empty()
+        || path.len() > MAX_PATH_LENGTH
+        || path.contains(&0)
+        || argv.is_empty()
+        || argv.len() > MAX_ARGUMENTS
+        || argv.iter().any(|pointer| pointer.is_null())
+        || (stdin_at_eof && stdin_read_fd.is_some())
+    {
+        return -22;
+    }
+    let options = process_abi::SpawnOptions {
+        version: process_abi::SPAWN_OPTIONS_VERSION,
+        size: core::mem::size_of::<process_abi::SpawnOptions>() as u64,
+        flags: if stdin_at_eof { process_abi::SPAWN_STDIN_AT_EOF } else { 0 },
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv.as_ptr() as u64,
+        argc: argv.len() as u64,
+        stdin_read_fd: stdin_read_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+        stdout_write_fd: stdout_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+    };
+    syscall4(38, &options as *const _ as u64, 0, 0, 0)
+}
+
+/// Fills a non-consuming snapshot of the caller's direct children.
+pub fn process_snapshot(snapshot: &mut ProcessSnapshot) -> i64 {
+    syscall4(
+        36,
+        snapshot as *mut ProcessSnapshot as u64,
+        core::mem::size_of::<ProcessSnapshot>() as u64,
+        0,
+        0,
+    )
+}
+
+/// Requests asynchronous termination of one direct child.
+pub fn terminate_child(process_id: u64) -> i64 {
+    if process_id == 0 || process_id > i64::MAX as u64 {
+        return -22;
+    }
+    syscall4(37, process_id, 0, 0, 0)
+}
+
+/// Sleeps the current process for at least the requested number of milliseconds.
+pub fn sleep_millis(milliseconds: u64) -> i64 {
+    syscall4(39, milliseconds, 0, 0, 0)
 }
 
 /// Starts a direct child with the existing TTY/console standard streams.
