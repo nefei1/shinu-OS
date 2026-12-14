@@ -40,10 +40,14 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
 /// Loads and starts a child with optional pipe-backed standard streams. A
 /// descriptor sentinel preserves the existing TTY/console binding.
 pub fn spawn_with_stdio(
-    path: &[u8],
-    argv: &[&[u8]],
-    stdin_read_fd: u64,
-    stdout_write_fd: u64,
+    path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+) -> Result<ProcessId, ProcessError> {
+    spawn_with_options(path, argv, stdin_read_fd, stdout_write_fd, false)
+}
+
+pub fn spawn_with_options(
+    path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+    stdin_at_eof: bool,
 ) -> Result<ProcessId, ProcessError> {
     if scheduler::current_user_task_id().is_none() {
         return Err(ProcessError::NotUserTask);
@@ -51,7 +55,10 @@ pub fn spawn_with_stdio(
     if path.is_empty() || path.len() > 255 || path.contains(&0) {
         return Err(ProcessError::InvalidPath);
     }
-    if argv.is_empty() || argv[0].is_empty() {
+    if argv.is_empty()
+        || argv[0].is_empty()
+        || (stdin_at_eof && stdin_read_fd != crate::pipe_abi::NO_PIPE_DESCRIPTOR)
+    {
         return Err(ProcessError::InvalidArguments);
     }
     if argv.len() > scheduler::MAX_PROCESS_ARGUMENTS {
@@ -82,7 +89,7 @@ pub fn spawn_with_stdio(
             scheduler::CwdError::NameTooLong => ProcessError::NameTooLong,
             scheduler::CwdError::InvalidPath
             | scheduler::CwdError::NotDirectory
-            | scheduler::CwdError::Vfs(_) 
+            | scheduler::CwdError::Vfs(_)
             | scheduler::CwdError::BufferTooSmall => ProcessError::InvalidPath,
         })?;
 
@@ -114,6 +121,12 @@ pub fn spawn_with_stdio(
     }
     drop(file);
 
-    scheduler::spawn_child_elf_with_stdio(&image, argv, stdin_read_fd, stdout_write_fd)
-        .map_err(ProcessError::Scheduler)
+    scheduler::spawn_child_elf_with_options(
+        &image,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        stdin_at_eof,
+    )
+    .map_err(ProcessError::Scheduler)
 }

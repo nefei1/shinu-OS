@@ -45,6 +45,7 @@ enum ParseError {
     OverlongToken,
     EmptyPipelineCommand,
     TooManyPipelineCommands,
+    InvalidBackgroundOperator,
 }
 
 fn is_space(byte: u8) -> bool {
@@ -196,6 +197,7 @@ fn parse_pipeline(
             runtime::PipelineSplitError::EmptyCommand => ParseError::EmptyPipelineCommand,
             runtime::PipelineSplitError::TooManyCommands => ParseError::TooManyPipelineCommands,
             runtime::PipelineSplitError::UnmatchedQuote => ParseError::UnmatchedQuote,
+            runtime::PipelineSplitError::InvalidBackgroundOperator => ParseError::InvalidBackgroundOperator,
         })?;
 
     for command in 0..command_count {
@@ -230,7 +232,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], exit\nExternal programs: /bin/<name>.elf\nPipelines: command | command (up to four external commands)\n",
+        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; append an unquoted & to start one in the background\nPipelines: command | command (up to four foreground external commands)\nBackground jobs use stdin-at-EOF; their output shares the console.\n",
     );
 }
 
@@ -654,8 +656,134 @@ fn is_builtin_command(command: *const u8) -> bool {
     [
         b"help".as_slice(), b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
         b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
-        b"mv", b"cp", b"lsof",
+        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill",
     ].iter().any(|name| argument_equals(command, name))
+}
+
+
+fn parse_process_id(input: &[u8]) -> Option<u64> {
+    if input.is_empty() { return None; }
+    let mut value = 0u64;
+    for byte in input {
+        if !byte.is_ascii_digit() { return None; }
+        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+    }
+    (value > 0 && value <= i64::MAX as u64).then_some(value)
+}
+
+fn process_state_name(state: u32) -> &'static [u8] {
+    if state == runtime::PublicProcessState::Ready as u32 { b"Ready" }
+    else if state == runtime::PublicProcessState::Running as u32 { b"Running" }
+    else if state == runtime::PublicProcessState::Sleeping as u32 { b"Sleeping" }
+    else if state == runtime::PublicProcessState::Blocked as u32 { b"Blocked" }
+    else if state == runtime::PublicProcessState::Terminating as u32 { b"Terminating" }
+    else if state == runtime::PublicProcessState::Exited as u32 { b"Exited" }
+    else { b"Unknown" }
+}
+
+fn read_process_snapshot() -> Option<runtime::ProcessSnapshot> {
+    let mut snapshot = runtime::ProcessSnapshot::empty();
+    let result = runtime::process_snapshot(&mut snapshot);
+    if result < 0 {
+        write_error(b"sh: process snapshot failed (errno ");
+        write_signed(result);
+        write_error(b")\n");
+        return None;
+    }
+    if snapshot.version != runtime::PROCESS_ABI_VERSION
+        || snapshot.size != core::mem::size_of::<runtime::ProcessSnapshot>() as u64
+        || snapshot.record_size != core::mem::size_of::<runtime::ProcessRecord>() as u32
+        || snapshot.count as usize > snapshot.records.len()
+        || result as u32 != snapshot.count
+    {
+        write_error(b"sh: kernel returned an invalid process snapshot\n");
+        return None;
+    }
+    Some(snapshot)
+}
+
+fn execute_jobs() {
+    let Some(snapshot) = read_process_snapshot() else { return; };
+    if snapshot.count == 0 {
+        let _ = runtime::write_all(STDOUT, b"No child processes.\n");
+        return;
+    }
+    for record in snapshot.records.iter().take(snapshot.count as usize) {
+        let _ = runtime::write_all(STDOUT, b"PID ");
+        write_unsigned_to(STDOUT, record.process_id);
+        let _ = runtime::write_all(STDOUT, b"  ");
+        let _ = runtime::write_all(STDOUT, process_state_name(record.state));
+        let _ = runtime::write_all(STDOUT, b"  CPU ");
+        write_unsigned_to(STDOUT, u64::from(record.owner_cpu));
+        if record.flags & runtime::PROCESS_FLAG_EXIT_CODE_VALID != 0 {
+            let _ = runtime::write_all(STDOUT, b"  exit=");
+            write_signed(record.exit_code);
+        }
+        if record.flags & runtime::PROCESS_FLAG_TERMINATION_REQUESTED != 0 {
+            let _ = runtime::write_all(STDOUT, b"  termination-requested");
+        }
+        let _ = runtime::write_all(STDOUT, b"\n");
+    }
+}
+
+fn wait_for_child_status(process_id: u64) {
+    let mut status = 0i64;
+    let result = runtime::wait(process_id, &mut status);
+    if result < 0 {
+        write_error(b"sh: wait failed (errno ");
+        write_signed(result);
+        write_error(b")\n");
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"PID ");
+    write_unsigned_to(STDOUT, process_id);
+    let _ = runtime::write_all(STDOUT, b" exit status: ");
+    write_signed(status);
+    let _ = runtime::write_all(STDOUT, b"\n");
+}
+
+fn execute_wait(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
+    if count == 2 {
+        let Some(process_id) = parse_process_id(command_argument(arguments, 1)) else {
+            write_error(b"Usage: wait [PID] (PID must be a positive decimal integer)\n");
+            return;
+        };
+        wait_for_child_status(process_id);
+        return;
+    }
+    if count != 1 {
+        write_error(b"Usage: wait [PID]\n");
+        return;
+    }
+    let Some(snapshot) = read_process_snapshot() else { return; };
+    if snapshot.count == 0 {
+        let _ = runtime::write_all(STDOUT, b"No child processes.\n");
+        return;
+    }
+    for record in snapshot.records.iter().take(snapshot.count as usize) {
+        wait_for_child_status(record.process_id);
+    }
+}
+
+fn execute_kill(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
+    if count != 2 {
+        write_error(b"Usage: kill PID\n");
+        return;
+    }
+    let Some(process_id) = parse_process_id(command_argument(arguments, 1)) else {
+        write_error(b"Usage: kill PID (PID must be a positive decimal integer)\n");
+        return;
+    };
+    let result = runtime::terminate_child(process_id);
+    if result < 0 {
+        write_error(b"sh: kill failed (errno ");
+        write_signed(result);
+        write_error(b")\n");
+        return;
+    }
+    let _ = runtime::write_all(STDOUT, b"termination requested for PID ");
+    write_unsigned_to(STDOUT, process_id);
+    let _ = runtime::write_all(STDOUT, b"\n");
 }
 
 fn wait_for_pipeline_children(
@@ -767,6 +895,7 @@ fn execute_external(
     arguments: &[*const u8; MAX_ARGUMENTS],
     count: usize,
     path: &mut [u8; PATH_CAPACITY],
+    background: bool,
 ) {
     let command = command_argument(arguments, 0);
     let path_length = match build_executable_path(command, path) {
@@ -777,11 +906,22 @@ fn execute_external(
         }
     };
 
-    let process_id = runtime::spawn(&path[..path_length], &arguments[..count]);
+    let process_id = if background {
+        runtime::spawn_with_options(&path[..path_length], &arguments[..count], None, None, true)
+    } else {
+        runtime::spawn(&path[..path_length], &arguments[..count])
+    };
     if process_id < 0 {
         write_error(b"sh: spawn failed (errno ");
         write_signed(process_id);
         write_error(b")\n");
+        return;
+    }
+
+    if background {
+        let _ = runtime::write_all(STDOUT, b"background PID: ");
+        write_unsigned_to(STDOUT, process_id as u64);
+        let _ = runtime::write_all(STDOUT, b"\n");
         return;
     }
 
@@ -1313,8 +1453,21 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             continue;
         }
 
+        let (command_length, background) = match runtime::split_background(&input[..length]) {
+            Ok(result) => result,
+            Err(error) => {
+                let message = match error {
+                    runtime::PipelineSplitError::UnmatchedQuote => b"sh: unmatched quote\n" as &[u8],
+                    runtime::PipelineSplitError::EmptyCommand => b"sh: empty background command\n",
+                    runtime::PipelineSplitError::InvalidBackgroundOperator => b"sh: use a single trailing '&' for background execution\n",
+                    runtime::PipelineSplitError::TooManyCommands => b"sh: invalid background command\n",
+                };
+                write_error(message);
+                continue;
+            }
+        };
         let command_count = match parse_pipeline(
-            input, length, command_buffers, pipeline_arguments, argument_counts,
+            input, command_length, command_buffers, pipeline_arguments, argument_counts,
         ) {
             Ok(count) => count,
             Err(error) => {
@@ -1324,6 +1477,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                     ParseError::OverlongToken => b"sh: argument is too long\n",
                     ParseError::EmptyPipelineCommand => b"sh: empty pipeline command\n",
                     ParseError::TooManyPipelineCommands => b"sh: pipelines support at most four commands\n",
+                    ParseError::InvalidBackgroundOperator => b"sh: use a single trailing '&' for background execution\n",
                 };
                 write_error(message);
                 continue;
@@ -1331,6 +1485,10 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         };
         if command_count == 0 { continue; }
         if command_count > 1 {
+            if background {
+                write_error(b"sh: background pipelines are not supported\n");
+                continue;
+            }
             execute_pipeline(pipeline_arguments, argument_counts, command_count, path);
             continue;
         }
@@ -1338,6 +1496,10 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         let count = argument_counts[0];
         if command_argument(arguments, 0).is_empty() {
             write_error(b"sh: empty command\n");
+            continue;
+        }
+        if background && is_builtin_command(arguments[0]) {
+            write_error(b"sh: built-ins cannot run in the background\n");
             continue;
         }
 
@@ -1404,8 +1566,14 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             if count > 2 { write_error(b"Usage: lsof [path]\n"); }
             else if count == 1 { execute_lsof(b"."); }
             else { execute_lsof(command_argument(arguments, 1)); }
+        } else if argument_equals(arguments[0], b"jobs") {
+            if count != 1 { write_error(b"Usage: jobs\n"); } else { execute_jobs(); }
+        } else if argument_equals(arguments[0], b"wait") {
+            execute_wait(arguments, count);
+        } else if argument_equals(arguments[0], b"kill") {
+            execute_kill(arguments, count);
         } else {
-            execute_external(arguments, count, path);
+            execute_external(arguments, count, path, background);
         }
     }
 }

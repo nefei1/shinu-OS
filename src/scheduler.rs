@@ -183,8 +183,8 @@ impl Drop for UserPage {
 }
 
 #[derive(Clone, Copy)]
-struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity> }
-impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None } } }
+struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity>, stdin_at_eof: bool }
+impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None, stdin_at_eof: false } } }
 
 // Keep the downward-growing embedded kernel stack physically first. Rust's
 // default representation may reorder fields and let stack use corrupt task state.
@@ -199,6 +199,8 @@ struct Task {
     waiting_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
+    stdin_at_eof: bool,
+    termination_requested: bool,
     parent: Option<TaskId>,
     process_id: u64,
     completion_consumed: bool,
@@ -236,6 +238,8 @@ impl Task {
             waiting_pipe: None,
             stdin_pipe: None,
             stdout_pipe: None,
+            stdin_at_eof: false,
+            termination_requested: false,
             parent: None,
             process_id: 0,
             completion_consumed: true,
@@ -599,6 +603,8 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.waiting_pipe = None;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
+    task.stdin_at_eof = false;
+    task.termination_requested = false;
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
@@ -775,6 +781,8 @@ fn prepare_user_task(
     task.waiting_pipe = None;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
+    task.stdin_at_eof = false;
+    task.termination_requested = false;
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
@@ -867,6 +875,11 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
     }
     let process_id = state.tasks[slot].process_id;
     revoke_process_ipc_permissions(state, process_id);
+    if let Some(identity) = state.tasks[slot].waiting_pipe.take() {
+        if crate::pipes::remove_waiter(identity).is_err() {
+            crate::pipes::quarantine(identity);
+        }
+    }
     close_user_files(state, slot);
     state.tasks[slot].mailbox.clear();
     state.tasks[slot].ipc_senders.clear();
@@ -875,6 +888,10 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) {
     close_terminated_user_io(state, slot);
+    // wait() can consume a cancelled child's completion before the deferred
+    // reaper runs. Release its abandoned canonical-TTY read before clearing
+    // the PID below, otherwise the reader gate would retain an unreachable owner.
+    crate::tty::release_reader_for_process(state.tasks[slot].process_id);
 
     let heap_owned = state.tasks[slot]
         .user_heap_page_owners.iter().filter(|owner| owner.is_some()).count();
@@ -973,6 +990,8 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
         task.ipc_senders.clear();
         task.process_id = 0;
         task.parent = None;
+        task.stdin_at_eof = false;
+        task.termination_requested = false;
         task.completion_consumed = true;
         task.terminated_cleanup_done = true;
         task.exit_code = None;
@@ -1039,12 +1058,16 @@ pub fn reap_terminated_tasks() {
 
         let owner_failed = crate::smp::cpu_failed(state.tasks[slot].owner_cpu);
         close_terminated_user_io(state, slot);
-        if !owner_failed {
-            release_terminated_task_shared_handles(state, slot);
-        }
         if owner_failed {
+            // Preserve all task-owned resources when the owner CPU is failed;
+            // its execution state cannot be proven quiescent.
             continue;
         }
+        // A killed process may have abandoned tty::read while holding the
+        // canonical-input reader gate. Its stack will never unwind, so release
+        // that task-owned resource only after a healthy owner CPU switched away.
+        crate::tty::release_reader_for_process(state.tasks[slot].process_id);
+        release_terminated_task_shared_handles(state, slot);
         if !state.tasks[slot].completion_consumed {
             continue;
         }
@@ -1541,7 +1564,8 @@ pub fn wait_for_pipe(
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if state.current_tasks[current_cpu_index()] == current && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
-            state.tasks[current].waiting_pipe = None;
+            // Keep waiting_pipe registered until the pipe layer atomically
+            // releases its waiter reference through complete_pipe_wait().
             if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
             return Ok(());
         }
@@ -1553,6 +1577,27 @@ pub fn wait_for_pipe(
             crate::halt();
         }
     }
+}
+
+/// Completes the waiter reference for a pipe operation and clears the
+/// current task's scheduler registration atomically with respect to cancellation.
+pub fn complete_pipe_wait(identity: crate::pipe_abi::PipeIdentity) -> Result<(), ()> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let current = current_cpu_index();
+    let released = crate::pipes::remove_waiter(identity);
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    if current < crate::smp::MAX_CPUS {
+        let slot = state.current_tasks[current];
+        if slot < state.task_count && state.tasks[slot].waiting_pipe == Some(identity) {
+            state.tasks[slot].waiting_pipe = None;
+        }
+    }
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    released.map_err(|_| ())
 }
 
 /// Sleeps for at least the requested number of milliseconds.
@@ -1769,6 +1814,8 @@ fn enqueue_user_task(
                                     task.generation = generation;
                                     task.parent = parent;
                                     task.process_id = process_id.map_or(0, ProcessId::as_raw);
+                                    task.stdin_at_eof = stdio.stdin_at_eof;
+                                    task.termination_requested = false;
                                     // Even a kernel-launched top-level process may
                                     // terminate before its TaskId waiter is registered.
                                     // Preserve every completion until wait consumes it
@@ -1911,10 +1958,14 @@ pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError>
 
 /// Starts a child while retaining validated pipe endpoints as its stdin/stdout.
 pub fn spawn_child_elf_with_stdio(
-    bytes: &[u8],
-    argv: &[&[u8]],
-    stdin_read_fd: u64,
-    stdout_write_fd: u64,
+    bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+) -> Result<ProcessId, SchedulerError> {
+    spawn_child_elf_with_options(bytes, argv, stdin_read_fd, stdout_write_fd, false)
+}
+
+pub fn spawn_child_elf_with_options(
+    bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+    stdin_at_eof: bool,
 ) -> Result<ProcessId, SchedulerError> {
     let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
     let restore_interrupts = !interrupts_are_disabled();
@@ -1953,7 +2004,7 @@ pub fn spawn_child_elf_with_stdio(
                 _ => return Err(SchedulerError::InvalidPipeDescriptor),
             }
         };
-        Ok(StdioBindings { stdin, stdout })
+        Ok(StdioBindings { stdin, stdout, stdin_at_eof })
     })();
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
     let bindings = bindings_result?;
@@ -2644,6 +2695,17 @@ pub fn close_user_file(descriptor: u64) -> Result<(), UserFileError> {
 }
 
 /// Returns the redirected stdin endpoint for the current process, if any.
+pub fn current_stdin_at_eof() -> bool {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let result = current < state.task_count && state.tasks[current].user_mode
+        && state.tasks[current].stdin_at_eof && state.tasks[current].stdin_pipe.is_none();
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    result
+}
+
 pub fn current_stdin_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
@@ -4082,6 +4144,199 @@ pub fn is_terminated(task_id: TaskId) -> bool {
     terminated
 }
 
+
+/// Returns a non-consuming snapshot of the caller's direct children.
+pub fn snapshot_direct_children() -> Result<crate::process_abi::ProcessSnapshot, WaitError> {
+    let _lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let result = if current >= state.task_count || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+        Err(WaitError::NotUserTask)
+    } else {
+        let parent = TaskId { slot: current, generation: state.tasks[current].generation };
+        let mut output = crate::process_abi::ProcessSnapshot::empty();
+        for task in state.tasks.iter().take(state.task_count) {
+            if !task.user_mode || task.process_id == 0 || task.state == TaskState::Empty
+                || task.parent != Some(parent) || task.completion_consumed { continue; }
+            if output.count as usize == output.records.len() { break; }
+            let public_state = if task.state == TaskState::Terminated {
+                crate::process_abi::PublicProcessState::Exited
+            } else if task.termination_requested {
+                crate::process_abi::PublicProcessState::Terminating
+            } else {
+                match task.state {
+                    TaskState::Ready => crate::process_abi::PublicProcessState::Ready,
+                    TaskState::Running => crate::process_abi::PublicProcessState::Running,
+                    TaskState::Sleeping => crate::process_abi::PublicProcessState::Sleeping,
+                    _ => crate::process_abi::PublicProcessState::Blocked,
+                }
+            };
+            let mut flags = 0;
+            if task.exit_code.is_some() { flags |= crate::process_abi::PROCESS_FLAG_EXIT_CODE_VALID; }
+            if task.termination_requested { flags |= crate::process_abi::PROCESS_FLAG_TERMINATION_REQUESTED; }
+            output.records[output.count as usize] = crate::process_abi::ProcessRecord {
+                process_id: task.process_id, owner_cpu: task.owner_cpu as u32,
+                state: public_state as u32, exit_code: task.exit_code.unwrap_or(0), flags,
+            };
+            output.count += 1;
+        }
+        Ok(output)
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    result
+}
+
+/// Requests cancellation; only the pinned owner CPU finalizes termination.
+pub fn request_child_termination(process_id: ProcessId) -> Result<(), WaitError> {
+    let _lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let cpu = current_cpu_index();
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_tasks[cpu];
+        if current >= state.task_count || !state.tasks[current].user_mode
+            || state.tasks[current].process_id == 0 || state.tasks[current].state != TaskState::Running {
+            Err(WaitError::NotUserTask)
+        } else {
+            let parent = TaskId { slot: current, generation: state.tasks[current].generation };
+            match (0..state.task_count).find(|&slot| {
+                state.tasks[slot].user_mode && state.tasks[slot].process_id == process_id.as_raw()
+                    && state.tasks[slot].state != TaskState::Empty
+            }) {
+                None => Err(WaitError::InvalidTaskId),
+                Some(slot) if state.tasks[slot].parent != Some(parent)
+                    || state.tasks[slot].completion_consumed => Err(WaitError::NotChild),
+                Some(slot) if state.tasks[slot].state == TaskState::Terminated => Ok(None),
+                Some(slot) => {
+                    state.tasks[slot].termination_requested = true;
+                    Ok(Some(state.tasks[slot].owner_cpu))
+                }
+            }
+        }
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    match result {
+        Ok(Some(owner)) => { let _ = crate::smp::send_reschedule_ipi(owner); Ok(()) }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskSnapshotState {
+    Ready,
+    Running,
+    Sleeping,
+    Blocked,
+    Terminating,
+    Terminated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskSnapshotRecord {
+    pub process_id: u64,
+    pub owner_cpu: usize,
+    pub user_mode: bool,
+    pub state: TaskSnapshotState,
+}
+
+impl TaskSnapshotRecord {
+    const EMPTY: Self = Self {
+        process_id: 0,
+        owner_cpu: 0,
+        user_mode: false,
+        state: TaskSnapshotState::Ready,
+    };
+}
+
+/// Returns a bounded snapshot for the privileged recovery console.
+pub fn task_snapshot() -> ([TaskSnapshotRecord; MAX_TASKS], usize) {
+    let _lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let mut records = [TaskSnapshotRecord::EMPTY; MAX_TASKS];
+    let mut count = 0usize;
+    for task in state.tasks.iter().take(state.task_count) {
+        if task.state == TaskState::Empty
+            || (task.state == TaskState::Terminated && !task.user_mode)
+        {
+            continue;
+        }
+        let public_state = if task.termination_requested && task.state != TaskState::Terminated {
+            TaskSnapshotState::Terminating
+        } else {
+            match task.state {
+                TaskState::Ready => TaskSnapshotState::Ready,
+                TaskState::Running => TaskSnapshotState::Running,
+                TaskState::Sleeping => TaskSnapshotState::Sleeping,
+                TaskState::Terminated => TaskSnapshotState::Terminated,
+                TaskState::Waiting
+                | TaskState::WaitingInput
+                | TaskState::WaitingIpc
+                | TaskState::WaitingPipeRead
+                | TaskState::WaitingPipeWrite
+                | TaskState::Empty => TaskSnapshotState::Blocked,
+            }
+        };
+        records[count] = TaskSnapshotRecord {
+            process_id: task.process_id,
+            owner_cpu: task.owner_cpu,
+            user_mode: task.user_mode,
+            state: public_state,
+        };
+        count += 1;
+    }
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    (records, count)
+}
+
+/// Privileged termination request used only by the kernel recovery console.
+pub fn request_process_termination(process_id: ProcessId) -> Result<(), WaitError> {
+    let _lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let owner = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        match (0..state.task_count).find(|&slot| {
+            let task = &state.tasks[slot];
+            task.user_mode
+                && task.process_id == process_id.as_raw()
+                && task.state != TaskState::Empty
+        }) {
+            None => Err(WaitError::InvalidTaskId),
+            Some(slot) if state.tasks[slot].state == TaskState::Terminated => Ok(None),
+            Some(slot) => {
+                state.tasks[slot].termination_requested = true;
+                Ok(Some(state.tasks[slot].owner_cpu))
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    match owner {
+        Ok(Some(owner)) => {
+            if owner < crate::smp::MAX_CPUS && !crate::smp::cpu_failed(owner) {
+                let _ = crate::smp::send_reschedule_ipi(owner);
+            }
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Returns (active, terminated, capacity) task counts from a stable snapshot.
 pub fn task_counts() -> (usize, usize, usize) {
     let restore_interrupts = !interrupts_are_disabled();
@@ -4181,7 +4436,8 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             state.tasks[slot].state = TaskState::Terminated;
             state.tasks[slot].exit_code = Some(-255);
             state.tasks[slot].waiting_for = None;
-            state.tasks[slot].waiting_pipe = None;
+            // Keep any pipe waiter identity for safe process-context cleanup.
+
         }
     }
 
@@ -4205,6 +4461,43 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         }
     }
 
+    // The target CPU alone publishes cancellation as terminal. The interrupt
+    // path performs no allocation or resource release; the process-context
+    // reaper handles cleanup after this CPU has switched away.
+    let mut cancelled_tasks = [None; MAX_TASKS];
+    for slot in 0..state.task_count {
+        let task = &mut state.tasks[slot];
+        if task.user_mode
+            && task.owner_cpu == cpu
+            && task.termination_requested
+            && task.state != TaskState::Terminated
+        {
+            cancelled_tasks[slot] = Some(TaskId {
+                slot,
+                generation: task.generation,
+            });
+            task.state = TaskState::Terminated;
+            task.exit_code = Some(-125);
+            task.waiting_for = None;
+            // Keep a blocked pipe identity for process-context waiter cleanup.
+            task.terminated_cleanup_done = false;
+            REAP_PENDING.store(true, Ordering::Release);
+        }
+    }
+
+    // Match the normal parent-exit contract: children of a cancelled process
+    // become detached and are reaped after their own owner CPUs switch away.
+    for cancelled_id in cancelled_tasks.iter().flatten().copied() {
+        for child_slot in 0..state.task_count {
+            if state.tasks[child_slot].parent == Some(cancelled_id) {
+                state.tasks[child_slot].parent = None;
+                state.tasks[child_slot].completion_consumed = true;
+                if state.tasks[child_slot].state == TaskState::Terminated {
+                    REAP_PENDING.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
     let current = state.current_tasks[cpu];
     if current < state.task_count
         && (state.current_generations[cpu] != state.tasks[current].generation

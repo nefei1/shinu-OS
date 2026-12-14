@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import socket
 import sys
 import time
@@ -66,15 +67,33 @@ def press_key(stream, key: str) -> None:
 def type_text(stream, text: str) -> None:
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     for character in text:
-        if character == "|":
+        if character in {"|", "&"}:
+            shifted_key = "backslash" if character == "|" else "7"
             qmp_command(
                 stream,
                 "send-key",
-                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": "backslash"}], "hold-time": 80},
+                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shifted_key}], "hold-time": 80},
             )
             continue
         key = mapping.get(character, character)
         press_key(stream, key)
+
+
+def latest_task_table(path: Path) -> str:
+    output = path.read_text(errors="replace")
+    start = output.rfind("SHINU_SHELL_TASKS_BEGIN")
+    end = output.find("SHINU_SHELL_TASKS_END", start)
+    if start < 0 or end < 0:
+        raise RuntimeError("recovery shell did not print a complete task table")
+    return output[start:end]
+
+
+def last_background_pid(path: Path) -> int:
+    output = path.read_text(errors="replace")
+    matches = re.findall(r"background PID: ([0-9]+)", output)
+    if not matches:
+        raise RuntimeError("background launch did not print a PID")
+    return int(matches[-1])
 
 
 def main() -> int:
@@ -82,6 +101,7 @@ def main() -> int:
     parser.add_argument("--qmp", required=True, type=Path)
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--tlb-timeout-test", action="store_true")
     args = parser.parse_args()
 
@@ -288,6 +308,142 @@ def main() -> int:
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
 
+        type_text(stream, "test process-abi-selftest")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK", "exit status: 0"), args.timeout)
+        type_text(stream, "wait 0")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("Usage: wait [PID] (PID must be a positive decimal integer)",), args.timeout)
+        type_text(stream, "kill 0")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("Usage: kill PID (PID must be a positive decimal integer)",), args.timeout)
+        type_text(stream, "wait 18446744073709551616")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "Usage: wait [PID] (PID must be a positive decimal integer)", 2, args.timeout)
+        type_text(stream, "wait abc")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "Usage: wait [PID] (PID must be a positive decimal integer)", 3, args.timeout)
+        wait_usage_count = args.log.read_text(errors="replace").count("Usage: wait [PID]")
+        type_text(stream, "wait 1 extra")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "Usage: wait [PID]", wait_usage_count + 1, args.timeout)
+        type_text(stream, "kill abc")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("Usage: kill PID (PID must be a positive decimal integer)",), args.timeout)
+        type_text(stream, "kill 18446744073709551616")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "Usage: kill PID (PID must be a positive decimal integer)", 2, args.timeout)
+        kill_usage_count = args.log.read_text(errors="replace").count("Usage: kill PID")
+        type_text(stream, "kill 1 extra")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "Usage: kill PID", kill_usage_count + 1, args.timeout)
+
+        type_text(stream, "echo 'quoted&value'")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "quoted&value", 1, args.timeout)
+        type_text(stream, "&")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("empty background command",), args.timeout)
+        type_text(stream, "test quick &&")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("use a single trailing '&' for background execution",), args.timeout)
+        type_text(stream, "echo forbidden &")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("built-ins cannot run in the background",), args.timeout)
+        type_text(stream, "test pipe-producer | test pipe-consumer &")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("background pipelines are not supported",), args.timeout)
+
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-quick &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        wait_for_log(args.log, ("SHINU_BACKGROUND_QUICK_OK", "SHINU_BACKGROUND_STDERR_OK"), args.timeout)
+        quick_pid = last_background_pid(args.log)
+        type_text(stream, "jobs")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"PID {quick_pid}  Exited", "exit=37"), args.timeout)
+        type_text(stream, f"kill {quick_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"termination requested for PID {quick_pid}",), args.timeout)
+        type_text(stream, f"wait {quick_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"PID {quick_pid} exit status: 37",), args.timeout)
+        type_text(stream, f"wait {quick_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("wait failed (errno -10)",), args.timeout)
+
+        extra_pids = []
+        for _ in range(2):
+            background_count = args.log.read_text(errors="replace").count("background PID:")
+            type_text(stream, "test background-quick &")
+            press_key(stream, "ret")
+            wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+            extra_pids.append(last_background_pid(args.log))
+        type_text(stream, "wait")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            tuple(f"PID {pid} exit status: 37" for pid in extra_pids),
+            args.timeout,
+        )
+
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-stdin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        stdin_pid = last_background_pid(args.log)
+        wait_for_log(args.log, ("SHINU_BACKGROUND_STDIN_EOF_OK",), args.timeout)
+        type_text(stream, f"wait {stdin_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"PID {stdin_pid} exit status: 0",), args.timeout)
+
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        spin_pid = last_background_pid(args.log)
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        second_spin_pid = last_background_pid(args.log)
+        type_text(stream, "jobs")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"PID {spin_pid}", f"PID {second_spin_pid}"), args.timeout)
+        for process_id in (spin_pid, second_spin_pid):
+            for _ in range(2):
+                count = args.log.read_text(errors="replace").count(
+                    f"termination requested for PID {process_id}"
+                )
+                type_text(stream, f"kill {process_id}")
+                press_key(stream, "ret")
+                wait_for_occurrences(
+                    args.log,
+                    f"termination requested for PID {process_id}",
+                    count + 1,
+                    args.timeout,
+                )
+        for process_id in (spin_pid, second_spin_pid):
+            type_text(stream, f"wait {process_id}")
+            press_key(stream, "ret")
+            wait_for_log(args.log, (f"PID {process_id} exit status: -125",), args.timeout)
+
+        type_text(stream, "test cancel-selftest")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_PROCESS_CANCELLATION_SELFTEST_OK",
+                "SHINU_PROCESS_EXIT_KILL_RACE_OK",
+                "SHINU_TTY_CANCELLED_READER_REACQUIRE_OK",
+                "exit status: 0",
+            ),
+            args.timeout,
+        )
+        if args.cpus > 1:
+            wait_for_log(args.log, ("SHINU_PROCESS_REMOTE_CANCELLATION_OK",), args.timeout)
+
         type_text(stream, "echo 'unmatched")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: unmatched quote",), args.timeout)
@@ -342,6 +498,19 @@ def main() -> int:
         type_text(stream, "cd /")
         press_key(stream, "ret")
 
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        pending_pid = last_background_pid(args.log)
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        orphan_pid = last_background_pid(args.log)
+        type_text(stream, f"kill {pending_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"termination requested for PID {pending_pid}",), args.timeout)
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(
@@ -355,11 +524,46 @@ def main() -> int:
             args.timeout,
         )
 
+        def read_recovery_tasks() -> str:
+            count = args.log.read_text(errors="replace").count("SHINU_SHELL_TASKS_END")
+            type_text(stream, "tasks")
+            press_key(stream, "ret")
+            wait_for_occurrences(args.log, "SHINU_SHELL_TASKS_END", count + 1, args.timeout)
+            return latest_task_table(args.log)
+
+        task_table = ""
+        for _ in range(30):
+            task_table = read_recovery_tasks()
+            pending_visible = f"PID {pending_pid}" in task_table
+            orphan_visible = f"PID {orphan_pid}" in task_table
+            kernel_visible = "KERNEL" in task_table
+            if not pending_visible and orphan_visible and kernel_visible:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(
+                "recovery shell task table did not converge: "
+                f"pending PID {pending_pid} visible={pending_visible}, "
+                f"orphan PID {orphan_pid} visible={orphan_visible}, "
+                f"kernel tasks visible={kernel_visible}; table={task_table!r}"
+            )
+
+        type_text(stream, f"kill {orphan_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_SHELL_KILL_OK",), args.timeout)
+        for _ in range(30):
+            task_table = read_recovery_tasks()
+            if f"PID {orphan_pid}" not in task_table:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("recovery shell termination did not reap the detached user process")
+
     final_log = args.log.read_text(errors="replace")
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
         raise RuntimeError("VFS directory registry invariant diagnostic appeared during userland exit")
 
-    print("QEMU user shell: startup, filesystem syscall EFAULT handling, open-handle/CWD protection, lsof diagnostics, mkdir/touch/write/append/truncate/cat/cp/mv/ls/rm/rmdir, process CWD, spawn/wait, VFAT/UTF-8 listing, error recovery, exit and fallback verified")
+    print("QEMU user shell: foreground execution, pipelines, background jobs, jobs/wait/kill, stdin-at-EOF, owner-CPU cancellation, recovery-shell process supervision and filesystem regressions verified")
     return 0
 
 

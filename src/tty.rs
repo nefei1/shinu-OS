@@ -1,6 +1,6 @@
 use core::{
     cell::UnsafeCell,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{keyboard, scheduler, serial_write};
@@ -55,22 +55,50 @@ struct TtyCell(UnsafeCell<TtyState>);
 unsafe impl Sync for TtyCell {}
 
 static STATE: TtyCell = TtyCell(UnsafeCell::new(TtyState::new()));
-static READER_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Zero means unowned. User PIDs are never zero; u64::MAX identifies a
+// kernel-context reader, which is not subject to user-process cancellation.
+static READER_OWNER: AtomicU64 = AtomicU64::new(0);
 
-struct ReaderGuard;
+struct ReaderGuard {
+    owner: u64,
+}
 
 impl ReaderGuard {
     fn acquire() -> Result<Self, TtyError> {
-        READER_ACTIVE
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map(|_| Self)
+        let owner =
+            scheduler::current_process_id().map_or(u64::MAX, |process_id| process_id.as_raw());
+        READER_OWNER
+            .compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self { owner })
             .map_err(|_| TtyError::ReaderBusy)
     }
 }
 
 impl Drop for ReaderGuard {
     fn drop(&mut self) {
-        READER_ACTIVE.store(false, Ordering::Release);
+        let _ = READER_OWNER.compare_exchange(self.owner, 0, Ordering::Release, Ordering::Relaxed);
+    }
+}
+
+/// Releases a console read abandoned by a terminated user process.
+///
+/// A cancelled task never unwinds its kernel stack, so `ReaderGuard::drop`
+/// cannot run. The scheduler calls this from its process-context reaper only
+/// after the owner CPU has switched away from the task.
+pub fn release_reader_for_process(process_id: u64) {
+    if process_id == 0 || process_id == u64::MAX {
+        return;
+    }
+    if READER_OWNER
+        .compare_exchange(process_id, u64::MAX, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+    {
+        // Keep the gate closed while resetting the canonical buffer. Otherwise
+        // a new reader could enter between releasing the owner and this write.
+        unsafe {
+            *STATE.0.get() = TtyState::new();
+        }
+        READER_OWNER.store(0, Ordering::Release);
     }
 }
 
@@ -88,7 +116,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
     }
 
     let _reader = ReaderGuard::acquire()?;
-    // SAFETY: READER_ACTIVE guarantees that this is the only reader and the
+    // SAFETY: READER_OWNER guarantees that this is the only reader and the
     // IRQ handler never accesses the TTY state.
     let state = unsafe { &mut *STATE.0.get() };
 
@@ -151,9 +179,17 @@ fn reader_gate_self_test() -> bool {
     let second = ReaderGuard::acquire();
     let busy = matches!(second, Err(TtyError::ReaderBusy));
     drop(second);
+    let released = READER_OWNER
+        .compare_exchange(first.owner, 0, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok();
+    if released {
+        unsafe {
+            *STATE.0.get() = TtyState::new();
+        }
+    }
     drop(first);
 
-    busy && ReaderGuard::acquire().is_ok()
+    busy && released && ReaderGuard::acquire().is_ok()
 }
 
 /// Pure boundary checks for the fixed-size canonical line representation.
