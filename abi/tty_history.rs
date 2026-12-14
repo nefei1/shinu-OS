@@ -37,9 +37,7 @@ impl CommandHistory {
         if self.count != 0 {
             let newest = (self.next + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY;
             let previous_length = self.lengths[newest];
-            if previous_length == line.len()
-                && self.entries[newest][..previous_length] == *line
-            {
+            if previous_length == line.len() && self.entries[newest][..previous_length] == *line {
                 self.reset_navigation();
                 return;
             }

@@ -43,7 +43,12 @@ impl Document {
             return 0;
         }
         let newlines = self.bytes.iter().filter(|byte| **byte == b'\n').count();
-        newlines + if self.bytes.last() != Some(&b'\n') { 1 } else { 0 }
+        newlines
+            + if self.bytes.last() != Some(&b'\n') {
+                1
+            } else {
+                0
+            }
     }
 
     fn line_bounds(&self, requested: usize) -> Option<(usize, usize, usize)> {
@@ -111,7 +116,8 @@ impl Document {
         self.bytes.try_reserve(insertion_length).map_err(|_| -12)?;
         let old_length = self.bytes.len();
         self.bytes.resize(new_length, 0);
-        self.bytes.copy_within(offset..old_length, offset + insertion_length);
+        self.bytes
+            .copy_within(offset..old_length, offset + insertion_length);
         self.bytes[offset..offset + insertion_length]
             .copy_from_slice(&insertion[..insertion_length]);
         self.modified = true;
@@ -164,7 +170,11 @@ fn read_line(buffer: &mut [u8; 256]) -> Result<Option<usize>, i64> {
             return Err(result);
         }
         if result == 0 {
-            return if length == 0 { Ok(None) } else { Ok(Some(length)) };
+            return if length == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(length))
+            };
         }
         length += result as usize;
         if buffer[..length].contains(&b'\n') {
@@ -224,7 +234,9 @@ fn parse_number(input: &[u8]) -> Option<usize> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value.checked_mul(10)?.checked_add((*byte - b'0') as usize)?;
+        value = value
+            .checked_mul(10)?
+            .checked_add((*byte - b'0') as usize)?;
     }
     Some(value)
 }
@@ -363,9 +375,7 @@ fn save_document(
         return Err(-16);
     }
     if *pending_temporary_length != 0 {
-        let result = discard_temporary_file(
-            &pending_temporary_path[..*pending_temporary_length],
-        );
+        let result = discard_temporary_file(&pending_temporary_path[..*pending_temporary_length]);
         if result < 0 {
             write_error(b"edit: previous staged file could not be discarded; preserving it\n");
             return Err(result);
@@ -402,7 +412,11 @@ fn save_document(
             *pending_temporary_length = temporary_length;
             write_error(b"edit: failed staging file retained for process-exit cleanup\n");
         }
-        return Err(if write_result < 0 { write_result } else { close_result });
+        return Err(if write_result < 0 {
+            write_result
+        } else {
+            close_result
+        });
     }
 
     let mut publication = TemporaryPublicationResult::empty();
@@ -412,7 +426,8 @@ fn save_document(
         &mut publication,
     );
     if result < 0 {
-        pending_temporary_path[..temporary_length].copy_from_slice(&temporary_path[..temporary_length]);
+        pending_temporary_path[..temporary_length]
+            .copy_from_slice(&temporary_path[..temporary_length]);
         *pending_temporary_length = temporary_length;
         return Err(result);
     }
@@ -435,7 +450,9 @@ fn save_document(
         PUBLICATION_NOT_PUBLISHED => {
             pending_temporary_path[..temporary_length].copy_from_slice(&temporary_path[..temporary_length]);
             *pending_temporary_length = temporary_length;
-            write_error(b"edit: original file is unchanged; staged file retained. Retry with w or wq.\n");
+            write_error(
+                b"edit: original file is unchanged; staged file retained. Retry with w or wq.\n",
+            );
             Ok(false)
         }
         PUBLICATION_RECOVERY_REQUIRED => {
@@ -445,7 +462,9 @@ fn save_document(
             write_error(b"edit: publication state requires manual recovery.\n");
             if publication.temporary_path_length != 0 {
                 write_error(b"staged candidate: ");
-                write_error(&publication.temporary_path[..publication.temporary_path_length as usize]);
+                write_error(
+                    &publication.temporary_path[..publication.temporary_path_length as usize],
+                );
                 write_error(b"\n");
             }
             if publication.backup_path_length != 0 {

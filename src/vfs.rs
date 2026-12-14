@@ -1547,7 +1547,6 @@ pub fn publish_temporary_file_for_process(
     Ok(())
 }
 
-
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {

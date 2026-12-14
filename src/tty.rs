@@ -6,8 +6,8 @@ use core::{
 #[path = "../abi/tty_history.rs"]
 mod history;
 
-use crate::{keyboard, scheduler, serial_write};
 use self::history::CommandHistory;
+use crate::{keyboard, scheduler, serial_write};
 
 pub const LINE_CAPACITY: usize = 256;
 
