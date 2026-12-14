@@ -4428,7 +4428,8 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
             state.tasks[slot].state = TaskState::Terminated;
             state.tasks[slot].exit_code = Some(-255);
             state.tasks[slot].waiting_for = None;
-            state.tasks[slot].waiting_pipe = None;
+            // Keep any pipe waiter identity for safe process-context cleanup.
+
         }
     }
 
