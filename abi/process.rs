@@ -83,6 +83,23 @@ impl SpawnOptions {
     }
 }
 
+// Fail every kernel/userland build if the shared syscall ABI layout drifts.
+const _: () = {
+    assert!(core::mem::size_of::<ProcessRecord>() == 32);
+    assert!(core::mem::offset_of!(ProcessRecord, process_id) == 0);
+    assert!(core::mem::offset_of!(ProcessRecord, owner_cpu) == 8);
+    assert!(core::mem::offset_of!(ProcessRecord, state) == 12);
+    assert!(core::mem::offset_of!(ProcessRecord, exit_code) == 16);
+    assert!(core::mem::offset_of!(ProcessRecord, flags) == 24);
+    assert!(core::mem::size_of::<ProcessSnapshot>() == 280);
+    assert!(core::mem::offset_of!(ProcessSnapshot, records) == 24);
+    assert!(core::mem::size_of::<SpawnOptions>() == 72);
+    assert!(core::mem::offset_of!(SpawnOptions, flags) == 16);
+    assert!(core::mem::offset_of!(SpawnOptions, path_ptr) == 24);
+    assert!(core::mem::offset_of!(SpawnOptions, stdin_read_fd) == 56);
+    assert!(core::mem::offset_of!(SpawnOptions, stdout_write_fd) == 64);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
