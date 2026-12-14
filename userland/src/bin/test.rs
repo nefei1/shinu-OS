@@ -2369,13 +2369,17 @@ fn process_supervision_child_state(process_id: u64) -> Option<(u32, u32)> {
 }
 
 fn process_supervision_wait_state(process_id: u64, states: &[u32]) -> Option<u32> {
-    for _ in 0..250_000 {
+    // Yield between bounded polls so a child pinned to this same CPU can run
+    // and enter the requested Sleeping/Blocked state before the deadline.
+    for _ in 0..500 {
         if let Some((state, owner_cpu)) = process_supervision_child_state(process_id) {
             if states.contains(&state) {
                 return Some(owner_cpu);
             }
         }
-        core::hint::spin_loop();
+        if shinu_userland::sleep_millis(1) < 0 {
+            return None;
+        }
     }
     None
 }
