@@ -238,6 +238,7 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - Shinu is experimental and not suitable as a daily-use operating system.
 - SMP user-mode execution is supported on scheduler-online xAPIC CPUs with pinned tasks and serialized process-context kernel operations. The BSP retains device IRQ routing and the privileged recovery shell. Cross-core TLB shootdown and quarantine-on-timeout are implemented; PCID and task migration remain deferred.
 - Direct disk boot is UEFI x86-64 under QEMU/OVMF only. Physical disks, BIOS direct-disk boot, Secure Boot, TPM measured boot, and real-hardware validation are unsupported.
+- Shinu Switch is designed but not implemented. Its planned Windows companion app and Shinu ring-3 console app use UEFI BootNext; runtime-service and boot-entry contracts are recorded in [ADR 0009](decisions/0009-uefi-runtime-services-after-limine-handoff.md) and [ADR 0010](decisions/0010-shinu-switch-boot-entry-and-application-contract.md). Implementation is gated on the console shutdown/reboot lifecycle.
 - The ESP installer is intentionally restricted to the configured regular-file QEMU image. It uses staged files and recovery copies but cannot promise power-loss-atomic multi-file updates on FAT32.
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
 - AVX remains disabled until extended XSAVE state management is implemented; x2APIC is not enabled.
@@ -254,4 +255,6 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0006: SMP processor bring-up](decisions/0006-smp-processor-bring-up.md)
 - [ADR 0007: SMP user-process execution](decisions/0007-smp-user-process-execution.md)
 - [ADR 0008: User-process supervision and console multitasking](decisions/0008-user-process-supervision.md)
+- [ADR 0009: UEFI Runtime Services after Limine handoff](decisions/0009-uefi-runtime-services-after-limine-handoff.md)
+- [ADR 0010: Shinu Switch boot-entry and application contract](decisions/0010-shinu-switch-boot-entry-and-application-contract.md)
 - [Technical debt register](technical-debt.md)
