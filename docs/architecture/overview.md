@@ -256,5 +256,6 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0007: SMP user-process execution](decisions/0007-smp-user-process-execution.md)
 - [ADR 0008: User-process supervision and console multitasking](decisions/0008-user-process-supervision.md)
 - [ADR 0009: UEFI Runtime Services after Limine handoff](decisions/0009-uefi-runtime-services-after-limine-handoff.md)
-- [ADR 0010: Shinu Switch boot-entry and application contract](decisions/0010-shinu-switch-boot-entry-and-application-contract.md)
+- [ADR 0010: Shinu Switch boot-entry and application contract (superseded for product identity and frontend by ADR 0011)](decisions/0010-shinu-switch-boot-entry-and-application-contract.md)
+- [ADR 0011: Bootlane cross-platform product and delivery](decisions/0011-bootlane-cross-platform-product.md)
 - [Technical debt register](technical-debt.md)
