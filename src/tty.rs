@@ -65,8 +65,8 @@ struct ReaderGuard {
 
 impl ReaderGuard {
     fn acquire() -> Result<Self, TtyError> {
-        let owner = scheduler::current_process_id()
-            .map_or(u64::MAX, |process_id| process_id.as_raw());
+        let owner =
+            scheduler::current_process_id().map_or(u64::MAX, |process_id| process_id.as_raw());
         READER_OWNER
             .compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed)
             .map(|_| Self { owner })
@@ -76,12 +76,7 @@ impl ReaderGuard {
 
 impl Drop for ReaderGuard {
     fn drop(&mut self) {
-        let _ = READER_OWNER.compare_exchange(
-            self.owner,
-            0,
-            Ordering::Release,
-            Ordering::Relaxed,
-        );
+        let _ = READER_OWNER.compare_exchange(self.owner, 0, Ordering::Release, Ordering::Relaxed);
     }
 }
 
@@ -100,7 +95,9 @@ pub fn release_reader_for_process(process_id: u64) {
     {
         // The terminated reader no longer accesses the canonical buffer.
         // Discard its incomplete line so the next reader starts cleanly.
-        unsafe { *STATE.0.get() = TtyState::new(); }
+        unsafe {
+            *STATE.0.get() = TtyState::new();
+        }
     }
 }
 
