@@ -1796,7 +1796,7 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
     let arguments = [b"test.elf\0".as_ptr(), b"shm-tlb-timeout-child\0".as_ptr(), parent_argument.as_ptr()];
-    let child_pid = shinu_userland::spawn(b"/bin/test.elf", &arguments);
+    let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
     if child_pid <= 0 { return 253; }
     let mut ready = [0u8; 9];
     let mut sender = 0u64;
