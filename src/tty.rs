@@ -274,4 +274,3 @@ pub fn self_test_passed() -> bool {
     state.clear_committed_line();
     state.line_length == 0 && state.committed_length == 0 && state.read_offset == 0
 }
-
