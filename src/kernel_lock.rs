@@ -42,30 +42,27 @@ fn acquire_raw() -> Result<usize, LockError> {
 
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
+    if !restore_interrupts {
+        // Keep maskable interrupts enabled for the entire contended wait. A
+        // single-instruction STI window is too fragile for remote TLB/IPI
+        // progress when this CPU is spinning on the global kernel lock.
+        unsafe { asm!("sti", options(nomem, nostack)); }
+    }
     loop {
-        unsafe {
-            asm!("cli", options(nomem, nostack));
-        }
         match OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => {
-                if restore_interrupts {
-                    unsafe {
-                        asm!("sti", options(nomem, nostack));
-                    }
+                if !restore_interrupts {
+                    unsafe { asm!("cli", options(nomem, nostack)); }
                 }
                 return Ok(owner);
             }
             Err(actual) if actual == owner => {
-                if restore_interrupts {
-                    unsafe {
-                        asm!("sti", options(nomem, nostack));
-                    }
+                if !restore_interrupts {
+                    unsafe { asm!("cli", options(nomem, nostack)); }
                 }
                 return Err(LockError::RecursiveAcquisition);
             }
-            Err(_) => unsafe {
-                asm!("sti", "pause", "cli", options(nomem, nostack));
-            },
+            Err(_) => core::hint::spin_loop(),
         }
     }
 }
