@@ -1632,6 +1632,10 @@ pub fn start() -> Result<(), SchedulerError> {
         return Err(SchedulerError::AlreadyStarted);
     }
 
+    // Prefer the first scheduler-online AP for the first user process when
+    // available, keeping CPU 0 responsive for the privileged recovery shell
+    // and device IRQs. A BSP-only machine naturally falls back to CPU 0.
+    state.next_cpu_assignment = 1;
     state.active = true;
     crate::smp::set_bsp_scheduler_online(true);
     Ok(())

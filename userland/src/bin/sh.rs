@@ -1281,7 +1281,12 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         run_filesystem_mutation_self_test();
     }
 
+    let shell_cpu = runtime::current_cpu_id();
+    if shell_cpu > 0 {
+        let _ = runtime::write_all(STDOUT, b"SHINU_SMP_USER_SHELL_AP=1\n");
+    }
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
+    let mut cross_cpu_input_reported = false;
     let buffers = unsafe { &mut *SHELL_BUFFERS.0.get() };
     let input = &mut buffers.input;
     let command_buffers = &mut buffers.command_buffers;
@@ -1300,6 +1305,10 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 continue;
             }
         };
+        if length > 0 && shell_cpu > 0 && !cross_cpu_input_reported {
+            let _ = runtime::write_all(STDOUT, b"SHINU_SMP_CROSS_CPU_INPUT_OK\n");
+            cross_cpu_input_reported = true;
+        }
         if length == 0 {
             continue;
         }
