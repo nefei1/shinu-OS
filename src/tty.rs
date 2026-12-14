@@ -6,7 +6,6 @@ use core::{
 use crate::{keyboard, scheduler, serial_write};
 
 pub const LINE_CAPACITY: usize = 256;
-const HISTORY_CAPACITY: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TtyError {
@@ -20,13 +19,6 @@ struct TtyState {
     line_length: usize,
     committed_length: usize,
     read_offset: usize,
-    history: [[u8; LINE_CAPACITY]; HISTORY_CAPACITY],
-    history_lengths: [usize; HISTORY_CAPACITY],
-    history_next: usize,
-    history_count: usize,
-    history_cursor: Option<usize>,
-    history_draft: [u8; LINE_CAPACITY],
-    history_draft_length: usize,
 }
 
 impl TtyState {
@@ -36,86 +28,7 @@ impl TtyState {
             line_length: 0,
             committed_length: 0,
             read_offset: 0,
-            history: [[0; LINE_CAPACITY]; HISTORY_CAPACITY],
-            history_lengths: [0; HISTORY_CAPACITY],
-            history_next: 0,
-            history_count: 0,
-            history_cursor: None,
-            history_draft: [0; LINE_CAPACITY],
-            history_draft_length: 0,
         }
-    }
-
-    fn reset_input(&mut self) {
-        self.line_length = 0;
-        self.committed_length = 0;
-        self.read_offset = 0;
-        self.history_cursor = None;
-        self.history_draft_length = 0;
-    }
-
-    fn remember_submitted_line(&mut self) {
-        if self.line_length == 0 {
-            self.history_cursor = None;
-            self.history_draft_length = 0;
-            return;
-        }
-        if self.history_count != 0 {
-            let newest = (self.history_next + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY;
-            if self.history_lengths[newest] == self.line_length
-                && self.history[newest][..self.line_length] == self.line[..self.line_length]
-            {
-                self.history_cursor = None;
-                self.history_draft_length = 0;
-                return;
-            }
-        }
-        self.history[self.history_next][..self.line_length]
-            .copy_from_slice(&self.line[..self.line_length]);
-        self.history_lengths[self.history_next] = self.line_length;
-        self.history_next = (self.history_next + 1) % HISTORY_CAPACITY;
-        self.history_count = (self.history_count + 1).min(HISTORY_CAPACITY);
-        self.history_cursor = None;
-        self.history_draft_length = 0;
-    }
-
-    fn navigate_history(&mut self, older: bool) -> Option<usize> {
-        if self.committed_length != 0 || self.history_count == 0 {
-            return None;
-        }
-        let next_cursor = if older {
-            match self.history_cursor {
-                None => {
-                    self.history_draft[..self.line_length]
-                        .copy_from_slice(&self.line[..self.line_length]);
-                    self.history_draft_length = self.line_length;
-                    Some(0)
-                }
-                Some(cursor) if cursor + 1 < self.history_count => Some(cursor + 1),
-                Some(_) => return None,
-            }
-        } else {
-            match self.history_cursor {
-                Some(cursor) if cursor > 0 => Some(cursor - 1),
-                Some(0) => None,
-                None => return None,
-                Some(_) => return None,
-            }
-        };
-        let old_length = self.line_length;
-        self.history_cursor = next_cursor;
-        if let Some(cursor) = next_cursor {
-            let index = (self.history_next + HISTORY_CAPACITY - 1 - cursor) % HISTORY_CAPACITY;
-            let length = self.history_lengths[index];
-            self.line[..length].copy_from_slice(&self.history[index][..length]);
-            self.line_length = length;
-        } else {
-            let length = self.history_draft_length;
-            self.line[..length].copy_from_slice(&self.history_draft[..length]);
-            self.line_length = length;
-            self.history_draft_length = 0;
-        }
-        Some(old_length)
     }
 
     fn append_printable(&mut self, character: u8) -> bool {
@@ -129,7 +42,9 @@ impl TtyState {
     }
 
     fn clear_committed_line(&mut self) {
-        self.reset_input();
+        self.line_length = 0;
+        self.committed_length = 0;
+        self.read_offset = 0;
     }
 }
 
@@ -181,7 +96,7 @@ pub fn release_reader_for_process(process_id: u64) {
         // Keep the gate closed while resetting the canonical buffer. Otherwise
         // a new reader could enter between releasing the owner and this write.
         unsafe {
-            (&mut *STATE.0.get()).reset_input();
+            *STATE.0.get() = TtyState::new();
         }
         READER_OWNER.store(0, Ordering::Release);
     }
@@ -204,8 +119,6 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
     // SAFETY: READER_OWNER guarantees that this is the only reader and the
     // IRQ handler never accesses the TTY state.
     let state = unsafe { &mut *STATE.0.get() };
-    state.history_cursor = None;
-    state.history_draft_length = 0;
 
     loop {
         if state.read_offset < state.committed_length {
@@ -229,19 +142,6 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
         if event.state != crate::input::KeyState::Pressed {
             continue;
         }
-        match event.code {
-            crate::input::KeyCode::Up | crate::input::KeyCode::Down => {
-                let older = event.code == crate::input::KeyCode::Up;
-                if let Some(old_length) = state.navigate_history(older) {
-                    for _ in 0..old_length {
-                        serial_write(b"\x08 \x08");
-                    }
-                    serial_write(&state.line[..state.line_length]);
-                }
-                continue;
-            }
-            _ => {}
-        }
         let Some(character) = event.character else {
             continue;
         };
@@ -249,15 +149,12 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
         match character {
             b'\n' => {
                 // The input buffer reserves its final byte for the newline.
-                state.remember_submitted_line();
                 state.line[state.line_length] = b'\n';
                 state.committed_length = state.line_length + 1;
                 state.read_offset = 0;
                 serial_write(b"\r\n");
             }
             0x08 => {
-                state.history_cursor = None;
-                state.history_draft_length = 0;
                 if state.line_length > 0 {
                     state.line_length -= 1;
                     serial_write(b"\x08 \x08");
@@ -267,8 +164,6 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
                 // Keep one byte available for Enter; excess printable input is
                 // discarded until this line is committed.
                 if state.append_printable(character) {
-                    state.history_cursor = None;
-                    state.history_draft_length = 0;
                     serial_write(&[character]);
                 }
             }
@@ -340,4 +235,58 @@ pub fn self_test_passed() -> bool {
     }
     state.clear_committed_line();
     state.line_length == 0 && state.committed_length == 0 && state.read_offset == 0
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_navigation_preserves_the_unsubmitted_draft() {
+        let mut state = TtyState::new();
+        state.line[..4].copy_from_slice(b"draft");
+        state.line_length = 4;
+        state.remember_submitted_line();
+        state.line[..5].copy_from_slice(b"older");
+        state.line_length = 5;
+        state.remember_submitted_line();
+        state.line[..5].copy_from_slice(b"draft");
+        state.line_length = 5;
+
+        assert_eq!(state.navigate_history(true), Some(5));
+        assert_eq!(&state.line[..state.line_length], b"older");
+        assert_eq!(state.navigate_history(true), None);
+        assert_eq!(state.navigate_history(false), Some(5));
+        assert_eq!(&state.line[..state.line_length], b"draft");
+    }
+
+    #[test]
+    fn history_is_bounded_and_consecutive_duplicates_are_ignored() {
+        let mut state = TtyState::new();
+        for index in 0..HISTORY_CAPACITY + 3 {
+            state.line_length = 1;
+            state.line[0] = b'a' + index as u8;
+            state.remember_submitted_line();
+        }
+        assert_eq!(state.history_count, HISTORY_CAPACITY);
+        let newest = (state.history_next + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY;
+        let newest_byte = state.history[newest][0];
+        state.line[0] = newest_byte;
+        state.line_length = 1;
+        state.remember_submitted_line();
+        assert_eq!(state.history_count, HISTORY_CAPACITY);
+        assert_eq!(state.history[(state.history_next + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY][0], newest_byte);
+    }
+
+    #[test]
+    fn empty_history_and_navigation_boundaries_are_harmless() {
+        let mut state = TtyState::new();
+        assert_eq!(state.navigate_history(true), None);
+        assert_eq!(state.navigate_history(false), None);
+        state.line[..3].copy_from_slice(b"abc");
+        state.line_length = 3;
+        assert_eq!(state.navigate_history(true), None);
+        assert_eq!(&state.line[..3], b"abc");
+    }
 }
