@@ -448,7 +448,8 @@ fn save_document(
             Ok(true)
         }
         PUBLICATION_NOT_PUBLISHED => {
-            pending_temporary_path[..temporary_length].copy_from_slice(&temporary_path[..temporary_length]);
+            pending_temporary_path[..temporary_length]
+                .copy_from_slice(&temporary_path[..temporary_length]);
             *pending_temporary_length = temporary_length;
             write_error(
                 b"edit: original file is unchanged; staged file retained. Retry with w or wq.\n",
