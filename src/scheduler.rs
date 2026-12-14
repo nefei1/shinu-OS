@@ -888,6 +888,10 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) {
     close_terminated_user_io(state, slot);
+    // wait() can consume a cancelled child's completion before the deferred
+    // reaper runs. Release its abandoned canonical-TTY read before clearing
+    // the PID below, otherwise the reader gate would retain an unreachable owner.
+    crate::tty::release_reader_for_process(state.tasks[slot].process_id);
 
     let heap_owned = state.tasks[slot]
         .user_heap_page_owners.iter().filter(|owner| owner.is_some()).count();

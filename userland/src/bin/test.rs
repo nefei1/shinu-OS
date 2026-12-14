@@ -2620,6 +2620,19 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_12\n"); return false;
     }
 
+    // wait() may reap this task directly. A second reader must still acquire
+    // the canonical TTY gate after the first blocked reader was cancelled.
+    let input_gate_probe = process_supervision_spawn(b"blocked-input-child\0", None, None, None);
+    if input_gate_probe <= 0 {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_24\n"); return false;
+    }
+    let owner = process_supervision_wait_state(input_gate_probe as u64, &[State::Blocked as u32]);
+    remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
+    if owner.is_none() || !process_supervision_cancel_and_wait(input_gate_probe as u64) {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_25\n"); return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TTY_CANCELLED_READER_REACQUIRE_OK\n");
+
     let ipc_blocked = process_supervision_spawn(
         b"blocked-ipc-child\0", Some(parent_pid), None, None,
     );

@@ -436,6 +436,7 @@ def main() -> int:
             (
                 "SHINU_PROCESS_CANCELLATION_SELFTEST_OK",
                 "SHINU_PROCESS_EXIT_KILL_RACE_OK",
+                "SHINU_TTY_CANCELLED_READER_REACQUIRE_OK",
                 "exit status: 0",
             ),
             args.timeout,
