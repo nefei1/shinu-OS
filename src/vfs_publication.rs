@@ -176,7 +176,7 @@ mod tests {
         Fat32,
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     struct FileRecord {
         object_id: u64,
         directory_entry_id: u64,
@@ -337,7 +337,12 @@ mod tests {
             let mut backend = FakeBackend::new(kind, true);
             let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
             assert_eq!(result.outcome, PublicationOutcome::Published);
-            assert_eq!(backend.file(b"target").unwrap().object_id, 2);
+            let published = backend.file(b"target").unwrap();
+            assert_eq!(published.object_id, 2);
+            match kind {
+                BackendKind::Jfs => assert_eq!(published.directory_entry_id, 20),
+                BackendKind::Fat32 => assert_ne!(published.directory_entry_id, 20),
+            }
             assert_eq!(backend.file(b"backup"), None);
             assert_eq!(backend.file(b"stage"), None);
         });

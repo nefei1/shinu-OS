@@ -1,5 +1,9 @@
 use alloc::string::String;
 
+#[path = "vfs_publication.rs"]
+mod publication;
+use publication::{PathState, PublicationOps, PublicationOutcome};
+
 use core::{
     cell::UnsafeCell,
     hint::spin_loop,
@@ -1318,9 +1322,7 @@ fn set_publication_observations<B: BlockDevice>(
     }
 }
 
-/// Publishes a process-owned temporary sibling while holding the VFS namespace lock.
-/// The output distinguishes completed publication, restored original state, and
-/// uncertain states whose candidate files must be retained for manual recovery.
+// Adapter that lets the shared publication state machine operate on the mounted volume.
 struct MountedVolumePublicationOps<'a> {
     volume: &'a mut MountedVolume,
     device: &'a mut VirtioBlockDevice,
@@ -1346,6 +1348,9 @@ impl PublicationOps for MountedVolumePublicationOps<'_> {
     }
 }
 
+/// Publishes a process-owned temporary sibling while holding the VFS namespace lock.
+/// The output distinguishes completed publication, restored original state, and
+/// uncertain states whose candidate files must be retained for manual recovery.
 pub fn publish_temporary_file_for_process(
     owner_pid: u64,
     temporary_path: &[u8],
