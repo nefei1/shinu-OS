@@ -6,8 +6,8 @@ The project is under active kernel and userland development. It can boot through
 
 ## What works today
 
-- A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive BSP-only scheduling foundations.
-- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; APs remain idle and shared kernel services remain BSP-only.
+- A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive per-CPU scheduling for pinned ring-3 processes. Process-context kernel entry is serialized by an IRQ-aware global lock.
+- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing and the privileged recovery shell remain BSP-owned.
 - Isolated ring-3 ELF64 processes, a TTY, a user shell, and a small freestanding Rust userland.
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
 - Bounded process IPC, shared-memory objects, anonymous mappings, and pipes.
@@ -92,4 +92,6 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 - [ADR 0003: EFI System Partition and JFS root](docs/architecture/decisions/0003-efi-system-partition-and-jfs-root.md)
 - [ADR 0004: Built-in userland and first-boot installation](docs/architecture/decisions/0004-userland-bootstrap.md)
 - [ADR 0005: UEFI disk boot](docs/architecture/decisions/0005-uefi-disk-boot.md)
+- [ADR 0006: SMP processor bring-up](docs/architecture/decisions/0006-smp-processor-bring-up.md)
+- [ADR 0007: SMP user-process execution](docs/architecture/decisions/0007-smp-user-process-execution.md)
 - [Technical debt register](docs/architecture/technical-debt.md)

@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from qemu_wait_for_markers import run_until_markers
+
+
+class QemuWaitForMarkersTests(unittest.TestCase):
+    def test_stops_a_live_process_after_all_markers_appear(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "serial.log"
+            command = [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; import os, sys, time; "
+                "Path(sys.argv[1]).write_text('BOOT_READY\\nSHELL_READY\\n'); "
+                "os.close(1); os.close(2); time.sleep(30)",
+                str(log),
+            ]
+            started = time.monotonic()
+            self.assertEqual(
+                run_until_markers(command, log, ("BOOT_READY", "SHELL_READY"), 3), 0
+            )
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_fails_if_process_exits_before_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "serial.log"
+            self.assertEqual(
+                run_until_markers([sys.executable, "-c", "pass"], log, ("READY",), 3),
+                1,
+            )
+
+    def test_fails_and_stops_process_when_deadline_expires(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "serial.log"
+            command = [
+                sys.executable,
+                "-c",
+                "import os, time; os.close(1); os.close(2); time.sleep(30)",
+            ]
+            started = time.monotonic()
+            self.assertEqual(run_until_markers(command, log, ("NEVER",), 0.2), 1)
+            self.assertLess(time.monotonic() - started, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
