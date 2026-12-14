@@ -114,20 +114,26 @@ mod tests {
             stdout_write_fd: u64::MAX,
         };
         assert!(options.valid_header());
-        assert!(!SpawnOptions {
-            version: 2,
-            ..options
-        }
-        .valid_header());
-        assert!(!SpawnOptions {
-            flags: 2,
-            ..options
-        }
-        .valid_header());
-        assert!(!SpawnOptions {
-            size: 64,
-            ..options
-        }
-        .valid_header());
+        assert!(
+            !SpawnOptions {
+                version: 2,
+                ..options
+            }
+            .valid_header()
+        );
+        assert!(
+            !SpawnOptions {
+                flags: 2,
+                ..options
+            }
+            .valid_header()
+        );
+        assert!(
+            !SpawnOptions {
+                size: 64,
+                ..options
+            }
+            .valid_header()
+        );
     }
 }
