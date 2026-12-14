@@ -43,17 +43,23 @@ fn acquire_raw() -> Result<usize, LockError> {
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
     loop {
-        unsafe { asm!("cli", options(nomem, nostack)); }
+        unsafe {
+            asm!("cli", options(nomem, nostack));
+        }
         match OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => {
                 if restore_interrupts {
-                    unsafe { asm!("sti", options(nomem, nostack)); }
+                    unsafe {
+                        asm!("sti", options(nomem, nostack));
+                    }
                 }
                 return Ok(owner);
             }
             Err(actual) if actual == owner => {
                 if restore_interrupts {
-                    unsafe { asm!("sti", options(nomem, nostack)); }
+                    unsafe {
+                        asm!("sti", options(nomem, nostack));
+                    }
                 }
                 return Err(LockError::RecursiveAcquisition);
             }
@@ -66,12 +72,16 @@ fn acquire_raw() -> Result<usize, LockError> {
 
 fn release_raw(owner: usize) -> bool {
     let restore_interrupts = interrupts_enabled();
-    unsafe { asm!("cli", options(nomem, nostack)); }
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
     let released = OWNER
         .compare_exchange(owner, UNLOCKED, Ordering::Release, Ordering::Relaxed)
         .is_ok();
     if restore_interrupts {
-        unsafe { asm!("sti", options(nomem, nostack)); }
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
     }
     released
 }
@@ -106,12 +116,16 @@ pub fn try_acquire_irq() -> Option<KernelLockGuard> {
 pub fn suspend_current() -> bool {
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
-    unsafe { asm!("cli", options(nomem, nostack)); }
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
     let suspended = OWNER
         .compare_exchange(owner, UNLOCKED, Ordering::Release, Ordering::Relaxed)
         .is_ok();
     if restore_interrupts {
-        unsafe { asm!("sti", options(nomem, nostack)); }
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
     }
     suspended
 }

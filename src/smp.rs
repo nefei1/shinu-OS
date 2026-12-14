@@ -823,7 +823,9 @@ pub(crate) fn publish_scheduler_online() -> bool {
     let Some(local) = current_cpu() else {
         return false;
     };
-    let generation = local.scheduler_activation_generation.load(Ordering::Acquire);
+    let generation = local
+        .scheduler_activation_generation
+        .load(Ordering::Acquire);
     if generation == 0
         || generation != SCHEDULER_ACTIVATION_GENERATION.load(Ordering::Acquire)
         || local.state() != CpuState::Online
