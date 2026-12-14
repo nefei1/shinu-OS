@@ -10,7 +10,8 @@ The project is under active kernel and userland development. It can boot through
 - Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing and the privileged recovery shell remain BSP-owned.
 - Isolated ring-3 ELF64 processes, a TTY, a user shell, and a small freestanding Rust userland.
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
-- Bounded process IPC, shared-memory objects, anonymous mappings, and pipes.
+- Bounded process IPC, shared-memory objects, anonymous mappings, and pipes; remote TLB shootdown and quarantine-on-timeout protect shared backing frames.
+- QEMU coverage includes opt-in AP late-entry and remote TLB acknowledgement fault-injection scenarios; the test hooks are absent from normal kernel builds.
 - A framebuffer text console and basic PS/2 keyboard and pointer input.
 - ISO-first boot and direct UEFI boot from the configured QEMU disk image, with persistent JFS data.
 

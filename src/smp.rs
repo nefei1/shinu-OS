@@ -143,6 +143,16 @@ static AP_TIMEOUT_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
 static AP_TIMEOUT_TEST_AP_ENTERED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_TIMEOUT_TEST_AP_OBSERVED_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static TLB_ACK_TIMEOUT_TEST_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static TLB_ACK_TIMEOUT_TEST_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct RawMpRespData {
@@ -292,8 +302,19 @@ pub fn handle_ipi() {
                     core::arch::asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags));
                     core::arch::asm!("mov cr3, {}", in(reg) root, options(nomem, nostack, preserves_flags));
                 }
-                local.tlb_ack_generation.store(request, Ordering::Release);
-                TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+                #[cfg(feature = "smp-test-hooks")]
+                let suppress_ack = {
+                    if TLB_ACK_TIMEOUT_TEST_ARMED.swap(false, Ordering::AcqRel) {
+                        TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.store(request, Ordering::Release);
+                    }
+                    TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.load(Ordering::Acquire) == request
+                };
+                #[cfg(not(feature = "smp-test-hooks"))]
+                let suppress_ack = false;
+                if !suppress_ack {
+                    local.tlb_ack_generation.store(request, Ordering::Release);
+                    TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+                }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
         }
@@ -561,6 +582,35 @@ pub fn cpu_failed(index: usize) -> bool {
 
 pub fn tlb_shootdown_acknowledgements() -> u64 {
     TLB_SHOOTDOWN_ACK_COUNT.load(Ordering::Acquire)
+}
+
+pub fn set_tlb_ack_timeout_test_requested(requested: bool) {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        TLB_ACK_TIMEOUT_TEST_REQUESTED.store(requested, Ordering::Release);
+        TLB_ACK_TIMEOUT_TEST_ARMED.store(false, Ordering::Release);
+        TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.store(0, Ordering::Release);
+    }
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let _ = requested;
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn arm_tlb_ack_timeout_test() -> bool {
+    if !TLB_ACK_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+        || CPU_COUNT.load(Ordering::Acquire) != 2
+        || scheduler_online_cpu_count() != 2
+    {
+        return false;
+    }
+    TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.store(0, Ordering::Release);
+    TLB_ACK_TIMEOUT_TEST_ARMED.store(true, Ordering::Release);
+    true
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn tlb_ack_timeout_test_suppressed() -> bool {
+    TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.load(Ordering::Acquire) != 0
 }
 
 pub fn scheduler_online_cpu_count() -> usize {
@@ -915,15 +965,21 @@ pub fn start_aps(
     info: &AcpiInfo,
     stack_size_supported: bool,
     timeout_test_requested: bool,
+    timeout_test_late_entry_requested: bool,
 ) -> SmpSummary {
     #[cfg(feature = "smp-test-hooks")]
     {
         AP_TIMEOUT_TEST_AP_ENTERED.store(false, Ordering::Relaxed);
         AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.store(false, Ordering::Relaxed);
+        AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.store(timeout_test_late_entry_requested, Ordering::Release);
+        AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.store(false, Ordering::Release);
         AP_TIMEOUT_TEST_REQUESTED.store(timeout_test_requested, Ordering::Release);
     }
     #[cfg(not(feature = "smp-test-hooks"))]
-    let _ = timeout_test_requested;
+    {
+        let _ = timeout_test_requested;
+        let _ = timeout_test_late_entry_requested;
+    }
 
     let discovered = CPU_COUNT.load(Ordering::Acquire);
     if discovered <= 1
@@ -963,7 +1019,7 @@ pub fn start_aps(
             continue;
         }
         let mp_info = unsafe { &*(pointer as *const MpInfo) };
-        mp_info.bootstrap(ap_entry, index as u64);
+        mp_info.bootstrap(ap_entry_dispatch, index as u64);
     }
 
     for index in 1..discovered {
@@ -1035,6 +1091,15 @@ pub fn finish_ap_timeout_test() -> Option<bool> {
         return Some(false);
     }
 
+    if AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire) {
+        let ap_failed_before_entry =
+            local_at(1).is_some_and(|local| local.state() == CpuState::Failed);
+        if !ap_failed_before_entry {
+            return Some(false);
+        }
+        AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.store(true, Ordering::Release);
+    }
+
     for _ in 0..AP_TIMEOUT_TEST_HANDSHAKE_TIMEOUT {
         if AP_TIMEOUT_TEST_AP_ENTERED.load(Ordering::Acquire)
             && AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.load(Ordering::Acquire)
@@ -1075,6 +1140,22 @@ fn offline_halt() -> ! {
             core::arch::asm!("cli", "hlt", options(nomem, nostack));
         }
     }
+}
+
+unsafe extern "C" fn ap_entry_dispatch(info: &MpInfo) -> ! {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        unsafe { core::arch::asm!("cli", options(nomem, nostack)); }
+        if info.extra_argument() == 1
+            && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+            && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)
+        {
+            while !AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.load(Ordering::Acquire) {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    unsafe { ap_entry(info) }
 }
 
 unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {

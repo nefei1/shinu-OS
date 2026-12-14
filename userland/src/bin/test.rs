@@ -1763,6 +1763,70 @@ fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
     }
 }
 
+fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || shinu_userland::ipc_send(parent_pid, b"tlb-ready") != 9 { return 246; }
+    let mut message = [0u8; 8];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 8
+        || sender != parent_pid { return 247; }
+    let handle = u64::from_le_bytes(message);
+    let mut base = 0u64;
+    let mut size = 0u64;
+    if shinu_userland::shm_map(handle, &mut base, &mut size) != 0 || size != 4096 { return 248; }
+    unsafe { (base as *mut u8).write_volatile(b'T'); }
+    let cpu_id = shinu_userland::current_cpu_id();
+    if cpu_id < 0 { return 249; }
+    let mut response = [0u8; 16];
+    response[..8].copy_from_slice(&base.to_le_bytes());
+    response[8..].copy_from_slice(&(cpu_id as u64).to_le_bytes());
+    if shinu_userland::ipc_send(parent_pid, &response) != 16 { return 250; }
+    loop {
+        black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
+        core::hint::spin_loop();
+    }
+}
+
+fn run_tlb_ack_timeout_self_test() -> i64 {
+    let parent_pid = shinu_userland::getpid();
+    let parent_cpu = shinu_userland::current_cpu_id();
+    if parent_pid <= 0 || parent_cpu < 0 { return 251; }
+    let handle = shinu_userland::shm_create(4096);
+    if handle <= 0 { return 252; }
+    let mut parent_argument = [0u8; 21];
+    write_pid_argument(parent_pid as u64, &mut parent_argument);
+    let arguments = [b"test.elf\0".as_ptr(), b"shm-tlb-timeout-child\0".as_ptr(), parent_argument.as_ptr()];
+    let child_pid = shinu_userland::spawn(b"/bin/test.elf", &arguments);
+    if child_pid <= 0 { return 253; }
+    let mut ready = [0u8; 9];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 9
+        || sender != child_pid as u64 || &ready != b"tlb-ready" { return 254; }
+    let child_handle = shinu_userland::shm_grant(
+        child_pid as u64, handle as u64,
+        shinu_userland::SHM_RIGHT_READ | shinu_userland::SHM_RIGHT_WRITE,
+    );
+    if child_handle <= 0
+        || shinu_userland::ipc_send(child_pid as u64, &(child_handle as u64).to_le_bytes()) != 8 {
+        return 255;
+    }
+    let mut response = [0u8; 16];
+    if shinu_userland::ipc_receive(&mut response, Some(&mut sender), 0) != 16
+        || sender != child_pid as u64 { return 256; }
+    let child_base = u64::from_le_bytes(response[..8].try_into().unwrap());
+    let child_cpu = u64::from_le_bytes(response[8..].try_into().unwrap());
+    if child_base == 0 || child_cpu == parent_cpu as u64 { return 257; }
+    if raw_syscall(35, 1, 0) != 0 { return 258; }
+    if shinu_userland::shm_revoke(handle as u64) != -5 { return 259; }
+    let mut child_status = 0i64;
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
+        return 260;
+    }
+    if raw_syscall(35, 2, 0) != 0 { return 261; }
+    let _ = write_all(STDOUT, b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK\n");
+    0
+}
+
 fn shared_memory_hold_object(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_allow(parent_pid) != 0 {
         return 156;
@@ -2248,6 +2312,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
     let arguments = unsafe { slice::from_raw_parts(argv, argc) };
     if argc == 2 {
+        if argument_equals(arguments[1], b"tlb-timeout-selftest") {
+            return run_tlb_ack_timeout_self_test();
+        }
         if argument_equals(arguments[1], b"pipe-producer") { return pipe_producer(); }
         if argument_equals(arguments[1], b"pipe-copy") { return pipe_copy(); }
         if argument_equals(arguments[1], b"pipe-consumer") { return pipe_consumer(); }
@@ -2316,6 +2383,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-revoke-child") {
         return parse_pid_argument(arguments[2]).map_or(139, shared_memory_revoke_child);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"shm-tlb-timeout-child") {
+        return parse_pid_argument(arguments[2]).map_or(262, tlb_ack_timeout_child);
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-hold-object") {
         return parse_pid_argument(arguments[2]).map_or(149, shared_memory_hold_object);

@@ -3446,6 +3446,22 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
     Ok(revoked)
 }
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn tlb_ack_timeout_quarantine_valid() -> bool {
+    let state = unsafe { &*SCHEDULER.0.get() };
+    dynamic_user_page_accounting_valid(state)
+        && state.shared_objects.iter().any(|object| {
+            if !object.active || !object.quarantined || object.handle_count == 0 || object.page_count == 0 {
+                return false;
+            }
+            let owned_frames = object.frames[..object.page_count].iter()
+                .filter(|&&address| address != 0).count();
+            owned_frames == object.page_count
+                && state.shared_pages >= owned_frames
+                && state.dynamic_user_pages >= owned_frames
+        })
+}
+
 /// Returns the opaque PID of the currently running user process.
 pub fn current_process_id() -> Option<ProcessId> {
     let restore_interrupts = !interrupts_are_disabled();

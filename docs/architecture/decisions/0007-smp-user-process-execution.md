@@ -87,7 +87,9 @@ The implementation is not complete until the following are demonstrated by host-
 - Cross-CPU child wait/exit, IPC, pipe wakeup, input notification, and shared-memory revoke work without lost wakeups or stale ownership.
 - Timer/reschedule handlers never spin on the kernel lock; a remote TLB IPI remains serviceable while another CPU waits to acquire the lock.
 - TLB acknowledgements are generation-specific, and backing frames are retained until all required acknowledgements arrive.
+- A deterministic QEMU fault-injection test suppresses one remote TLB acknowledgement while another CPU runs the affected address space; the revoke syscall returns a bounded error and the shared-object frames remain allocated and quota-charged.
 - AP timer calibration failure and AP startup-timeout fault injection preserve BSP kernel-ready and shell-ready operation.
+- A separate late-entry QEMU scenario delays the real AP entry function until after the BSP commits the AP's Failed state; the AP remains offline and BSP startup completes normally.
 - Existing one-CPU, storage, filesystem, userland, input, exception, provisioning, and direct-UEFI regressions remain green.
 
-**Implementation status:** this ADR records the accepted target architecture. The current main implementation remains BSP-only until the full SMP-02 acceptance criteria are met.
+**Implementation status:** the feature implementation provides pinned ring-3 scheduling, serialized kernel entry, per-CPU timers, cross-CPU TLB shootdown, and quarantine-on-timeout. The isolated QEMU fault-injection scenarios verify the rare failure paths independently of successful SMP boot.

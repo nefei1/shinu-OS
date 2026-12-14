@@ -43,6 +43,8 @@ const SYSCALL_VM_UNMAP: u64 = 31;
 const SYSCALL_PIPE: u64 = 32;
 const SYSCALL_SPAWN_WITH_STDIO: u64 = 33;
 const SYSCALL_SMP_INFO: u64 = 34;
+#[cfg(feature = "smp-test-hooks")]
+const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
 const MAX_WRITE_LENGTH: u64 = 256;
 const MAX_PATH_LENGTH: u64 = 255;
@@ -342,6 +344,18 @@ pub extern "C" fn dispatch(frame: *const u64) {
                     .map_or(ERROR_NOT_PERMITTED, |cpu| cpu as u64),
                 1 => crate::smp::scheduler_online_cpu_count() as u64,
                 2 => crate::smp::scheduler_online_cpu_mask(),
+                _ => ERROR_INVALID_ARGUMENT,
+            };
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        #[cfg(feature = "smp-test-hooks")]
+        SYSCALL_SMP_TEST_HOOK => {
+            let result = match first_argument {
+                1 => if crate::smp::arm_tlb_ack_timeout_test() { 0 } else { ERROR_NOT_PERMITTED },
+                2 => {
+                    if crate::smp::tlb_ack_timeout_test_suppressed()
+                        && scheduler::tlb_ack_timeout_quarantine_valid() { 0 } else { ERROR_IO }
+                }
                 _ => ERROR_INVALID_ARGUMENT,
             };
             unsafe { frame.add(14).write_volatile(result); }
