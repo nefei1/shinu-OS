@@ -672,12 +672,7 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         .tlb_request_generation
         .store(generation, Ordering::Release);
     if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
-        report_tlb_shootdown_failure(
-            b"IPI_SEND_FAILED",
-            index,
-            generation,
-            Some(local.lapic_id),
-        );
+        report_tlb_shootdown_failure(b"IPI_SEND_FAILED", index, generation, Some(local.lapic_id));
         return false;
     }
     for _ in 0..IPI_ACK_TIMEOUT {
@@ -686,12 +681,7 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
-    report_tlb_shootdown_failure(
-        b"ACK_TIMEOUT",
-        index,
-        generation,
-        Some(local.lapic_id),
-    );
+    report_tlb_shootdown_failure(b"ACK_TIMEOUT", index, generation, Some(local.lapic_id));
     false
 }
 
