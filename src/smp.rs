@@ -305,7 +305,8 @@ pub fn handle_ipi() {
                 #[cfg(feature = "smp-test-hooks")]
                 let suppress_ack = {
                     if TLB_ACK_TIMEOUT_TEST_ARMED.swap(false, Ordering::AcqRel) {
-                        TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.store(request, Ordering::Release);
+                        TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION
+                            .store(request, Ordering::Release);
                     }
                     TLB_ACK_TIMEOUT_TEST_SUPPRESSED_GENERATION.load(Ordering::Acquire) == request
                 };
@@ -971,7 +972,8 @@ pub fn start_aps(
     {
         AP_TIMEOUT_TEST_AP_ENTERED.store(false, Ordering::Relaxed);
         AP_TIMEOUT_TEST_AP_OBSERVED_FAILED.store(false, Ordering::Relaxed);
-        AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.store(timeout_test_late_entry_requested, Ordering::Release);
+        AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED
+            .store(timeout_test_late_entry_requested, Ordering::Release);
         AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.store(false, Ordering::Release);
         AP_TIMEOUT_TEST_REQUESTED.store(timeout_test_requested, Ordering::Release);
     }
@@ -1145,7 +1147,9 @@ fn offline_halt() -> ! {
 unsafe extern "C" fn ap_entry_dispatch(info: &MpInfo) -> ! {
     #[cfg(feature = "smp-test-hooks")]
     {
-        unsafe { core::arch::asm!("cli", options(nomem, nostack)); }
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
         if info.extra_argument() == 1
             && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
             && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)

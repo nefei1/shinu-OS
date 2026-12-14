@@ -324,25 +324,39 @@ fn smp_timeout_test_requested() -> bool {
 fn smp_timeout_late_entry_test_requested() -> bool {
     #[cfg(feature = "smp-test-hooks")]
     {
-        return EXECUTABLE_CMDLINE.response().map(|response| {
-            response.cmdline().split_ascii_whitespace()
-                .any(|argument| argument == "shinu.smp-timeout-late-entry=1")
-        }).unwrap_or(false);
+        return EXECUTABLE_CMDLINE
+            .response()
+            .map(|response| {
+                response
+                    .cmdline()
+                    .split_ascii_whitespace()
+                    .any(|argument| argument == "shinu.smp-timeout-late-entry=1")
+            })
+            .unwrap_or(false);
     }
     #[cfg(not(feature = "smp-test-hooks"))]
-    { false }
+    {
+        false
+    }
 }
 
 fn smp_tlb_timeout_test_requested() -> bool {
     #[cfg(feature = "smp-test-hooks")]
     {
-        return EXECUTABLE_CMDLINE.response().map(|response| {
-            response.cmdline().split_ascii_whitespace()
-                .any(|argument| argument == "shinu.smp-tlb-timeout-test=1")
-        }).unwrap_or(false);
+        return EXECUTABLE_CMDLINE
+            .response()
+            .map(|response| {
+                response
+                    .cmdline()
+                    .split_ascii_whitespace()
+                    .any(|argument| argument == "shinu.smp-tlb-timeout-test=1")
+            })
+            .unwrap_or(false);
     }
     #[cfg(not(feature = "smp-test-hooks"))]
-    { false }
+    {
+        false
+    }
 }
 
 fn smp_ap_timer_failure_test_requested() -> bool {
@@ -1309,7 +1323,10 @@ pub extern "C" fn kernel_main() -> ! {
     let smp_summary = if apic_ready {
         if let Some(info) = acpi_info.as_ref() {
             smp::start_aps(
-                info, stack_size_supported, smp_timeout_test, smp_timeout_late_entry_test,
+                info,
+                stack_size_supported,
+                smp_timeout_test,
+                smp_timeout_late_entry_test,
             )
         } else {
             smp::summary()
