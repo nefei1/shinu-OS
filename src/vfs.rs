@@ -1052,10 +1052,7 @@ pub fn create_temporary_for_process(
 }
 
 /// Explicitly discards a closed temporary file owned by the calling process.
-pub fn discard_temporary_file_for_process(
-    owner_pid: u64,
-    path: &[u8],
-) -> Result<(), VfsError> {
+pub fn discard_temporary_file_for_process(owner_pid: u64, path: &[u8]) -> Result<(), VfsError> {
     if owner_pid == 0 {
         return Err(VfsError::PermissionDenied);
     }
@@ -1390,20 +1387,24 @@ pub fn publish_temporary_file_for_process(
 
     if original_target.is_none() {
         let _rename_result = volume.rename(&mut device, temporary_path, target_path);
-        let staged_now = optional_file_identity(volume, &mut device, temporary_path)?;
-        let target_now = optional_file_identity(volume, &mut device, target_path)?;
-        if staged_now.is_none() && target_now.is_some() {
-            unsafe {
-                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+        let staged_now = optional_file_identity(volume, &mut device, temporary_path);
+        let target_now = optional_file_identity(volume, &mut device, target_path);
+        match (staged_now, target_now) {
+            (Ok(None), Ok(Some(_))) => {
+                unsafe {
+                    (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+                }
+                output.outcome = abi::PUBLICATION_PUBLISHED;
             }
-            output.outcome = abi::PUBLICATION_PUBLISHED;
-        } else if staged_now.is_some() && target_now.is_none() {
-            output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
-        } else {
-            unsafe {
-                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+            (Ok(Some(_)), Ok(None)) => {
+                output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
             }
-            output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
+            _ => {
+                unsafe {
+                    (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+                }
+                output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
+            }
         }
         set_publication_observations(
             volume,
@@ -1429,11 +1430,15 @@ pub fn publish_temporary_file_for_process(
     let backup_path = &backup_buffer[..backup_length];
 
     let _backup_rename_result = volume.rename(&mut device, target_path, backup_path);
-    let target_after_backup = optional_file_identity(volume, &mut device, target_path)?;
-    let backup_after_backup = optional_file_identity(volume, &mut device, backup_path)?;
-    if target_after_backup.is_some() && backup_after_backup.is_none() {
-        if target_after_backup == original_target
-            && optional_file_identity(volume, &mut device, temporary_path)?.is_some()
+    let target_after_backup = optional_file_identity(volume, &mut device, target_path);
+    let backup_after_backup = optional_file_identity(volume, &mut device, backup_path);
+    match (target_after_backup, backup_after_backup) {
+        (Ok(Some(target_identity)), Ok(None))
+            if Some(target_identity) == original_target
+                && matches!(
+                    optional_file_identity(volume, &mut device, temporary_path),
+                    Ok(Some(_))
+                ) =>
         {
             output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
             set_publication_observations(
@@ -1446,95 +1451,100 @@ pub fn publish_temporary_file_for_process(
             );
             return Ok(());
         }
-        unsafe {
-                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
-            }
-        output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
-        set_publication_observations(
-            volume,
-            &mut device,
-            temporary_path,
-            target_path,
-            Some(backup_path),
-            output,
-        );
-        return Ok(());
-    }
-    if target_after_backup.is_some() || backup_after_backup.is_none() {
-        unsafe {
-                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
-            }
-        output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
-        set_publication_observations(
-            volume,
-        &mut device,
-        temporary_path,
-        target_path,
-        Some(backup_path),
-        output,
-        );
-        return Ok(());
-    }
-
-    let _staged_rename_result = volume.rename(&mut device, temporary_path, target_path);
-    let staged_after_publish = optional_file_identity(volume, &mut device, temporary_path)?;
-    let target_after_publish = optional_file_identity(volume, &mut device, target_path)?;
-    let backup_after_publish = optional_file_identity(volume, &mut device, backup_path)?;
-
-    if staged_after_publish.is_none()
-        && target_after_publish.is_some()
-        && backup_after_publish.is_some()
-    {
-        unsafe {
-                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
-            }
-        if backup_after_publish.is_some() {
-            let _ = volume.remove_file(&mut device, backup_path);
+        (Ok(None), Ok(Some(_))) => {}
+        _ => {
+            unsafe {
+            (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
         }
-        let backup_remains = !path_is_absent(volume, &mut device, backup_path)?;
-        output.outcome = if backup_remains {
-            abi::PUBLICATION_PUBLISHED_WITH_BACKUP
-        } else {
-            abi::PUBLICATION_PUBLISHED
-        };
-        set_publication_observations(
-            volume, &mut device, temporary_path, target_path,
-            backup_remains.then_some(backup_path),
-            output,
-        );
-        return Ok(());
-    }
-
-    if staged_after_publish.is_some()
-        && target_after_publish.is_none()
-        && backup_after_publish.is_some()
-    {
-        let _rollback_result = volume.rename(&mut device, backup_path, target_path);
-        let staged_after_rollback = optional_file_identity(volume, &mut device, temporary_path)?;
-        let target_after_rollback = optional_file_identity(volume, &mut device, target_path)?;
-        let backup_after_rollback = optional_file_identity(volume, &mut device, backup_path)?;
-        if staged_after_rollback.is_some()
-            && target_after_rollback.is_some()
-            && backup_after_rollback.is_none()
-        {
-            output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
+            output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
             set_publication_observations(
-                volume, &mut device, temporary_path, target_path, None, output,
+                volume,
+                &mut device,
+                temporary_path,
+                target_path,
+                Some(backup_path),
+                output,
             );
             return Ok(());
         }
     }
 
-    // Preserve every candidate and remove the dead PID's automatic-cleanup claim.
-    unsafe {
+    let _staged_rename_result = volume.rename(&mut device, temporary_path, target_path);
+    let staged_after_publish = optional_file_identity(volume, &mut device, temporary_path);
+    let target_after_publish = optional_file_identity(volume, &mut device, target_path);
+    let backup_after_publish = optional_file_identity(volume, &mut device, backup_path);
+
+    match (staged_after_publish, target_after_publish, backup_after_publish) {
+        (Ok(None), Ok(Some(_)), Ok(Some(_))) => {
+            unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
             }
+            let _ = volume.remove_file(&mut device, backup_path);
+            let backup_remains = match path_is_absent(volume, &mut device, backup_path) {
+                Ok(absent) => !absent,
+                Err(_) => true,
+            };
+            output.outcome = if backup_remains {
+                abi::PUBLICATION_PUBLISHED_WITH_BACKUP
+            } else {
+                abi::PUBLICATION_PUBLISHED
+            };
+            set_publication_observations(
+                volume,
+                &mut device,
+                temporary_path,
+                target_path,
+                backup_remains.then_some(backup_path),
+                output,
+            );
+            return Ok(());
+        }
+        (Ok(Some(_)), Ok(None), Ok(Some(_))) => {
+            let _rollback_result = volume.rename(&mut device, backup_path, target_path);
+            let staged_after_rollback =
+                optional_file_identity(volume, &mut device, temporary_path);
+            let target_after_rollback = optional_file_identity(volume, &mut device, target_path);
+            let backup_after_rollback = optional_file_identity(volume, &mut device, backup_path);
+            if matches!(
+                (
+                    staged_after_rollback,
+                    target_after_rollback,
+                    backup_after_rollback
+                ),
+                (Ok(Some(_)), Ok(Some(_)), Ok(None))
+            ) {
+                output.outcome = abi::PUBLICATION_NOT_PUBLISHED;
+                set_publication_observations(
+                    volume,
+                    &mut device,
+                    temporary_path,
+                    target_path,
+                    None,
+                    output,
+                );
+                return Ok(());
+            }
+        }
+        _ => {}
+    }
+
+    // Preserve every candidate and remove the dead PID's automatic-cleanup claim.
+    unsafe {
+        (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+    }
     output.outcome = abi::PUBLICATION_RECOVERY_REQUIRED;
     set_publication_observations(
-        volume, &mut device, temporary_path, target_path, Some(backup_path), output,
+        volume,
+        &mut device,
+        temporary_path,
+        target_path,
+        Some(backup_path),
+        output,
     );
     Ok(())
 }
+
+
 
 pub fn read(file: &mut File, output: &mut [u8]) -> Result<usize, VfsError> {
     let _guard = VfsLockGuard::acquire();
