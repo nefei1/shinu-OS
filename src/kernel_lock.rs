@@ -66,8 +66,11 @@ fn acquire_raw() -> Result<usize, LockError> {
             }
             Err(actual) if actual == owner => {
                 if !restore_interrupts {
-                    unsafe { asm!("cli", options(nomem, nostack)); }
+                    unsafe {
+                        asm!("cli", options(nomem, nostack));
+                    }
                 }
+                WAITING[owner].store(false, Ordering::Release);
                 return Err(LockError::RecursiveAcquisition);
             }
             Err(_) => core::hint::spin_loop(),
@@ -154,6 +157,9 @@ pub fn release_current() -> bool {
 /// Releases ownership for a CPU identified by its logical index, including
 /// fatal NMI/exception paths where GS may not yet be trustworthy.
 pub fn release_cpu(cpu: usize) -> bool {
+    if let Some(waiting) = WAITING.get(cpu) {
+        waiting.store(false, Ordering::Release);
+    }
     release_raw(cpu)
 }
 
