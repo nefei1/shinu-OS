@@ -1238,7 +1238,12 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
         return 228;
     }
     shared.finished.fetch_or(bit, Ordering::Release);
+    let mut revoke_wait_spins = 0u64;
     while shared.revoke_requested.load(Ordering::Acquire) == 0 {
+        revoke_wait_spins = revoke_wait_spins.wrapping_add(1);
+        if revoke_wait_spins >= 100_000_000 {
+            return 229;
+        }
         core::hint::spin_loop();
     }
     // Keep touching the mapped page while another CPU holds the kernel lock
