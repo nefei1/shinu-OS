@@ -47,7 +47,7 @@ pub fn split_background(input: &[u8]) -> Result<(usize, bool), SplitError> {
     if operators != 1 {
         return Err(SplitError::InvalidBackgroundOperator);
     }
-    while cursor > 0 && (input[cursor - 1] == b' ' || input[cursor - 1] == 9) {
+    while cursor > 0 && (input[cursor - 1] == b' ' || input[cursor - 1] == b'\t') {
         cursor -= 1;
     }
     if cursor == 0 {

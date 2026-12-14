@@ -2408,7 +2408,7 @@ fn print_task_info() {
     let (active, terminated, capacity) = scheduler::task_counts();
     let (records, count) = scheduler::task_snapshot();
 
-    serial_write(b"Tasks: ");
+    serial_write(b"Kernel tasks: ");
     serial_write_u64(active as u64);
     serial_write(b" active, ");
     serial_write_u64(terminated as u64);

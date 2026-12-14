@@ -2491,7 +2491,7 @@ fn process_supervision_cancellation_selftest() -> bool {
     let mut remote_owner_seen = false;
 
     let sibling = process_supervision_spawn(b"background-spin\0", None, None, None);
-    if sibling <= 0 { return false; }
+    if sibling <= 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_01\n"); return false; }
     let authorization_child = process_supervision_spawn_with_two_ids(
         b"authorization-child\0",
         parent_pid,
@@ -2502,7 +2502,7 @@ fn process_supervision_cancellation_selftest() -> bool {
         || !process_supervision_wait_marker(authorization_child as u64, b'A')
     {
         let _ = process_supervision_cancel_and_wait(sibling as u64);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_02\n"); return false;
     }
     let mut authorization_status = 0i64;
     if shinu_userland::wait(authorization_child as u64, &mut authorization_status) != 0
@@ -2510,55 +2510,55 @@ fn process_supervision_cancellation_selftest() -> bool {
         || shinu_userland::terminate_child(authorization_child as u64) != -10
     {
         let _ = process_supervision_cancel_and_wait(sibling as u64);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_03\n"); return false;
     }
     let sibling_state = process_supervision_child_state(sibling as u64);
     if !sibling_state.is_some_and(|(state, _)| {
         state == State::Ready as u32 || state == State::Running as u32
     }) {
         let _ = process_supervision_cancel_and_wait(sibling as u64);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_04\n"); return false;
     }
     let replacement = process_supervision_spawn(b"background-quick\0", None, None, None);
     if replacement <= 0 || replacement as u64 == authorization_child as u64
         || shinu_userland::terminate_child(authorization_child as u64) != -10
     {
         let _ = process_supervision_cancel_and_wait(sibling as u64);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_05\n"); return false;
     }
     let mut replacement_status = 0i64;
     if shinu_userland::wait(replacement as u64, &mut replacement_status) != 0
         || replacement_status != 37
         || !process_supervision_cancel_and_wait(sibling as u64)
     {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_06\n"); return false;
     }
 
     let running = process_supervision_spawn(b"background-spin\0", None, None, None);
-    if running <= 0 { return false; }
+    if running <= 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_07\n"); return false; }
     let owner = process_supervision_wait_state(
         running as u64,
         &[State::Ready as u32, State::Running as u32],
     );
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
     if owner.is_none() || !process_supervision_cancel_and_wait(running as u64) {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_08\n"); return false;
     }
 
     let sleeping = process_supervision_spawn(b"sleeping-child\0", None, None, None);
-    if sleeping <= 0 { return false; }
+    if sleeping <= 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_09\n"); return false; }
     let owner = process_supervision_wait_state(sleeping as u64, &[State::Sleeping as u32]);
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
     if owner.is_none() || !process_supervision_cancel_and_wait(sleeping as u64) {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_10\n"); return false;
     }
 
     let input_blocked = process_supervision_spawn(b"blocked-input-child\0", None, None, None);
-    if input_blocked <= 0 { return false; }
+    if input_blocked <= 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_11\n"); return false; }
     let owner = process_supervision_wait_state(input_blocked as u64, &[State::Blocked as u32]);
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
     if owner.is_none() || !process_supervision_cancel_and_wait(input_blocked as u64) {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_12\n"); return false;
     }
 
     let ipc_blocked = process_supervision_spawn(
@@ -2568,12 +2568,12 @@ fn process_supervision_cancellation_selftest() -> bool {
         || shinu_userland::ipc_allow(ipc_blocked as u64) != 0
         || !process_supervision_wait_marker(ipc_blocked as u64, b'I')
     {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_13\n"); return false;
     }
     let owner = process_supervision_wait_state(ipc_blocked as u64, &[State::Blocked as u32]);
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
     if owner.is_none() || !process_supervision_cancel_and_wait(ipc_blocked as u64) {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_14\n"); return false;
     }
 
     let (pipe_read, pipe_write) = match shinu_userland::pipe_create() {
@@ -2592,9 +2592,9 @@ fn process_supervision_cancellation_selftest() -> bool {
         || !process_supervision_cancel_and_wait(pipe_reader as u64)
     {
         let _ = shinu_userland::close(pipe_write);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_15\n"); return false;
     }
-    if shinu_userland::close(pipe_write) != 0 { return false; }
+    if shinu_userland::close(pipe_write) != 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_16\n"); return false; }
 
     let (pipe_read, pipe_write) = match shinu_userland::pipe_create() {
         Ok(pair) => pair,
@@ -2609,15 +2609,15 @@ fn process_supervision_cancellation_selftest() -> bool {
         || !process_supervision_wait_marker(pipe_writer as u64, b'W')
     {
         let _ = shinu_userland::close(pipe_read);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_17\n"); return false;
     }
     let owner = process_supervision_wait_state(pipe_writer as u64, &[State::Blocked as u32]);
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
     if owner.is_none() || !process_supervision_cancel_and_wait(pipe_writer as u64) {
         let _ = shinu_userland::close(pipe_read);
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_18\n"); return false;
     }
-    if shinu_userland::close(pipe_read) != 0 { return false; }
+    if shinu_userland::close(pipe_read) != 0 { let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_19\n"); return false; }
 
     let child_waiter = process_supervision_spawn(
         b"blocked-child-wait\0", Some(parent_pid), None, None,
@@ -2626,19 +2626,19 @@ fn process_supervision_cancellation_selftest() -> bool {
         || shinu_userland::ipc_allow(child_waiter as u64) != 0
         || !process_supervision_wait_marker(child_waiter as u64, b'C')
     {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_20\n"); return false;
     }
     let owner = process_supervision_wait_state(child_waiter as u64, &[State::Blocked as u32]);
     remote_owner_seen |= owner.is_some_and(|cpu| cpu as i64 != parent_cpu);
     if owner.is_none() || !process_supervision_cancel_and_wait(child_waiter as u64) {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_21\n"); return false;
     }
 
     if shinu_userland::sleep_millis(2_000) < 0 {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_22\n"); return false;
     }
     if shinu_userland::smp_online_cpu_count() > 1 && !remote_owner_seen {
-        return false;
+        let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_23\n"); return false;
     }
     if remote_owner_seen {
         let _ = write_all(STDOUT, b"SHINU_PROCESS_REMOTE_CANCELLATION_OK\n");
