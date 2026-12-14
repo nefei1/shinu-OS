@@ -1,12 +1,14 @@
 use core::{
     arch::asm,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use crate::{interrupts, smp};
 
 const UNLOCKED: usize = usize::MAX;
 static OWNER: AtomicUsize = AtomicUsize::new(UNLOCKED);
+static WAITING: [AtomicBool; smp::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; smp::MAX_CPUS];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LockError {
@@ -42,6 +44,7 @@ fn acquire_raw() -> Result<usize, LockError> {
 
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
+    WAITING[owner].store(true, Ordering::Release);
     if !restore_interrupts {
         // Keep maskable interrupts enabled for the entire contended wait. A
         // single-instruction STI window is too fragile for remote TLB/IPI
@@ -58,6 +61,7 @@ fn acquire_raw() -> Result<usize, LockError> {
                         asm!("cli", options(nomem, nostack));
                     }
                 }
+                WAITING[owner].store(false, Ordering::Release);
                 return Ok(owner);
             }
             Err(actual) if actual == owner => {
@@ -107,6 +111,9 @@ pub fn acquire_if_needed() -> Result<Option<KernelLockGuard>, LockError> {
 /// runs with maskable interrupts disabled; this never spins or enables them.
 pub fn try_acquire_irq() -> Option<KernelLockGuard> {
     let owner = current_owner();
+    if WAITING[owner].load(Ordering::Acquire) {
+        return None;
+    }
     OWNER
         .compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed)
         .ok()
