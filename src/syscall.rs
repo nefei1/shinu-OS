@@ -49,6 +49,7 @@ const SYSCALL_SPAWN_OPTIONS: u64 = 38;
 const SYSCALL_SLEEP: u64 = 39;
 const SYSCALL_TEMPORARY_CREATE: u64 = 40;
 const SYSCALL_TEMPORARY_PUBLISH: u64 = 41;
+const SYSCALL_TEMPORARY_DISCARD: u64 = 42;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -289,6 +290,14 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_TEMPORARY_PUBLISH => {
             let result = publish_user_temporary_file(first_argument, second_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_TEMPORARY_DISCARD => {
+            let result = mutate_user_path(
+                first_argument,
+                second_argument,
+                scheduler::discard_user_temporary_file,
+            );
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_SHM_CREATE => {

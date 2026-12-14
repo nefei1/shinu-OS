@@ -276,7 +276,9 @@ fn find_temporary_file(path: &[u8]) -> Option<usize> {
 
 fn find_temporary_identity(identity: FileIdentity) -> Option<usize> {
     let entries = unsafe { &*TEMPORARY_FILES.0.get() };
-    entries.iter().position(|entry| entry.active && entry.identity == Some(identity))
+    entries
+        .iter()
+        .position(|entry| entry.active && entry.identity == Some(identity))
 }
 
 fn is_not_found(error: VfsError) -> bool {
@@ -1004,7 +1006,6 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
     Ok(register_open_file(inner, identity, slot, owner_pid, access))
 }
 
-
 /// Creates and registers a process-owned temporary regular file. The registry
 /// slot and open-file slot are reserved before the backend creates the file.
 pub fn create_temporary_for_process(
@@ -1048,6 +1049,58 @@ pub fn create_temporary_for_process(
     Ok(register_open_file(
         inner, identity, open_slot, owner_pid, access,
     ))
+}
+
+/// Explicitly discards a closed temporary file owned by the calling process.
+pub fn discard_temporary_file_for_process(
+    owner_pid: u64,
+    path: &[u8],
+) -> Result<(), VfsError> {
+    if owner_pid == 0 {
+        return Err(VfsError::PermissionDenied);
+    }
+    let _guard = VfsLockGuard::acquire();
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+    let slot = find_temporary_file(path).ok_or(VfsError::PermissionDenied)?;
+    let entry = unsafe { (&*TEMPORARY_FILES.0.get())[slot] };
+    if entry.owner_pid != owner_pid || entry.quarantined {
+        return Err(VfsError::PermissionDenied);
+    }
+    let identity = entry.identity.ok_or(VfsError::CorruptVolume)?;
+    if is_file_open(identity) {
+        return Err(VfsError::Busy);
+    }
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    if volume.file_identity(&mut device, path)? != identity {
+        quarantine_temporary_file(slot);
+        return Err(VfsError::PermissionDenied);
+    }
+    match volume.remove_file(&mut device, path) {
+        Ok(()) => {
+            unsafe {
+                (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY;
+            }
+            Ok(())
+        }
+        Err(error) => match volume.file_identity(&mut device, path) {
+            Err(current) if is_not_found(current) => {
+                unsafe {
+                    (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY;
+                }
+                Ok(())
+            }
+            Ok(current) if current == identity => Err(error),
+            _ => {
+                quarantine_temporary_file(slot);
+                Err(VfsError::PermissionDenied)
+            }
+        },
+    }
 }
 
 /// Removes only exact-identity temporary files owned by a terminated process.
@@ -1113,7 +1166,6 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
     }
     complete
 }
-
 
 fn is_directory_error(error: VfsError) -> bool {
     matches!(
@@ -1268,7 +1320,6 @@ fn set_publication_observations<B: BlockDevice>(
         }
     }
 }
-
 
 /// Publishes a process-owned temporary sibling while holding the VFS namespace lock.
 /// The output distinguishes completed publication, restored original state, and

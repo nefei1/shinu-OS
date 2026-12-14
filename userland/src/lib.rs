@@ -422,6 +422,14 @@ pub fn publish_temporary_file(
     )
 }
 
+/// Explicitly discards a registered temporary file owned by this process.
+pub fn discard_temporary_file(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(42, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
 /// Creates a single directory. Negative results are returned unchanged.
 pub fn mkdir(path: &[u8]) -> i64 {
     if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {

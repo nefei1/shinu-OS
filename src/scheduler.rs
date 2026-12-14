@@ -2533,6 +2533,22 @@ pub fn publish_user_temporary_file(
     ).map_err(UserFileError::Vfs)
 }
 
+/// Explicitly discards a temporary file owned by the current process.
+pub fn discard_user_temporary_file(input: &[u8]) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    vfs::discard_temporary_file_for_process(
+        state.tasks[current].process_id,
+        &resolved[..length],
+    ).map_err(UserFileError::Vfs)
+}
+
 /// Opens a file or directory in the current user process and returns a
 /// process-local descriptor. File, directory, and pipe handles share the bounded slots.
 pub fn open_user_file(path: &[u8], flags: u64) -> Result<u64, UserFileError> {
