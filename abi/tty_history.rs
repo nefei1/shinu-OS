@@ -129,14 +129,26 @@ mod tests {
         line[..5].copy_from_slice(b"draft");
         let mut length = 5;
 
-        assert_eq!(history.navigate(true, &mut line, &mut length, 0), Some(6));
+        assert_eq!(
+            history.navigate(true, &mut line, &mut length, 0),
+            Some(6)
+        );
         assert_eq!(line_bytes(&line, length), b"second");
-        assert_eq!(history.navigate(true, &mut line, &mut length, 0), Some(5));
+        assert_eq!(
+            history.navigate(true, &mut line, &mut length, 0),
+            Some(5)
+        );
         assert_eq!(line_bytes(&line, length), b"first");
         assert_eq!(history.navigate(true, &mut line, &mut length, 0), None);
-        assert_eq!(history.navigate(false, &mut line, &mut length, 0), Some(6));
+        assert_eq!(
+            history.navigate(false, &mut line, &mut length, 0),
+            Some(6)
+        );
         assert_eq!(line_bytes(&line, length), b"second");
-        assert_eq!(history.navigate(false, &mut line, &mut length, 0), Some(5));
+        assert_eq!(
+            history.navigate(false, &mut line, &mut length, 0),
+            Some(5)
+        );
         assert_eq!(line_bytes(&line, length), b"draft");
         assert_eq!(history.navigate(false, &mut line, &mut length, 0), None);
     }
@@ -150,7 +162,10 @@ mod tests {
         assert_eq!(history.len(), HISTORY_CAPACITY);
         let mut line = [0; LINE_CAPACITY];
         let mut length = 0;
-        assert_eq!(history.navigate(true, &mut line, &mut length, 0), Some(1));
+        assert_eq!(
+            history.navigate(true, &mut line, &mut length, 0),
+            Some(1)
+        );
         assert_eq!(line_bytes(&line, length), b"t");
         history.remember(b"t");
         assert_eq!(history.len(), HISTORY_CAPACITY);
@@ -176,7 +191,10 @@ mod tests {
         history.remember(b"old");
         let mut line = [0; LINE_CAPACITY];
         let mut length = 0;
-        assert_eq!(history.navigate(true, &mut line, &mut length, 0), Some(3));
+        assert_eq!(
+            history.navigate(true, &mut line, &mut length, 0),
+            Some(3)
+        );
         line[..3].copy_from_slice(b"new");
         length = 3;
         history.reset_navigation();
