@@ -1442,6 +1442,17 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     }
     let pipe_read_closed = shinu_userland::close(pipe_read) == 0;
 
+    let mut finish_wait_spins = 0u64;
+    while shared.finished.load(Ordering::Acquire) & required_mask != required_mask {
+        finish_wait_spins = finish_wait_spins.wrapping_add(1);
+        if finish_wait_spins >= 100_000_000 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let workers_finished_before_revoke =
+        shared.finished.load(Ordering::Acquire) & required_mask == required_mask;
+
     let parent_cpu = shinu_userland::current_cpu_id();
     let remote_worker_index = (0..worker_count).find(|&index| {
         parent_cpu < 0
@@ -1568,6 +1579,7 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         && ipc_sender_exit_passed
         && started == required_mask
         && finished == required_mask
+        && workers_finished_before_revoke
         && cpu_coverage_valid
         && remote_syscall_started
         && revoked_handles == worker_count as i64
