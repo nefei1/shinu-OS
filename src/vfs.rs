@@ -2,7 +2,7 @@ use alloc::string::String;
 
 #[path = "vfs_publication.rs"]
 mod publication;
-use publication::{PathState, PublicationOps, PublicationOutcome};
+use self::publication::{PathState, PublicationOps, PublicationOutcome};
 
 use core::{
     cell::UnsafeCell,
