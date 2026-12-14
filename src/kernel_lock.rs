@@ -46,13 +46,17 @@ fn acquire_raw() -> Result<usize, LockError> {
         // Keep maskable interrupts enabled for the entire contended wait. A
         // single-instruction STI window is too fragile for remote TLB/IPI
         // progress when this CPU is spinning on the global kernel lock.
-        unsafe { asm!("sti", options(nomem, nostack)); }
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
     }
     loop {
         match OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => {
                 if !restore_interrupts {
-                    unsafe { asm!("cli", options(nomem, nostack)); }
+                    unsafe {
+                        asm!("cli", options(nomem, nostack));
+                    }
                 }
                 return Ok(owner);
             }
