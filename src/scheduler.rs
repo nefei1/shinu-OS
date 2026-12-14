@@ -347,10 +347,16 @@ fn current_cpu_index() -> usize {
 
 fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
     let mut loads = [0usize; crate::smp::MAX_CPUS];
+    // Kernel threads and the recovery shell are deliberately pinned to the BSP;
+    // they are infrastructure, not user-process load for placement purposes.
     for task in state.tasks.iter().take(state.task_count) {
-        if task.state != TaskState::Empty && task.state != TaskState::Terminated
+        if task.user_mode
+            && task.state != TaskState::Empty
+            && task.state != TaskState::Terminated
             && task.owner_cpu < crate::smp::MAX_CPUS
-        { loads[task.owner_cpu] = loads[task.owner_cpu].saturating_add(1); }
+        {
+            loads[task.owner_cpu] = loads[task.owner_cpu].saturating_add(1);
+        }
     }
     let start = state.next_cpu_assignment % crate::smp::MAX_CPUS;
     let mut selected = 0usize;
