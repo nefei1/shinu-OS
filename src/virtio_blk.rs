@@ -1640,10 +1640,12 @@ impl VirtioBlock {
                     return Err(BlockError::Timeout);
                 }
 
-                // Timer interrupts remain enabled and keep the I/O deadline
-                // moving. The dedicated MSI-X handler wakes this wait directly.
+                // Keep maskable interrupts serviceable while polling completion.
+                // The global process-context lock remains held here, so this path
+                // must not HLT or enter a scheduler wait; the IRQ handler only sets
+                // an atomic notification and the used ring remains authoritative.
                 unsafe {
-                    asm!("sti", "hlt", options(nomem, nostack));
+                    asm!("sti", "pause", "cli", options(nomem, nostack));
                 }
             }
         }
