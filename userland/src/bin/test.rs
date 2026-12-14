@@ -1570,6 +1570,22 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         .iter()
         .take(worker_count)
         .all(|&status| status == -15);
+    if !parent_write_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_PIPE_CLOSE_FAILED\\n"); }
+    if !pipe_read_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_READER_PIPE_CLOSE_FAILED\\n"); }
+    if grants_sent != worker_count { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_HANDLE_GRANTS_FAILED\\n"); }
+    if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\\n"); }
+    if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\\n"); }
+    if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\\n"); }
+    if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\\n"); }
+    if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\\n"); }
+    if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\\n"); }
+    if !workers_finished_before_revoke { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_FINISH_TIMEOUT\\n"); }
+    if !cpu_coverage_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CPU_COVERAGE_FAILED\\n"); }
+    if !remote_syscall_started { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REMOTE_SYSCALL_NOT_STARTED\\n"); }
+    if revoked_handles != worker_count as i64 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REVOKED_HANDLE_COUNT_FAILED\\n"); }
+    if unmap_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_UNMAP_FAILED\\n"); }
+    if close_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_CLOSE_FAILED\\n"); }
+
     let passed = parent_write_closed
         && pipe_read_closed
         && grants_sent == worker_count
