@@ -636,9 +636,7 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 serial_write(
                     b"No safe free partition extent is available; disk left unchanged.\r\n",
                 );
-                return StorageStartupOutcome::RecoveryRequired(
-                    RecoveryReason::NoEligibleExtent,
-                );
+                return StorageStartupOutcome::RecoveryRequired(RecoveryReason::NoEligibleExtent);
             }
             serial_write(b"Largest eligible contiguous free extent: ");
             serial_write_u64(info.maximum_gib_hundredths / 100);
@@ -2886,8 +2884,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         && matches!(
             vfs::mounted_info().map(|info| info.filesystem),
             Some(vfs::FilesystemType::Jfs)
-        )
-    {
+        ) {
         match crate::userland_bootstrap::install() {
             Ok(crate::userland_bootstrap::InstallOutcome::Installed) => {
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_INSTALLED\r\n");
