@@ -14,7 +14,7 @@ use core::{
     cell::UnsafeCell,
     mem::size_of,
     ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 const MAX_TASKS: usize = 8;
@@ -886,8 +886,13 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
     state.tasks[slot].terminated_cleanup_done = true;
 }
 
-fn release_user_resources(state: &mut SchedulerState, slot: usize) {
+fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
     close_terminated_user_io(state, slot);
+    if !vfs::cleanup_temporary_files_for_process(state.tasks[slot].process_id) {
+        state.tasks[slot].completion_consumed = true;
+        REAP_PENDING.store(true, Ordering::Release);
+        return false;
+    }
     // wait() can consume a cancelled child's completion before the deferred
     // reaper runs. Release its abandoned canonical-TTY read before clearing
     // the PID below, otherwise the reader gate would retain an unreachable owner.
@@ -1009,6 +1014,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) {
     for handle in handles.into_iter().flatten() {
         release_shared_handle_reference(state, handle);
     }
+    true
 }
 
 fn release_terminated_task_shared_handles(state: &mut SchedulerState, slot: usize) {
@@ -1066,6 +1072,10 @@ pub fn reap_terminated_tasks() {
         // A killed process may have abandoned tty::read while holding the
         // canonical-input reader gate. Its stack will never unwind, so release
         // that task-owned resource only after a healthy owner CPU switched away.
+        if !vfs::cleanup_temporary_files_for_process(state.tasks[slot].process_id) {
+            pending = true;
+            continue;
+        }
         crate::tty::release_reader_for_process(state.tasks[slot].process_id);
         release_terminated_task_shared_handles(state, slot);
         if !state.tasks[slot].completion_consumed {
@@ -1078,7 +1088,7 @@ pub fn reap_terminated_tasks() {
         let has_waiter = state.tasks.iter().take(state.task_count)
             .any(|waiter| waiter.waiting_for == Some(task_id));
         if !has_waiter {
-            release_user_resources(state, slot);
+            let _ = release_user_resources(state, slot);
         }
     }
 
@@ -1181,7 +1191,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                     } else if state.current_tasks.contains(&child_slot) {
                         REAP_PENDING.store(true, Ordering::Release);
                     } else {
-                        release_user_resources(state, child_slot);
+                        let _ = release_user_resources(state, child_slot);
                     }
                 }
             }
@@ -1455,6 +1465,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
                     && state.tasks[current].state == TaskState::Running
                 {
                     INPUT_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
+                    if clock::ticks() > tick_before_halt {
+                        INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
+                    }
                     state.tasks[current].state = TaskState::WaitingInput;
                 }
                 false
@@ -1476,11 +1489,6 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             return Ok(());
         }
 
-        // If the task was resumed while the queue was still empty after a
-        // timer tick, it was incorrectly made runnable by the timer path.
-        if clock::ticks() > tick_before_halt {
-            INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
-        }
         lock_suspended = crate::kernel_lock::suspend_current();
         if !lock_suspended {
             crate::halt();
@@ -1709,7 +1717,7 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
                     match task.generation.checked_add(1) {
                         None => Err(SchedulerError::TaskGenerationExhausted),
                         Some(generation) => {
-                            release_user_resources(state, slot);
+                            let _ = release_user_resources(state, slot);
                             let task = &mut state.tasks[slot];
                             if prepare_task(task, entry, argument) {
                                 task.owner_cpu = 0;
@@ -1800,7 +1808,7 @@ fn enqueue_user_task(
                                         (parent_task.cwd, parent_task.cwd_length)
                                     })
                                     .unwrap_or((root_cwd(), 1));
-                                release_user_resources(state, slot);
+                                let _ = release_user_resources(state, slot);
                                 let owner_cpu = choose_owner_cpu(state);
                                 let task = &mut state.tasks[slot];
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
@@ -1850,7 +1858,7 @@ fn enqueue_user_task(
                                         Ok(())
                                     })();
                                     if let Err(error) = retain_result {
-                                        release_user_resources(state, slot);
+                                        let _ = release_user_resources(state, slot);
                                         state.tasks[slot].state = TaskState::Empty;
                                         Err(error)
                                     } else {
@@ -1870,7 +1878,7 @@ fn enqueue_user_task(
                                         match grant_result {
                                             Ok(()) => Ok((task_id, process_id)),
                                             Err(error) => {
-                                                release_user_resources(state, slot);
+                                                let _ = release_user_resources(state, slot);
                                                 state.tasks[slot].state = TaskState::Empty;
                                                 Err(error)
                                             }
@@ -2458,6 +2466,85 @@ pub fn create_user_pipe() -> Result<(u64, u64), UserFileError> {
     state.tasks[current].user_files[read_slot] = Some(UserDescriptor::PipeRead(identity));
     state.tasks[current].user_files[write_slot] = Some(UserDescriptor::PipeWrite(identity));
     Ok(((read_slot + USER_FILE_DESCRIPTOR_BASE) as u64, (write_slot + USER_FILE_DESCRIPTOR_BASE) as u64))
+}
+
+
+/// Creates a process-owned temporary file and reserves its descriptor before
+/// the VFS performs the exclusive create-and-register operation.
+pub fn create_user_temporary_file(input: &[u8]) -> Result<u64, UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let descriptor = state.tasks[current].user_files.iter().position(Option::is_none)
+        .ok_or(UserFileError::DescriptorTableFull)?;
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    let owner_pid = state.tasks[current].process_id;
+    let file = vfs::create_temporary_for_process(
+        &resolved[..length],
+        owner_pid,
+        open_handle_abi::ACCESS_WRITE,
+    ).map_err(UserFileError::Vfs)?;
+    state.tasks[current].user_files[descriptor] = Some(UserDescriptor::File(UserFile {
+        file,
+        readable: false,
+        writable: true,
+        append: false,
+    }));
+    Ok((descriptor + USER_FILE_DESCRIPTOR_BASE) as u64)
+}
+
+
+/// Publishes a caller-owned temporary file to a target in the same parent directory.
+pub fn publish_user_temporary_file(
+    temporary_input: &[u8],
+    target_input: &[u8],
+    output: &mut crate::temporary_file_abi::TemporaryPublicationResult,
+) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let cwd = &state.tasks[current].cwd[..state.tasks[current].cwd_length];
+    let mut temporary_path = [0u8; MAX_CWD_LENGTH + 1];
+    let mut target_path = [0u8; MAX_CWD_LENGTH + 1];
+    let temporary_length = path::normalize(cwd, temporary_input, &mut temporary_path)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    let target_length = path::normalize(cwd, target_input, &mut target_path)
+        .map_err(|error| match error {
+            path::PathError::NameTooLong => UserFileError::NameTooLong,
+            path::PathError::InvalidPath | path::PathError::InvalidBase => UserFileError::InvalidPath,
+        })?;
+    vfs::publish_temporary_file_for_process(
+        state.tasks[current].process_id,
+        &temporary_path[..temporary_length],
+        &target_path[..target_length],
+        output,
+    ).map_err(UserFileError::Vfs)
+}
+
+/// Explicitly discards a temporary file owned by the current process.
+pub fn discard_user_temporary_file(input: &[u8]) -> Result<(), UserFileError> {
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
+    let length = normalize_task_path(state, current, input, &mut resolved)?;
+    vfs::discard_temporary_file_for_process(
+        state.tasks[current].process_id,
+        &resolved[..length],
+    ).map_err(UserFileError::Vfs)
 }
 
 /// Opens a file or directory in the current user process and returns a
@@ -3887,7 +3974,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                                 if crate::smp::cpu_failed(child_owner_cpu) {
                                     state.tasks[slot].completion_consumed = true;
                                 } else {
-                                    release_user_resources(state, slot);
+                                    let _ = release_user_resources(state, slot);
                                 }
                                 Ok((current, child_id, Some(exit_code)))
                             }
@@ -3970,7 +4057,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             if crate::smp::cpu_failed(state.tasks[child_id.slot].owner_cpu) {
                 state.tasks[child_id.slot].completion_consumed = true;
             } else {
-                release_user_resources(state, child_id.slot);
+                let _ = release_user_resources(state, child_id.slot);
             }
             unsafe {
                 asm!("sti", options(nostack));
@@ -4032,7 +4119,7 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
                         if crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu) {
                             state.tasks[task_id.slot].completion_consumed = true;
                         } else {
-                            release_user_resources(state, task_id.slot);
+                            let _ = release_user_resources(state, task_id.slot);
                         }
                     }
                     Ok((current, Some(exit_code)))
@@ -4101,7 +4188,7 @@ pub fn wait_for(task_id: TaskId) -> Result<i64, WaitError> {
                 if crate::smp::cpu_failed(state.tasks[task_id.slot].owner_cpu) {
                     state.tasks[task_id.slot].completion_consumed = true;
                 } else {
-                    release_user_resources(state, task_id.slot);
+                    let _ = release_user_resources(state, task_id.slot);
                 }
             }
             unsafe {

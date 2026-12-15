@@ -21,13 +21,18 @@ use block::{BlockDevice, BlockDeviceInfo, BlockError, SECTOR_SIZE};
 #[cfg(test)]
 use partition_provision::{PartitionTable, ProvisionError};
 
+#[derive(Clone)]
 struct MemoryDisk {
     capacity: u64,
     sectors: BTreeMap<u64, [u8; SECTOR_SIZE]>,
     writes: Vec<u64>,
     flushes: usize,
+    flush_attempts: usize,
+    write_attempts: usize,
     read_only: bool,
     fail_write_lba: Option<u64>,
+    fail_write_at: Option<usize>,
+    fail_flush_at: Option<usize>,
 }
 
 impl MemoryDisk {
@@ -37,8 +42,12 @@ impl MemoryDisk {
             sectors: BTreeMap::new(),
             writes: Vec::new(),
             flushes: 0,
+            flush_attempts: 0,
+            write_attempts: 0,
             read_only: false,
             fail_write_lba: None,
+            fail_write_at: None,
+            fail_flush_at: None,
         }
     }
 
@@ -160,6 +169,11 @@ impl BlockDevice for MemoryDisk {
     }
 
     fn write_sectors(&mut self, first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
+        self.write_attempts += 1;
+        if self.fail_write_at == Some(self.write_attempts) {
+            self.fail_write_at = None;
+            return Err(BlockError::DeviceError);
+        }
         if self.read_only {
             return Err(BlockError::ReadOnly);
         }
@@ -187,6 +201,11 @@ impl BlockDevice for MemoryDisk {
     }
 
     fn flush(&mut self) -> Result<(), BlockError> {
+        self.flush_attempts += 1;
+        if self.fail_flush_at == Some(self.flush_attempts) {
+            self.fail_flush_at = None;
+            return Err(BlockError::DeviceError);
+        }
         self.flushes += 1;
         Ok(())
     }
@@ -775,3 +794,15 @@ fn gpt_efi_system_fat32_is_not_selected_as_vfs_root() {
     );
     assert!(basic_data.writes.is_empty());
 }
+
+#[cfg(test)]
+#[path = "publication.rs"]
+mod publication;
+
+#[cfg(test)]
+#[path = "../../../src/vfs_publication.rs"]
+mod vfs_publication;
+
+#[cfg(test)]
+#[path = "../../../src/vfs_temporary.rs"]
+mod vfs_temporary;

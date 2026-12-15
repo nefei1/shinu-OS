@@ -13,7 +13,9 @@ The project is under active kernel and userland development. It can boot through
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
 - Bounded process IPC, shared-memory objects, anonymous mappings, and pipes; remote TLB shootdown and quarantine-on-timeout protect shared backing frames.
 - QEMU coverage includes opt-in AP late-entry and remote TLB acknowledgement fault-injection scenarios; the test hooks are absent from normal kernel builds.
-- A framebuffer text console and basic PS/2 keyboard and pointer input.
+- A framebuffer text console and basic PS/2 keyboard and pointer input, including a bounded 16-entry Up/Down command history with draft restoration.
+- A small interactive shell with clear and sysinfo commands, plus a bounded line-oriented /bin/edit.elf editor.
+- Process-owned temporary files with exit cleanup and a kernel-managed publication/rollback operation used by the editor.
 - ISO-first boot and direct UEFI boot from the configured QEMU disk image, with persistent JFS data.
 
 The [architecture overview](docs/architecture/overview.md) describes the current implementation and its limitations. Long-lived design decisions are recorded in the [ADRs](docs/architecture/decisions/).
@@ -88,7 +90,7 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 ## Shell process supervision
 
-The userland shell keeps foreground commands and foreground pipelines synchronous. Append one unquoted ampersand to an external command to start it in the background:
+The userland shell keeps foreground commands and foreground pipelines synchronous. Foreground pipelines support up to four external stages. A non-zero intermediate-stage exit is reported on stderr, while the final stage's exact exit status remains the pipeline result; launch and wait failures are reported separately. Append one unquoted ampersand to a single external command to start it in the background:
 
     program &
     jobs
@@ -98,6 +100,27 @@ The userland shell keeps foreground commands and foreground pipelines synchronou
 jobs lists direct children without consuming completed statuses. wait PID collects one direct child's exit status; wait collects the children present in its initial snapshot. kill PID requests asynchronous termination and does not promise that the process has already stopped. Background children receive EOF on stdin so they cannot consume interactive shell input. Their stdout/stderr remain attached to the shared console and may interleave with the prompt.
 
 This is a bounded Shinu-specific parent/child model, not POSIX signals or complete job control. Background pipelines and background built-ins are not supported. The privileged recovery shell's tasks and kill PID commands can inspect and terminate detached user processes. See [ADR 0008](docs/architecture/decisions/0008-user-process-supervision.md).
+
+## Interactive console and editor
+
+The shell provides clear and sysinfo. The TTY keeps a bounded 16-command history; Up/Down navigate it and restore the draft line when moving past the newest entry. Backspace works across wrapped terminal rows.
+
+edit PATH starts the built-in line editor. It is intentionally line-oriented rather than a full-screen editor:
+
+| Command | Action |
+| --- | --- |
+| print [START [END]] | Print numbered lines, using a 1-based inclusive range |
+| append TEXT | Append one line |
+| insert LINE TEXT | Insert one line before the 1-based line |
+| delete LINE | Delete one line |
+| save | Save the document |
+| quit | Quit only when unchanged |
+| quit! | Discard unsaved in-memory changes and quit |
+| help | Show command help |
+
+The editor preserves existing LF/CRLF line endings and the final-newline state when inserting or appending lines. The canonical command line limits each command; documents are bounded to 64 KiB and 1024 lines.
+
+Saving writes a registered process-owned temporary sibling, closes it, and asks the kernel to publish it. The VFS verifies namespace state, restores the original file when publication fails safely, and preserves candidate paths when recovery is uncertain. This protects against process termination during the operation, but it does not promise power-loss or whole-system-crash atomicity. See ADR 0012 and ADR 0013.
 
 ## Documentation
 
@@ -110,4 +133,14 @@ This is a bounded Shinu-specific parent/child model, not POSIX signals or comple
 - [ADR 0006: SMP processor bring-up](docs/architecture/decisions/0006-smp-processor-bring-up.md)
 - [ADR 0007: SMP user-process execution](docs/architecture/decisions/0007-smp-user-process-execution.md)
 - [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
+- [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
+- [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
+
+
+### File publication recovery
+
+The editor saves through a kernel-owned staged file and a single VFS publication operation. If the VFS cannot determine a safe final state, surviving staged, target, and backup candidates are retained as read-only recovery artifacts for the current kernel session. They are disowned from the process that initiated publication and can be inspected with `cat` or copied to a new path with `cp`. Ordinary writes, renames, unlinks, and removal of their parent directories are blocked. The registry is volatile: it does not provide automatic recovery after a reboot or power loss.
+
+
+The `status` built-in reports the preceding command's internal result. The existing no-argument `exit` behavior is unchanged.

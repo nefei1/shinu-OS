@@ -218,10 +218,29 @@ def main() -> int:
                      "SHINU_USER_SHELL_STARTED",
                      "SHINU_USER_SHELL_READY",
                  )),
-                (("SHINU_USER_SHELL_READY",), "help", ("Commands: help",)),
+                (("SHINU_USER_SHELL_READY",), "help", ("Commands: help", "edit <path>", "Pipelines: up to four external commands")),
                 (("Commands: help",), "write /var/lib/shinu/persist durable", ("shinu$ ",)),
                 (("shinu$ ",), "cat /var/lib/shinu/persist", ("durable",)),
-                (("durable",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("durable",), "edit /var/lib/shinu/new.txt", ("edit> ",)),
+                (("edit> ",), "append jfs-new-target", ("edit> ",)),
+                (("edit> ",), "save", ("edit: saved", "edit> ")),
+                (("edit> ",), "quit", ("shinu$ ",)),
+                (("shinu$ ",), "cat /var/lib/shinu/new.txt", ("jfs-new-target",)),
+                (("jfs-new-target",), "edit /var/lib/shinu/persist", ("edit> ",)),
+                (("edit> ",), "append jfs-editor-second", ("edit> ",)),
+                (("edit> ",), "save", ("edit: saved", "edit> ")),
+                (("edit> ",), "quit", ("shinu$ ",)),
+                (
+                    ("shinu$ ",),
+                    "cat /var/lib/shinu/persist",
+                    ("durable", "jfs-editor-second"),
+                ),
+                (("shinu$ ",), "test temp-descriptor-capacity", ("SHINU_TEMP_DESCRIPTOR_CAPACITY_OK", "exit status: 0")),
+                (("shinu$ ",), "test publication-preconditions", ("SHINU_PUBLICATION_PRECONDITIONS_OK", "exit status: 0")),
+                (("shinu$ ",), "test editor-oversized-fixture", ("SHINU_EDITOR_OVERSIZED_FIXTURE_OK", "exit status: 0")),
+                (("shinu$ ",), "edit /.shinu-editor-oversized", ("edit: cannot load file (errno 27)", "exit status: 1", "shinu$ ")),
+                (("shinu$ ",), "test editor-oversized-verify", ("SHINU_EDITOR_OVERSIZED_PRESERVED_OK", "exit status: 0")),
+                (("durable", "jfs-editor-second"), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0",),
             args.timeout,
@@ -245,9 +264,14 @@ def main() -> int:
                         "SHINU_USER_SHELL_READY",
                     ),
                     "cat /var/lib/shinu/persist",
-                    ("durable",),
+                    ("durable", "jfs-editor-second"),
                 ),
-                (("durable",), "cd /bin", ("shinu$ ",)),
+                (
+                    ("durable", "jfs-editor-second"),
+                    "cat /var/lib/shinu/new.txt",
+                    ("jfs-new-target",),
+                ),
+                (("jfs-new-target",), "cd /bin", ("shinu$ ",)),
                 (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
                 (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
                 (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
@@ -334,7 +358,7 @@ def main() -> int:
         if initial_entries == gpt_state(args.image)[0]:
             raise AssertionError("successful provisioning did not update GPT")
 
-    print("Verified JFS first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, ESP preservation, and provisioning cancellation.")
+    print("Verified JFS editor create/replacement, first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, ESP preservation, and provisioning cancellation.")
     return 0
 
 

@@ -22,7 +22,7 @@ const RELEASE_FILE: &[u8] = concat!(
 )
 .as_bytes();
 
-const BUNDLE_MANIFEST: &[u8] = b"SHINU-USERLAND-BUNDLE\nformat=1\n/etc/os-release\n/bin/sh.elf\n/bin/test.elf\n/bin/capacity.elf\n/bin/fault.elf\n";
+const BUNDLE_MANIFEST: &[u8] = b"SHINU-USERLAND-BUNDLE\nformat=1\n/etc/os-release\n/bin/sh.elf\n/bin/test.elf\n/bin/capacity.elf\n/bin/fault.elf\n/bin/edit.elf\n";
 
 struct BundleFile {
     path: &'static [u8],
@@ -35,8 +35,9 @@ const SH: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), 
 const TEST: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/test"));
 const CAPACITY: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/capacity"));
 const FAULT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/fault"));
+const EDIT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/edit"));
 
-const SYSTEM_FILES: [BundleFile; 5] = [
+const SYSTEM_FILES: [BundleFile; 6] = [
     BundleFile {
         path: b"/etc/os-release",
         stage_path: b"/var/lib/shinu/installer/os-release.stage",
@@ -66,6 +67,12 @@ const SYSTEM_FILES: [BundleFile; 5] = [
         stage_path: b"/var/lib/shinu/installer/fault.elf.stage",
         contents: FAULT,
         expected_len: FAULT.len(),
+    },
+    BundleFile {
+        path: b"/bin/edit.elf",
+        stage_path: b"/var/lib/shinu/installer/edit.elf.stage",
+        contents: EDIT,
+        expected_len: EDIT.len(),
     },
 ];
 

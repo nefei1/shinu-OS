@@ -21,8 +21,17 @@ mod pipe_abi;
 mod process_abi;
 #[path = "../../abi/shell_pipeline.rs"]
 mod shell_pipeline_abi;
+#[path = "../../abi/temporary_file.rs"]
+mod temporary_file_abi;
 pub use shell_pipeline_abi::{
     split as split_pipeline, split_background, SplitError as PipelineSplitError,
+};
+pub use temporary_file_abi::{
+    TemporaryPublicationResult, PUBLICATION_NOT_PUBLISHED, PUBLICATION_PUBLISHED,
+    PUBLICATION_PUBLISHED_WITH_BACKUP, PUBLICATION_RECOVERY_REQUIRED,
+    PUBLICATION_FLAG_BACKUP_PRESENT, PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN,
+    PUBLICATION_FLAG_STAGED_PRESENT, PUBLICATION_FLAG_STAGED_STATE_UNKNOWN,
+    PUBLICATION_FLAG_TARGET_PRESENT, PUBLICATION_FLAG_TARGET_STATE_UNKNOWN,
 };
 pub use process_abi::{
     ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
@@ -368,6 +377,60 @@ pub fn pipe_create() -> Result<(u64, u64), i64> {
 /// Closes a process-owned descriptor (3–6).
 pub fn close(descriptor: u64) -> i64 {
     syscall4(4, descriptor, 0, 0, 0)
+}
+
+/// Creates an exclusively named, process-owned temporary regular file.
+/// The returned descriptor is writable and is removed by deferred process cleanup
+/// unless a later kernel publication operation retires its registration.
+pub fn create_temporary_file(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(40, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
+/// Publishes a closed process-owned temporary sibling through one kernel operation.
+/// The result structure reports the publication outcome and every recovery path.
+pub fn publish_temporary_file(
+    temporary_path: &[u8],
+    target_path: &[u8],
+    result: &mut TemporaryPublicationResult,
+) -> i64 {
+    if temporary_path.is_empty()
+        || temporary_path.len() > MAX_PATH_LENGTH
+        || temporary_path.contains(&0)
+        || target_path.is_empty()
+        || target_path.len() > MAX_PATH_LENGTH
+        || target_path.contains(&0)
+    {
+        return -22;
+    }
+    *result = TemporaryPublicationResult::empty();
+    let request = temporary_file_abi::TemporaryPublicationRequest {
+        version: temporary_file_abi::TEMPORARY_FILE_ABI_VERSION,
+        size: core::mem::size_of::<temporary_file_abi::TemporaryPublicationRequest>() as u32,
+        temporary_path_ptr: temporary_path.as_ptr() as u64,
+        temporary_path_length: temporary_path.len() as u64,
+        target_path_ptr: target_path.as_ptr() as u64,
+        target_path_length: target_path.len() as u64,
+        result_ptr: result as *mut TemporaryPublicationResult as u64,
+        result_size: core::mem::size_of::<TemporaryPublicationResult>() as u64,
+    };
+    syscall4(
+        41,
+        &request as *const temporary_file_abi::TemporaryPublicationRequest as u64,
+        core::mem::size_of::<temporary_file_abi::TemporaryPublicationRequest>() as u64,
+        0,
+        0,
+    )
+}
+
+/// Explicitly discards a registered temporary file owned by this process.
+pub fn discard_temporary_file(path: &[u8]) -> i64 {
+    if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
+        return -22;
+    }
+    syscall4(42, path.as_ptr() as u64, path.len() as u64, 0, 0)
 }
 
 /// Creates a single directory. Negative results are returned unchanged.

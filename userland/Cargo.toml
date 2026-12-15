@@ -26,6 +26,10 @@ path = "src/bin/capacity.rs"
 name = "fault"
 path = "src/bin/fault.rs"
 
+[[bin]]
+name = "edit"
+path = "src/bin/edit.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

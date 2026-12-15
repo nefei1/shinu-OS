@@ -84,6 +84,8 @@ The VFS dispatches through a filesystem-neutral volume and handle layer. FAT32 r
 
 The current VFS retains 64-file and 64-directory handle limits, process ownership/access tracking, stable object identities, open-handle protection, process-relative paths, CWD safety, and lsof behavior across filesystem backends.
 
+Process-owned temporary files use a fixed 16-entry kernel registry keyed by process ID, normalized path, and backend file identity. Only the owner can open a registered temporary file; identity checks also protect case-folded or otherwise aliased paths and directory operations. On process exit, the scheduler closes the process's descriptors before VFS cleanup removes registered files. Cleanup uses three bounded retries and quarantines an entry if identity or removal cannot be established. Explicit discard is available to the owner.
+
 ### JFS (Jidaifs) v1
 
 JFS is Shinu's native, project-specific filesystem format. It is not compatible with IBM JFS. Its v1 format uses 4096-byte logical blocks (eight sectors), little-endian fixed-width fields, CRC32C, redundant primary/backup superblocks, checked partition-relative geometry, 256-byte inodes, separate inode/data allocation bitmaps, and extent-based files.
@@ -114,11 +116,11 @@ The versioned process ABI exposes only direct children to an unprivileged parent
 
 ### TTY and shell
 
-The TTY provides shared canonical input for the kernel shell and ring-3 programs. Descriptor 0 provides blocking stdin; descriptors 1 and 2 write to the common console. Line editing supports echo, Backspace, Enter, partial reads, empty lines, and a bounded 256-byte line including its newline. The keyboard driver is the character producer; the TTY owns the normal runtime queue consumer.
+The TTY provides shared canonical input for the kernel shell and ring-3 programs. Descriptor 0 provides blocking stdin; descriptors 1 and 2 write to the common console. Line editing supports echo, Backspace, Enter, partial reads, empty lines, and a bounded 256-byte line including its newline. A volatile 16-entry command history supports Up/Down navigation and restoration of the unsubmitted draft. The keyboard driver is the event producer; the TTY owns the normal runtime queue consumer and retains the single-reader/cancellation contract.
 
 The kernel shell remains a recovery environment and includes commands for diagnostics, memory/PCI/block information, filesystem inspection and mutation, process execution, uptime, sleep, a global task/process table, privileged user-process termination, and version information.
 
-After the root filesystem is mounted, the kernel attempts to launch /bin/sh.elf. Missing, invalid, oversized, or failed user-shell startup returns to the kernel shell. The ring-3 shell provides help, echo, pwd, cd, cat, ls, touch, write, append, truncate, mkdir, rm, rmdir, mv, cp, lsof, jobs, wait, kill, and exit. It supports quoted arguments and resolves bare executable names under /bin/<name>.elf. Foreground programs and pipelines are started by path and waited on synchronously; background external commands return the prompt immediately, and their direct-child status is collected with wait.
+After the root filesystem is mounted, the kernel attempts to launch /bin/sh.elf. Missing, invalid, oversized, or failed user-shell startup returns to the kernel shell. The ring-3 shell provides help, echo, pwd, cd, cat, ls, touch, write, append, truncate, mkdir, rm, rmdir, mv, cp, lsof, clear, sysinfo, status, jobs, wait, kill, and exit. It supports quoted arguments and resolves bare executable names under /bin/<name>.elf. Foreground programs and pipelines are started by path and waited on synchronously; background external commands return the prompt immediately, and their direct-child status is collected with wait. The bundled /bin/edit.elf provides a bounded line-oriented editor with print [START [END]], append TEXT, insert LINE TEXT, delete LINE, save, quit, and quit! commands. It limits files to 64 KiB and 1024 lines, preserves LF/CRLF boundaries and final-newline state, and uses the canonical TTY command-length limit. It is not a full-screen editor.
 
 Each ring-3 process owns a canonical absolute current working directory, inherited by children at spawn time and isolated from later parent/child changes. Relative file opens and executable loading resolve from the calling process's CWD. Path normalization handles repeated separators, ., and .., clamps traversal at root, preserves UTF-8 bytes, and rejects NUL and paths exceeding 255 bytes.
 
@@ -126,7 +128,7 @@ Each ring-3 process owns a canonical absolute current working directory, inherit
 
 The separate userland package builds freestanding Rust no_std ELF binaries and links Rust's alloc crate, but not std. Its startup validates the initial argc/argv/envp layout and reads AT_PAGESZ and AT_ENTRY from the auxiliary vector. It exposes bounded wrappers for process, descriptor, filesystem, heap, mapping, IPC, and shared-memory system calls.
 
-The normal build embeds four validated userland executables (sh.elf, test.elf, capacity.elf, and fault.elf) as immutable kernel inputs. make kernel, make image, and make run build and validate this bundle automatically; a separate target directory isolates QEMU self-test binaries from the normal embedded payload.
+The normal build embeds five validated userland executables (sh.elf, test.elf, capacity.elf, fault.elf, and edit.elf) as immutable kernel inputs. make kernel, make image, and make run build and validate this bundle automatically; a separate target directory isolates QEMU self-test binaries from the normal embedded payload.
 
 After JFS is mounted, the kernel installs the bundle into /bin and supporting system state under /etc and /var/lib/shinu/installer. Files are published through verified staging and rename, and the versioned manifest is written last. Installation is idempotent and non-overwriting: existing files are accepted only when their bytes exactly match the embedded payload. Conflicting user data or incompatible state stops installation without replacing it. The bootstrap does not run on FAT32 compatibility roots. See [ADR 0004](decisions/0004-userland-bootstrap.md).
 
@@ -194,7 +196,11 @@ Both interfaces reject invalid flags, overflowing or invalid ranges, and descrip
 
 ### Pipes and shell pipelines
 
-The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. The current pipeline behavior and bounds are defined by src/pipes.rs, src/shell.rs, and the corresponding host-side parser tests; no dedicated ADR has been recorded for this subsystem.
+The kernel provides bounded per-process pipes and shell pipeline support through the process-local descriptor model. Pipe handles participate in the same descriptor ownership and lifecycle rules as files and directories. The shell supports up to four foreground stages. The parent closes each pipe endpoint as soon as the corresponding child has retained it, and the scheduler closes a child's inherited pipe endpoints on process exit before the child is reaped. If path resolution, pipe creation, or a later spawn fails, the shell closes the remaining parent endpoints and waits for every child already started. Non-zero intermediate-stage exits are reported to stderr; the final stage's exact exit status remains the pipeline result even if another child wait fails. Built-ins and background pipelines are rejected. QEMU coverage exercises two-, three-, and four-stage pipelines, transfers larger than the pipe buffer, early consumer exit/EPIPE, independent intermediate/final stage statuses, and a later-stage spawn failure followed by a successful command.
+
+### Kernel-managed temporary-file publication
+
+The editor creates a registered process-owned temporary sibling, writes and closes it, then calls the kernel publication operation. The VFS performs the namespace transition under its lock and returns one of four outcomes: published, published with a retained backup, not published with the original preserved, or recovery required with candidate paths retained. The shared state machine is host-tested with JFS-style stable identities and FAT32-style directory-entry identity changes plus injected rename, removal, and lookup failures. VFS identity checks prevent case-folded or aliased paths from bypassing temporary ownership. Fresh-JFS QEMU coverage exercises editor creation and replacement through the normal bootstrap-installed bundle; FAT32 ring-3 QEMU coverage exercises exact-owner denial, explicit discard, process-exit cleanup with an open descriptor, survival of ordinary permanent CREATE files after creator exit, new-file publication, existing-target replacement, and CRLF/final-newline preservation. This protects against process termination during the publication call but is not power-loss atomic; see ADR 0012 and ADR 0013.
 
 ## Graphics and input
 
@@ -210,7 +216,7 @@ The keyboard driver receives PS/2 set-1 scancodes through IRQ1 using I/O APIC ro
 
 A shared i8042 transport owns controller I/O and bounded device-command waits. The optional auxiliary PS/2 channel publishes standard three-byte, three-button mouse packets as relative pointer events. Pointer coordinates are maintained independently of framebuffer drawing and are clamped once a display size is known.
 
-Keyboard and pointer events use separate fixed-capacity single-producer/single-consumer queues. Queue overflow drops the newest event and increments a diagnostic counter. Queue operations in process context briefly mask local interrupts and restore the caller's prior IF state; IRQ producers never block or allocate. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior.
+Keyboard and pointer events use separate fixed-capacity single-producer/single-consumer queues. Queue overflow drops the newest event and increments a diagnostic counter. Queue operations in process context briefly mask local interrupts and restore the caller's prior IF state; IRQ producers never block or allocate. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior. It maintains a bounded 16-entry command history with Up/Down navigation and restoration of the unsubmitted draft. History is shared by the kernel and user shells while the kernel remains running. Terminal backspace crosses wrapped rows correctly.
 
 The implementation is intentionally limited to the legacy i8042-compatible controller, translated set-1 keyboard input, and standard three-byte PS/2 mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are not implemented. Mouse initialization is optional and its absence does not prevent keyboard input or shell startup.
 
@@ -258,4 +264,11 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0009: UEFI Runtime Services after Limine handoff](decisions/0009-uefi-runtime-services-after-limine-handoff.md)
 - [ADR 0010: Shinu Switch boot-entry and application contract (superseded for product identity and frontend by ADR 0011)](decisions/0010-shinu-switch-boot-entry-and-application-contract.md)
 - [ADR 0011: Bootlane cross-platform product and delivery](decisions/0011-bootlane-cross-platform-product.md)
+- [ADR 0012: Canonical TTY line editing and history](decisions/0012-tty-canonical-line-editing-and-history.md)
+- [ADR 0013: Process-owned temporary files and VFS publication](decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [Technical debt register](technical-debt.md)
+
+
+TTY queue overflow remains bounded and non-blocking in interrupt context. The producer only increments the queue's dropped-event count; the next process-context TTY dequeue emits the `SHINU_TTY_EVENT_QUEUE_OVERFLOW` serial diagnostic once for the newly observed count.
+
+Publication recovery artifacts are disowned from the initiating PID, remain read-only, and can be copied to a new ordinary path for manual recovery. Their registry protection is volatile and does not provide crash recovery across reboot.

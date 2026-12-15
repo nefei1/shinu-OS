@@ -1,7 +1,11 @@
 #![no_std]
 #![no_main]
 
-use core::{cell::UnsafeCell, slice};
+use core::{
+    cell::UnsafeCell,
+    slice,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use shinu_userland::{
     self as runtime, MAX_ARGUMENTS, MAX_ARGUMENT_LENGTH, MAX_PATH_LENGTH, OPEN_READ, STDERR,
@@ -37,6 +41,7 @@ struct ShellBuffersCell(UnsafeCell<ShellBuffers>);
 unsafe impl Sync for ShellBuffersCell {}
 
 static SHELL_BUFFERS: ShellBuffersCell = ShellBuffersCell(UnsafeCell::new(ShellBuffers::new()));
+static COMMAND_ERROR: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 enum ParseError {
@@ -69,6 +74,7 @@ unsafe fn c_string_slice<'a>(pointer: *const u8) -> &'a [u8] {
 }
 
 fn write_error(message: &[u8]) {
+    COMMAND_ERROR.store(true, Ordering::Relaxed);
     let _ = runtime::write_all(STDERR, message);
 }
 
@@ -232,8 +238,25 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; append an unquoted & to start one in the background\nPipelines: command | command (up to four foreground external commands)\nBackground jobs use stdin-at-EOF; their output shares the console.\n",
+        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
     );
+}
+
+fn execute_clear() {
+    let result = runtime::write_all(STDOUT, b"\x0C");
+    if result < 0 {
+        write_error(b"clear: terminal operation failed\n");
+    }
+}
+
+fn execute_sysinfo() {
+    let _ = runtime::write_all(STDOUT, b"Shinu OS | x86-64\nPID: ");
+    write_unsigned_to(STDOUT, runtime::getpid() as u64);
+    let _ = runtime::write_all(STDOUT, b" | CPU: ");
+    write_unsigned_to(STDOUT, runtime::current_cpu_id() as u64);
+    let _ = runtime::write_all(STDOUT, b" | online CPUs: ");
+    write_unsigned_to(STDOUT, runtime::smp_online_cpu_count() as u64);
+    let _ = runtime::write_all(STDOUT, b"\n");
 }
 
 fn execute_echo(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
@@ -641,7 +664,7 @@ fn build_executable_path(
     }
 
     let prefix = b"/bin/";
-    let suffix = b".ELF";
+    let suffix = b".elf";
     let length = prefix.len() + command.len() + suffix.len();
     if length > MAX_PATH_LENGTH {
         return Err(());
@@ -654,7 +677,7 @@ fn build_executable_path(
 
 fn is_builtin_command(command: *const u8) -> bool {
     [
-        b"help".as_slice(), b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
+        b"help".as_slice(), b"clear", b"sysinfo", b"status", b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
         b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
         b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill",
     ].iter().any(|name| argument_equals(command, name))
@@ -726,43 +749,46 @@ fn execute_jobs() {
     }
 }
 
-fn wait_for_child_status(process_id: u64) {
+fn wait_for_child_status(process_id: u64) -> i64 {
     let mut status = 0i64;
     let result = runtime::wait(process_id, &mut status);
     if result < 0 {
         write_error(b"sh: wait failed (errno ");
         write_signed(result);
         write_error(b")\n");
-        return;
+        return result;
     }
     let _ = runtime::write_all(STDOUT, b"PID ");
     write_unsigned_to(STDOUT, process_id);
     let _ = runtime::write_all(STDOUT, b" exit status: ");
     write_signed(status);
     let _ = runtime::write_all(STDOUT, b"\n");
+    status
 }
 
-fn execute_wait(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
+fn execute_wait(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) -> i64 {
     if count == 2 {
         let Some(process_id) = parse_process_id(command_argument(arguments, 1)) else {
             write_error(b"Usage: wait [PID] (PID must be a positive decimal integer)\n");
-            return;
+            return -22;
         };
-        wait_for_child_status(process_id);
-        return;
+        return wait_for_child_status(process_id);
     }
     if count != 1 {
         write_error(b"Usage: wait [PID]\n");
-        return;
+        return -22;
     }
-    let Some(snapshot) = read_process_snapshot() else { return; };
+    let Some(snapshot) = read_process_snapshot() else { return -1; };
     if snapshot.count == 0 {
         let _ = runtime::write_all(STDOUT, b"No child processes.\n");
-        return;
+        return 0;
     }
+    let mut status = 0;
     for record in snapshot.records.iter().take(snapshot.count as usize) {
-        wait_for_child_status(record.process_id);
+        status = wait_for_child_status(record.process_id);
+        if status < 0 { break; }
     }
+    status
 }
 
 fn execute_kill(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
@@ -791,26 +817,38 @@ fn wait_for_pipeline_children(
     count: usize,
     final_stage: usize,
     report_status: bool,
-) {
+) -> i64 {
     let mut final_status = 0i64;
-    let mut wait_failed = false;
+    let mut final_status_available = false;
+    let mut wait_error = 0i64;
     for index in 0..count {
         let mut status = 0i64;
         let result = runtime::wait(process_ids[index], &mut status);
         if result < 0 {
-            wait_failed = true;
             write_error(b"sh: pipeline wait failed (errno ");
-            write_signed(result);
+            write_signed_to(STDERR, result);
             write_error(b")\n");
-        } else if index == final_stage {
+            wait_error = result;
+            continue;
+        }
+
+        if index == final_stage {
             final_status = status;
+            final_status_available = true;
+        } else if status != 0 {
+            write_error(b"sh: pipeline stage ");
+            write_unsigned_to(STDERR, (index + 1) as u64);
+            write_error(b" exited with status ");
+            write_signed_to(STDERR, status);
+            write_error(b"\n");
         }
     }
-    if report_status && !wait_failed {
+    if report_status && final_status_available {
         let _ = runtime::write_all(STDOUT, b"exit status: ");
         write_signed(final_status);
         let _ = runtime::write_all(STDOUT, b"\n");
     }
+    if final_status_available { final_status } else if wait_error < 0 { wait_error } else { 0 }
 }
 
 fn execute_pipeline(
@@ -818,11 +856,11 @@ fn execute_pipeline(
     argument_counts: &[usize; runtime::MAX_PIPE_COMMANDS],
     command_count: usize,
     path: &mut [u8; PATH_CAPACITY],
-) {
+) -> i64 {
     for stage in 0..command_count {
         if is_builtin_command(arguments[stage][0]) {
             write_error(b"sh: built-ins cannot be used in pipelines\n");
-            return;
+            return -22;
         }
     }
 
@@ -838,7 +876,7 @@ fn execute_pipeline(
                 write_error(b"sh: executable path is too long\n");
                 if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
                 wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
-                return;
+                return -36;
             }
         };
 
@@ -851,7 +889,7 @@ fn execute_pipeline(
                     write_error(b")\n");
                     if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
                     wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
-                    return;
+                    return error;
                 }
             }
         } else { None };
@@ -875,7 +913,7 @@ fn execute_pipeline(
                 let _ = runtime::close(write_fd);
             }
             wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
-            return;
+            return process_id;
         }
 
         process_ids[started] = process_id as u64;
@@ -888,7 +926,7 @@ fn execute_pipeline(
         } else { None };
     }
 
-    wait_for_pipeline_children(&process_ids, started, command_count - 1, true);
+    wait_for_pipeline_children(&process_ids, started, command_count - 1, true)
 }
 
 fn execute_external(
@@ -896,13 +934,13 @@ fn execute_external(
     count: usize,
     path: &mut [u8; PATH_CAPACITY],
     background: bool,
-) {
+) -> i64 {
     let command = command_argument(arguments, 0);
     let path_length = match build_executable_path(command, path) {
         Ok(length) => length,
         Err(()) => {
-            write_error("sh: executable path is too long\n".as_bytes());
-            return;
+            write_error(b"sh: executable path is too long\n");
+            return -36;
         }
     };
 
@@ -915,14 +953,14 @@ fn execute_external(
         write_error(b"sh: spawn failed (errno ");
         write_signed(process_id);
         write_error(b")\n");
-        return;
+        return process_id;
     }
 
     if background {
         let _ = runtime::write_all(STDOUT, b"background PID: ");
         write_unsigned_to(STDOUT, process_id as u64);
         let _ = runtime::write_all(STDOUT, b"\n");
-        return;
+        return 0;
     }
 
     let mut status = 0i64;
@@ -931,11 +969,12 @@ fn execute_external(
         write_error(b"sh: wait failed (errno ");
         write_signed(result);
         write_error(b")\n");
-        return;
+        return result;
     }
     let _ = runtime::write_all(STDOUT, b"exit status: ");
     write_signed(status);
     let _ = runtime::write_all(STDOUT, b"\n");
+    status
 }
 
 #[cfg(feature = "qemu-self-test")]
@@ -1427,6 +1466,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     }
     let _ = runtime::write_all(STDOUT, b"Shinu user shell\nSHINU_USER_SHELL_READY\n");
     let mut cross_cpu_input_reported = false;
+    let mut last_status = 0i64;
     let buffers = unsafe { &mut *SHELL_BUFFERS.0.get() };
     let input = &mut buffers.input;
     let command_buffers = &mut buffers.command_buffers;
@@ -1442,6 +1482,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"sh: input error (errno ");
                 write_signed(error);
                 write_error(b")\n");
+                last_status = error;
                 continue;
             }
         };
@@ -1452,6 +1493,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         if length == 0 {
             continue;
         }
+        COMMAND_ERROR.store(false, Ordering::Relaxed);
 
         let (command_length, background) = match runtime::split_background(&input[..length]) {
             Ok(result) => result,
@@ -1463,6 +1505,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                     runtime::PipelineSplitError::TooManyCommands => b"sh: invalid background command\n",
                 };
                 write_error(message);
+                last_status = -1;
                 continue;
             }
         };
@@ -1480,6 +1523,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                     ParseError::InvalidBackgroundOperator => b"sh: use a single trailing '&' for background execution\n",
                 };
                 write_error(message);
+                last_status = -1;
                 continue;
             }
         };
@@ -1489,22 +1533,43 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"sh: background pipelines are not supported\n");
                 continue;
             }
-            execute_pipeline(pipeline_arguments, argument_counts, command_count, path);
+            last_status = execute_pipeline(
+                pipeline_arguments,
+                argument_counts,
+                command_count,
+                path,
+            );
             continue;
         }
         let arguments = &pipeline_arguments[0];
         let count = argument_counts[0];
         if command_argument(arguments, 0).is_empty() {
             write_error(b"sh: empty command\n");
+            last_status = -1;
             continue;
         }
         if background && is_builtin_command(arguments[0]) {
             write_error(b"sh: built-ins cannot run in the background\n");
+            last_status = -1;
             continue;
         }
 
+        let mut command_status = 0i64;
         if argument_equals(arguments[0], b"help") {
             print_help();
+        } else if argument_equals(arguments[0], b"clear") {
+            if count != 1 { write_error(b"Usage: clear\n"); } else { execute_clear(); }
+        } else if argument_equals(arguments[0], b"sysinfo") {
+            if count != 1 { write_error(b"Usage: sysinfo\n"); } else { execute_sysinfo(); }
+        } else if argument_equals(arguments[0], b"status") {
+            if count != 1 {
+                write_error(b"Usage: status\n");
+                command_status = -22;
+            } else {
+                let _ = runtime::write_all(STDOUT, b"last status: ");
+                write_signed(last_status);
+                let _ = runtime::write_all(STDOUT, b"\n");
+            }
         } else if argument_equals(arguments[0], b"exit") {
             return 0;
         } else if argument_equals(arguments[0], b"echo") {
@@ -1569,11 +1634,16 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         } else if argument_equals(arguments[0], b"jobs") {
             if count != 1 { write_error(b"Usage: jobs\n"); } else { execute_jobs(); }
         } else if argument_equals(arguments[0], b"wait") {
-            execute_wait(arguments, count);
+            command_status = execute_wait(arguments, count);
         } else if argument_equals(arguments[0], b"kill") {
             execute_kill(arguments, count);
         } else {
-            execute_external(arguments, count, path, background);
+            command_status = execute_external(arguments, count, path, background);
         }
+        last_status = if COMMAND_ERROR.load(Ordering::Relaxed) && command_status == 0 {
+            -1
+        } else {
+            command_status
+        };
     }
 }

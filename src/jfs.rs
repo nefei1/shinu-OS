@@ -889,6 +889,11 @@ impl Volume {
         self.superblock
     }
 
+    /// Returns whether a failed metadata commit has poisoned this mounted view.
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Commits metadata after-images after a caller has completed its data writes.
     /// The initial flush is the data-before-metadata durability barrier.
     pub fn commit_metadata<B: BlockDevice>(

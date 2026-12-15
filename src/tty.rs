@@ -3,6 +3,10 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[path = "../abi/tty_history.rs"]
+mod history;
+
+use self::history::CommandHistory;
 use crate::{keyboard, scheduler, serial_write};
 
 pub const LINE_CAPACITY: usize = 256;
@@ -19,6 +23,7 @@ struct TtyState {
     line_length: usize,
     committed_length: usize,
     read_offset: usize,
+    history: CommandHistory,
 }
 
 impl TtyState {
@@ -28,6 +33,7 @@ impl TtyState {
             line_length: 0,
             committed_length: 0,
             read_offset: 0,
+            history: CommandHistory::new(),
         }
     }
 
@@ -45,6 +51,15 @@ impl TtyState {
         self.line_length = 0;
         self.committed_length = 0;
         self.read_offset = 0;
+        self.history.reset_navigation();
+    }
+
+    fn reset_input(&mut self) {
+        self.line = [0; LINE_CAPACITY];
+        self.line_length = 0;
+        self.committed_length = 0;
+        self.read_offset = 0;
+        self.history.reset_navigation();
     }
 }
 
@@ -96,7 +111,7 @@ pub fn release_reader_for_process(process_id: u64) {
         // Keep the gate closed while resetting the canonical buffer. Otherwise
         // a new reader could enter between releasing the owner and this write.
         unsafe {
-            *STATE.0.get() = TtyState::new();
+            (*STATE.0.get()).reset_input();
         }
         READER_OWNER.store(0, Ordering::Release);
     }
@@ -142,12 +157,33 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
         if event.state != crate::input::KeyState::Pressed {
             continue;
         }
+        match event.code {
+            crate::input::KeyCode::Up | crate::input::KeyCode::Down => {
+                let previous_length = state.line_length;
+                let older = event.code == crate::input::KeyCode::Up;
+                let committed_length = state.committed_length;
+                if let Some(new_length) = state.history.navigate(
+                    older,
+                    &mut state.line,
+                    &mut state.line_length,
+                    committed_length,
+                ) {
+                    for _ in 0..previous_length {
+                        serial_write(b"\x08 \x08");
+                    }
+                    serial_write(&state.line[..new_length]);
+                }
+                continue;
+            }
+            _ => {}
+        }
         let Some(character) = event.character else {
             continue;
         };
 
         match character {
             b'\n' => {
+                state.history.remember(&state.line[..state.line_length]);
                 // The input buffer reserves its final byte for the newline.
                 state.line[state.line_length] = b'\n';
                 state.committed_length = state.line_length + 1;
@@ -156,6 +192,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
             }
             0x08 => {
                 if state.line_length > 0 {
+                    state.history.reset_navigation();
                     state.line_length -= 1;
                     serial_write(b"\x08 \x08");
                 }
@@ -164,6 +201,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
                 // Keep one byte available for Enter; excess printable input is
                 // discarded until this line is committed.
                 if state.append_printable(character) {
+                    state.history.reset_navigation();
                     serial_write(&[character]);
                 }
             }

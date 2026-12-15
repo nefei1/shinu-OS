@@ -42,13 +42,13 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
 
             expected_bin = custom_target / "x86_64-unknown-none" / "release"
             self.assertIn(f'CARGO_TARGET_DIR="{custom_target}"', make_result.stdout)
-            for name in ("sh", "test", "capacity", "fault"):
+            for name in ("sh", "test", "capacity", "fault", "edit"):
                 self.assertIn(f"{expected_bin / name}", make_result.stdout)
 
     def test_kernel_bundle_uses_the_configured_normal_build_directory(self) -> None:
         source = (ROOT / "src/userland_bootstrap.rs").read_text()
         makefile = (ROOT / "Makefile").read_text()
-        for name in ("sh", "test", "capacity", "fault"):
+        for name in ("sh", "test", "capacity", "fault", "edit"):
             self.assertIn(
                 f'include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/{name}"))',
                 source,
@@ -62,7 +62,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             custom_target = Path(temporary) / "custom-userland"
             binary_dir = custom_target / "x86_64-unknown-none" / "release"
             binary_dir.mkdir(parents=True)
-            names = ("sh", "test", "capacity", "fault")
+            names = ("sh", "test", "capacity", "fault", "edit")
             markers = {name: f"custom-{name}-payload" for name in names}
             for name, marker in markers.items():
                 (binary_dir / name).write_text(marker)
@@ -119,8 +119,18 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             "/bin/test.elf",
             "/bin/capacity.elf",
             "/bin/fault.elf",
+            "/bin/edit.elf",
         ):
             self.assertIn(destination, source)
+
+    def test_editor_is_uploaded_and_installed_in_the_fat32_qemu_fixture(self) -> None:
+        workflow = (ROOT / ".github/workflows/build.yml").read_text()
+        qemu_test = (ROOT / "scripts/qemu_userland_test.py").read_text()
+
+        editor_binary = "target/userland/test/x86_64-unknown-none/release/edit"
+        self.assertIn(editor_binary, workflow)
+        self.assertIn('"::/BIN/EDIT.ELF"', workflow)
+        self.assertIn('"EDIT.ELF ("', qemu_test)
 
     def test_jfs_not_found_maps_to_the_userland_create_fallback_errno(self) -> None:
         syscall = (ROOT / "src/syscall.rs").read_text()

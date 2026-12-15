@@ -16,7 +16,30 @@ pub enum InitError {
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
-static TTY_PENDING: AtomicUsize = AtomicUsize::new(0);
+static TTY_OVERFLOW_REPORTED: AtomicUsize = AtomicUsize::new(0);
+const TTY_OVERFLOW_DIAGNOSTIC: &[u8] = b"SHINU_TTY_EVENT_QUEUE_OVERFLOW\r\n";
+
+fn claim_tty_overflow_report(dropped: usize, reported: &AtomicUsize) -> bool {
+    loop {
+        let previous = reported.load(Ordering::Acquire);
+        if dropped <= previous {
+            return false;
+        }
+        if reported
+            .compare_exchange(previous, dropped, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return true;
+        }
+    }
+}
+
+fn report_tty_overflow() {
+    if claim_tty_overflow_report(input::TTY_EVENTS.dropped(), &TTY_OVERFLOW_REPORTED) {
+        #[cfg(target_os = "none")]
+        crate::serial_write(TTY_OVERFLOW_DIAGNOSTIC);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct KeyboardParser {
@@ -493,19 +516,15 @@ pub fn pop_event() -> Option<KeyEvent> {
     input::KEY_EVENTS.pop()
 }
 
-/// Pops only character-producing key presses for the canonical TTY.
+/// Pops character and history-navigation presses for the canonical TTY.
 pub fn pop_tty_event() -> Option<KeyEvent> {
-    let event = input::TTY_EVENTS.pop()?;
-    if event.state == KeyState::Pressed && event.character.is_some() {
-        let _ = TTY_PENDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            Some(value.saturating_sub(1))
-        });
-    }
-    Some(event)
+    let event = input::TTY_EVENTS.pop();
+    report_tty_overflow();
+    event
 }
 
 pub fn has_pending_tty_event() -> bool {
-    TTY_PENDING.load(Ordering::Acquire) != 0
+    !input::TTY_EVENTS.is_empty()
 }
 
 pub fn pop_char() -> Option<u8> {
@@ -524,12 +543,10 @@ pub fn handle_scancode(byte: u8) -> bool {
         return false;
     };
     let _ = input::KEY_EVENTS.push(event);
-    if event.state == KeyState::Pressed && event.character.is_some() {
-        if !input::TTY_EVENTS.push(event) {
-            return false;
-        }
-        TTY_PENDING.fetch_add(1, Ordering::Release);
-        true
+    let tty_input = event.state == KeyState::Pressed
+        && (event.character.is_some() || matches!(event.code, KeyCode::Up | KeyCode::Down));
+    if tty_input {
+        input::TTY_EVENTS.push(event)
     } else {
         false
     }
@@ -555,6 +572,24 @@ pub fn handle_interrupt() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tty_queue_overflow_diagnostic_is_bounded_and_reported_once_per_drop_count() {
+        let reported = AtomicUsize::new(0);
+        assert!(claim_tty_overflow_report(1, &reported));
+        assert!(!claim_tty_overflow_report(1, &reported));
+        assert!(claim_tty_overflow_report(4, &reported));
+        assert!(!claim_tty_overflow_report(3, &reported));
+        assert_eq!(reported.load(Ordering::Acquire), 4);
+    }
+
+    #[test]
+    fn tty_overflow_diagnostic_uses_a_real_crlf() {
+        assert_eq!(
+            TTY_OVERFLOW_DIAGNOSTIC,
+            b"SHINU_TTY_EVENT_QUEUE_OVERFLOW\r\n"
+        );
+    }
 
     #[test]
     fn press_release_and_extended_navigation_are_events() {

@@ -14,6 +14,8 @@ mod pipe_abi;
 mod process_abi;
 #[path = "../abi/shared_memory.rs"]
 mod shared_memory_abi;
+#[path = "../abi/temporary_file.rs"]
+mod temporary_file_abi;
 #[path = "../abi/user_mapping.rs"]
 mod user_mapping_abi;
 
