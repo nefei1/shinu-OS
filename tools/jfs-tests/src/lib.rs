@@ -227,9 +227,7 @@ mod tests {
         );
         assert!(d.bytes.iter().all(|b| *b == 0));
     }
-    fn leave_committed_metadata_transaction(
-        disk: &mut Disk,
-    ) -> (u64, [u8; BLOCK_SIZE], u64, u64) {
+    fn leave_committed_metadata_transaction(disk: &mut Disk) -> (u64, [u8; BLOCK_SIZE], u64, u64) {
         let mut volume = Volume::format(disk, 8, 66_600, [0x3A; 16]).unwrap();
         let target = volume.superblock().geometry.inode_table_start + 1;
         let mut image = [0u8; BLOCK_SIZE];
