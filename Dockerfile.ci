@@ -14,6 +14,7 @@ RUN apt-get update \
         curl \
         git \
         lld \
+        llvm \
         make \
         mtools \
         nasm \

@@ -26,7 +26,7 @@ The supported development environment is **Linux or WSL2 with Ubuntu**. Install 
 
 ~~~bash
 sudo apt update
-sudo apt install -y build-essential clang curl git lld make mtools nasm ovmf python3 qemu-system-x86 xorriso
+sudo apt install -y build-essential clang curl git lld llvm make mtools nasm ovmf python3 qemu-system-x86 xorriso
 ~~~
 
 Install Rust with rustup. The repository pins the nightly toolchain in rust-toolchain.toml; the userland build also requires rust-src:

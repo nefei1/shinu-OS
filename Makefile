@@ -72,7 +72,7 @@ limine:
 		cp -a "$$source_dir"/. "$(LIMINE_DIR)"/; \
 	fi
 	@if [ ! -f "$(LIMINE_DIR)/config.status" ]; then \
-		cd "$(LIMINE_DIR)" && CC_FOR_TARGET=clang ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
+		cd "$(LIMINE_DIR)" && CC_FOR_TARGET=clang OBJCOPY_FOR_TARGET=llvm-objcopy ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
 	fi
 	$(MAKE) -C $(LIMINE_DIR)
 
