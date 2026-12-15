@@ -66,7 +66,8 @@ JFS and FAT32 have different object-identity and metadata-update semantics. A sa
 
 - Host tests exercise the shared publication state machine with JFS-style stable object identities and FAT32-style directory-entry identity changes.
 - Fault injection covers failed-before-mutation renames, errors after a completed rename, duplicate/ambiguous namespace states, failed rollback, unknown path observations, and backup-removal failures.
-- QEMU tests cover owner-only temporary access, explicit discard, process-exit cleanup with an open descriptor, survival of ordinary OPEN_CREATE files after creator exit, new-file publication, existing-target replacement, and editor preservation of CRLF/final-newline content.
+- Fresh-JFS QEMU tests use the bootstrap-installed editor to create a new file, replace an existing file, and verify both contents after reboot.
+- FAT32 ring-3 QEMU tests cover owner-only temporary access, explicit discard, process-exit cleanup with an open descriptor, survival of ordinary OPEN_CREATE files after creator exit, new-file publication, existing-target replacement, and editor preservation of CRLF/final-newline content.
 - These tests validate runtime outcomes. They do not simulate actual power removal or claim crash-atomic filesystem metadata updates.
 
 ## References

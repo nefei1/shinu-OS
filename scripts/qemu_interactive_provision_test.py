@@ -221,7 +221,21 @@ def main() -> int:
                 (("SHINU_USER_SHELL_READY",), "help", ("Commands: help",)),
                 (("Commands: help",), "write /var/lib/shinu/persist durable", ("shinu$ ",)),
                 (("shinu$ ",), "cat /var/lib/shinu/persist", ("durable",)),
-                (("durable",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("durable",), "edit /var/lib/shinu/new.txt", ("edit> ",)),
+                (("edit> ",), "append jfs-new-target", ("edit> ",)),
+                (("edit> ",), "save", ("edit: saved", "edit> ")),
+                (("edit> ",), "quit", ("shinu$ ",)),
+                (("shinu$ ",), "cat /var/lib/shinu/new.txt", ("jfs-new-target",)),
+                (("jfs-new-target",), "edit /var/lib/shinu/persist", ("edit> ",)),
+                (("edit> ",), "append jfs-editor-second", ("edit> ",)),
+                (("edit> ",), "save", ("edit: saved", "edit> ")),
+                (("edit> ",), "quit", ("shinu$ ",)),
+                (
+                    ("shinu$ ",),
+                    "cat /var/lib/shinu/persist",
+                    ("durable", "jfs-editor-second"),
+                ),
+                (("durable", "jfs-editor-second"), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0",),
             args.timeout,
@@ -245,9 +259,14 @@ def main() -> int:
                         "SHINU_USER_SHELL_READY",
                     ),
                     "cat /var/lib/shinu/persist",
-                    ("durable",),
+                    ("durable", "jfs-editor-second"),
                 ),
-                (("durable",), "cd /bin", ("shinu$ ",)),
+                (
+                    ("durable", "jfs-editor-second"),
+                    "cat /var/lib/shinu/new.txt",
+                    ("jfs-new-target",),
+                ),
+                (("jfs-new-target",), "cd /bin", ("shinu$ ",)),
                 (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
                 (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
                 (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
@@ -334,7 +353,7 @@ def main() -> int:
         if initial_entries == gpt_state(args.image)[0]:
             raise AssertionError("successful provisioning did not update GPT")
 
-    print("Verified JFS first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, ESP preservation, and provisioning cancellation.")
+    print("Verified JFS editor create/replacement, first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, ESP preservation, and provisioning cancellation.")
     return 0
 
 

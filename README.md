@@ -90,7 +90,7 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 ## Shell process supervision
 
-The userland shell keeps foreground commands and foreground pipelines synchronous. Append one unquoted ampersand to an external command to start it in the background:
+The userland shell keeps foreground commands and foreground pipelines synchronous. Foreground pipelines support up to four external stages. A non-zero intermediate-stage exit is reported on stderr, while the final stage's exact exit status remains the pipeline result; launch and wait failures are reported separately. Append one unquoted ampersand to a single external command to start it in the background:
 
     program &
     jobs
