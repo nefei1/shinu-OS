@@ -143,7 +143,7 @@ Restore the OVMF VARS companion separately using the same preserve/copy/verify/r
 
 ## Reboot and shutdown availability
 
-The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel does not yet have a validated UEFI Runtime Services handoff or a safe BSP worker/AP-quiescence protocol. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
+The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel now requests Limine Base Revision 6 and discovers the EFI System Table/runtime memory map, but it does not yet map runtime regions or call `SetVirtualAddressMap`; it also lacks a safe BSP worker/AP-quiescence protocol. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
 
 ## Shell process supervision
 

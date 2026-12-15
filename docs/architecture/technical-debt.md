@@ -45,7 +45,7 @@ This register contains concrete liabilities that create a measurable maintenance
 ## TD-006 — No validated UEFI runtime reset path or BSP/AP quiescence protocol
 
 - **Location:** `src/main.rs`, `src/smp.rs`, `src/scheduler.rs`, `src/interrupts.rs`, and the future UEFI runtime-services gate.
-- **Cause:** The kernel still requests Limine Base Revision 3, does not retain a validated EFI System Table/runtime memory map, and has no BSP-pinned firmware worker or bounded AP quiescence acknowledgement/release protocol.
+- **Cause:** The kernel now requests Limine Base Revision 6 plus the EFI System Table and EFI memory map, and validates descriptor geometry/runtime attributes. It does not yet map runtime code/data, call `SetVirtualAddressMap`, or convert Runtime Services pointers; it also has no BSP-pinned firmware worker or bounded AP quiescence acknowledgement/release protocol.
 - **Impact:** A shell task may execute on an AP, while UEFI Runtime Services must be called from BSP process context. Calling firmware directly from the current shell or stopping APs without a verified release path could leave the machine in an unsafe partially quiesced state. Consequently, guest `reboot` and `poweroff` remain explicitly unavailable; host-side QEMU relaunch is not a guest reset.
 - **Priority:** high.
 - **Dependencies:** ADR 0009 runtime-services mapping, ADR 0014 reset/shutdown gate, and CON-03.

@@ -245,6 +245,10 @@ def main() -> int:
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
+        if "SHINU_UEFI_RUNTIME_PARSER_SELF_TEST_READY" not in first:
+            raise AssertionError("UEFI runtime descriptor parser self-test did not pass")
+        if "SHINU_UEFI_RUNTIME_DISCOVERY_UNAVAILABLE" not in first:
+            raise AssertionError("BIOS boot did not report UEFI Runtime Services as unavailable")
         if "Enter size in whole GiB" not in first:
             raise AssertionError("first boot did not enter the interactive provisioning flow")
         if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in first or "SHINU_USER_SHELL_READY" not in first:

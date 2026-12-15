@@ -9,8 +9,8 @@ Brief 027 requires `reboot` and `poweroff` to invoke UEFI `ResetSystem` only aft
 
 The current kernel does not satisfy the required firmware or execution contract:
 
-- `src/main.rs` requests Limine Base Revision 3 and does not request the EFI System Table or EFI memory map.
-- The accepted ADR 0009 describes the Base Revision 6 runtime-services mapping design, but that design is not implemented in the current kernel.
+- `src/main.rs` now requests Limine Base Revision 6, the EFI System Table, and the EFI memory map, and validates the basic geometry and runtime attributes of the returned descriptors.
+- The kernel does not yet map the EFI runtime regions, call `SetVirtualAddressMap`, or convert the Runtime Services pointers. The accepted ADR 0009 describes that mapping design, but it is not implemented.
 - Ring-3 tasks are pinned to scheduler-online CPUs. The first user shell can execute on an AP, while the privileged recovery shell remains on the BSP.
 - Process-context kernel operations use a global kernel lock. The current scheduler has no dedicated BSP-pinned firmware worker with a request/wait contract that is safe while a user task is running on an AP.
 - The fixed IPI handler acknowledges TLB invalidation and returns; it does not implement a bounded AP quiescence rendezvous with an acknowledgement and cancellation/release path.
@@ -24,7 +24,7 @@ Calling firmware directly from the user shell's current CPU, assuming an IPI was
 3. Do not expose a system-power syscall or any UEFI runtime-service pointer to ring-3 while the operation is disabled.
 4. Do not call UEFI Runtime Services from the current shell task, an AP, an interrupt handler, or a timer context.
 5. Enable these commands only after all of the following exist:
-   - Limine Base Revision 6 EFI System Table and memory-map requests, validated runtime mappings, and a verified `SetVirtualAddressMap` handoff consistent with ADR 0009.
+   - A complete Limine Base Revision 6 runtime-services mapping: validated EFI descriptors, mapped runtime code/data with correct attributes, a verified `SetVirtualAddressMap` handoff, and converted Runtime Services pointers consistent with ADR 0009.
    - A dedicated firmware-runtime gate and a BSP-pinned process-context worker.
    - A bounded request/result handoff from an authorized user task to that BSP worker that does not wait while holding the global kernel lock.
    - A generation-tagged AP quiescence rendezvous. Each AP must acknowledge that it has entered the quiescent state; a timeout must release every AP that did acknowledge and restore normal scheduling where safe.

@@ -29,8 +29,8 @@ use core::{
 use limine::{
     BaseRevision, RequestsEndMarker, RequestsStartMarker,
     request::{
-        BootloaderInfoRequest, ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest,
-        MemmapRequest, MpRequest, RsdpRequest, StackSizeRequest,
+        BootloaderInfoRequest, EfiMemmapRequest, EfiRequest, ExecutableCmdlineRequest,
+        FramebufferRequest, HhdmRequest, MemmapRequest, MpRequest, RsdpRequest, StackSizeRequest,
     },
 };
 
@@ -74,6 +74,7 @@ mod user;
 mod user_layout;
 mod user_mapping;
 mod userland_bootstrap;
+mod uefi_runtime;
 mod vfs;
 mod virtio_blk;
 
@@ -83,7 +84,7 @@ static REQUESTS_START: RequestsStartMarker = RequestsStartMarker::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
-static BASE_REVISION: BaseRevision = BaseRevision::with_revision(3);
+static BASE_REVISION: BaseRevision = BaseRevision::with_revision(6);
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -108,6 +109,14 @@ static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static RSDP: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static EFI_REQUEST: EfiRequest = EfiRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static EFI_MEMMAP_REQUEST: EfiMemmapRequest = EfiMemmapRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -776,10 +785,10 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"\r\nSHINU_CPU_READY\r\n");
 
     if !BASE_REVISION.is_supported() {
-        fail(b"Limine base revision 3 is not supported");
+        fail(b"Limine base revision 6 is not supported");
     }
 
-    serial_write(b"Limine base revision 3: supported\r\n");
+    serial_write(b"Limine base revision 6: supported\r\n");
 
     // Capture only copied framebuffer metadata now; the backbuffer allocation
     // must wait until the physical allocator and kernel heap are initialized.
@@ -854,6 +863,39 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
 
+    if !uefi_runtime::self_test() {
+        fail(b"UEFI runtime memory-map parser self-test failed");
+    }
+    serial_write(b"SHINU_UEFI_RUNTIME_PARSER_SELF_TEST_READY\\r\\n");
+    let efi_system_table = EFI_REQUEST.response().map(|response| response.address as u64);
+    let efi_memory_map = EFI_MEMMAP_REQUEST
+        .response()
+        .map(|response| {
+            (
+                response.memmap(),
+                response.desc_size as usize,
+                response.desc_version as u32,
+            )
+        });
+    match uefi_runtime::discover(efi_system_table, efi_memory_map) {
+        uefi_runtime::Discovery::Ready(info) => {
+            serial_write(b"UEFI Runtime Services metadata: ");
+            serial_write_u64(info.runtime_region_count as u64);
+            serial_write(b" runtime regions, ");
+            serial_write_u64(info.runtime_page_count);
+            serial_write(b" pages; SetVirtualAddressMap is not initialized\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_READY\r\n");
+        }
+        uefi_runtime::Discovery::Unavailable => {
+            serial_write(b"UEFI Runtime Services metadata unavailable; guest reset/shutdown disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_UNAVAILABLE\r\n");
+        }
+        uefi_runtime::Discovery::Invalid => {
+            serial_write(b"UEFI Runtime Services metadata invalid; guest reset/shutdown disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_INVALID\r\n");
+        }
+    }
+
     let video_ready = framebuffer_info.and_then(|info| terminal::initialize(info).ok());
     if let Some((width, height)) = video_ready {
         input::set_display_size(width, height);
@@ -881,10 +923,15 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"TTY canonical line buffer bounds: verified\r\nSHINU_TTY_BUFFER_READY\r\n");
     serial_write(b"SHINU_ELF_PARSER_READY\r\n");
 
-    let rsdp_physical = RSDP
+    let rsdp_address = RSDP
         .response()
         .map(|response| response.address as u64)
         .unwrap_or(0);
+    // Base Revision 6 reports the RSDP as an HHDM virtual address.
+    let rsdp_physical = rsdp_address
+        .checked_sub(hhdm.offset)
+        .filter(|_| rsdp_address >= hhdm.offset)
+        .unwrap_or(rsdp_address);
 
     let acpi_info = match acpi::discover(
         rsdp_physical,
