@@ -2751,14 +2751,14 @@ fn execute_command(command: &[u8]) {
         b"kill" => execute_kill(argument),
         b"reboot" => {
             if argument.is_empty() {
-                serial_write(b"Power transition unavailable: reboot is disabled until UEFI Runtime Services and a safe BSP/AP handoff are implemented; no state changed.\r\n");
+                serial_write(b"Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed.\r\n");
             } else {
                 serial_write(b"Usage: reboot\r\n");
             }
         }
         b"poweroff" => {
             if argument.is_empty() {
-                serial_write(b"Power transition unavailable: poweroff is disabled until UEFI Runtime Services and a safe BSP/AP handoff are implemented; no state changed.\r\n");
+                serial_write(b"Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed.\r\n");
             } else {
                 serial_write(b"Usage: poweroff\r\n");
             }
