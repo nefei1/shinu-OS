@@ -66,9 +66,10 @@ def press_key(stream, key: str) -> None:
 
 def type_text(stream, text: str) -> None:
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
+    shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
     for character in text:
-        if character in {"|", "&"}:
-            shifted_key = "backslash" if character == "|" else "7"
+        shifted_key = shifted_keys.get(character)
+        if shifted_key is not None:
             qmp_command(
                 stream,
                 "send-key",
