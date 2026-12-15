@@ -2900,7 +2900,7 @@ fn temporary_probe_process() -> i64 {
 fn temporary_descriptor_capacity_self_test() -> i64 {
     let mut descriptors = [0u64; 8];
     for descriptor in &mut descriptors {
-        let opened = shinu_userland::open(b"/etc/os-release", shinu_userland::OPEN_READ);
+        let opened = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
         if opened < 3 {
             for existing in descriptors.iter().copied().filter(|value| *value != 0) {
                 let _ = shinu_userland::close(existing);
