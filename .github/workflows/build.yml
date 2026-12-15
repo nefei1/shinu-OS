@@ -4572,7 +4572,7 @@ jobs:
       - name: Boot directly from disk and hybrid ISO with one and four CPUs
         run: |
           set -euo pipefail
-          for cpus in 1 4; do
+          for cpus in 1 2 4; do
             image="build/uefi-disk-test-${cpus}cpu.img"
             vars_image="build/OVMF_VARS-uefi-disk-test-${cpus}cpu.fd"
             make install-disk QEMU_DISK_IMAGE="$image"
