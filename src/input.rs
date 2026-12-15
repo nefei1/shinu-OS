@@ -102,6 +102,18 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         Some(value)
     }
 
+    /// Returns whether no published entries remain in the queue.
+    ///
+    /// The producer publishes `head` with Release ordering and the consumer
+    /// retires `tail` with Release ordering. Reading the queue indices directly
+    /// keeps readiness tied to the queue's actual state instead of maintaining
+    /// a second counter that can drift during cross-CPU producer/consumer races.
+    pub fn is_empty(&self) -> bool {
+        let tail = self.tail.load(Ordering::Acquire);
+        let head = self.head.load(Ordering::Acquire);
+        tail == head
+    }
+
     pub fn dropped(&self) -> usize {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -340,6 +352,51 @@ mod tests {
         assert_eq!(queue.pop(), Some(2));
         assert_eq!(queue.pop(), Some(3));
         assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn queue_readiness_tracks_cross_cpu_publication_and_consumption() {
+        use std::{
+            sync::{atomic::AtomicBool, Arc},
+            thread,
+        };
+
+        // Models the keyboard IRQ producer on the BSP and the canonical TTY
+        // consumer on an AP. Readiness is derived from the same queue indices
+        // that publish and retire entries, so it cannot remain stale after pop.
+        const EVENTS: usize = 50_000;
+        let queue = Arc::new(SpscQueue::<usize, 8>::new());
+        let producer_done = Arc::new(AtomicBool::new(false));
+
+        let producer_queue = Arc::clone(&queue);
+        let producer_done_flag = Arc::clone(&producer_done);
+        let producer = thread::spawn(move || {
+            for event in 0..EVENTS {
+                while !producer_queue.push(event) {
+                    thread::yield_now();
+                }
+            }
+            producer_done_flag.store(true, Ordering::Release);
+        });
+
+        let mut expected = 0;
+        loop {
+            if queue.is_empty() {
+                if producer_done.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::yield_now();
+                continue;
+            }
+
+            let event = queue.pop().expect("a published event must be readable");
+            assert_eq!(event, expected);
+            expected += 1;
+        }
+
+        producer.join().expect("event producer must finish");
+        assert_eq!(expected, EVENTS);
+        assert!(queue.is_empty());
     }
 
     #[test]
