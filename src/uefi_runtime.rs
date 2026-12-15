@@ -368,9 +368,7 @@ pub fn first_unsupported_runtime_descriptor(
     for descriptor in bytes.chunks_exact(descriptor_size) {
         let memory_type = read_u32(descriptor, 0)?;
         let attributes = read_u64(descriptor, 32)?;
-        if attributes & EFI_MEMORY_RUNTIME == 0
-            || memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE
-        {
+        if attributes & EFI_MEMORY_RUNTIME == 0 || memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
             continue;
         }
         if !runtime_descriptor_supported(memory_type, attributes) {
