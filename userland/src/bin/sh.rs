@@ -238,7 +238,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, clear, sysinfo, status, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; append an unquoted & to start one in the background\nPipelines: command | command (up to four foreground external commands)\nBackground jobs use stdin-at-EOF; their output shares the console.\n",
+        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
     );
 }
 
