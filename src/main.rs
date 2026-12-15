@@ -1057,8 +1057,34 @@ pub extern "C" fn kernel_main() -> ! {
             serial_write(b"UEFI Runtime Services unavailable on this boot path; guest power control disabled\r\n");
             serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_UNAVAILABLE\r\n");
         }
-        Err(_) => {
+        Err(error) => {
             serial_write(b"WARNING: UEFI Runtime Services mapping or validation failed; guest power control disabled\r\n");
+            match error {
+                uefi_runtime::InitializationError::InvalidMemoryMap => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_MEMORY_MAP\r\n");
+                }
+                uefi_runtime::InitializationError::InvalidSystemTable => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_SYSTEM_TABLE\r\n");
+                }
+                uefi_runtime::InitializationError::InvalidRuntimeServicesTable => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_RUNTIME_SERVICES_TABLE\r\n");
+                }
+                uefi_runtime::InitializationError::UnsupportedRuntimeDescriptor => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=UNSUPPORTED_RUNTIME_DESCRIPTOR\r\n");
+                }
+                uefi_runtime::InitializationError::UnsupportedMemoryAttributes => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=UNSUPPORTED_MEMORY_ATTRIBUTES\r\n");
+                }
+                uefi_runtime::InitializationError::RuntimeMappingFailed => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=RUNTIME_MAPPING_FAILED\r\n");
+                }
+                uefi_runtime::InitializationError::SetVirtualAddressMapFailed => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=SET_VIRTUAL_ADDRESS_MAP_FAILED\r\n");
+                }
+                uefi_runtime::InitializationError::InvalidConvertedRuntimeServices => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_CONVERTED_RUNTIME_SERVICES\r\n");
+                }
+            }
             serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_FAILED\r\n");
         }
     }
