@@ -92,7 +92,7 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 The primary backup is the raw disk image `.local/shinu-qemu-disk.img`; it contains both the EFI System Partition and JFS data. The writable OVMF variable store `.local/shinu-ovmf-vars.fd` is a separate, optional companion. If the Makefile paths are overridden, use the configured paths instead.
 
-Stop the QEMU process before copying either file. Guest-initiated poweroff is currently disabled, so host termination is an abrupt stop and JFS journal replay may be needed on the next boot. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes:
+Stop the QEMU process before copying either file. Guest-initiated poweroff is currently disabled, so host termination is an abrupt stop and JFS journal replay may be needed on the next boot. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes. `make clean` preserving `.local/` is not a backup, restore, or integrity check:
 
 ```bash
 set -eu
