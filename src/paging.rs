@@ -821,6 +821,35 @@ pub fn protect_firmware_page(
     PageMapper::current()?.protect_page(virtual_address, physical_address, flags)
 }
 
+/// Maps one supervisor-only page with firmware-compatible permissions and cache policy.
+pub fn map_firmware_page(
+    virtual_address: u64,
+    physical_address: u64,
+    writable: bool,
+    executable: bool,
+    uncacheable: bool,
+    write_through: bool,
+) -> Result<(), PagingError> {
+    let mut flags = PAGE_PRESENT;
+    if writable {
+        flags |= PAGE_WRITABLE;
+    }
+    if !executable {
+        flags |= PAGE_NO_EXECUTE;
+    }
+    if uncacheable {
+        flags |= PAGE_CACHE_DISABLE | PAGE_WRITE_THROUGH;
+    } else if write_through {
+        flags |= PAGE_WRITE_THROUGH;
+    }
+    PageMapper::current()?.map_page(virtual_address, physical_address, flags)
+}
+
+/// Removes one supervisor-only firmware mapping after a physical-mode transition.
+pub fn unmap_firmware_page(virtual_address: u64) -> Result<(), PagingError> {
+    PageMapper::current()?.unmap_page(virtual_address)
+}
+
 /// Returns the current address-space entries for a virtual address, from PML4
 /// through PTE. Missing lower levels are reported as zero entries. This
 /// read-only diagnostic is used by the fatal page-fault path.

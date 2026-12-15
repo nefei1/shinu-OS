@@ -24,7 +24,7 @@ Calling firmware directly from the user shell's current CPU, assuming an IPI was
 3. Do not expose a system-power syscall or any UEFI runtime-service pointer to ring-3 while the operation is disabled.
 4. Do not call UEFI Runtime Services from the current shell task, an AP, an interrupt handler, or a timer context.
 5. Enable these commands only after all of the following exist:
-   - A complete Limine Base Revision 6 runtime-services mapping: validated EFI descriptors, mapped runtime code/data with correct attributes, a verified `SetVirtualAddressMap` handoff, and converted Runtime Services pointers consistent with ADR 0009.
+   - A complete Limine Base Revision 6 runtime-services mapping: validated EFI descriptors, mapped runtime code/data with correct attributes, a verified `SetVirtualAddressMap` handoff, and converted Runtime Services pointers consistent with ADR 0015, which supersedes ADR 0009's transition details.
    - A dedicated firmware-runtime gate and a BSP-pinned process-context worker.
    - A bounded request/result handoff from an authorized user task to that BSP worker that does not wait while holding the global kernel lock.
    - A generation-tagged AP quiescence rendezvous. Each AP must acknowledge that it has entered the quiescent state; a timeout must release every AP that did acknowledge and restore normal scheduling where safe.
