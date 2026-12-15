@@ -1055,10 +1055,7 @@ pub fn disable_for_legacy_pic() -> Result<(), ApicError> {
     // while the global-enable bit remains set. Disable the controller only
     // after that transition has completed.
     if apic_base & APIC_X2APIC_ENABLE != 0 {
-        write_msr(
-            IA32_APIC_BASE_MSR,
-            apic_base & !APIC_X2APIC_ENABLE,
-        );
+        write_msr(IA32_APIC_BASE_MSR, apic_base & !APIC_X2APIC_ENABLE);
         compiler_fence(Ordering::SeqCst);
         apic_base = read_msr(IA32_APIC_BASE_MSR);
         if apic_base & APIC_X2APIC_ENABLE != 0 {
@@ -1067,10 +1064,7 @@ pub fn disable_for_legacy_pic() -> Result<(), ApicError> {
     }
 
     if apic_base & APIC_GLOBAL_ENABLE != 0 {
-        write_msr(
-            IA32_APIC_BASE_MSR,
-            apic_base & !APIC_GLOBAL_ENABLE,
-        );
+        write_msr(IA32_APIC_BASE_MSR, apic_base & !APIC_GLOBAL_ENABLE);
         compiler_fence(Ordering::SeqCst);
     }
 
