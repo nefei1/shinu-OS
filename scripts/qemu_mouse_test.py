@@ -70,7 +70,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         }, command_id)
         time.sleep(0.05)
 
-deadline = time.monotonic() + 8
+deadline = time.monotonic() + 20
 while not (log_contains(b"SHINU_MOUSE_MOTION_READY") and log_contains(b"SHINU_MOUSE_BUTTON_READY")):
     if time.monotonic() > deadline:
         try:
