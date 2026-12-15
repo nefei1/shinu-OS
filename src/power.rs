@@ -1,0 +1,376 @@
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+
+use crate::{clock, scheduler, smp};
+
+const STATE_IDLE: u8 = 0;
+const STATE_RESERVED: u8 = 1;
+const STATE_QUEUED: u8 = 2;
+const STATE_RUNNING: u8 = 3;
+
+const ACTION_REBOOT: u8 = 1;
+const ACTION_POWEROFF: u8 = 2;
+
+const LOCK_TIMEOUT_TICKS: u64 = 200;
+const WORKER_HANDOFF_TICKS: u64 = 500;
+const STORAGE_TIMEOUT_TICKS: u64 = 500;
+const AP_QUIESCENCE_TIMEOUT_TICKS: u64 = 300;
+const AP_RELEASE_TIMEOUT_TICKS: u64 = 300;
+const RESULT_PENDING: i64 = i64::MIN;
+
+static STATE: AtomicU8 = AtomicU8::new(STATE_IDLE);
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+static REQUEST_GENERATION: AtomicU64 = AtomicU64::new(0);
+static REQUEST_ACTION: AtomicU8 = AtomicU8::new(0);
+static REQUESTER_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static REQUESTER_GENERATION: AtomicU64 = AtomicU64::new(0);
+static REQUESTER_IS_USER: AtomicBool = AtomicBool::new(false);
+static RESULT_GENERATION: AtomicU64 = AtomicU64::new(0);
+static RESULT_CODE: AtomicI64 = AtomicI64::new(RESULT_PENDING);
+static ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
+static WORKER_READY: AtomicBool = AtomicBool::new(false);
+static FIRMWARE_RUNTIME_GATE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i64)]
+pub enum PowerError {
+    UnsupportedFirmware = -95,
+    Unauthorized = -13,
+    RequestAlreadyActive = -16,
+    OtherUserProcessesActive = -17,
+    WorkerUnavailable = -19,
+    WorkerHandoffTimeout = -110,
+    LockTimeout = -116,
+    StorageUnavailable = -19_001,
+    FlushUnsupported = -95_001,
+    FlushFailed = -5,
+    DirtyGenerationMismatch = -5_001,
+    ApQuiescenceTimeout = -110_001,
+    ApReleaseFatal = -110_002,
+    SchedulerUnavailable = -11_001,
+}
+
+impl PowerError {
+    pub fn message(self) -> &'static [u8] {
+        match self {
+            Self::UnsupportedFirmware => b"UEFI ResetSystem is unavailable on this boot path.",
+            Self::Unauthorized => b"Permission denied: only the initial interactive shell may request system power.",
+            Self::RequestAlreadyActive => b"Another power transition request is already active.",
+            Self::OtherUserProcessesActive => b"Power transition refused: other user processes are still active.",
+            Self::WorkerUnavailable => b"The BSP firmware worker is unavailable.",
+            Self::WorkerHandoffTimeout => b"The BSP firmware worker did not accept the request before its deadline.",
+            Self::LockTimeout => b"Timed out acquiring the kernel serialization lock.",
+            Self::StorageUnavailable => b"Storage synchronization is unavailable.",
+            Self::FlushUnsupported => b"The writable root device does not support a required durability flush.",
+            Self::FlushFailed => b"The storage durability flush failed or timed out.",
+            Self::DirtyGenerationMismatch => b"Storage write generation changed or remains unflushed after synchronization.",
+            Self::ApQuiescenceTimeout => b"An online AP did not acknowledge the power-transition quiescence request.",
+            Self::ApReleaseFatal => b"Fatal: an AP did not confirm restoration after power-transition cancellation.",
+            Self::SchedulerUnavailable => b"The scheduler could not park the power-transition requester.",
+        }
+    }
+
+    fn from_code(code: i64) -> Self {
+        match code {
+            -95 => Self::UnsupportedFirmware,
+            -13 => Self::Unauthorized,
+            -16 => Self::RequestAlreadyActive,
+            -17 => Self::OtherUserProcessesActive,
+            -19 => Self::WorkerUnavailable,
+            -110 => Self::WorkerHandoffTimeout,
+            -116 => Self::LockTimeout,
+            -19_001 => Self::StorageUnavailable,
+            -95_001 => Self::FlushUnsupported,
+            -5 => Self::FlushFailed,
+            -5_001 => Self::DirtyGenerationMismatch,
+            -110_001 => Self::ApQuiescenceTimeout,
+            -110_002 => Self::ApReleaseFatal,
+            _ => Self::SchedulerUnavailable,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Reboot,
+    Poweroff,
+}
+
+impl Action {
+    const fn raw(self) -> u8 {
+        match self {
+            Self::Reboot => ACTION_REBOOT,
+            Self::Poweroff => ACTION_POWEROFF,
+        }
+    }
+
+    const fn reset_type(self) -> u32 {
+        match self {
+            Self::Reboot => 0,   // EfiResetCold
+            Self::Poweroff => 2, // EfiResetShutdown
+        }
+    }
+
+    fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            ACTION_REBOOT => Some(Self::Reboot),
+            ACTION_POWEROFF => Some(Self::Poweroff),
+            _ => None,
+        }
+    }
+}
+
+/// Process creation and user-originated mutations consult this single admission gate.
+pub fn process_launch_allowed() -> bool {
+    !ADMISSION_CLOSED.load(Ordering::Acquire)
+}
+
+pub fn storage_mutations_allowed() -> bool {
+    !ADMISSION_CLOSED.load(Ordering::Acquire)
+}
+
+pub fn admission_closed() -> bool {
+    ADMISSION_CLOSED.load(Ordering::Acquire)
+}
+
+/// Creates the permanent firmware worker. Scheduler kernel tasks are pinned to BSP CPU 0.
+pub fn initialize_worker() -> Result<(), PowerError> {
+    if WORKER_READY.load(Ordering::Acquire) {
+        return Err(PowerError::WorkerUnavailable);
+    }
+    scheduler::spawn(firmware_worker, 0).map_err(|_| PowerError::WorkerUnavailable)?;
+    WORKER_READY.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// User entry point. The kernel checks the task-owned capability, not a user-supplied identity.
+pub fn request_user(reboot: bool) -> Result<(), PowerError> {
+    if !scheduler::current_user_has_power_capability() {
+        return Err(PowerError::Unauthorized);
+    }
+    let requester = scheduler::current_user_task_id().ok_or(PowerError::Unauthorized)?;
+    submit(if reboot { Action::Reboot } else { Action::Poweroff }, Some(requester))
+}
+
+/// Privileged kernel recovery-shell entry point.
+pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
+    submit(if reboot { Action::Reboot } else { Action::Poweroff }, None)
+}
+
+fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), PowerError> {
+    if !crate::uefi_runtime::reset_system_available() {
+        return Err(PowerError::UnsupportedFirmware);
+    }
+    if !WORKER_READY.load(Ordering::Acquire) {
+        return Err(PowerError::WorkerUnavailable);
+    }
+
+    let guard = crate::kernel_lock::acquire_bounded(LOCK_TIMEOUT_TICKS)
+        .map_err(|_| PowerError::LockTimeout)?;
+    let reservation = STATE.compare_exchange(
+        STATE_IDLE,
+        STATE_RESERVED,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+    if reservation.is_err() {
+        drop(guard);
+        return Err(PowerError::RequestAlreadyActive);
+    }
+
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if generation == 0 || generation == u64::MAX {
+        STATE.store(STATE_IDLE, Ordering::Release);
+        drop(guard);
+        return Err(PowerError::WorkerUnavailable);
+    }
+
+    REQUEST_GENERATION.store(generation, Ordering::Relaxed);
+    REQUEST_ACTION.store(action.raw(), Ordering::Relaxed);
+    REQUESTER_IS_USER.store(requester.is_some(), Ordering::Relaxed);
+    REQUESTER_SLOT.store(requester.map_or(usize::MAX, scheduler::TaskId::slot), Ordering::Relaxed);
+    REQUESTER_GENERATION.store(requester.map_or(0, scheduler::TaskId::generation), Ordering::Relaxed);
+    RESULT_CODE.store(RESULT_PENDING, Ordering::Relaxed);
+    RESULT_GENERATION.store(0, Ordering::Relaxed);
+    STATE.store(STATE_QUEUED, Ordering::Release);
+    drop(guard);
+
+    crate::interrupts::enable();
+    let handoff_deadline = clock::ticks().saturating_add(WORKER_HANDOFF_TICKS);
+    loop {
+        if RESULT_GENERATION.load(Ordering::Acquire) == generation {
+            return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
+        }
+
+        if STATE.load(Ordering::Acquire) == STATE_QUEUED && clock::ticks() >= handoff_deadline {
+            if STATE.compare_exchange(
+                STATE_QUEUED,
+                STATE_IDLE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ).is_ok() {
+                return Err(PowerError::WorkerHandoffTimeout);
+            }
+        }
+
+        if scheduler::sleep_ticks(1).is_err() {
+            return Err(PowerError::SchedulerUnavailable);
+        }
+    }
+}
+
+extern "C" fn firmware_worker(_argument: usize) {
+    loop {
+        if scheduler::sleep_ticks(1).is_err() {
+            crate::halt();
+        }
+        if STATE.compare_exchange(
+            STATE_QUEUED,
+            STATE_RUNNING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ).is_ok() {
+            process_request();
+        }
+    }
+}
+
+fn process_request() {
+    let generation = REQUEST_GENERATION.load(Ordering::Acquire);
+    let Some(action) = Action::from_raw(REQUEST_ACTION.load(Ordering::Acquire)) else {
+        finish(generation, PowerError::WorkerUnavailable);
+        return;
+    };
+    let requester = if REQUESTER_IS_USER.load(Ordering::Acquire) {
+        Some(scheduler::TaskId::from_parts(
+            REQUESTER_SLOT.load(Ordering::Acquire),
+            REQUESTER_GENERATION.load(Ordering::Acquire),
+        ))
+    } else {
+        None
+    };
+
+    let guard = match crate::kernel_lock::acquire_bounded(LOCK_TIMEOUT_TICKS) {
+        Ok(guard) => guard,
+        Err(_) => {
+            finish(generation, PowerError::LockTimeout);
+            return;
+        }
+    };
+    if scheduler::active_user_processes_except(requester) != 0 {
+        drop(guard);
+        finish(generation, PowerError::OtherUserProcessesActive);
+        return;
+    }
+    ADMISSION_CLOSED.store(true, Ordering::Release);
+    drop(guard);
+
+    let write_generation = crate::virtio_blk::write_generation();
+    match crate::vfs::sync_bounded(STORAGE_TIMEOUT_TICKS) {
+        Ok(()) => {}
+        Err(crate::vfs::VfsError::Block(crate::block::BlockError::UnsupportedOperation)) => {
+            finish(generation, PowerError::FlushUnsupported);
+            return;
+        }
+        Err(crate::vfs::VfsError::NotMounted | crate::vfs::VfsError::Block(crate::block::BlockError::NotReady)) => {
+            finish(generation, PowerError::StorageUnavailable);
+            return;
+        }
+        Err(_) => {
+            finish(generation, PowerError::FlushFailed);
+            return;
+        }
+    }
+    if crate::virtio_blk::write_generation() != write_generation
+        || crate::virtio_blk::has_unflushed_writes()
+    {
+        finish(generation, PowerError::DirtyGenerationMismatch);
+        return;
+    }
+
+    if !crate::uefi_runtime::reset_system_available() {
+        finish(generation, PowerError::UnsupportedFirmware);
+        return;
+    }
+
+    let target_mask = smp::begin_power_quiescence(generation);
+    if !wait_for_ap_quiescence(generation, target_mask) {
+        let release_mask = smp::begin_power_release(generation);
+        if !wait_for_ap_release(generation, release_mask) {
+            fatal_ap_release(generation);
+        }
+        smp::finish_power_quiescence(generation);
+        finish(generation, PowerError::ApQuiescenceTimeout);
+        return;
+    }
+
+    if crate::smp::current_cpu_index() != Some(0)
+        || crate::kernel_lock::is_locked()
+        || crate::vfs::is_locked()
+        || crate::virtio_blk::is_locked()
+        || scheduler::preemption_disabled_current()
+        || FIRMWARE_RUNTIME_GATE.compare_exchange(
+            false,
+            true,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ).is_err()
+    {
+        let release_mask = smp::begin_power_release(generation);
+        if !wait_for_ap_release(generation, release_mask) {
+            fatal_ap_release(generation);
+        }
+        smp::finish_power_quiescence(generation);
+        finish(generation, PowerError::WorkerUnavailable);
+        return;
+    }
+
+    // No locks, scheduler waits, allocation, or logging are permitted beyond this point.
+    crate::interrupts::disable();
+    unsafe { crate::uefi_runtime::invoke_reset_system(action.reset_type()); }
+    crate::serial_write(b"SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED\r\n");
+    crate::halt();
+}
+
+fn wait_for_ap_quiescence(generation: u64, target_mask: u64) -> bool {
+    let deadline = clock::ticks().saturating_add(AP_QUIESCENCE_TIMEOUT_TICKS);
+    loop {
+        if smp::power_quiescent_mask(generation) & target_mask == target_mask {
+            return true;
+        }
+        if clock::ticks() >= deadline {
+            return false;
+        }
+        if scheduler::sleep_ticks(1).is_err() {
+            return false;
+        }
+    }
+}
+
+fn wait_for_ap_release(generation: u64, release_mask: u64) -> bool {
+    let deadline = clock::ticks().saturating_add(AP_RELEASE_TIMEOUT_TICKS);
+    loop {
+        if smp::power_released_mask(generation) & release_mask == release_mask {
+            return true;
+        }
+        if clock::ticks() >= deadline {
+            return false;
+        }
+        if scheduler::sleep_ticks(1).is_err() {
+            return false;
+        }
+    }
+}
+
+fn finish(generation: u64, error: PowerError) {
+    ADMISSION_CLOSED.store(false, Ordering::Release);
+    RESULT_CODE.store(error as i64, Ordering::Relaxed);
+    RESULT_GENERATION.store(generation, Ordering::Release);
+    STATE.store(STATE_IDLE, Ordering::Release);
+}
+
+fn fatal_ap_release(generation: u64) -> ! {
+    crate::serial_write(b"SHINU_POWER_FATAL_AP_RELEASE generation=");
+    crate::serial_write_u64(generation);
+    crate::serial_write(b"\r\n");
+    crate::halt()
+}
