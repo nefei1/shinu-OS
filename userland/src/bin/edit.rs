@@ -7,12 +7,13 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use shinu_userland::{
-    close, create_temporary_file, discard_temporary_file, getpid, open, publish_temporary_file,
-    read, write_all, TemporaryPublicationResult, OPEN_READ, PUBLICATION_NOT_PUBLISHED,
-    PUBLICATION_PUBLISHED, PUBLICATION_PUBLISHED_WITH_BACKUP, PUBLICATION_RECOVERY_REQUIRED,
-    PUBLICATION_FLAG_BACKUP_PRESENT, PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN,
+    OPEN_READ, PUBLICATION_FLAG_BACKUP_PRESENT, PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN,
     PUBLICATION_FLAG_STAGED_PRESENT, PUBLICATION_FLAG_STAGED_STATE_UNKNOWN,
-    PUBLICATION_FLAG_TARGET_PRESENT, PUBLICATION_FLAG_TARGET_STATE_UNKNOWN, STDERR, STDIN, STDOUT,
+    PUBLICATION_FLAG_TARGET_PRESENT, PUBLICATION_FLAG_TARGET_STATE_UNKNOWN,
+    PUBLICATION_NOT_PUBLISHED, PUBLICATION_PUBLISHED, PUBLICATION_PUBLISHED_WITH_BACKUP,
+    PUBLICATION_RECOVERY_REQUIRED, STDERR, STDIN, STDOUT, TemporaryPublicationResult, close,
+    create_temporary_file, discard_temporary_file, getpid, open, publish_temporary_file, read,
+    write_all,
 };
 
 #[path = "../../../abi/editor_document.rs"]
@@ -280,8 +281,7 @@ fn save_document(
     let mut temporary_length = 0usize;
     for _ in 0..8 {
         let sequence = TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        temporary_length =
-            make_temporary_path(target, process_id, sequence, &mut temporary_path)?;
+        temporary_length = make_temporary_path(target, process_id, sequence, &mut temporary_path)?;
         descriptor = create_temporary_file(&temporary_path[..temporary_length]);
         if descriptor >= 0 {
             break;
@@ -339,9 +339,7 @@ fn save_document(
             document.mark_saved();
             write_output(b"edit: saved; previous version retained at ");
             if publication.backup_path_length != 0 {
-                write_output(
-                    &publication.backup_path[..publication.backup_path_length as usize],
-                );
+                write_output(&publication.backup_path[..publication.backup_path_length as usize]);
                 write_output(b"\n");
             } else {
                 write_error(b"edit: backup path could not be verified\n");
@@ -373,9 +371,7 @@ fn save_document(
             }
             if publication.backup_path_length != 0 {
                 write_error(b"backup candidate: ");
-                write_error(
-                    &publication.backup_path[..publication.backup_path_length as usize],
-                );
+                write_error(&publication.backup_path[..publication.backup_path_length as usize]);
                 write_error(b"\n");
             }
             write_error(b"target path: ");
@@ -527,7 +523,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
                 write_error(b")\n");
             }
         } else if let Some(arguments) = payload_after(command, b"insert") {
-            let Some(separator) = arguments.iter().position(|byte| byte.is_ascii_whitespace()) else {
+            let Some(separator) = arguments.iter().position(|byte| byte.is_ascii_whitespace())
+            else {
                 write_error(b"Usage: insert LINE TEXT\n");
                 continue;
             };
@@ -571,11 +568,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             }
         } else if command == b"quit!" {
             if pending_temporary_length != 0 {
-                if discard_pending_temporary(
-                    &pending_temporary_path,
-                    &mut pending_temporary_length,
-                )
-                .is_err()
+                if discard_pending_temporary(&pending_temporary_path, &mut pending_temporary_length)
+                    .is_err()
                 {
                     write_error(b"edit: staged file will be handled by process-exit cleanup\n");
                 }

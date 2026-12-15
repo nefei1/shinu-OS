@@ -63,7 +63,12 @@ impl Document {
             return 0;
         }
         let separators = self.bytes.iter().filter(|byte| **byte == b'\n').count();
-        separators + if self.bytes.last() != Some(&b'\n') { 1 } else { 0 }
+        separators
+            + if self.bytes.last() != Some(&b'\n') {
+                1
+            } else {
+                0
+            }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -153,7 +158,8 @@ impl Document {
             .map_err(|_| DocumentError::OutOfMemory)?;
         let old_length = self.bytes.len();
         self.bytes.resize(new_length, 0);
-        self.bytes.copy_within(offset..old_length, offset + inserted.len());
+        self.bytes
+            .copy_within(offset..old_length, offset + inserted.len());
         self.bytes[offset..offset + inserted.len()].copy_from_slice(inserted);
         self.modified = true;
         Ok(())
@@ -168,7 +174,11 @@ impl Document {
         let ends_with_newline = self.bytes.last() == Some(&b'\n');
         let mut insertion = Vec::new();
         let insertion_length = if self.bytes.is_empty() {
-            if text.is_empty() { newline.len() } else { text.len() }
+            if text.is_empty() {
+                newline.len()
+            } else {
+                text.len()
+            }
         } else if ends_with_newline {
             text.len() + newline.len()
         } else if text.is_empty() {
@@ -301,10 +311,19 @@ mod tests {
     fn invalid_operations_leave_the_document_unchanged() {
         let mut document = Document::from_bytes(b"first", true).unwrap();
         let original = document.bytes().to_vec();
-        assert_eq!(document.insert_line(0, b"x"), Err(DocumentError::InvalidLine));
-        assert_eq!(document.insert_line(3, b"x"), Err(DocumentError::InvalidLine));
+        assert_eq!(
+            document.insert_line(0, b"x"),
+            Err(DocumentError::InvalidLine)
+        );
+        assert_eq!(
+            document.insert_line(3, b"x"),
+            Err(DocumentError::InvalidLine)
+        );
         assert_eq!(document.delete_line(2), Err(DocumentError::InvalidLine));
-        assert_eq!(document.append_line(b"bad\ntext"), Err(DocumentError::InvalidText));
+        assert_eq!(
+            document.append_line(b"bad\ntext"),
+            Err(DocumentError::InvalidText)
+        );
         assert_eq!(document.bytes(), original);
     }
 
@@ -321,7 +340,10 @@ mod tests {
             Err(DocumentError::TooManyLines)
         ));
         let maximum = alloc::vec![b'\n'; MAX_DOCUMENT_LINES];
-        assert_eq!(Document::from_bytes(&maximum, true).unwrap().line_count(), MAX_DOCUMENT_LINES);
+        assert_eq!(
+            Document::from_bytes(&maximum, true).unwrap().line_count(),
+            MAX_DOCUMENT_LINES
+        );
     }
 
     #[test]
