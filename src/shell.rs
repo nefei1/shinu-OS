@@ -99,7 +99,6 @@ enum UserShellOutcome {
     Exited,
 }
 
-
 fn print_prompt() {
     serial_write(b"\r\nshinu> ");
 }
@@ -576,37 +575,55 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
             serial_write(b"No mountable JFS root volume found. Inspecting partition table without writing.\r\n");
             let info = match vfs::provisioning_info() {
                 Ok(info) => info,
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ExistingFat32Damaged)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::ExistingFat32Damaged,
+                )) => {
                     serial_write(b"An existing FAT32 compatibility volume appears damaged; disk left unchanged.\r\n");
-                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::Fat32MountFailed);
+                    return StorageStartupOutcome::RecoveryRequired(
+                        RecoveryReason::Fat32MountFailed,
+                    );
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ReadOnly)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::ReadOnly,
+                )) => {
                     serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
-                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::ReadOnlyStorage);
+                    return StorageStartupOutcome::RecoveryRequired(
+                        RecoveryReason::ReadOnlyStorage,
+                    );
                 }
                 Err(vfs::VfsError::Provisioning(
                     crate::partition_provision::ProvisionError::InvalidTable
                     | crate::partition_provision::ProvisionError::DegradedGpt,
                 )) => {
                     serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
-                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::PartitionTableInvalid);
+                    return StorageStartupOutcome::RecoveryRequired(
+                        RecoveryReason::PartitionTableInvalid,
+                    );
                 }
                 Err(vfs::VfsError::Provisioning(
                     crate::partition_provision::ProvisionError::NoFreeExtent
                     | crate::partition_provision::ProvisionError::NoFreeEntry,
                 )) => {
-                    serial_write(b"No safe free partition extent is available; disk left unchanged.\r\n");
-                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::NoEligibleExtent);
+                    serial_write(
+                        b"No safe free partition extent is available; disk left unchanged.\r\n",
+                    );
+                    return StorageStartupOutcome::RecoveryRequired(
+                        RecoveryReason::NoEligibleExtent,
+                    );
                 }
                 Err(vfs::VfsError::Provisioning(
                     crate::partition_provision::ProvisionError::Block(_),
                 )) => {
                     serial_write(b"Block storage I/O failed during partition inspection; disk left unchanged.\r\n");
-                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::BlockDeviceUnavailable);
+                    return StorageStartupOutcome::RecoveryRequired(
+                        RecoveryReason::BlockDeviceUnavailable,
+                    );
                 }
                 Err(_) => {
                     serial_write(b"Safe JFS provisioning is unavailable; disk left unchanged.\r\n");
-                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningUnavailable);
+                    return StorageStartupOutcome::RecoveryRequired(
+                        RecoveryReason::ProvisioningUnavailable,
+                    );
                 }
             };
             serial_write(b"Storage device: VirtIO block device\r\n");
@@ -616,13 +633,19 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 crate::partition_provision::PartitionTable::Gpt => serial_write(b"GPT\r\n"),
             }
             if info.maximum_sectors == 0 {
-                serial_write(b"No safe free partition extent is available; disk left unchanged.\r\n");
-                return StorageStartupOutcome::RecoveryRequired(RecoveryReason::NoEligibleExtent);
+                serial_write(
+                    b"No safe free partition extent is available; disk left unchanged.\r\n",
+                );
+                return StorageStartupOutcome::RecoveryRequired(
+                    RecoveryReason::NoEligibleExtent,
+                );
             }
             serial_write(b"Largest eligible contiguous free extent: ");
             serial_write_u64(info.maximum_gib_hundredths / 100);
             serial_write(b".");
-            if info.maximum_gib_hundredths % 100 < 10 { serial_write(b"0"); }
+            if info.maximum_gib_hundredths % 100 < 10 {
+                serial_write(b"0");
+            }
             serial_write_u64(info.maximum_gib_hundredths % 100);
             serial_write(b" GiB (");
             serial_write_u64(info.maximum_sectors / 2048);
@@ -650,7 +673,9 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(_) => {
-                    serial_write(b"Requested size is unavailable or invalid; disk left unchanged.\r\n");
+                    serial_write(
+                        b"Requested size is unavailable or invalid; disk left unchanged.\r\n",
+                    );
                     return StorageStartupOutcome::NoRootVolume;
                 }
             };
@@ -689,7 +714,9 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                     serial_write(b"Partition metadata verification failed; provisioning state is uncertain and automatic retry is disabled.\r\n");
                     StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::Block(_))) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::Block(_),
+                )) => {
                     serial_write(b"Block storage I/O failed during partition commit; automatic retry is disabled.\r\n");
                     StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
                 }
@@ -705,22 +732,34 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
         }
         Err(vfs::VfsError::Fat32(_)) => {
             serial_write(b"An existing FAT32 compatibility partition appears damaged or unsupported; disk left unchanged.\r\n");
-            if vfs_test { fail_storage_self_test(b"requested root filesystem could not be mounted"); }
+            if vfs_test {
+                fail_storage_self_test(b"requested root filesystem could not be mounted");
+            }
             StorageStartupOutcome::RecoveryRequired(RecoveryReason::Fat32MountFailed)
         }
         Err(vfs::VfsError::Jfs(_)) => {
-            serial_write(b"An existing JFS root volume could not be mounted; it was not reformatted.\r\n");
-            if vfs_test { fail_storage_self_test(b"requested JFS root filesystem could not be mounted"); }
+            serial_write(
+                b"An existing JFS root volume could not be mounted; it was not reformatted.\r\n",
+            );
+            if vfs_test {
+                fail_storage_self_test(b"requested JFS root filesystem could not be mounted");
+            }
             StorageStartupOutcome::RecoveryRequired(RecoveryReason::JfsMountFailed)
         }
         Err(vfs::VfsError::Partition(_)) => {
             serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
-            if vfs_test { fail_storage_self_test(b"requested root filesystem could not be mounted"); }
+            if vfs_test {
+                fail_storage_self_test(b"requested root filesystem could not be mounted");
+            }
             StorageStartupOutcome::RecoveryRequired(RecoveryReason::PartitionTableInvalid)
         }
         Err(vfs::VfsError::Block(_)) => {
-            serial_write(b"Block storage I/O failed during root discovery; disk was not reformatted.\r\n");
-            if vfs_test { fail_storage_self_test(b"block storage failed during root discovery"); }
+            serial_write(
+                b"Block storage I/O failed during root discovery; disk was not reformatted.\r\n",
+            );
+            if vfs_test {
+                fail_storage_self_test(b"block storage failed during root discovery");
+            }
             StorageStartupOutcome::RecoveryRequired(RecoveryReason::BlockDeviceUnavailable)
         }
         Err(vfs::VfsError::ProvisioningIncompleteJfs(_)) => {
@@ -729,7 +768,9 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
         }
         Err(_) => {
             serial_write(b"Root filesystem initialization failed; disk left unchanged.\r\n");
-            if vfs_test { fail_storage_self_test(b"requested VFS could not be mounted"); }
+            if vfs_test {
+                fail_storage_self_test(b"requested VFS could not be mounted");
+            }
             StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningUnavailable)
         }
     }
@@ -2827,7 +2868,9 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     let mut input = [0u8; INPUT_CAPACITY];
     interrupts::enable();
     let storage_outcome = initialize_vfs(vfs_test, provisioning_test);
-    if block_test { run_block_self_test(); }
+    if block_test {
+        run_block_self_test();
+    }
     if vfs_test {
         match vfs::mounted_info().map(|info| info.filesystem) {
             Some(vfs::FilesystemType::Jfs) => run_jfs_vfs_self_test(),
@@ -2836,8 +2879,14 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         }
     }
     let bootstrap_outcome = if !vfs_test
-        && matches!(storage_outcome, StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot)
-        && matches!(vfs::mounted_info().map(|info| info.filesystem), Some(vfs::FilesystemType::Jfs))
+        && matches!(
+            storage_outcome,
+            StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot
+        )
+        && matches!(
+            vfs::mounted_info().map(|info| info.filesystem),
+            Some(vfs::FilesystemType::Jfs)
+        )
     {
         match crate::userland_bootstrap::install() {
             Ok(crate::userland_bootstrap::InstallOutcome::Installed) => {
@@ -2896,7 +2945,10 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
 
     let user_shell_outcome = match storage_outcome {
         StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot
-            if bootstrap_outcome != BootstrapStartupOutcome::Failed => Some(run_user_shell_if_available()),
+            if bootstrap_outcome != BootstrapStartupOutcome::Failed =>
+        {
+            Some(run_user_shell_if_available())
+        }
         _ => None,
     };
     let recovery_reason = match storage_outcome {

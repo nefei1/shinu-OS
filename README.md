@@ -88,6 +88,55 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 **Never set QEMU_DISK_IMAGE to a physical disk, host block device, removable drive, or other device containing data.** The installer is designed only for the project's regular-file QEMU image.
 
+## Offline QEMU disk backup and restore
+
+The primary backup is the raw disk image `.local/shinu-qemu-disk.img`; it contains both the EFI System Partition and JFS data. The writable OVMF variable store `.local/shinu-ovmf-vars.fd` is a separate, optional companion. If the Makefile paths are overridden, use the configured paths instead.
+
+Stop the QEMU process before copying either file. Guest-initiated poweroff is currently disabled, so host termination is an abrupt stop and JFS journal replay may be needed on the next boot. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes:
+
+```bash
+set -eu
+DISK=.local/shinu-qemu-disk.img
+VARS=.local/shinu-ovmf-vars.fd
+BACKUP="$HOME/shinu-os-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+test -f "$DISK" && test ! -L "$DISK"
+mkdir -p "$BACKUP"
+cp --reflink=auto -- "$DISK" "$BACKUP/shinu-qemu-disk.img"
+stat -c '%s %n' "$BACKUP/shinu-qemu-disk.img"
+sha256sum "$BACKUP/shinu-qemu-disk.img" > "$BACKUP/SHA256SUMS"
+if test -e "$VARS"; then
+    test -f "$VARS" && test ! -L "$VARS"
+    cp --reflink=auto -- "$VARS" "$BACKUP/shinu-ovmf-vars.fd"
+    stat -c '%s %n' "$BACKUP/shinu-ovmf-vars.fd"
+    sha256sum "$BACKUP/shinu-ovmf-vars.fd" >> "$BACKUP/SHA256SUMS"
+fi
+(cd "$BACKUP" && sha256sum -c SHA256SUMS)
+```
+
+For restore, preserve the current image, copy the backup to a separate same-directory working file, validate its hash/size and MBR/GPT metadata, and only then rename the working copy over the configured image. Keep the preserved copy until a separate QEMU boot and filesystem inspection succeed:
+
+```bash
+set -eu
+DISK=.local/shinu-qemu-disk.img
+BACKUP="$HOME/shinu-os-backups/REPLACE_WITH_BACKUP_TIMESTAMP"
+SOURCE="$BACKUP/shinu-qemu-disk.img"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+PRESERVED="$DISK.pre-restore-$STAMP"
+WORK="$DISK.restore-$STAMP"
+
+test -f "$DISK" && test ! -L "$DISK"
+test -f "$SOURCE" && test ! -L "$SOURCE"
+(cd "$BACKUP" && sha256sum -c SHA256SUMS)
+cp --reflink=auto -- "$DISK" "$PRESERVED"
+cp --reflink=auto -- "$SOURCE" "$WORK"
+cmp --silent -- "$DISK" "$PRESERVED"
+cmp --silent -- "$SOURCE" "$WORK"
+python3 scripts/qemu_disk.py --path "$WORK"
+mv -- "$WORK" "$DISK"
+```
+
+Restore the OVMF VARS companion separately using the same preserve/copy/verify/rename discipline. The complete commands and limitations are in [the QEMU backup/restore procedure](docs/qemu-disk-recovery.md). This is only for QEMU regular files, never physical or host block devices.
+
 ## Reboot and shutdown availability
 
 The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel does not yet have a validated UEFI Runtime Services handoff or a safe BSP worker/AP-quiescence protocol. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
