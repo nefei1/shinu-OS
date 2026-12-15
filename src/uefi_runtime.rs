@@ -30,7 +30,6 @@ const EFI_MEMORY_XP: u64 = 1 << 14;
 const EFI_MEMORY_RO: u64 = 1 << 17;
 const EFI_MEMORY_DESCRIPTOR_VERSION: u32 = 1;
 const EFI_CONVENTIONAL_MEMORY: u32 = 7;
-const EFI_CONVENTIONAL_MEMORY: u32 = 7;
 const EFI_MEMORY_DESCRIPTOR_MIN_SIZE: usize = 40;
 const EFI_PAGE_SIZE: u64 = 4096;
 const EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET: usize = 88;
@@ -410,7 +409,6 @@ pub fn first_unsupported_runtime_descriptor(
     None
 }
 
-
 /// Tracks identity mappings created only for the physical-mode firmware handoff.
 /// Existing identity mappings are validated and re-protected but are never removed.
 struct IdentityMappingSet {
@@ -492,10 +490,7 @@ impl Drop for IdentityMappingSet {
     }
 }
 
-fn free_allocated_pages(
-    base: NonNull<u8>,
-    page_count: usize,
-) -> Result<(), InitializationError> {
+fn free_allocated_pages(base: NonNull<u8>, page_count: usize) -> Result<(), InitializationError> {
     for index in 0..page_count {
         let offset = index
             .checked_mul(EFI_PAGE_SIZE as usize)
@@ -588,8 +583,8 @@ impl TemporaryIdentityPages {
         if page_count == 0 {
             return Err(InitializationError::RuntimeMappingFailed);
         }
-        let hhdm_base =
-            memory::allocate_zeroed_pages(page_count).ok_or(InitializationError::RuntimeMappingFailed)?;
+        let hhdm_base = memory::allocate_zeroed_pages(page_count)
+            .ok_or(InitializationError::RuntimeMappingFailed)?;
         let hhdm_address = hhdm_base.as_ptr() as u64;
         let Some(physical_base) = hhdm_address.checked_sub(hhdm_offset) else {
             let _ = free_allocated_pages(hhdm_base, page_count);
@@ -625,8 +620,7 @@ impl TemporaryIdentityPages {
                 hhdm_range_valid = false;
                 break;
             };
-            if paging::current_translation(virtual_address).ok().flatten()
-                != Some(physical_address)
+            if paging::current_translation(virtual_address).ok().flatten() != Some(physical_address)
                 || paging::protect_firmware_page(
                     virtual_address,
                     physical_address,
@@ -1063,7 +1057,7 @@ pub fn initialize(
 
     let firmware_mapping =
         paging::FirmwareMapping::new().map_err(|_| InitializationError::RuntimeMappingFailed)?;
-    let mut virtual_map = prepare_virtual_map(bytes, descriptor_size, firmware_mapping.base())?;
+    let virtual_map = prepare_virtual_map(bytes, descriptor_size, firmware_mapping.base())?;
     let virtual_map_bytes =
         unsafe { core::slice::from_raw_parts(virtual_map.as_ptr().cast::<u8>(), bytes.len()) };
     map_runtime_descriptors(
@@ -1111,19 +1105,14 @@ pub fn initialize(
     // UEFI requires SetVirtualAddressMap to execute while every runtime
     // descriptor is identity mapped. The map buffer and call stack must also
     // be reachable through physical addresses during this transition.
-    let mut runtime_identity =
-        map_runtime_identity_descriptors(bytes, descriptor_size, info)?;
+    let mut runtime_identity = map_runtime_identity_descriptors(bytes, descriptor_size, info)?;
     let map_page_count = bytes
         .len()
         .checked_add(EFI_PAGE_SIZE as usize - 1)
         .ok_or(InitializationError::RuntimeMappingFailed)?
         / EFI_PAGE_SIZE as usize;
-    let mut physical_map = TemporaryIdentityPages::allocate(
-        map_page_count,
-        bytes,
-        descriptor_size,
-        hhdm_offset,
-    )?;
+    let mut physical_map =
+        TemporaryIdentityPages::allocate(map_page_count, bytes, descriptor_size, hhdm_offset)?;
     let mut physical_stack =
         TemporaryIdentityPages::allocate(32, bytes, descriptor_size, hhdm_offset)?;
     unsafe {
@@ -1304,7 +1293,8 @@ pub fn self_test() -> bool {
         let start = index * EFI_MEMORY_DESCRIPTOR_MIN_SIZE;
         let descriptor = &mut adjacent_scratch[start..start + EFI_MEMORY_DESCRIPTOR_MIN_SIZE];
         descriptor[0..4].copy_from_slice(&memory_type.to_le_bytes());
-        descriptor[8..16].copy_from_slice(&(0x50_0000u64 + index as u64 * EFI_PAGE_SIZE).to_le_bytes());
+        descriptor[8..16]
+            .copy_from_slice(&(0x50_0000u64 + index as u64 * EFI_PAGE_SIZE).to_le_bytes());
         descriptor[24..32].copy_from_slice(&1u64.to_le_bytes());
         let attributes = if index == 0 { EFI_MEMORY_WB } else { 0 };
         descriptor[32..40].copy_from_slice(&attributes.to_le_bytes());
