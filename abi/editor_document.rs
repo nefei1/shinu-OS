@@ -293,6 +293,12 @@ mod tests {
         final_line.delete_line(2).unwrap();
         assert_eq!(final_line.bytes(), b"first\n");
 
+        let mut replacement = Document::from_bytes(b"prefix\nold", true).unwrap();
+        replacement.delete_line(2).unwrap();
+        replacement.delete_line(1).unwrap();
+        replacement.append_line(b"new").unwrap();
+        assert_eq!(replacement.bytes(), b"new");
+
         let mut blank_line = Document::from_bytes(b"first\n\nlast", true).unwrap();
         blank_line.delete_line(3).unwrap();
         assert_eq!(blank_line.bytes(), b"first\n\n");
