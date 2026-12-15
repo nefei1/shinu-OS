@@ -6,7 +6,7 @@
 //! ResetSystem remains kernel-private and is not callable until the scheduler
 //! can establish the BSP/AP transition contract.
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use core::{
     ptr,
     sync::atomic::{AtomicU64, Ordering},
