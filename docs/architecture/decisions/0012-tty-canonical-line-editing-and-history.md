@@ -48,3 +48,10 @@ Command recall is needed by both the normal user shell and the privileged recove
 - src/input.rs
 - src/terminal.rs
 - abi/tty_history.rs
+
+
+### Deferred queue-overflow diagnostic
+
+The IRQ-side producer remains bounded: it only attempts the fixed-capacity queue push and updates the atomic dropped-event count. It never writes to the framebuffer or serial port. Process-context TTY dequeue compares the dropped count with the last reported count and emits `SHINU_TTY_EVENT_QUEUE_OVERFLOW` once for each newly observed count. The diagnostic therefore makes overflow observable without adding blocking or allocation to interrupt context.
+
+The framebuffer cursor's wrap, line advance, and backspace-position rules are shared with a host-testable policy module. This covers redraw of long history replacements without clearing the prompt.

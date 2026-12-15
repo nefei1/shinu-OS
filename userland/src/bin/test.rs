@@ -2863,16 +2863,215 @@ fn temporary_owner_process() -> i64 {
 }
 
 fn temporary_probe_process() -> i64 {
-    let descriptor = shinu_userland::open(b"/.shinu-temp-owner", shinu_userland::OPEN_READ);
-    if descriptor == -13 {
-        let _ = write_all(STDOUT, b"SHINU_TEMP_OTHER_PROCESS_DENIED\n");
-        return 0;
+    let path = b"/.shinu-temp-owner";
+    let read = shinu_userland::open(path, shinu_userland::OPEN_READ);
+    let write = shinu_userland::open(path, shinu_userland::OPEN_WRITE);
+    if read != -13 || write != -13 {
+        if read >= 0 { let _ = shinu_userland::close(read as u64); }
+        if write >= 0 { let _ = shinu_userland::close(write as u64); }
+        let _ = write_all(STDERR, b"SHINU_TEMP_OTHER_PROCESS_OPEN_FAILED\n");
+        return 243;
     }
-    if descriptor >= 0 {
-        let _ = shinu_userland::close(descriptor as u64);
+    if shinu_userland::rename(path, b"/.shinu-temp-owner-renamed") != -16
+        || shinu_userland::unlink(path) != -16
+        || shinu_userland::copy(path, b"/.shinu-temp-owner-copy") != -16
+    {
+        let _ = write_all(STDERR, b"SHINU_TEMP_OTHER_PROCESS_MUTATION_FAILED\n");
+        return 244;
     }
-    let _ = write_all(STDERR, b"SHINU_TEMP_OTHER_PROCESS_ACCESS_FAILED\n");
-    243
+    let mut publication = shinu_userland::TemporaryPublicationResult::empty();
+    if shinu_userland::publish_temporary_file(
+        path,
+        b"/.shinu-temp-owner-target",
+        &mut publication,
+    ) != -13
+    {
+        let _ = write_all(STDERR, b"SHINU_TEMP_OTHER_PROCESS_PUBLICATION_FAILED\n");
+        return 245;
+    }
+    if shinu_userland::open(b"/.shinu-temp-owner-target", shinu_userland::OPEN_READ) != -2 {
+        let _ = write_all(STDERR, b"SHINU_TEMP_OTHER_PROCESS_TARGET_CREATED\n");
+        return 246;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TEMP_OTHER_PROCESS_DENIED\n");
+    0
+}
+
+fn temporary_descriptor_capacity_self_test() -> i64 {
+    let mut descriptors = [0u64; 8];
+    for descriptor in &mut descriptors {
+        let opened = shinu_userland::open(b"/etc/os-release", shinu_userland::OPEN_READ);
+        if opened < 3 {
+            for existing in descriptors.iter().copied().filter(|value| *value != 0) {
+                let _ = shinu_userland::close(existing);
+            }
+            return 250;
+        }
+        *descriptor = opened as u64;
+    }
+    let path = b"/.shinu-descriptor-capacity";
+    let _ = shinu_userland::unlink(path);
+    if shinu_userland::create_temporary_file(path) != -24
+        || shinu_userland::open(path, shinu_userland::OPEN_READ) != -2
+    {
+        for descriptor in descriptors { let _ = shinu_userland::close(descriptor); }
+        let _ = write_all(STDERR, b"SHINU_TEMP_DESCRIPTOR_CAPACITY_FAILED\n");
+        return 251;
+    }
+    for descriptor in descriptors {
+        if shinu_userland::close(descriptor) != 0 { return 252; }
+    }
+    let descriptor = shinu_userland::create_temporary_file(path);
+    if descriptor < 3 || shinu_userland::close(descriptor as u64) != 0
+        || shinu_userland::discard_temporary_file(path) != 0
+    {
+        return 253;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TEMP_DESCRIPTOR_CAPACITY_OK\n");
+    0
+}
+
+fn publication_precondition_self_test() -> i64 {
+    let collision_path = b"/.shinu-temp-collision";
+    let _ = shinu_userland::unlink(collision_path);
+    let collision_fd = shinu_userland::open(
+        collision_path,
+        shinu_userland::OPEN_WRITE | shinu_userland::OPEN_CREATE,
+    );
+    if collision_fd < 3
+        || shinu_userland::write_all(collision_fd as u64, b"keep") != 4
+        || shinu_userland::close(collision_fd as u64) != 0
+        || shinu_userland::create_temporary_file(collision_path) != -17
+    {
+        let _ = write_all(STDERR, b"SHINU_TEMP_EXCLUSIVE_CREATE_FAILED\n");
+        return 254;
+    }
+    let collision_read = shinu_userland::open(collision_path, shinu_userland::OPEN_READ);
+    let mut collision_contents = [0u8; 4];
+    if collision_read < 3
+        || shinu_userland::read(collision_read as u64, &mut collision_contents) != 4
+        || collision_contents != *b"keep"
+        || shinu_userland::close(collision_read as u64) != 0
+        || shinu_userland::unlink(collision_path) != 0
+    {
+        let _ = write_all(STDERR, b"SHINU_TEMP_COLLISION_CONTENT_CHANGED\n");
+        return 255;
+    }
+
+    let stage = b"/.shinu-precondition-stage";
+    let target = b"/.shinu-precondition-target";
+    let _ = shinu_userland::unlink(stage);
+    let _ = shinu_userland::unlink(target);
+    let stage_fd = shinu_userland::create_temporary_file(stage);
+    if stage_fd < 3 { return 256; }
+    let mut publication = shinu_userland::TemporaryPublicationResult::empty();
+    if shinu_userland::publish_temporary_file(stage, target, &mut publication) != -16 {
+        let _ = shinu_userland::close(stage_fd as u64);
+        return 257;
+    }
+    if shinu_userland::close(stage_fd as u64) != 0
+        || shinu_userland::discard_temporary_file(stage) != 0
+    {
+        return 258;
+    }
+
+    let target_fd = shinu_userland::open(b"/etc/os-release", shinu_userland::OPEN_READ);
+    let stage_fd = shinu_userland::create_temporary_file(stage);
+    if target_fd < 3 || stage_fd < 3 {
+        if target_fd >= 3 { let _ = shinu_userland::close(target_fd as u64); }
+        if stage_fd >= 3 { let _ = shinu_userland::close(stage_fd as u64); }
+        return 259;
+    }
+    if shinu_userland::publish_temporary_file(stage, b"/etc/os-release", &mut publication) != -16 {
+        let _ = shinu_userland::close(target_fd as u64);
+        let _ = shinu_userland::close(stage_fd as u64);
+        return 260;
+    }
+    let _ = shinu_userland::close(target_fd as u64);
+    let _ = shinu_userland::close(stage_fd as u64);
+    if shinu_userland::discard_temporary_file(stage) != 0 { return 261; }
+
+    let stage_fd = shinu_userland::create_temporary_file(stage);
+    if stage_fd < 3 { return 262; }
+    if shinu_userland::publish_temporary_file(stage, b"/bin", &mut publication) != -16 {
+        let _ = shinu_userland::close(stage_fd as u64);
+        return 263;
+    }
+    let _ = shinu_userland::close(stage_fd as u64);
+    if shinu_userland::discard_temporary_file(stage) != 0 { return 264; }
+
+    if shinu_userland::publish_temporary_file(stage, target, &mut publication) != -13 {
+        return 265;
+    }
+    let stage_fd = shinu_userland::create_temporary_file(stage);
+    if stage_fd < 3 { return 266; }
+    let _ = shinu_userland::close(stage_fd as u64);
+    if shinu_userland::publish_temporary_file(
+        stage,
+        b"/bin/.shinu-precondition-target",
+        &mut publication,
+    ) != -13
+    {
+        let _ = shinu_userland::discard_temporary_file(stage);
+        return 267;
+    }
+    if shinu_userland::discard_temporary_file(stage) != 0 { return 268; }
+    let _ = write_all(STDOUT, b"SHINU_PUBLICATION_PRECONDITIONS_OK\n");
+    0
+}
+
+fn editor_oversized_fixture() -> i64 {
+    const FILE_SIZE: usize = 65_537;
+    const CHUNK_SIZE: usize = 4096;
+    let path = b"/.shinu-editor-oversized";
+    let _ = shinu_userland::unlink(path);
+    let descriptor = shinu_userland::open(
+        path,
+        shinu_userland::OPEN_WRITE | shinu_userland::OPEN_CREATE,
+    );
+    if descriptor < 3 { return 269; }
+    let chunk = [b'X'; CHUNK_SIZE];
+    let mut remaining = FILE_SIZE;
+    while remaining > 0 {
+        let count = remaining.min(CHUNK_SIZE);
+        if shinu_userland::write_all(descriptor as u64, &chunk[..count]) != count as i64 {
+            let _ = shinu_userland::close(descriptor as u64);
+            return 270;
+        }
+        remaining -= count;
+    }
+    if shinu_userland::close(descriptor as u64) != 0 { return 271; }
+    let _ = write_all(STDOUT, b"SHINU_EDITOR_OVERSIZED_FIXTURE_OK\n");
+    0
+}
+
+fn editor_oversized_verify() -> i64 {
+    const FILE_SIZE: usize = 65_537;
+    let descriptor = shinu_userland::open(b"/.shinu-editor-oversized", shinu_userland::OPEN_READ);
+    if descriptor < 3 { return 272; }
+    let mut buffer = [0u8; 4096];
+    let mut total = 0usize;
+    loop {
+        let count = shinu_userland::read(descriptor as u64, &mut buffer);
+        if count < 0 {
+            let _ = shinu_userland::close(descriptor as u64);
+            return 273;
+        }
+        if count == 0 { break; }
+        let count = count as usize;
+        if buffer[..count].iter().any(|byte| *byte != b'X') {
+            let _ = shinu_userland::close(descriptor as u64);
+            return 274;
+        }
+        total += count;
+        if total > FILE_SIZE {
+            let _ = shinu_userland::close(descriptor as u64);
+            return 275;
+        }
+    }
+    if shinu_userland::close(descriptor as u64) != 0 || total != FILE_SIZE { return 276; }
+    let _ = write_all(STDOUT, b"SHINU_EDITOR_OVERSIZED_PRESERVED_OK\n");
+    0
 }
 
 fn temporary_discard_self_test() -> i64 {
@@ -3088,6 +3287,10 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"pipe-exit-23") { return 23; }
         if argument_equals(arguments[1], b"pipe-resource-selftest") { return pipe_resource_self_test(); }
         if argument_equals(arguments[1], b"temp-owner") { return temporary_owner_process(); }
+        if argument_equals(arguments[1], b"temp-descriptor-capacity") { return temporary_descriptor_capacity_self_test(); }
+        if argument_equals(arguments[1], b"publication-preconditions") { return publication_precondition_self_test(); }
+        if argument_equals(arguments[1], b"editor-oversized-fixture") { return editor_oversized_fixture(); }
+        if argument_equals(arguments[1], b"editor-oversized-verify") { return editor_oversized_verify(); }
         if argument_equals(arguments[1], b"temp-probe") { return temporary_probe_process(); }
         if argument_equals(arguments[1], b"temp-cleanup-probe") { return temporary_cleanup_probe_process(); }
         if argument_equals(arguments[1], b"temp-discard-selftest") { return temporary_discard_self_test(); }

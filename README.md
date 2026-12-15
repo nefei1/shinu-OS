@@ -140,4 +140,7 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 
 ### File publication recovery
 
-The editor saves through a kernel-owned staged file and a single VFS publication operation. If the VFS cannot determine a safe final state, surviving staged, target, and backup candidates are retained as read-only recovery artifacts for the current kernel session. They can be inspected with `cat`, but ordinary file writes, renames, unlinks, and removal of their parent directories are blocked. The registry is volatile: it does not provide automatic recovery after a reboot or power loss.
+The editor saves through a kernel-owned staged file and a single VFS publication operation. If the VFS cannot determine a safe final state, surviving staged, target, and backup candidates are retained as read-only recovery artifacts for the current kernel session. They are disowned from the process that initiated publication and can be inspected with `cat` or copied to a new path with `cp`. Ordinary writes, renames, unlinks, and removal of their parent directories are blocked. The registry is volatile: it does not provide automatic recovery after a reboot or power loss.
+
+
+The `status` built-in reports the preceding command's internal result. The existing no-argument `exit` behavior is unchanged.

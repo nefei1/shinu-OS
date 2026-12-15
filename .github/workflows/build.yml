@@ -142,9 +142,9 @@ jobs:
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
-            src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
-            abi/temporary_file.rs abi/tty_history.rs abi/editor_document.rs \
-            src/vfs_publication.rs userland/src/bin/edit.rs \
+            src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/storage-tests/src/publication.rs tools/jfs-tests/src/lib.rs \
+            abi/temporary_file.rs abi/tty_history.rs abi/editor_document.rs abi/terminal_cursor.rs \
+            src/vfs_publication.rs src/vfs_temporary.rs src/terminal.rs userland/src/bin/edit.rs userland/src/bin/sh.rs userland/src/bin/test.rs \
             tools/tty-history-tests/src/lib.rs tools/publication-tests/src/lib.rs \
             tools/editor-document-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \

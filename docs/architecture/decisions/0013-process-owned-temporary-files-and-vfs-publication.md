@@ -83,3 +83,10 @@ JFS and FAT32 have different object-identity and metadata-update semantics. A sa
 ### Retained recovery artifacts
 
 A publication that returns `RecoveryRequired`, or a successful publication whose backup cannot be removed, promotes every surviving staged, target, and backup candidate into the retained recovery-artifact set. These entries are not process-owned and are never removed by the process reaper. When their file identity can be established, they remain readable but are opened read-only; path and identity checks prevent ordinary overwrite, rename, unlink, or removal of a containing directory. If identity is unknown, the path remains reserved and cannot be opened until the state can be resolved. This protection is in-memory for the current kernel session only and is not a crash-recovery mechanism.
+
+
+### Recovery-artifact ownership and manual copying
+
+A candidate promoted to a retained recovery artifact is disowned from the initiating process (`owner_pid = 0`) before that process can exit or its task slot can be reused. It remains readable by any process only while its recorded file identity still matches; writes, rename, unlink, and parent-directory removal remain blocked. A verified recovery artifact may be used as the source of `cp` to a new ordinary destination, but never as a destination. An artifact with unknown identity remains reserved and cannot be opened or copied.
+
+Host policy tests cover owner-independent read-only access, identity mismatch, copy-source eligibility, mutation denial, and disowning. The storage integration tests inject metadata-write and flush failures through the real JFS and FAT32 implementations.

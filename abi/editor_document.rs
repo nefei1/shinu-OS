@@ -350,6 +350,25 @@ mod tests {
             Document::from_bytes(&maximum, true).unwrap().line_count(),
             MAX_DOCUMENT_LINES
         );
+
+        let bytes_per_line = MAX_DOCUMENT_BYTES / MAX_DOCUMENT_LINES;
+        assert_eq!(MAX_DOCUMENT_BYTES % MAX_DOCUMENT_LINES, 0);
+        let mut exact_byte_limit = alloc::vec::Vec::with_capacity(MAX_DOCUMENT_BYTES);
+        for _ in 0..MAX_DOCUMENT_LINES {
+            exact_byte_limit.extend_from_slice(&[b'x'; bytes_per_line - 1]);
+            exact_byte_limit.push(b'\n');
+        }
+        assert_eq!(exact_byte_limit.len(), MAX_DOCUMENT_BYTES);
+        let exact = Document::from_bytes(&exact_byte_limit, true).unwrap();
+        assert_eq!(exact.bytes().len(), MAX_DOCUMENT_BYTES);
+
+        let mut full_line_table = Document::from_bytes(&maximum, true).unwrap();
+        let before = full_line_table.bytes().to_vec();
+        assert_eq!(
+            full_line_table.append_line(b"overflow"),
+            Err(DocumentError::TooManyLines)
+        );
+        assert_eq!(full_line_table.bytes(), before);
     }
 
     #[test]
