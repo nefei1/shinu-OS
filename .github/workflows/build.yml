@@ -4578,7 +4578,7 @@ jobs:
             make install-disk QEMU_DISK_IMAGE="$image"
             python3 scripts/qemu_uefi_disk_test.py \
               --image "$image" \
-              --loader tools/limine-12.11.3/BOOTX64.EFI \
+              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
               --kernel target/x86_64-unknown-none/release/shinu-kernel \
               --config limine.conf \
               --iso build/shinu.iso \

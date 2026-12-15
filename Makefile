@@ -81,17 +81,17 @@ image: kernel limine
 	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/EFI/BOOT
 	cp $(KERNEL) $(ISO_ROOT)/boot/shinu-kernel
 	cp $(LIMINE_CONFIG) $(ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(ISO_ROOT) -o $(ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(ISO_IMAGE)
 
 # This image uses a separate Cargo target directory and ISO root. The normal
 # kernel/image outputs are never overwritten by the fault-injection build.
@@ -103,104 +103,104 @@ smp-timeout-test-image: userland limine
 	mkdir -p $(SMP_TIMEOUT_ISO_ROOT)/boot/limine $(SMP_TIMEOUT_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(SMP_TIMEOUT_ISO_ROOT)/boot/shinu-kernel
 	cp limine-smp-timeout-test.conf $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_TIMEOUT_ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(SMP_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(SMP_TIMEOUT_ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_TIMEOUT_ISO_ROOT) -o $(SMP_TIMEOUT_ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(SMP_TIMEOUT_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(SMP_TIMEOUT_ISO_IMAGE)
 	# Exercise the feature-enabled kernel without its opt-in test argument.
 	rm -rf $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)
 	mkdir -p $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/shinu-kernel
 	cp limine.conf $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(SMP_TIMEOUT_NO_ARG_ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_TIMEOUT_NO_ARG_ISO_ROOT) -o $(SMP_TIMEOUT_NO_ARG_ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(SMP_TIMEOUT_NO_ARG_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(SMP_TIMEOUT_NO_ARG_ISO_IMAGE)
 	# Exercise a normal kernel with the test argument present; it must ignore it.
 	@test -f "$(KERNEL)" || { echo "Build the normal kernel first with 'make image'." >&2; exit 1; }
 	rm -rf $(SMP_TIMEOUT_IGNORED_ISO_ROOT)
 	mkdir -p $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/EFI/BOOT
 	cp $(KERNEL) $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/shinu-kernel
 	cp limine-smp-timeout-test.conf $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(SMP_TIMEOUT_IGNORED_ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_TIMEOUT_IGNORED_ISO_ROOT) -o $(SMP_TIMEOUT_IGNORED_ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(SMP_TIMEOUT_IGNORED_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(SMP_TIMEOUT_IGNORED_ISO_IMAGE)
 	rm -rf $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)
 	mkdir -p $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/shinu-kernel
 	cp limine-smp-ap-timer-timeout-test.conf $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(SMP_AP_TIMER_TIMEOUT_ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_AP_TIMER_TIMEOUT_ISO_ROOT) -o $(SMP_AP_TIMER_TIMEOUT_ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(SMP_AP_TIMER_TIMEOUT_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(SMP_AP_TIMER_TIMEOUT_ISO_IMAGE)
 	# Delay the real ap_entry call until the BSP has committed Starting -> Failed.
 	rm -rf $(SMP_TIMEOUT_LATE_ISO_ROOT)
 	mkdir -p $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine $(SMP_TIMEOUT_LATE_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/shinu-kernel
 	cp limine-smp-timeout-late-test.conf $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_TIMEOUT_LATE_ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(SMP_TIMEOUT_LATE_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(SMP_TIMEOUT_LATE_ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_TIMEOUT_LATE_ISO_ROOT) -o $(SMP_TIMEOUT_LATE_ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(SMP_TIMEOUT_LATE_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(SMP_TIMEOUT_LATE_ISO_IMAGE)
 	# The TLB timeout image uses the same isolated test kernel but a separate opt-in.
 	rm -rf $(SMP_TLB_TIMEOUT_ISO_ROOT)
 	mkdir -p $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine $(SMP_TLB_TIMEOUT_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/shinu-kernel
 	cp limine-smp-tlb-timeout-test.conf $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/limine.conf
-	cp $(LIMINE_DIR)/limine-bios.sys $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/
-	cp $(LIMINE_DIR)/BOOTX64.EFI $(SMP_TLB_TIMEOUT_ISO_ROOT)/EFI/BOOT/
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(SMP_TLB_TIMEOUT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(SMP_TLB_TIMEOUT_ISO_ROOT)/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(SMP_TLB_TIMEOUT_ISO_ROOT) -o $(SMP_TLB_TIMEOUT_ISO_IMAGE)
-	$(LIMINE_DIR)/limine bios-install $(SMP_TLB_TIMEOUT_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(SMP_TLB_TIMEOUT_ISO_IMAGE)
 
 qemu-disk:
 	python3 scripts/qemu_disk.py --path "$(QEMU_DISK_IMAGE)" --size-gib "$(QEMU_DISK_SIZE_GIB)" --esp-size-mib "$(QEMU_ESP_SIZE_MIB)"
 
 install-disk: kernel limine qemu-disk
 	python3 scripts/qemu_esp.py --image "$(QEMU_DISK_IMAGE)" \
-		--loader "$(LIMINE_DIR)/BOOTX64.EFI" --kernel "$(KERNEL)" --config "$(LIMINE_CONFIG)"
+		--loader "$(LIMINE_DIR)/bin/BOOTX64.EFI" --kernel "$(KERNEL)" --config "$(LIMINE_CONFIG)"
 
 run-disk: install-disk
 	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
