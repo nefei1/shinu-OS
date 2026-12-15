@@ -352,6 +352,34 @@ fn runtime_descriptor_supported(memory_type: u32, attributes: u64) -> bool {
     cache_attributes.count_ones() == 1 && cache_attributes != EFI_MEMORY_WC
 }
 
+/// Returns the first runtime descriptor rejected by the current permission/cache policy.
+pub fn first_unsupported_runtime_descriptor(
+    memory_map: Option<(&[u8], usize, u32)>,
+) -> Option<(u32, u64)> {
+    let (bytes, descriptor_size, descriptor_version) = memory_map?;
+    if descriptor_version != EFI_MEMORY_DESCRIPTOR_VERSION
+        || descriptor_size < EFI_MEMORY_DESCRIPTOR_MIN_SIZE
+        || descriptor_size % core::mem::size_of::<u64>() != 0
+        || bytes.is_empty()
+        || bytes.len() % descriptor_size != 0
+    {
+        return None;
+    }
+    for descriptor in bytes.chunks_exact(descriptor_size) {
+        let memory_type = read_u32(descriptor, 0)?;
+        let attributes = read_u64(descriptor, 32)?;
+        if attributes & EFI_MEMORY_RUNTIME == 0
+            || memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE
+        {
+            continue;
+        }
+        if !runtime_descriptor_supported(memory_type, attributes) {
+            return Some((memory_type, attributes));
+        }
+    }
+    None
+}
+
 fn map_runtime_descriptors(
     bytes: &[u8],
     descriptor_size: usize,

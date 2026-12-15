@@ -1071,6 +1071,15 @@ pub extern "C" fn kernel_main() -> ! {
                 }
                 uefi_runtime::InitializationError::UnsupportedRuntimeDescriptor => {
                     serial_write(b"SHINU_UEFI_RUNTIME_ERROR=UNSUPPORTED_RUNTIME_DESCRIPTOR\r\n");
+                    if let Some((memory_type, attributes)) =
+                        uefi_runtime::first_unsupported_runtime_descriptor(efi_memory_map)
+                    {
+                        serial_write(b"SHINU_UEFI_RUNTIME_UNSUPPORTED_TYPE=0x");
+                        serial_write_hex(memory_type as u64);
+                        serial_write(b" ATTRIBUTES=0x");
+                        serial_write_hex(attributes);
+                        serial_write(b"\r\n");
+                    }
                 }
                 uefi_runtime::InitializationError::UnsupportedMemoryAttributes => {
                     serial_write(b"SHINU_UEFI_RUNTIME_ERROR=UNSUPPORTED_MEMORY_ATTRIBUTES\r\n");
