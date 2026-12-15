@@ -1,10 +1,10 @@
 //! Validates and initializes the narrow UEFI runtime reset capability.
 //!
-//! The EFI memory map is copied before its VirtualStart fields are populated.
-//! Runtime code/data remain in their HHDM aliases; only their permissions and
-//! cache attributes are tightened before SetVirtualAddressMap is invoked.
-//! ResetSystem remains kernel-private and is not callable until the scheduler
-//! can establish the BSP/AP transition contract.
+//! EFI memory-map attributes describe supported capabilities, not necessarily
+//! active settings. Runtime RAM prefers write-back caching, while page
+//! permissions follow the runtime memory type (code RX, data RW/NX).
+//! Runtime code/data remain in their HHDM aliases before SetVirtualAddressMap.
+//! ResetSystem remains kernel-private until the BSP/AP transition is safe.
 
 use alloc::{vec, vec::Vec};
 use core::{
@@ -23,9 +23,7 @@ const EFI_MEMORY_WC: u64 = 1 << 1;
 const EFI_MEMORY_WT: u64 = 1 << 2;
 const EFI_MEMORY_WB: u64 = 1 << 3;
 const EFI_MEMORY_UCE: u64 = 1 << 4;
-const EFI_MEMORY_WP: u64 = 1 << 12;
-const EFI_MEMORY_XP: u64 = 1 << 14;
-const EFI_MEMORY_RO: u64 = 1 << 17;
+const EFI_MEMORY_XP: u64 = 1 << 10;
 const EFI_MEMORY_DESCRIPTOR_VERSION: u32 = 1;
 const EFI_MEMORY_DESCRIPTOR_MIN_SIZE: usize = 40;
 const EFI_PAGE_SIZE: u64 = 4096;
@@ -343,27 +341,27 @@ fn runtime_descriptor_for_address(
     })
 }
 
-fn runtime_cache_policy(attributes: u64) -> Option<(bool, bool)> {
+/// Selects one cache mode from the capabilities advertised by an EFI descriptor.
+/// Runtime RAM prefers WB, then WT, then UC/UCE. Runtime MMIO requires UC/UCE
+/// (or WT as a conservative fallback); WC-only and WB-only MMIO are rejected
+/// because the current page-table API does not model those device cache modes.
+fn runtime_cache_policy(memory_type: u32, attributes: u64) -> Option<(bool, bool)> {
     let cache_attributes = attributes
         & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
-    if cache_attributes & EFI_MEMORY_WB != 0 {
-        // UEFI descriptors advertise supported cache modes. Prefer WB when
-        // available; OVMF commonly advertises UC|WC|WT|WB together.
-        Some((false, false))
-    } else if cache_attributes & EFI_MEMORY_WT != 0 {
-        Some((false, true))
-    } else if cache_attributes & (EFI_MEMORY_UC | EFI_MEMORY_UCE) != 0 {
-        Some((true, false))
-    } else {
-        // WC requires a PAT entry that the kernel has not configured.
-        None
+
+    match memory_type {
+        5 | 6 if cache_attributes & EFI_MEMORY_WB != 0 => Some((false, false)),
+        5 | 6 if cache_attributes & EFI_MEMORY_WT != 0 => Some((false, true)),
+        5 | 6 if cache_attributes & (EFI_MEMORY_UC | EFI_MEMORY_UCE) != 0 => Some((true, false)),
+        11 if cache_attributes & (EFI_MEMORY_UC | EFI_MEMORY_UCE) != 0 => Some((true, false)),
+        11 if cache_attributes & EFI_MEMORY_WT != 0 => Some((false, true)),
+        _ => None,
     }
 }
 
 fn runtime_descriptor_supported(memory_type: u32, attributes: u64) -> bool {
     matches!(memory_type, 5 | 6 | 11)
-        && !(memory_type == 5 && attributes & EFI_MEMORY_XP != 0)
-        && runtime_cache_policy(attributes).is_some()
+        && runtime_cache_policy(memory_type, attributes).is_some()
 }
 
 /// Returns the first runtime descriptor rejected by the current permission/cache policy.
@@ -413,14 +411,14 @@ fn map_runtime_descriptors(
         if !runtime_descriptor_supported(memory_type, attributes) {
             return Err(InitializationError::UnsupportedRuntimeDescriptor);
         }
-        let (uncacheable, write_through) = runtime_cache_policy(attributes)
+        let (uncacheable, write_through) = runtime_cache_policy(memory_type, attributes)
             .ok_or(InitializationError::UnsupportedMemoryAttributes)?;
 
-        let read_only = attributes & (EFI_MEMORY_WP | EFI_MEMORY_RO) != 0;
+        // EFI_MEMORY_XP/RO/WP describe supported capabilities, not the
+        // active page permissions. Enforce W^X from the runtime memory type.
         let (writable, executable) = match memory_type {
-            5 if attributes & EFI_MEMORY_XP == 0 => (false, true),
-            5 => return Err(InitializationError::UnsupportedMemoryAttributes),
-            6 | 11 => (!read_only, false),
+            5 => (false, true),
+            6 | 11 => (true, false),
             _ => return Err(InitializationError::UnsupportedRuntimeDescriptor),
         };
 
@@ -706,9 +704,25 @@ pub fn self_test() -> bool {
         | EFI_MEMORY_WC
         | EFI_MEMORY_WT
         | EFI_MEMORY_WB;
-    if runtime_cache_policy(all_cache_modes) != Some((false, false)) {
+    if runtime_cache_policy(6, all_cache_modes) != Some((false, false))
+        || !runtime_descriptor_supported(6, all_cache_modes)
+    {
         return false;
     }
+
+    // XP is a supported capability, not a declaration that runtime code is NX.
+    if !runtime_descriptor_supported(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_XP) {
+        return false;
+    }
+
+    // Runtime MMIO must not use write-back or write-combining cache modes.
+    if runtime_descriptor_supported(11, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB)
+        || runtime_descriptor_supported(11, EFI_MEMORY_RUNTIME | EFI_MEMORY_WC)
+        || runtime_cache_policy(11, EFI_MEMORY_RUNTIME | EFI_MEMORY_UC) != Some((true, false))
+    {
+        return false;
+    }
+
     let mut wc = descriptor;
     wc[32..40].copy_from_slice(&(EFI_MEMORY_RUNTIME | EFI_MEMORY_WC).to_le_bytes());
     if parse_memory_map(&wc, wc.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_err()
