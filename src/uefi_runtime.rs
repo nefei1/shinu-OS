@@ -17,6 +17,7 @@ use crate::paging;
 const EFI_SYSTEM_TABLE_SIGNATURE: u64 = 0x5453_5953_2049_4249;
 const EFI_RUNTIME_SERVICES_SIGNATURE: u64 = 0x5652_4553_544E_5552;
 const EFI_MEMORY_RUNTIME: u64 = 1 << 63;
+const EFI_MEMORY_MAPPED_IO_PORT_SPACE: u32 = 12;
 const EFI_MEMORY_UC: u64 = 1 << 0;
 const EFI_MEMORY_WC: u64 = 1 << 1;
 const EFI_MEMORY_WT: u64 = 1 << 2;
@@ -116,7 +117,9 @@ fn parse_memory_map(
         let page_count = read_u64(descriptor, 24).ok_or(())?;
         let attributes = read_u64(descriptor, 32).ok_or(())?;
 
-        if attributes & EFI_MEMORY_RUNTIME == 0 {
+        if attributes & EFI_MEMORY_RUNTIME == 0
+            || memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE
+        {
             continue;
         }
         if virtual_start != 0
@@ -335,6 +338,9 @@ fn map_runtime_descriptors(
             continue;
         }
         let memory_type = read_u32(descriptor, 0).ok_or(InitializationError::InvalidMemoryMap)?;
+        if memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
+            continue;
+        }
         let physical_start =
             read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
         let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
@@ -400,7 +406,9 @@ fn prepare_virtual_map(
 
     for descriptor in map_bytes.chunks_exact_mut(descriptor_size) {
         let attributes = read_u64(descriptor, 32).ok_or(InitializationError::InvalidMemoryMap)?;
-        if attributes & EFI_MEMORY_RUNTIME == 0 {
+        if attributes & EFI_MEMORY_RUNTIME == 0
+            || read_u32(descriptor, 0) == Some(EFI_MEMORY_MAPPED_IO_PORT_SPACE)
+        {
             continue;
         }
         let physical_start =
@@ -489,6 +497,9 @@ pub fn initialize(
             continue;
         }
         let memory_type = read_u32(descriptor, 0).ok_or(InitializationError::InvalidMemoryMap)?;
+        if memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
+            continue;
+        }
         let cache_attributes = attributes
             & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
         if !matches!(memory_type, 5 | 6 | 11)
