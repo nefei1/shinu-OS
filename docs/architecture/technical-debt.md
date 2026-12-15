@@ -41,3 +41,13 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Dependencies:** The SMP-02 correctness and QEMU regression suite.
 - **Remediation direction:** Keep the coarse lock while it provides the simplest safe synchronization boundary. Consider fine-grained subsystem synchronization only after reproducible lock-contention and syscall-latency measurements demonstrate a material bottleneck under SMP-03.
 - **Status:** planned — intentional performance trade-off; no correctness work is blocked by its replacement.
+
+## TD-005 — No persistent intent/recovery protocol for compound file publication
+
+- **Location:** `src/vfs_publication.rs`, `src/vfs.rs`, JFS and FAT32 rename/removal metadata paths.
+- **Cause:** Replacing an existing file uses several runtime namespace operations (backup rename, staged rename, optional rollback, backup removal) under the VFS lock. The protocol classifies operation results by inspecting current path state, but it does not persist an operation-intent record that can be reconciled after a kernel crash or power loss.
+- **Impact:** A reset or storage failure can leave a staged file, backup, or incomplete backend metadata state that is not automatically reconciled at next boot. Runtime serialization and rollback do not provide power-loss atomicity.
+- **Priority:** medium.
+- **Dependencies:** Future storage-reliability work; no current CON-02 runtime guarantee depends on reboot recovery.
+- **Remediation direction:** Design a persistent, backend-aware operation-intent/recovery protocol and validate its ordering against JFS journaling and FAT32 metadata semantics before promising automatic reboot reconciliation.
+- **Status:** planned — explicitly deferred; CON-02 does not claim crash-atomic replacement or automatic post-reboot recovery.

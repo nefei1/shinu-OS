@@ -109,17 +109,16 @@ edit PATH starts the built-in line editor. It is intentionally line-oriented rat
 
 | Command | Action |
 | --- | --- |
-| p [first [last]] | Print all lines or a 1-based line range |
-| a | Append lines |
-| i N | Insert before 1-based line N |
-| d N | Delete line N |
-| w | Save |
-| wq | Save and quit |
-| q | Quit only when unchanged |
-| q! | Discard unsaved changes and quit |
+| print [START [END]] | Print numbered lines, using a 1-based inclusive range |
+| append TEXT | Append one line |
+| insert LINE TEXT | Insert one line before the 1-based line |
+| delete LINE | Delete one line |
+| save | Save the document |
+| quit | Quit only when unchanged |
+| quit! | Discard unsaved in-memory changes and quit |
 | help | Show command help |
 
-Append and insert mode ends when a line containing only a dot is entered; two dots insert a literal dot. The editor bounds files to 64 KiB, 1024 lines, and 255 bytes per line.
+The editor preserves existing LF/CRLF line endings and the final-newline state when inserting or appending lines. The canonical command line limits each command; documents are bounded to 64 KiB and 1024 lines.
 
 Saving writes a registered process-owned temporary sibling, closes it, and asks the kernel to publish it. The VFS verifies namespace state, restores the original file when publication fails safely, and preserves candidate paths when recovery is uncertain. This protects against process termination during the operation, but it does not promise power-loss or whole-system-crash atomicity. See ADR 0012 and ADR 0013.
 
@@ -134,6 +133,6 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 - [ADR 0006: SMP processor bring-up](docs/architecture/decisions/0006-smp-processor-bring-up.md)
 - [ADR 0007: SMP user-process execution](docs/architecture/decisions/0007-smp-user-process-execution.md)
 - [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
-- [ADR 0012: Process-owned temporary files](docs/architecture/decisions/0012-process-owned-temporary-files.md)
-- [ADR 0013: Kernel-managed file publication](docs/architecture/decisions/0013-kernel-managed-file-publication.md)
+- [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
+- [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [Technical debt register](docs/architecture/technical-debt.md)

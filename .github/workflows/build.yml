@@ -143,9 +143,10 @@ jobs:
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
-            abi/temporary_file.rs abi/tty_history.rs src/vfs_publication.rs \
-            userland/src/bin/edit.rs tools/tty-history-tests/src/lib.rs \
-            tools/publication-tests/src/lib.rs \
+            abi/temporary_file.rs abi/tty_history.rs abi/editor_document.rs \
+            src/vfs_publication.rs userland/src/bin/edit.rs \
+            tools/tty-history-tests/src/lib.rs tools/publication-tests/src/lib.rs \
+            tools/editor-document-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \
@@ -169,6 +170,9 @@ jobs:
 
       - name: Test VFS publication state machine and backend fault injection
         run: cargo +nightly-2026-06-07 test --manifest-path tools/publication-tests/Cargo.toml
+
+      - name: Test bounded editor document operations
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/editor-document-tests/Cargo.toml
 
       - name: Test bounded process IPC mailbox
         run: cargo +nightly-2026-06-07 test --manifest-path tools/ipc-tests/Cargo.toml

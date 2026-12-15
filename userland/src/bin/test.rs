@@ -2846,7 +2846,7 @@ fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Optio
 }
 
 fn temporary_owner_process() -> i64 {
-    let path = b"/tmp/.shinu-temp-owner";
+    let path = b"/.shinu-temp-owner";
     let descriptor = shinu_userland::create_temporary_file(path);
     if descriptor < 0 {
         return 240;
@@ -2863,7 +2863,7 @@ fn temporary_owner_process() -> i64 {
 }
 
 fn temporary_probe_process() -> i64 {
-    let descriptor = shinu_userland::open(b"/TMP/.SHINU-TEMP-OWNER", shinu_userland::OPEN_READ);
+    let descriptor = shinu_userland::open(b"/.shinu-temp-owner", shinu_userland::OPEN_READ);
     if descriptor == -13 {
         let _ = write_all(STDOUT, b"SHINU_TEMP_OTHER_PROCESS_DENIED\n");
         return 0;
@@ -2876,7 +2876,7 @@ fn temporary_probe_process() -> i64 {
 }
 
 fn temporary_discard_self_test() -> i64 {
-    let path = b"/tmp/.shinu-temp-discard";
+    let path = b"/.shinu-temp-discard";
     let descriptor = shinu_userland::create_temporary_file(path);
     if descriptor < 0 {
         return 244;
@@ -2896,7 +2896,7 @@ fn temporary_discard_self_test() -> i64 {
 
 fn temporary_cleanup_probe_process() -> i64 {
     let descriptor =
-        shinu_userland::open(b"/tmp/.shinu-temp-owner", shinu_userland::OPEN_READ);
+        shinu_userland::open(b"/.shinu-temp-owner", shinu_userland::OPEN_READ);
     if descriptor == -2 {
         let _ = write_all(STDOUT, b"SHINU_TEMP_CLEANUP_OK\n");
         return 0;
@@ -2906,6 +2906,146 @@ fn temporary_cleanup_probe_process() -> i64 {
     }
     let _ = write_all(STDERR, b"SHINU_TEMP_CLEANUP_FAILED\n");
     248
+}
+
+
+
+const TEMPORARY_CAPACITY_PATHS: [&[u8]; 16] = [
+    b"/.shinu-cap-00",
+    b"/.shinu-cap-01",
+    b"/.shinu-cap-02",
+    b"/.shinu-cap-03",
+    b"/.shinu-cap-04",
+    b"/.shinu-cap-05",
+    b"/.shinu-cap-06",
+    b"/.shinu-cap-07",
+    b"/.shinu-cap-08",
+    b"/.shinu-cap-09",
+    b"/.shinu-cap-10",
+    b"/.shinu-cap-11",
+    b"/.shinu-cap-12",
+    b"/.shinu-cap-13",
+    b"/.shinu-cap-14",
+    b"/.shinu-cap-15",
+];
+
+fn temporary_capacity_child() -> i64 {
+    for path in TEMPORARY_CAPACITY_PATHS {
+        let _ = shinu_userland::unlink(path);
+        let descriptor = shinu_userland::create_temporary_file(path);
+        if descriptor < 0 {
+            let _ = write_all(STDERR, b"SHINU_TEMP_CAPACITY_CREATE_FAILED\n");
+            return 257;
+        }
+        if shinu_userland::close(descriptor as u64) < 0 {
+            return 258;
+        }
+    }
+
+    let overflow_path = b"/.shinu-cap-overflow";
+    let overflow = shinu_userland::create_temporary_file(overflow_path);
+    if overflow != -28 {
+        if overflow >= 0 {
+            let _ = shinu_userland::close(overflow as u64);
+            let _ = shinu_userland::discard_temporary_file(overflow_path);
+        }
+        let _ = write_all(STDERR, b"SHINU_TEMP_CAPACITY_LIMIT_FAILED\n");
+        return 259;
+    }
+    if shinu_userland::open(overflow_path, shinu_userland::OPEN_READ) != -2 {
+        let _ = write_all(STDERR, b"SHINU_TEMP_CAPACITY_LEFT_UNREGISTERED_FILE\n");
+        return 260;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TEMP_CAPACITY_FULL_OK\n");
+    0
+}
+
+fn temporary_capacity_probe() -> i64 {
+    for path in TEMPORARY_CAPACITY_PATHS {
+        if shinu_userland::open(path, shinu_userland::OPEN_READ) != -2 {
+            let _ = write_all(STDERR, b"SHINU_TEMP_CAPACITY_CLEANUP_FAILED\n");
+            return 261;
+        }
+    }
+    if shinu_userland::open(b"/.shinu-cap-overflow", shinu_userland::OPEN_READ) != -2 {
+        return 262;
+    }
+    let _ = write_all(STDOUT, b"SHINU_TEMP_CAPACITY_CLEANUP_OK\n");
+    0
+}
+
+fn editor_newline_fixture() -> i64 {
+    let path = b"/.shinu-editor-newline.txt";
+    let _ = shinu_userland::unlink(path);
+    let descriptor = shinu_userland::open(
+        path,
+        shinu_userland::OPEN_WRITE | shinu_userland::OPEN_CREATE,
+    );
+    if descriptor < 0 {
+        return 249;
+    }
+    let result = shinu_userland::write_all(descriptor as u64, b"first\r\nsecond");
+    let close_result = shinu_userland::close(descriptor as u64);
+    if result != 13 || close_result < 0 {
+        return 250;
+    }
+    let _ = write_all(STDOUT, b"SHINU_EDITOR_NEWLINE_FIXTURE_OK\n");
+    0
+}
+
+fn editor_newline_verify() -> i64 {
+    let descriptor =
+        shinu_userland::open(b"/.shinu-editor-newline.txt", shinu_userland::OPEN_READ);
+    if descriptor < 0 {
+        return 251;
+    }
+    let mut buffer = [0u8; 64];
+    let count = shinu_userland::read(descriptor as u64, &mut buffer);
+    let close_result = shinu_userland::close(descriptor as u64);
+    if count != 20
+        || &buffer[..count as usize] != b"first\r\nsecond\r\nthird"
+        || close_result < 0
+    {
+        return 252;
+    }
+    let _ = write_all(STDOUT, b"SHINU_EDITOR_NEWLINE_PRESERVED_OK\n");
+    0
+}
+
+fn permanent_file_owner_process() -> i64 {
+    let path = b"/.shinu-permanent-owner";
+    let _ = shinu_userland::unlink(path);
+    let descriptor = shinu_userland::open(
+        path,
+        shinu_userland::OPEN_WRITE | shinu_userland::OPEN_CREATE,
+    );
+    if descriptor < 0 {
+        return 253;
+    }
+    if shinu_userland::write_all(descriptor as u64, b"permanent") != 9 {
+        let _ = shinu_userland::close(descriptor as u64);
+        return 254;
+    }
+    let _ = write_all(STDOUT, b"SHINU_PERMANENT_OWNER_READY\n");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+fn permanent_file_probe_process() -> i64 {
+    let descriptor =
+        shinu_userland::open(b"/.shinu-permanent-owner", shinu_userland::OPEN_READ);
+    if descriptor < 0 {
+        return 255;
+    }
+    let mut buffer = [0u8; 16];
+    let count = shinu_userland::read(descriptor as u64, &mut buffer);
+    let close_result = shinu_userland::close(descriptor as u64);
+    if count != 9 || &buffer[..9] != b"permanent" || close_result < 0 {
+        return 256;
+    }
+    let _ = write_all(STDOUT, b"SHINU_PERMANENT_FILE_SURVIVED_OK\n");
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -2951,6 +3091,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"temp-probe") { return temporary_probe_process(); }
         if argument_equals(arguments[1], b"temp-cleanup-probe") { return temporary_cleanup_probe_process(); }
         if argument_equals(arguments[1], b"temp-discard-selftest") { return temporary_discard_self_test(); }
+        if argument_equals(arguments[1], b"temp-capacity-child") { return temporary_capacity_child(); }
+        if argument_equals(arguments[1], b"temp-capacity-probe") { return temporary_capacity_probe(); }
+        if argument_equals(arguments[1], b"editor-newline-fixture") { return editor_newline_fixture(); }
+        if argument_equals(arguments[1], b"editor-newline-verify") { return editor_newline_verify(); }
+        if argument_equals(arguments[1], b"permanent-file-owner") { return permanent_file_owner_process(); }
+        if argument_equals(arguments[1], b"permanent-file-probe") { return permanent_file_probe_process(); }
         if argument_equals(arguments[1], b"heap-limit-child") {
             return heap_limit_child();
         }

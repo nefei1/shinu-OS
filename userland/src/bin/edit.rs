@@ -1,139 +1,27 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use shinu_userland::{
-    OPEN_READ, PUBLICATION_FLAG_BACKUP_PRESENT, PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN,
+    close, create_temporary_file, discard_temporary_file, getpid, open, publish_temporary_file,
+    read, write_all, TemporaryPublicationResult, OPEN_READ, PUBLICATION_NOT_PUBLISHED,
+    PUBLICATION_PUBLISHED, PUBLICATION_PUBLISHED_WITH_BACKUP, PUBLICATION_RECOVERY_REQUIRED,
+    PUBLICATION_FLAG_BACKUP_PRESENT, PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN,
     PUBLICATION_FLAG_STAGED_PRESENT, PUBLICATION_FLAG_STAGED_STATE_UNKNOWN,
-    PUBLICATION_FLAG_TARGET_PRESENT, PUBLICATION_FLAG_TARGET_STATE_UNKNOWN,
-    PUBLICATION_NOT_PUBLISHED, PUBLICATION_PUBLISHED, PUBLICATION_PUBLISHED_WITH_BACKUP,
-    PUBLICATION_RECOVERY_REQUIRED, STDERR, STDIN, STDOUT, TemporaryPublicationResult, Vec, close,
-    create_temporary_file, discard_temporary_file, getpid, open, publish_temporary_file, read,
-    write_all,
+    PUBLICATION_FLAG_TARGET_PRESENT, PUBLICATION_FLAG_TARGET_STATE_UNKNOWN, STDERR, STDIN, STDOUT,
 };
 
-const MAX_FILE_BYTES: usize = 64 * 1024;
-const MAX_LINES: usize = 1024;
-const MAX_LINE_LENGTH: usize = 255;
+#[path = "../../../abi/editor_document.rs"]
+mod editor_document;
+use editor_document::{Document, DocumentError, MAX_DOCUMENT_BYTES};
+
 const ERROR_NOT_FOUND: i64 = -2;
 const ERROR_ALREADY_EXISTS: i64 = -17;
-
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-struct Document {
-    bytes: Vec<u8>,
-    modified: bool,
-    recovery_required: bool,
-}
-
-impl Document {
-    fn new() -> Result<Self, i64> {
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(MAX_FILE_BYTES).map_err(|_| -12)?;
-        Ok(Self {
-            bytes,
-            modified: false,
-            recovery_required: false,
-        })
-    }
-
-    fn line_count(&self) -> usize {
-        if self.bytes.is_empty() {
-            return 0;
-        }
-        let newlines = self.bytes.iter().filter(|byte| **byte == b'\n').count();
-        newlines
-            + if self.bytes.last() != Some(&b'\n') {
-                1
-            } else {
-                0
-            }
-    }
-
-    fn line_bounds(&self, requested: usize) -> Option<(usize, usize, usize)> {
-        let mut line = 0usize;
-        let mut start = 0usize;
-        for (offset, byte) in self.bytes.iter().enumerate() {
-            if *byte == b'\n' {
-                if line == requested {
-                    return Some((start, offset, offset + 1));
-                }
-                line += 1;
-                start = offset + 1;
-            }
-        }
-        if line == requested && start < self.bytes.len() {
-            Some((start, self.bytes.len(), self.bytes.len()))
-        } else {
-            None
-        }
-    }
-
-    fn validate(&self) -> Result<(), i64> {
-        if self.bytes.len() > MAX_FILE_BYTES || self.line_count() > MAX_LINES {
-            return Err(-27);
-        }
-        for index in 0..self.line_count() {
-            let (start, end, _) = self.line_bounds(index).ok_or(-5)?;
-            if end - start > MAX_LINE_LENGTH {
-                return Err(-27);
-            }
-        }
-        Ok(())
-    }
-
-    fn insert_line(&mut self, index: usize, line: &[u8]) -> Result<(), i64> {
-        let line_count = self.line_count();
-        if index > line_count || line.len() > MAX_LINE_LENGTH || line.contains(&b'\n') {
-            return Err(-22);
-        }
-        if line_count >= MAX_LINES {
-            return Err(-27);
-        }
-
-        let mut insertion = [0u8; MAX_LINE_LENGTH + 2];
-        let mut insertion_length = 0usize;
-        let offset;
-        if index == line_count {
-            offset = self.bytes.len();
-            if !self.bytes.is_empty() && self.bytes.last() != Some(&b'\n') {
-                insertion[0] = b'\n';
-                insertion_length = 1;
-            }
-        } else {
-            offset = self.line_bounds(index).ok_or(-5)?.0;
-        }
-        insertion[insertion_length..insertion_length + line.len()].copy_from_slice(line);
-        insertion_length += line.len();
-        insertion[insertion_length] = b'\n';
-        insertion_length += 1;
-
-        let new_length = self.bytes.len().checked_add(insertion_length).ok_or(-27)?;
-        if new_length > MAX_FILE_BYTES {
-            return Err(-27);
-        }
-        self.bytes.try_reserve(insertion_length).map_err(|_| -12)?;
-        let old_length = self.bytes.len();
-        self.bytes.resize(new_length, 0);
-        self.bytes
-            .copy_within(offset..old_length, offset + insertion_length);
-        self.bytes[offset..offset + insertion_length]
-            .copy_from_slice(&insertion[..insertion_length]);
-        self.modified = true;
-        Ok(())
-    }
-
-    fn delete_line(&mut self, index: usize) -> Result<(), i64> {
-        let (start, _, end) = self.line_bounds(index).ok_or(-22)?;
-        let removed = end - start;
-        let old_length = self.bytes.len();
-        self.bytes.copy_within(end..old_length, start);
-        self.bytes.truncate(old_length - removed);
-        self.modified = true;
-        Ok(())
-    }
-}
 
 fn write_output(bytes: &[u8]) {
     let _ = write_all(STDOUT, bytes);
@@ -165,18 +53,18 @@ fn read_line(buffer: &mut [u8; 256]) -> Result<Option<usize>, i64> {
         if length == buffer.len() {
             return Err(-22);
         }
-        let result = read(STDIN, &mut buffer[length..]);
-        if result < 0 {
-            return Err(result);
+        let count = read(STDIN, &mut buffer[length..]);
+        if count < 0 {
+            return Err(count);
         }
-        if result == 0 {
+        if count == 0 {
             return if length == 0 {
                 Ok(None)
             } else {
                 Ok(Some(length))
             };
         }
-        length += result as usize;
+        length += count as usize;
         if buffer[..length].contains(&b'\n') {
             break;
         }
@@ -191,38 +79,40 @@ fn read_line(buffer: &mut [u8; 256]) -> Result<Option<usize>, i64> {
 }
 
 fn load_document(path: &[u8]) -> Result<Document, i64> {
-    let mut document = Document::new()?;
     let descriptor = open(path, OPEN_READ);
     if descriptor == ERROR_NOT_FOUND {
-        return Ok(document);
+        return Document::from_bytes(b"", false).map_err(DocumentError::errno);
     }
     if descriptor < 0 {
         return Err(descriptor);
     }
 
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(MAX_DOCUMENT_BYTES)
+        .map_err(|_| -12)?;
     let mut buffer = [0u8; 256];
     loop {
-        let result = read(descriptor as u64, &mut buffer);
-        if result < 0 {
+        let count = read(descriptor as u64, &mut buffer);
+        if count < 0 {
             let _ = close(descriptor as u64);
-            return Err(result);
+            return Err(count);
         }
-        if result == 0 {
+        if count == 0 {
             break;
         }
-        let count = result as usize;
-        if document.bytes.len().saturating_add(count) > MAX_FILE_BYTES {
+        let count = count as usize;
+        if bytes.len().saturating_add(count) > MAX_DOCUMENT_BYTES {
             let _ = close(descriptor as u64);
             return Err(-27);
         }
-        document.bytes.extend_from_slice(&buffer[..count]);
+        bytes.extend_from_slice(&buffer[..count]);
     }
     let close_result = close(descriptor as u64);
     if close_result < 0 {
         return Err(close_result);
     }
-    document.validate()?;
-    Ok(document)
+    Document::from_bytes(&bytes, true).map_err(DocumentError::errno)
 }
 
 fn parse_number(input: &[u8]) -> Option<usize> {
@@ -241,55 +131,50 @@ fn parse_number(input: &[u8]) -> Option<usize> {
     Some(value)
 }
 
-fn split_arguments(input: &[u8]) -> (&[u8], &[u8]) {
-    let separator = input.iter().position(|byte| byte.is_ascii_whitespace());
-    match separator {
-        Some(index) => {
-            let mut start = index;
-            while start < input.len() && input[start].is_ascii_whitespace() {
-                start += 1;
-            }
-            (&input[..index], &input[start..])
-        }
-        None => (input, &[]),
+fn trim_ascii(input: &[u8]) -> &[u8] {
+    let mut start = 0usize;
+    let mut end = input.len();
+    while start < end && input[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    while end > start && input[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    &input[start..end]
+}
+
+fn split_first_token(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let input = trim_ascii(input);
+    if input.is_empty() {
+        return None;
+    }
+    match input.iter().position(|byte| byte.is_ascii_whitespace()) {
+        Some(index) => Some((&input[..index], &input[index..])),
+        None => Some((input, &[])),
     }
 }
 
-fn print_document(document: &Document, first: usize, last: usize) {
-    let count = document.line_count();
-    if first > last || last > count {
-        write_error(b"edit: invalid line range\n");
-        return;
+fn payload_after<'a>(command: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    if command.len() > name.len()
+        && command[..name.len()].eq_ignore_ascii_case(name)
+        && command[name.len()].is_ascii_whitespace()
+    {
+        Some(&command[name.len() + 1..])
+    } else {
+        None
     }
-    for index in first..last {
-        let Some((start, end, _)) = document.line_bounds(index) else {
-            write_error(b"edit: internal line index error\n");
-            return;
-        };
-        write_number(index + 1);
+}
+
+fn print_document(document: &Document, first: usize, last: usize) -> Result<(), i64> {
+    if first == 0 || first > last || last > document.line_count() {
+        return Err(-22);
+    }
+    for line_number in first..=last {
+        let (start, content_end, _) = document.line_bounds(line_number).ok_or(-5)?;
+        write_number(line_number);
         write_output(b": ");
-        write_output(&document.bytes[start..end]);
+        write_output(&document.bytes()[start..content_end]);
         write_output(b"\n");
-    }
-}
-
-fn collect_lines(document: &mut Document, mut insertion_index: usize) -> Result<(), i64> {
-    let mut input = [0u8; 256];
-    loop {
-        write_output(b" ... ");
-        let Some(length) = read_line(&mut input)? else {
-            return Err(-1);
-        };
-        if &input[..length] == b"." {
-            break;
-        }
-        let line = if &input[..length] == b".." {
-            &b"."[..]
-        } else {
-            &input[..length]
-        };
-        document.insert_line(insertion_index, line)?;
-        insertion_index += 1;
     }
     Ok(())
 }
@@ -300,8 +185,8 @@ fn make_temporary_path(
     sequence: u64,
     output: &mut [u8; 256],
 ) -> Result<usize, i64> {
-    let separator = target.iter().rposition(|byte| *byte == b'/');
-    let parent = match separator {
+    let parent_separator = target.iter().rposition(|byte| *byte == b'/');
+    let parent = match parent_separator {
         Some(0) => &target[..1],
         Some(index) => &target[..index],
         None => &[][..],
@@ -335,7 +220,7 @@ fn make_temporary_path(
             }
         }
         let separator_length = if index == 0 { 1 } else { 0 };
-        if length + count + separator_length > output.len() {
+        if length + count + separator_length > 255 {
             return Err(-36);
         }
         for digit in digits[..count].iter().rev() {
@@ -346,9 +231,6 @@ fn make_temporary_path(
             output[length] = b'-';
             length += 1;
         }
-    }
-    if length > 255 {
-        return Err(-36);
     }
     Ok(length)
 }
@@ -364,24 +246,33 @@ fn report_path_state(label: &[u8], present_flag: u32, unknown_flag: u32, flags: 
     }
 }
 
+fn discard_pending_temporary(path: &[u8; 256], length: &mut usize) -> Result<(), i64> {
+    if *length == 0 {
+        return Ok(());
+    }
+    let result = discard_temporary_file(&path[..*length]);
+    if result < 0 {
+        return Err(result);
+    }
+    *length = 0;
+    Ok(())
+}
+
 fn save_document(
     document: &mut Document,
     target: &[u8],
     pending_temporary_path: &mut [u8; 256],
     pending_temporary_length: &mut usize,
 ) -> Result<bool, i64> {
-    if document.recovery_required {
+    if document.recovery_required() {
         write_error(b"edit: resolve the reported recovery paths before another save\n");
         return Err(-16);
     }
-    if *pending_temporary_length != 0 {
-        let result = discard_temporary_file(&pending_temporary_path[..*pending_temporary_length]);
-        if result < 0 {
-            write_error(b"edit: previous staged file could not be discarded; preserving it\n");
-            return Err(result);
-        }
-        *pending_temporary_length = 0;
+    if !document.is_dirty() {
+        write_output(b"edit: no changes\n");
+        return Ok(true);
     }
+    discard_pending_temporary(pending_temporary_path, pending_temporary_length)?;
 
     let mut temporary_path = [0u8; 256];
     let process_id = getpid().max(0) as u64;
@@ -389,7 +280,8 @@ fn save_document(
     let mut temporary_length = 0usize;
     for _ in 0..8 {
         let sequence = TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        temporary_length = make_temporary_path(target, process_id, sequence, &mut temporary_path)?;
+        temporary_length =
+            make_temporary_path(target, process_id, sequence, &mut temporary_path)?;
         descriptor = create_temporary_file(&temporary_path[..temporary_length]);
         if descriptor >= 0 {
             break;
@@ -402,9 +294,10 @@ fn save_document(
         return Err(descriptor);
     }
 
-    let write_result = write_all(descriptor as u64, &document.bytes);
+    let expected_length = document.bytes().len() as i64;
+    let write_result = write_all(descriptor as u64, document.bytes());
     let close_result = close(descriptor as u64);
-    if write_result < 0 || close_result < 0 {
+    if write_result != expected_length || close_result < 0 {
         let discard_result = discard_temporary_file(&temporary_path[..temporary_length]);
         if discard_result < 0 {
             pending_temporary_path[..temporary_length]
@@ -414,6 +307,8 @@ fn save_document(
         }
         return Err(if write_result < 0 {
             write_result
+        } else if write_result != expected_length {
+            -5
         } else {
             close_result
         });
@@ -435,16 +330,25 @@ fn save_document(
     match publication.outcome {
         PUBLICATION_PUBLISHED => {
             *pending_temporary_length = 0;
-            document.modified = false;
+            document.mark_saved();
             write_output(b"edit: saved\n");
             Ok(true)
         }
         PUBLICATION_PUBLISHED_WITH_BACKUP => {
             *pending_temporary_length = 0;
-            document.modified = false;
-            write_output(b"edit: saved; recovery backup retained at ");
-            write_output(&publication.backup_path[..publication.backup_path_length as usize]);
-            write_output(b"\n");
+            document.mark_saved();
+            write_output(b"edit: saved; previous version retained at ");
+            if publication.backup_path_length != 0 {
+                write_output(
+                    &publication.backup_path[..publication.backup_path_length as usize],
+                );
+                write_output(b"\n");
+            } else {
+                write_error(b"edit: backup path could not be verified\n");
+            }
+            if publication.flags & PUBLICATION_FLAG_BACKUP_STATE_UNKNOWN != 0 {
+                write_error(b"edit: backup state is unknown; preserve the candidate path\n");
+            }
             Ok(true)
         }
         PUBLICATION_NOT_PUBLISHED => {
@@ -452,15 +356,14 @@ fn save_document(
                 .copy_from_slice(&temporary_path[..temporary_length]);
             *pending_temporary_length = temporary_length;
             write_error(
-                b"edit: original file is unchanged; staged file retained. Retry with w or wq.\n",
+                b"edit: original is unchanged; staged file retained. Retry save or quit!\n",
             );
             Ok(false)
         }
         PUBLICATION_RECOVERY_REQUIRED => {
             *pending_temporary_length = 0;
-            document.modified = true;
-            document.recovery_required = true;
-            write_error(b"edit: publication state requires manual recovery.\n");
+            document.mark_recovery_required();
+            write_error(b"edit: publication requires manual recovery; candidate files retained\n");
             if publication.temporary_path_length != 0 {
                 write_error(b"staged candidate: ");
                 write_error(
@@ -470,7 +373,9 @@ fn save_document(
             }
             if publication.backup_path_length != 0 {
                 write_error(b"backup candidate: ");
-                write_error(&publication.backup_path[..publication.backup_path_length as usize]);
+                write_error(
+                    &publication.backup_path[..publication.backup_path_length as usize],
+                );
                 write_error(b"\n");
             }
             write_error(b"target path: ");
@@ -502,14 +407,14 @@ fn save_document(
 
 fn print_help() {
     write_output(
-        b"Commands:\n  p [first [last]]  print lines\n  a                 append lines\n  i N               insert before line N (1-based)\n  d N               delete line N (1-based)\n  w                 save\n  wq                save and quit\n  q                 quit if unchanged\n  q!                discard unsaved changes\n  help              show this help\nEnter a single dot to finish append/insert; use two dots for a literal dot.\n",
+        b"Commands:\n  print [START [END]]  print numbered lines (1-based)\n  append TEXT          append one line\n  insert LINE TEXT     insert before line LINE (1-based)\n  delete LINE          delete line LINE (1-based)\n  save                 save the document\n  quit                 quit only when unchanged\n  quit!                discard unsaved in-memory changes and quit\n  help                 show this help\n",
     );
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
-    if argc < 2 || argv.is_null() {
-        write_error(b"Usage: edit <path>\n");
+    if argc != 2 || argv.is_null() {
+        write_error(b"Usage: edit PATH\n");
         return 2;
     }
     let argument = unsafe { *argv.add(1) };
@@ -535,7 +440,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let mut document = match load_document(&target[..target_length]) {
         Ok(document) => document,
         Err(error) => {
-            write_error(b"edit: cannot load file (error ");
+            write_error(b"edit: cannot load file (errno ");
             write_number(error.unsigned_abs() as usize);
             write_error(b")\n");
             return 1;
@@ -545,7 +450,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     write_output(b"Loaded ");
     write_number(document.line_count());
     write_output(b" lines; ");
-    write_number(document.bytes.len());
+    write_number(document.bytes().len());
     write_output(b" bytes.\n");
 
     let mut pending_temporary_path = [0u8; 256];
@@ -556,8 +461,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let length = match read_line(&mut input) {
             Ok(Some(length)) => length,
             Ok(None) => {
-                if document.modified {
-                    write_error(b"edit: input closed; unsaved changes discarded\n");
+                if document.is_dirty() {
+                    write_error(b"edit: input closed; unsaved changes will be discarded\n");
                 }
                 return 0;
             }
@@ -570,84 +475,114 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if command.is_empty() {
             continue;
         }
+
         if command == b"help" {
             print_help();
-        } else if command == b"p" {
-            print_document(&document, 0, document.line_count());
-        } else if command.starts_with(b"p ") {
-            let arguments = &command[2..];
-            let (first, rest) = split_arguments(arguments);
+        } else if command == b"print" {
+            if document.line_count() != 0 {
+                if let Err(error) = print_document(&document, 1, document.line_count()) {
+                    write_error(b"edit: cannot print document\n");
+                    write_number(error.unsigned_abs() as usize);
+                    write_error(b"\n");
+                }
+            }
+        } else if let Some(arguments) = payload_after(command, b"print") {
+            let arguments = trim_ascii(arguments);
+            let Some((first, rest)) = split_first_token(arguments) else {
+                write_error(b"Usage: print [START [END]]\n");
+                continue;
+            };
             let Some(first_line) = parse_number(first) else {
-                write_error(b"Usage: p [first [last]]\n");
+                write_error(b"Usage: print [START [END]]\n");
                 continue;
             };
-            let last_line = if rest.is_empty() {
+            let range = trim_ascii(rest);
+            let last_line = if range.is_empty() {
                 first_line
-            } else if let Some(last) = parse_number(rest) {
-                last
+            } else if let Some((last, extra)) = split_first_token(range) {
+                if !trim_ascii(extra).is_empty() {
+                    write_error(b"Usage: print [START [END]]\n");
+                    continue;
+                }
+                match parse_number(last) {
+                    Some(value) => value,
+                    None => {
+                        write_error(b"Usage: print [START [END]]\n");
+                        continue;
+                    }
+                }
             } else {
-                write_error(b"Usage: p [first [last]]\n");
+                write_error(b"Usage: print [START [END]]\n");
                 continue;
             };
-            if first_line == 0 || last_line < first_line {
-                write_error(b"edit: invalid line range\n");
-                continue;
+            if let Err(error) = print_document(&document, first_line, last_line) {
+                write_error(b"edit: invalid line range (errno ");
+                write_number(error.unsigned_abs() as usize);
+                write_error(b")\n");
             }
-            print_document(&document, first_line - 1, last_line);
-        } else if command == b"a" {
-            let insertion_index = document.line_count();
-            let result = collect_lines(&mut document, insertion_index);
-            if let Err(error) = result {
-                write_error(b"edit: append failed\n");
-                if error == -1 {
-                    return 0;
-                }
+        } else if let Some(text) = payload_after(command, b"append") {
+            if let Err(error) = document.append_line(text) {
+                write_error(b"edit: append failed (errno ");
+                write_number(error.errno().unsigned_abs() as usize);
+                write_error(b")\n");
             }
-        } else if command.starts_with(b"i ") {
-            let Some(line) = parse_number(&command[2..]) else {
-                write_error(b"Usage: i N\n");
+        } else if let Some(arguments) = payload_after(command, b"insert") {
+            let Some(separator) = arguments.iter().position(|byte| byte.is_ascii_whitespace()) else {
+                write_error(b"Usage: insert LINE TEXT\n");
                 continue;
             };
-            if line == 0 || line > document.line_count() + 1 {
-                write_error(b"edit: insertion line out of range\n");
-                continue;
-            }
-            if let Err(error) = collect_lines(&mut document, line - 1) {
-                write_error(b"edit: insert failed\n");
-                if error == -1 {
-                    return 0;
-                }
-            }
-        } else if command.starts_with(b"d ") {
-            let Some(line) = parse_number(&command[2..]) else {
-                write_error(b"Usage: d N\n");
+            let Some(line_number) = parse_number(&arguments[..separator]) else {
+                write_error(b"Usage: insert LINE TEXT\n");
                 continue;
             };
-            if line == 0 {
-                write_error(b"edit: line numbers start at 1\n");
+            let text = &arguments[separator + 1..];
+            if let Err(error) = document.insert_line(line_number, text) {
+                write_error(b"edit: insert failed (errno ");
+                write_number(error.errno().unsigned_abs() as usize);
+                write_error(b")\n");
+            }
+        } else if let Some(number) = payload_after(command, b"delete") {
+            let number = trim_ascii(number);
+            let Some(line_number) = parse_number(number) else {
+                write_error(b"Usage: delete LINE\n");
                 continue;
+            };
+            if let Err(error) = document.delete_line(line_number) {
+                write_error(b"edit: delete failed (errno ");
+                write_number(error.errno().unsigned_abs() as usize);
+                write_error(b")\n");
             }
-            if let Err(_) = document.delete_line(line - 1) {
-                write_error(b"edit: line does not exist\n");
-            }
-        } else if command == b"w" || command == b"wq" {
-            match save_document(
+        } else if command == b"save" {
+            if let Err(error) = save_document(
                 &mut document,
                 &target[..target_length],
                 &mut pending_temporary_path,
                 &mut pending_temporary_length,
             ) {
-                Ok(true) if command == b"wq" => return 0,
-                Ok(_) => {}
-                Err(_) => write_error(b"edit: save failed; document remains in memory\n"),
+                write_error(b"edit: save failed (errno ");
+                write_number(error.unsigned_abs() as usize);
+                write_error(b")\n");
             }
-        } else if command == b"q" {
-            if document.modified {
-                write_error(b"edit: unsaved changes; use w, wq, or q!\n");
+        } else if command == b"quit" {
+            if document.is_dirty() {
+                write_error(b"edit: unsaved changes; use save or quit!\n");
             } else {
                 return 0;
             }
-        } else if command == b"q!" {
+        } else if command == b"quit!" {
+            if pending_temporary_length != 0 {
+                if discard_pending_temporary(
+                    &pending_temporary_path,
+                    &mut pending_temporary_length,
+                )
+                .is_err()
+                {
+                    write_error(b"edit: staged file will be handled by process-exit cleanup\n");
+                }
+            }
+            if document.recovery_required() {
+                write_error(b"edit: retained recovery artifacts were not removed\n");
+            }
             return 0;
         } else {
             write_error(b"edit: unknown command; type help\n");
