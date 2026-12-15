@@ -1465,6 +1465,9 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
                     && state.tasks[current].state == TaskState::Running
                 {
                     INPUT_WAIT_SPURIOUS_RESUMES.fetch_add(1, Ordering::AcqRel);
+                    if clock::ticks() > tick_before_halt {
+                        INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
+                    }
                     state.tasks[current].state = TaskState::WaitingInput;
                 }
                 false
@@ -1486,11 +1489,6 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             return Ok(());
         }
 
-        // If the task was resumed while the queue was still empty after a
-        // timer tick, it was incorrectly made runnable by the timer path.
-        if clock::ticks() > tick_before_halt {
-            INPUT_WAIT_TIMER_RESUMES.fetch_add(1, Ordering::AcqRel);
-        }
         lock_suspended = crate::kernel_lock::suspend_current();
         if !lock_suspended {
             crate::halt();

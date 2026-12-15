@@ -136,3 +136,8 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 - [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
 - [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
+
+
+### File publication recovery
+
+The editor saves through a kernel-owned staged file and a single VFS publication operation. If the VFS cannot determine a safe final state, surviving staged, target, and backup candidates are retained as read-only recovery artifacts for the current kernel session. They can be inspected with `cat`, but ordinary file writes, renames, unlinks, and removal of their parent directories are blocked. The registry is volatile: it does not provide automatic recovery after a reboot or power loss.

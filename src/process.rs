@@ -28,10 +28,16 @@ pub enum ProcessError {
 
 fn map_vfs_error(error: VfsError) -> ProcessError {
     match error {
-        VfsError::Fat32(Fat32Error::NotFound) => ProcessError::NotFound,
-        VfsError::Fat32(Fat32Error::InvalidPath) => ProcessError::InvalidPath,
-        VfsError::Fat32(Fat32Error::IsDirectory) => ProcessError::IsDirectory,
-        VfsError::Fat32(Fat32Error::FileTooLarge) => ProcessError::ExecutableTooLarge,
+        VfsError::Fat32(Fat32Error::NotFound)
+        | VfsError::Jfs(crate::jfs::Error::NotFound) => ProcessError::NotFound,
+        VfsError::Fat32(Fat32Error::InvalidPath)
+        | VfsError::Jfs(crate::jfs::Error::InvalidPath | crate::jfs::Error::NotDirectory) => {
+            ProcessError::InvalidPath
+        }
+        VfsError::Fat32(Fat32Error::IsDirectory)
+        | VfsError::Jfs(crate::jfs::Error::IsDirectory) => ProcessError::IsDirectory,
+        VfsError::Fat32(Fat32Error::FileTooLarge)
+        | VfsError::Jfs(crate::jfs::Error::FileTooLarge) => ProcessError::ExecutableTooLarge,
         VfsError::PermissionDenied => ProcessError::PermissionDenied,
         other => ProcessError::Vfs(other),
     }

@@ -658,7 +658,7 @@ fn build_executable_path(
     }
 
     let prefix = b"/bin/";
-    let suffix = b".ELF";
+    let suffix = b".elf";
     let length = prefix.len() + command.len() + suffix.len();
     if length > MAX_PATH_LENGTH {
         return Err(());

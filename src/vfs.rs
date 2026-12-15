@@ -1816,6 +1816,14 @@ pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
     if is_directory_open(identity) {
         return Err(VfsError::Busy);
     }
+    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
+    for entry in entries.iter().filter(|entry| entry.active) {
+        let candidate_parent =
+            parent_path(&entry.path[..entry.path_length]).ok_or(VfsError::CorruptVolume)?;
+        if volume.directory_is_ancestor_or_equal(&mut device, path, candidate_parent)? {
+            return Err(VfsError::Busy);
+        }
+    }
     volume.remove_directory(&mut device, path)
 }
 
