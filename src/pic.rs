@@ -189,6 +189,11 @@ pub fn mask_all() {
     outb(PIC2_DATA, 0xFF);
 }
 
+/// Returns the current master/slave PIC masks for legacy IRQ diagnostics.
+pub fn mask_snapshot() -> (u8, u8) {
+    (inb(PIC1_DATA), inb(PIC2_DATA))
+}
+
 /// Unmasks IRQ1 after the PS/2 controller has been initialized.
 pub fn enable_keyboard_irq() {
     let current_mask = inb(PIC1_DATA);

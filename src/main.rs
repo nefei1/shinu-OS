@@ -461,6 +461,16 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
     }
 
     serial_write(b"SHINU_MOUSE_TEST_READY\r\n");
+    let (master_mask, slave_mask) = pic::mask_snapshot();
+    serial_write(b"SHINU_MOUSE_DIAG_PIC_MASTER_MASK=0x");
+    serial_write_hex(master_mask as u64);
+    serial_write(b" SLAVE_MASK=0x");
+    serial_write_hex(slave_mask as u64);
+    if let Ok(configuration) = i8042::configuration_byte() {
+        serial_write(b" I8042_CONFIG=0x");
+        serial_write_hex(configuration as u64);
+    }
+    serial_write(b"\\r\\n");
     // Bound the self-test with TSC cycles instead of PIT/APIC ticks. The PIC
     // fallback is exactly the path under test, so depending on its timer IRQ
     // for the timeout could leave a broken legacy interrupt path spinning
@@ -501,6 +511,8 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         serial_write_u64(byte_count);
         serial_write(b" PACKETS=");
         serial_write_u64(packet_count);
+        serial_write(b" TICKS=");
+        serial_write_u64(clock::ticks());
         serial_write(b"\r\n");
         fail(b"PS/2 mouse movement did not reach the pointer event queue");
     }

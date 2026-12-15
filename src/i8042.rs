@@ -208,6 +208,13 @@ pub fn send_device_command(auxiliary: bool, value: u8) -> Result<(), ControllerE
     Err(ControllerError::DeviceRejected)
 }
 
+/// Reads the controller configuration byte without changing device state.
+pub fn configuration_byte() -> Result<u8, ControllerError> {
+    let _transaction = TransactionGuard::acquire();
+    controller_command(0x20)?;
+    read_data().map(|(value, _)| value)
+}
+
 /// Enables controller-side IRQ generation only after interrupt routes exist.
 pub fn enable_irqs(keyboard: bool, mouse: bool) -> Result<(), ControllerError> {
     let _transaction = TransactionGuard::acquire();
