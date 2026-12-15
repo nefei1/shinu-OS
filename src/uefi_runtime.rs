@@ -23,7 +23,9 @@ const EFI_MEMORY_WC: u64 = 1 << 1;
 const EFI_MEMORY_WT: u64 = 1 << 2;
 const EFI_MEMORY_WB: u64 = 1 << 3;
 const EFI_MEMORY_UCE: u64 = 1 << 4;
-const EFI_MEMORY_XP: u64 = 1 << 10;
+const EFI_MEMORY_WP: u64 = 1 << 12;
+const EFI_MEMORY_XP: u64 = 1 << 14;
+const EFI_MEMORY_RO: u64 = 1 << 17;
 const EFI_MEMORY_DESCRIPTOR_VERSION: u32 = 1;
 const EFI_MEMORY_DESCRIPTOR_MIN_SIZE: usize = 40;
 const EFI_PAGE_SIZE: u64 = 4096;
@@ -336,6 +338,7 @@ fn runtime_descriptor_for_address(
         };
         memory_type == expected_type
             && attributes & EFI_MEMORY_RUNTIME != 0
+            && (expected_type != 5 || attributes & EFI_MEMORY_XP == 0)
             && address >= start
             && address < end
     })
@@ -357,6 +360,15 @@ fn runtime_cache_policy(memory_type: u32, attributes: u64) -> Option<(bool, bool
         11 if cache_attributes & EFI_MEMORY_WT != 0 => Some((false, true)),
         _ => None,
     }
+}
+
+fn runtime_descriptor_permissions(memory_type: u32, attributes: u64) -> (bool, bool) {
+    // Preserve firmware protection attributes. Runtime code may remain
+    // writable when firmware has not marked it RO/WP; imposing RX
+    // unconditionally can break SetVirtualAddressMap on real firmware.
+    let writable = attributes & (EFI_MEMORY_RO | EFI_MEMORY_WP) == 0;
+    let executable = memory_type == 5 && attributes & EFI_MEMORY_XP == 0;
+    (writable, executable)
 }
 
 fn runtime_descriptor_supported(memory_type: u32, attributes: u64) -> bool {
@@ -416,13 +428,7 @@ fn map_runtime_descriptors(
         let (uncacheable, write_through) = runtime_cache_policy(memory_type, attributes)
             .ok_or(InitializationError::UnsupportedMemoryAttributes)?;
 
-        // EFI_MEMORY_XP/RO/WP describe supported capabilities, not active
-        // permissions. Enforce W^X from the runtime memory type.
-        let (writable, executable) = match memory_type {
-            5 => (false, true),
-            6 | 11 => (true, false),
-            _ => return Err(InitializationError::UnsupportedRuntimeDescriptor),
-        };
+        let (writable, executable) = runtime_descriptor_permissions(memory_type, attributes);
 
         for page_index in 0..page_count {
             let offset = page_index
@@ -529,7 +535,10 @@ fn runtime_virtual_address_for_physical(
     for descriptor in bytes.chunks_exact(descriptor_size) {
         let memory_type = read_u32(descriptor, 0)?;
         let attributes = read_u64(descriptor, 32)?;
-        if memory_type != expected_type || attributes & EFI_MEMORY_RUNTIME == 0 {
+        if memory_type != expected_type
+            || attributes & EFI_MEMORY_RUNTIME == 0
+            || (expected_type == 5 && attributes & EFI_MEMORY_XP != 0)
+        {
             continue;
         }
         let physical_start = read_u64(descriptor, 8)?;
@@ -553,7 +562,10 @@ fn runtime_physical_address_for_virtual(
     for descriptor in bytes.chunks_exact(descriptor_size) {
         let memory_type = read_u32(descriptor, 0)?;
         let attributes = read_u64(descriptor, 32)?;
-        if memory_type != expected_type || attributes & EFI_MEMORY_RUNTIME == 0 {
+        if memory_type != expected_type
+            || attributes & EFI_MEMORY_RUNTIME == 0
+            || (expected_type == 5 && attributes & EFI_MEMORY_XP != 0)
+        {
             continue;
         }
         let virtual_start = read_u64(descriptor, 16)?;
@@ -873,8 +885,17 @@ pub fn self_test() -> bool {
         return false;
     }
 
-    // XP is a supported capability, not a declaration that runtime code is NX.
-    if !runtime_descriptor_supported(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_XP) {
+    if runtime_descriptor_permissions(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB) != (true, true)
+        || runtime_descriptor_permissions(
+            5,
+            EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_RO,
+        ) != (false, true)
+        || runtime_descriptor_permissions(
+            5,
+            EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_XP,
+        ) != (true, false)
+        || runtime_descriptor_permissions(6, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB) != (true, false)
+    {
         return false;
     }
 
