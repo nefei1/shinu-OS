@@ -450,11 +450,9 @@ jobs:
           cp "$ovmf_vars" build/OVMF_VARS-pic.fd
           rm -f build/qemu-pic.log build/qmp-pic.sock
 
+          # Use the legacy PC chipset for direct 8259/PIT interrupt delivery.
           qemu-system-x86_64 \
-            -machine q35 \
-            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-            -netdev user,id=net-rp1 \
-            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -machine pc \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-pic.fd \
@@ -2883,11 +2881,22 @@ jobs:
             cp "$ovmf_vars" "$vars_file"
             rm -f "$log_file" "$artifact_log" "$qmp_socket"
 
+            machine="q35"
+            qemu_devices=(
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5
+              -netdev user,id=net-rp1
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0
+            )
+            if [ "$mode" = pic ]; then
+              # Exercise the 8259 path on a legacy PC chipset. Q35 routes the
+              # PIC through LAPIC LINT0 and is reserved for the APIC test.
+              machine="pc"
+              qemu_devices=()
+            fi
+
             qemu-system-x86_64 \
-              -machine q35 \
-              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-              -netdev user,id=net-rp1 \
-              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -machine "$machine" \
+              "${qemu_devices[@]}" \
               -m 512M \
               -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
               -drive if=pflash,format=raw,file="$vars_file" \
