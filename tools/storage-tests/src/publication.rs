@@ -321,6 +321,41 @@ fn assert_existing_outcome(backend: Backend, disk: &mut MemoryDisk, report: Publ
     }
 }
 
+fn assert_backup_cleanup_outcome(
+    backend: Backend,
+    disk: &mut MemoryDisk,
+    report: PublicationReport<Identity>,
+) {
+    assert_report_matches_disk(backend, disk, report);
+    assert!(
+        matches!(
+            report.outcome,
+            PublicationOutcome::Published
+                | PublicationOutcome::PublishedWithBackup
+                | PublicationOutcome::RecoveryRequired
+        ),
+        "backup cleanup failure unexpectedly rolled publication back: {:?}",
+        report.outcome
+    );
+    assert_eq!(
+        read_candidate(backend, disk, TARGET).as_deref(),
+        Some(NEW),
+        "published target was lost on {backend:?}"
+    );
+    assert_eq!(
+        read_candidate(backend, disk, STAGE),
+        None,
+        "staged path unexpectedly survived completed target rename on {backend:?}"
+    );
+    if let Some(backup) = read_candidate(backend, disk, BACKUP) {
+        assert_eq!(
+            backup.as_slice(),
+            OLD,
+            "backup path contains an unexpected candidate on {backend:?}"
+        );
+    }
+}
+
 fn assert_new_target_outcome(backend: Backend, disk: &mut MemoryDisk, report: PublicationReport<Identity>) {
     assert_report_matches_disk(backend, disk, report);
     let outcome = report.outcome;
@@ -375,13 +410,13 @@ fn jfs_and_fat32_publication_cover_every_rename_remove_and_flush_failure_boundar
             let mut disk = base.clone();
             let fault = Fault { operation: Operation::Remove, call: 1, io: Io::Write, offset };
             let (report, _) = run(backend, &mut disk, [Some(fault), None], true);
-            assert_existing_outcome(backend, &mut disk, report);
+            assert_backup_cleanup_outcome(backend, &mut disk, report);
         }
         for offset in 1..=trace.remove_flushes {
             let mut disk = base.clone();
             let fault = Fault { operation: Operation::Remove, call: 1, io: Io::Flush, offset };
             let (report, _) = run(backend, &mut disk, [Some(fault), None], true);
-            assert_existing_outcome(backend, &mut disk, report);
+            assert_backup_cleanup_outcome(backend, &mut disk, report);
         }
 
         let stage_fault = Fault { operation: Operation::Rename, call: 2, io: Io::Write, offset: 1 };
