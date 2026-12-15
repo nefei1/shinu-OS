@@ -158,16 +158,6 @@ fn parse_memory_map(
             return Err(());
         }
 
-        let cache_attributes = attributes
-            & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
-        if cache_attributes.count_ones() != 1 || cache_attributes == EFI_MEMORY_WC {
-            return Err(());
-        }
-
-        match memory_type {
-            5 | 6 | 11 => {}
-            _ => return Err(()),
-        }
     }
 
     if runtime_region_count == 0 {
@@ -327,6 +317,15 @@ fn runtime_descriptor_for_address(
     })
 }
 
+fn runtime_descriptor_supported(memory_type: u32, attributes: u64) -> bool {
+    if !matches!(memory_type, 5 | 6 | 11) || (memory_type == 5 && attributes & EFI_MEMORY_XP != 0) {
+        return false;
+    }
+    let cache_attributes = attributes
+        & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
+    cache_attributes.count_ones() == 1 && cache_attributes != EFI_MEMORY_WC
+}
+
 fn map_runtime_descriptors(
     bytes: &[u8],
     descriptor_size: usize,
@@ -345,6 +344,9 @@ fn map_runtime_descriptors(
             read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
         let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
 
+        if !runtime_descriptor_supported(memory_type, attributes) {
+            return Err(InitializationError::UnsupportedRuntimeDescriptor);
+        }
         let cache_attributes = attributes
             & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
         let (uncacheable, write_through) = match cache_attributes {
@@ -500,13 +502,7 @@ pub fn initialize(
         if memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
             continue;
         }
-        let cache_attributes = attributes
-            & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
-        if !matches!(memory_type, 5 | 6 | 11)
-            || cache_attributes.count_ones() != 1
-            || (memory_type == 5 && attributes & EFI_MEMORY_XP != 0)
-            || cache_attributes == EFI_MEMORY_WC
-        {
+        if !runtime_descriptor_supported(memory_type, attributes) {
             return Err(InitializationError::UnsupportedRuntimeDescriptor);
         }
         let physical_start =
@@ -647,7 +643,9 @@ pub fn self_test() -> bool {
 
     let mut wc = descriptor;
     wc[32..40].copy_from_slice(&(EFI_MEMORY_RUNTIME | EFI_MEMORY_WC).to_le_bytes());
-    if parse_memory_map(&wc, wc.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_ok() {
+    if parse_memory_map(&wc, wc.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_err()
+        || runtime_descriptor_supported(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WC)
+    {
         return false;
     }
 
