@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn queue_readiness_tracks_cross_cpu_publication_and_consumption() {
         use std::{
-            sync::{atomic::AtomicBool, Arc},
+            sync::{Arc, atomic::AtomicBool},
             thread,
         };
 
