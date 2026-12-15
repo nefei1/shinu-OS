@@ -63,6 +63,7 @@ struct TemporaryFileEntry {
     identity: Option<FileIdentity>,
     cleanup_retries: u8,
     quarantined: bool,
+    recovery_artifact: bool,
 }
 
 impl TemporaryFileEntry {
@@ -74,6 +75,7 @@ impl TemporaryFileEntry {
         identity: None,
         cleanup_retries: 0,
         quarantined: false,
+        recovery_artifact: false,
     };
 }
 
@@ -283,6 +285,42 @@ fn find_temporary_identity(identity: FileIdentity) -> Option<usize> {
     entries
         .iter()
         .position(|entry| entry.active && entry.identity == Some(identity))
+}
+
+fn retain_recovery_artifact(
+    slot: usize,
+    path: &[u8],
+    identity: Option<FileIdentity>,
+    owner_pid: u64,
+) {
+    let mut entry = TemporaryFileEntry::EMPTY;
+    entry.active = true;
+    entry.owner_pid = owner_pid;
+    entry.path[..path.len()].copy_from_slice(path);
+    entry.path_length = path.len();
+    entry.identity = identity;
+    entry.quarantined = true;
+    entry.recovery_artifact = true;
+    unsafe {
+        (&mut *TEMPORARY_FILES.0.get())[slot] = entry;
+    }
+}
+
+fn reserve_recovery_slot(excluding: usize) -> Result<usize, VfsError> {
+    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
+    entries
+        .iter()
+        .enumerate()
+        .position(|(index, entry)| index != excluding && !entry.active)
+        .ok_or(VfsError::TemporaryRegistryFull)
+}
+
+fn observed_recovery_identity<B: BlockDevice>(
+    volume: &mut MountedVolume,
+    device: &mut B,
+    path: &[u8],
+) -> Option<FileIdentity> {
+    optional_file_identity(volume, device, path).ok().flatten()
 }
 
 fn is_not_found(error: VfsError) -> bool {
@@ -989,11 +1027,15 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
         .ok_or(VfsError::NotMounted)?;
     if let Some(temporary_slot) = find_temporary_file(path) {
         let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
-        if entry.owner_pid != owner_pid || entry.quarantined {
-            return Err(VfsError::PermissionDenied);
-        }
         let current_identity = volume.file_identity(&mut VirtioBlockDevice, path)?;
         if Some(current_identity) != entry.identity {
+            return Err(VfsError::PermissionDenied);
+        }
+        if entry.recovery_artifact {
+            if access & open_handle_abi::ACCESS_WRITE != 0 || entry.identity.is_none() {
+                return Err(VfsError::PermissionDenied);
+            }
+        } else if entry.owner_pid != owner_pid || entry.quarantined {
             return Err(VfsError::PermissionDenied);
         }
     }
@@ -1002,7 +1044,11 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
     let identity = inner.identity(volume);
     if let Some(temporary_slot) = find_temporary_identity(identity) {
         let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
-        if entry.owner_pid != owner_pid || entry.quarantined {
+        if entry.recovery_artifact {
+            if access & open_handle_abi::ACCESS_WRITE != 0 || entry.identity != Some(identity) {
+                return Err(VfsError::PermissionDenied);
+            }
+        } else if entry.owner_pid != owner_pid || entry.quarantined {
             return Err(VfsError::PermissionDenied);
         }
     }
@@ -1028,6 +1074,9 @@ pub fn create_temporary_for_process(
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
+    }
+    if find_temporary_file(path).is_some() {
+        return Err(VfsError::Busy);
     }
     let entries = unsafe { &*TEMPORARY_FILES.0.get() };
     let temporary_slot = entries
@@ -1432,8 +1481,17 @@ pub fn publish_temporary_file_for_process(
             }
             PublicationOutcome::NotPublished => abi::PUBLICATION_NOT_PUBLISHED,
             PublicationOutcome::PublishedWithBackup | PublicationOutcome::RecoveryRequired => {
-                unsafe {
-                    (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+                if report.staged == PathState::Absent {
+                    unsafe {
+                        (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+                    }
+                } else {
+                    let identity = observed_recovery_identity(
+                        volume,
+                        &mut device,
+                        temporary_path,
+                    );
+                    retain_recovery_artifact(temporary_slot, temporary_path, identity, owner_pid);
                 }
                 abi::PUBLICATION_RECOVERY_REQUIRED
             }
@@ -1460,6 +1518,9 @@ pub fn publish_temporary_file_for_process(
     }
     let backup_length = backup_length.ok_or(VfsError::Busy)?;
     let backup_path = &backup_buffer[..backup_length];
+    // Reserve capacity before the first namespace mutation so every surviving
+    // candidate can be retained even if rollback itself fails.
+    let recovery_slot = reserve_recovery_slot(temporary_slot)?;
 
     let report = {
         let mut operations = MountedVolumePublicationOps {
@@ -1485,12 +1546,27 @@ pub fn publish_temporary_file_for_process(
             unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
             }
+            let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
+            retain_recovery_artifact(recovery_slot, backup_path, backup_identity, owner_pid);
             (abi::PUBLICATION_PUBLISHED_WITH_BACKUP, Some(backup_path))
         }
         PublicationOutcome::NotPublished => (abi::PUBLICATION_NOT_PUBLISHED, None),
         PublicationOutcome::RecoveryRequired => {
-            unsafe {
-                (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+            if report.staged == PathState::Absent {
+                unsafe {
+                    (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
+                }
+            } else {
+                let staged_identity = observed_recovery_identity(
+                    volume,
+                    &mut device,
+                    temporary_path,
+                );
+                retain_recovery_artifact(temporary_slot, temporary_path, staged_identity, owner_pid);
+            }
+            if report.backup != PathState::Absent {
+                let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
+                retain_recovery_artifact(recovery_slot, backup_path, backup_identity, owner_pid);
             }
             (abi::PUBLICATION_RECOVERY_REQUIRED, Some(backup_path))
         }
@@ -1531,6 +1607,9 @@ pub fn create_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<Fil
         return Err(VfsError::NotMounted);
     }
 
+    if find_temporary_file(path).is_some() {
+        return Err(VfsError::Busy);
+    }
     let slot = find_free_open_file_slot()?;
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
@@ -1631,6 +1710,9 @@ pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
         return Err(VfsError::NotMounted);
     }
 
+    if find_temporary_file(path).is_some() {
+        return Err(VfsError::Busy);
+    }
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
