@@ -626,6 +626,122 @@ fn failed_gpt_primary_write_leaves_degraded_table_without_formatting() {
 }
 
 #[test]
+fn failed_mbr_partition_flush_does_not_format_the_data_extent() {
+    let mut disk = MemoryDisk::mbr_with_partition(80_000);
+    let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+    disk.fail_flush_at = Some(disk.flush_attempts + 1);
+
+    assert!(partition_provision::commit(&mut disk, plan).is_err());
+    assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
+    assert!(disk.writes.iter().all(|lba| *lba == 0));
+}
+
+#[test]
+fn gpt_flush_failures_never_format_the_proposed_extent() {
+    let mut probe = MemoryDisk::gpt_with_partition(100_000);
+    let plan = partition_provision::plan_maximum(&mut probe).unwrap();
+    partition_provision::commit(&mut probe, plan).unwrap();
+    let flush_steps = probe.flush_attempts;
+    assert!(flush_steps > 0);
+
+    for offset in 1..=flush_steps {
+        let mut disk = MemoryDisk::gpt_with_partition(100_000);
+        let plan = partition_provision::plan_maximum(&mut disk).unwrap();
+        let end = plan.start_lba + plan.sector_count;
+        disk.fail_flush_at = Some(disk.flush_attempts + offset);
+
+        assert!(
+            partition_provision::commit(&mut disk, plan).is_err(),
+            "GPT flush boundary {offset} unexpectedly succeeded"
+        );
+        assert_eq!(disk.sector(plan.start_lba), [0; SECTOR_SIZE]);
+        assert!(
+            disk.writes
+                .iter()
+                .all(|lba| *lba < plan.start_lba || *lba >= end),
+            "GPT commit wrote into the proposed filesystem extent at flush boundary {offset}"
+        );
+    }
+}
+
+#[test]
+fn failed_jfs_format_is_not_reused_after_partition_commit() {
+    let mut base = MemoryDisk::mbr_with_partition(80_000);
+    let plan = partition_provision::plan_maximum(&mut base).unwrap();
+    let partition = partition_provision::commit(&mut base, plan).unwrap();
+    let partition_end = partition.start_lba + partition.sector_count;
+
+    let mut probe = base.clone();
+    jfs::Volume::format(
+        &mut probe,
+        partition.start_lba,
+        partition.sector_count,
+        [0x5A; 16],
+    )
+    .unwrap();
+    let write_steps = probe.write_attempts - base.write_attempts;
+    let flush_steps = probe.flush_attempts - base.flush_attempts;
+    assert!(write_steps > 0);
+    assert!(flush_steps > 0);
+
+    for offset in 1..=write_steps {
+        let mut disk = base.clone();
+        let first_new_write = disk.writes.len();
+        disk.fail_write_at = Some(disk.write_attempts + offset);
+        assert!(
+            jfs::Volume::format(
+                &mut disk,
+                partition.start_lba,
+                partition.sector_count,
+                [0x5A; 16],
+            )
+            .is_err(),
+            "JFS format write boundary {offset} unexpectedly succeeded"
+        );
+        assert!(
+            disk.writes[first_new_write..]
+                .iter()
+                .all(|lba| *lba >= partition.start_lba && *lba < partition_end),
+            "JFS format wrote outside its selected partition"
+        );
+        if let Ok(replanned) = partition_provision::plan_maximum(&mut disk) {
+            assert_ne!(
+                replanned.start_lba, partition.start_lba,
+                "an incompletely formatted JFS extent was offered for reuse"
+            );
+        }
+    }
+
+    for offset in 1..=flush_steps {
+        let mut disk = base.clone();
+        let first_new_write = disk.writes.len();
+        disk.fail_flush_at = Some(disk.flush_attempts + offset);
+        assert!(
+            jfs::Volume::format(
+                &mut disk,
+                partition.start_lba,
+                partition.sector_count,
+                [0x5A; 16],
+            )
+            .is_err(),
+            "JFS format flush boundary {offset} unexpectedly succeeded"
+        );
+        assert!(
+            disk.writes[first_new_write..]
+                .iter()
+                .all(|lba| *lba >= partition.start_lba && *lba < partition_end),
+            "JFS format wrote outside its selected partition"
+        );
+        if let Ok(replanned) = partition_provision::plan_maximum(&mut disk) {
+            assert_ne!(
+                replanned.start_lba, partition.start_lba,
+                "an incompletely formatted JFS extent was offered for reuse"
+            );
+        }
+    }
+}
+
+#[test]
 fn existing_fat32_mount_does_not_write_to_disk() {
     let mut disk = MemoryDisk::new(80_000);
     let mut mbr = [0u8; SECTOR_SIZE];
