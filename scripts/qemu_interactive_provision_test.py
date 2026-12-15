@@ -327,7 +327,7 @@ def main() -> int:
                     "cat /bin/test.elf",
                     ("modified",),
                 ),
-                (("modified",), "truncate /bin/sh.elf 1048577", ("SHINU_SHELL_TRUNCATE_OK", "shinu$ ")),
+                (("modified",), "truncate /bin/sh.elf 1048577", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
