@@ -81,11 +81,17 @@ impl PublicationOps for RealOps<'_> {
 
     fn path_state(&mut self, path: &[u8]) -> PathState<Self::Identity> {
         match &mut self.volume {
-            Volume::Jfs(volume) => match volume.file_identity(self.disk, path) {
-                Ok(identity) => PathState::Present(Identity::Jfs(identity)),
-                Err(jfs::Error::NotFound) => PathState::Absent,
-                Err(_) => PathState::Unknown,
-            },
+            Volume::Jfs(volume) => {
+                if volume.is_read_only() {
+                    PathState::Unknown
+                } else {
+                    match volume.file_identity(self.disk, path) {
+                        Ok(identity) => PathState::Present(Identity::Jfs(identity)),
+                        Err(jfs::Error::NotFound) => PathState::Absent,
+                        Err(_) => PathState::Unknown,
+                    }
+                }
+            }
             Volume::Fat32(volume) => match volume.file_identity(self.disk, path) {
                 Ok((sector, offset)) => PathState::Present(Identity::Fat32(sector, offset)),
                 Err(fat32::Fat32Error::NotFound) => PathState::Absent,

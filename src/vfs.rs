@@ -1341,6 +1341,11 @@ impl PublicationOps for MountedVolumePublicationOps<'_> {
     type Identity = FileIdentity;
 
     fn path_state(&mut self, path: &[u8]) -> PathState<Self::Identity> {
+        if let MountedVolume::Jfs(volume) = self.volume {
+            if volume.is_read_only() {
+                return PathState::Unknown;
+            }
+        }
         match optional_file_identity(self.volume, self.device, path) {
             Ok(Some(identity)) => PathState::Present(identity),
             Ok(None) => PathState::Absent,
