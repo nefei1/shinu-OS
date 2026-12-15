@@ -110,10 +110,9 @@ fn parse_memory_map(
     let mut runtime_region_count = 0usize;
     let mut runtime_page_count = 0u64;
 
-    for (index, descriptor) in bytes.chunks_exact(descriptor_size).enumerate() {
+    for descriptor in bytes.chunks_exact(descriptor_size) {
         let memory_type = read_u32(descriptor, 0).ok_or(())?;
         let physical_start = read_u64(descriptor, 8).ok_or(())?;
-        let virtual_start = read_u64(descriptor, 16).ok_or(())?;
         let page_count = read_u64(descriptor, 24).ok_or(())?;
         let attributes = read_u64(descriptor, 32).ok_or(())?;
 
@@ -122,42 +121,13 @@ fn parse_memory_map(
         {
             continue;
         }
-        if virtual_start != 0
-            || physical_start % EFI_PAGE_SIZE != 0
-            || page_count == 0
-            || physical_start >= (1 << 52)
-        {
+        if physical_start % EFI_PAGE_SIZE != 0 || page_count == 0 {
             return Err(());
         }
         let length = page_count.checked_mul(EFI_PAGE_SIZE).ok_or(())?;
-        let end = physical_start.checked_add(length).ok_or(())?;
-        if end > (1 << 52) || page_count > MAX_RUNTIME_PAGES {
-            return Err(());
-        }
-
-        // Runtime descriptors must not alias each other. The EFI map is small,
-        // so an explicit bounded pairwise check is preferable to trusting order.
-        for previous in bytes.chunks_exact(descriptor_size).take(index) {
-            let previous_attributes = read_u64(previous, 32).ok_or(())?;
-            if previous_attributes & EFI_MEMORY_RUNTIME == 0 {
-                continue;
-            }
-            let previous_start = read_u64(previous, 8).ok_or(())?;
-            let previous_pages = read_u64(previous, 24).ok_or(())?;
-            let previous_end = previous_start
-                .checked_add(previous_pages.checked_mul(EFI_PAGE_SIZE).ok_or(())?)
-                .ok_or(())?;
-            if physical_start < previous_end && previous_start < end {
-                return Err(());
-            }
-        }
-
+        physical_start.checked_add(length).ok_or(())?;
         runtime_region_count = runtime_region_count.checked_add(1).ok_or(())?;
         runtime_page_count = runtime_page_count.checked_add(page_count).ok_or(())?;
-        if runtime_page_count > MAX_RUNTIME_PAGES {
-            return Err(());
-        }
-
     }
 
     if runtime_region_count == 0 {
@@ -283,6 +253,66 @@ fn validate_table_header(
         return Err(InitializationError::InvalidSystemTable);
     }
     Ok(size)
+}
+
+fn validate_runtime_map_for_mapping(
+    bytes: &[u8],
+    descriptor_size: usize,
+    info: RuntimeMemoryMapInfo,
+) -> Result<(), InitializationError> {
+    if info.runtime_page_count > MAX_RUNTIME_PAGES {
+        return Err(InitializationError::InvalidMemoryMap);
+    }
+
+    for (index, descriptor) in bytes.chunks_exact(descriptor_size).enumerate() {
+        let memory_type = read_u32(descriptor, 0).ok_or(InitializationError::InvalidMemoryMap)?;
+        let attributes = read_u64(descriptor, 32).ok_or(InitializationError::InvalidMemoryMap)?;
+        if attributes & EFI_MEMORY_RUNTIME == 0
+            || memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE
+        {
+            continue;
+        }
+
+        let physical_start =
+            read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
+        let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
+        let length = page_count
+            .checked_mul(EFI_PAGE_SIZE)
+            .ok_or(InitializationError::InvalidMemoryMap)?;
+        let end = physical_start
+            .checked_add(length)
+            .ok_or(InitializationError::InvalidMemoryMap)?;
+        if physical_start >= (1 << 52) || end > (1 << 52) {
+            return Err(InitializationError::InvalidMemoryMap);
+        }
+
+        for previous in bytes.chunks_exact(descriptor_size).take(index) {
+            let previous_type =
+                read_u32(previous, 0).ok_or(InitializationError::InvalidMemoryMap)?;
+            let previous_attributes =
+                read_u64(previous, 32).ok_or(InitializationError::InvalidMemoryMap)?;
+            if previous_attributes & EFI_MEMORY_RUNTIME == 0
+                || previous_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE
+            {
+                continue;
+            }
+            let previous_start =
+                read_u64(previous, 8).ok_or(InitializationError::InvalidMemoryMap)?;
+            let previous_pages =
+                read_u64(previous, 24).ok_or(InitializationError::InvalidMemoryMap)?;
+            let previous_end = previous_start
+                .checked_add(
+                    previous_pages
+                        .checked_mul(EFI_PAGE_SIZE)
+                        .ok_or(InitializationError::InvalidMemoryMap)?,
+                )
+                .ok_or(InitializationError::InvalidMemoryMap)?;
+            if physical_start < previous_end && previous_start < end {
+                return Err(InitializationError::InvalidMemoryMap);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn runtime_descriptor_for_address(
@@ -440,6 +470,7 @@ pub fn initialize(
     };
     let info = parse_memory_map(bytes, descriptor_size, descriptor_version)
         .map_err(|_| InitializationError::InvalidMemoryMap)?;
+    validate_runtime_map_for_mapping(bytes, descriptor_size, info)?;
 
     let system_table = resolve_firmware_pointer(system_table_address, hhdm_offset)
         .ok_or(InitializationError::InvalidSystemTable)?;
