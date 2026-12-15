@@ -427,11 +427,20 @@ def main() -> int:
         type_text(stream, "echo short-history")
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "short-history", short_count + 2, args.timeout)
-        type_text(stream, "echo draft-" + "x" * 180)
+        long_draft = "echo draft-" + "x" * 180
+        draft_count = args.log.read_text(errors="replace").count(long_draft)
+        short_prompt_count = args.log.read_text(errors="replace").count("echo short-history")
+        type_text(stream, long_draft)
+        wait_for_occurrences(args.log, long_draft, draft_count + 1, args.timeout)
+
         press_key(stream, "up")
+        wait_for_occurrences(args.log, "echo short-history", short_prompt_count + 1, args.timeout)
         press_key(stream, "down")
+        wait_for_occurrences(args.log, long_draft, draft_count + 2, args.timeout)
         press_key(stream, "up")
+        wait_for_occurrences(args.log, "echo short-history", short_prompt_count + 2, args.timeout)
         press_key(stream, "up")
+        wait_for_occurrences(args.log, wrapped_output, wrapped_count + 3, args.timeout)
         press_key(stream, "ret")
         wait_for_occurrences(args.log, wrapped_output, wrapped_count + 4, args.timeout)
 
