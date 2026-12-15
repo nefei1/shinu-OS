@@ -1082,7 +1082,9 @@ pub extern "C" fn kernel_main() -> ! {
                     serial_write(b"SHINU_UEFI_RUNTIME_ERROR=SET_VIRTUAL_ADDRESS_MAP_FAILED\r\n");
                 }
                 uefi_runtime::InitializationError::InvalidConvertedRuntimeServices => {
-                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_CONVERTED_RUNTIME_SERVICES\r\n");
+                    serial_write(
+                        b"SHINU_UEFI_RUNTIME_ERROR=INVALID_CONVERTED_RUNTIME_SERVICES\r\n",
+                    );
                 }
             }
             serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_FAILED\r\n");
