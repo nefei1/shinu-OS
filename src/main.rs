@@ -1160,6 +1160,13 @@ pub extern "C" fn kernel_main() -> ! {
 
     if force_legacy_pic {
         serial_write(b"APIC disabled by boot parameter; testing legacy PIC/PIT path\r\n");
+        if cpu_info.features.apic && cpu_info.features.msr {
+            if apic::disable_for_legacy_pic().is_err() {
+                fail(b"local APIC could not be disabled for legacy PIC/PIT test mode");
+            }
+            serial_write(b"Local APIC disabled for explicit legacy PIC/PIT test mode\r\n");
+            serial_write(b"SHINU_LOCAL_APIC_DISABLED_FOR_PIC\r\n");
+        }
     }
 
     if !force_legacy_pic && cpu_info.features.apic && cpu_info.features.msr {

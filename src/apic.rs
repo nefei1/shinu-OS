@@ -88,6 +88,7 @@ pub enum ApicError {
     InvalidIpiVector,
     IpiDeliveryTimeout,
     AlreadyInitialized,
+    LegacyPicTransitionFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,6 +146,21 @@ fn read_msr(index: u32) -> u64 {
     }
 
     ((high as u64) << 32) | low as u64
+}
+
+fn write_msr(index: u32, value: u64) {
+    let low = value as u32;
+    let high = (value >> 32) as u32;
+
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") index,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
 }
 
 fn read_local_register(base: *const u8, offset: usize) -> u32 {
@@ -1022,6 +1038,50 @@ pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
     }
 
     Err(ApicError::IpiDeliveryTimeout)
+}
+
+/// Disables the local APIC for the explicit single-CPU legacy PIC/PIT
+/// diagnostic mode. General APIC probe failures must not use this path because
+/// firmware NMI routing may still depend on the local APIC.
+pub fn disable_for_legacy_pic() -> Result<(), ApicError> {
+    if APIC_ACTIVE.load(Ordering::Acquire) {
+        return Err(ApicError::AlreadyInitialized);
+    }
+
+    interrupts::disable();
+    let mut apic_base = read_msr(IA32_APIC_BASE_MSR);
+
+    // Intel permits a transition from x2APIC to xAPIC mode by clearing bit 10
+    // while the global-enable bit remains set. Disable the controller only
+    // after that transition has completed.
+    if apic_base & APIC_X2APIC_ENABLE != 0 {
+        write_msr(
+            IA32_APIC_BASE_MSR,
+            apic_base & !APIC_X2APIC_ENABLE,
+        );
+        compiler_fence(Ordering::SeqCst);
+        apic_base = read_msr(IA32_APIC_BASE_MSR);
+        if apic_base & APIC_X2APIC_ENABLE != 0 {
+            return Err(ApicError::LegacyPicTransitionFailed);
+        }
+    }
+
+    if apic_base & APIC_GLOBAL_ENABLE != 0 {
+        write_msr(
+            IA32_APIC_BASE_MSR,
+            apic_base & !APIC_GLOBAL_ENABLE,
+        );
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    let verified = read_msr(IA32_APIC_BASE_MSR);
+    if verified & (APIC_GLOBAL_ENABLE | APIC_X2APIC_ENABLE) != 0 {
+        return Err(ApicError::LegacyPicTransitionFailed);
+    }
+
+    LOCAL_APIC_MMIO.store(0, Ordering::Release);
+    APIC_ACTIVE.store(false, Ordering::Release);
+    Ok(())
 }
 
 /// True once timer/device IRQs are delivered through the Local APIC.
