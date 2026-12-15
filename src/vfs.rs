@@ -1487,11 +1487,7 @@ pub fn publish_temporary_file_for_process(
                         (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
                     }
                 } else {
-                    let identity = observed_recovery_identity(
-                        volume,
-                        &mut device,
-                        temporary_path,
-                    );
+                    let identity = observed_recovery_identity(volume, &mut device, temporary_path);
                     retain_recovery_artifact(temporary_slot, temporary_path, identity, owner_pid);
                 }
                 if report.target != PathState::Absent {
@@ -1563,12 +1559,14 @@ pub fn publish_temporary_file_for_process(
                     (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
                 }
             } else {
-                let staged_identity = observed_recovery_identity(
-                    volume,
-                    &mut device,
+                let staged_identity =
+                    observed_recovery_identity(volume, &mut device, temporary_path);
+                retain_recovery_artifact(
+                    temporary_slot,
                     temporary_path,
+                    staged_identity,
+                    owner_pid,
                 );
-                retain_recovery_artifact(temporary_slot, temporary_path, staged_identity, owner_pid);
             }
             if report.backup != PathState::Absent {
                 let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
