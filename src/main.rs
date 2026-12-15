@@ -29,8 +29,8 @@ use core::{
 use limine::{
     BaseRevision, RequestsEndMarker, RequestsStartMarker,
     request::{
-        BootloaderInfoRequest, ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest,
-        MemmapRequest, MpRequest, RsdpRequest, StackSizeRequest,
+        BootloaderInfoRequest, EfiMemmapRequest, EfiRequest, ExecutableCmdlineRequest,
+        FramebufferRequest, HhdmRequest, MemmapRequest, MpRequest, RsdpRequest, StackSizeRequest,
     },
 };
 
@@ -70,6 +70,7 @@ mod smp_validation;
 mod syscall;
 mod terminal;
 mod tty;
+mod uefi_runtime;
 mod user;
 mod user_layout;
 mod user_mapping;
@@ -83,7 +84,7 @@ static REQUESTS_START: RequestsStartMarker = RequestsStartMarker::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
-static BASE_REVISION: BaseRevision = BaseRevision::with_revision(3);
+static BASE_REVISION: BaseRevision = BaseRevision::with_revision(6);
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -108,6 +109,14 @@ static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static RSDP: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static EFI_REQUEST: EfiRequest = EfiRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static EFI_MEMMAP_REQUEST: EfiMemmapRequest = EfiMemmapRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -452,13 +461,30 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
     }
 
     serial_write(b"SHINU_MOUSE_TEST_READY\r\n");
-    let deadline = clock::ticks().saturating_add(500);
+    let (master_mask, slave_mask) = pic::mask_snapshot();
+    serial_write(b"SHINU_MOUSE_DIAG_PIC_MASTER_MASK=0x");
+    serial_write_hex(master_mask as u64);
+    serial_write(b" SLAVE_MASK=0x");
+    serial_write_hex(slave_mask as u64);
+    if let Ok(configuration) = i8042::configuration_byte() {
+        serial_write(b" I8042_CONFIG=0x");
+        serial_write_hex(configuration as u64);
+    }
+    serial_write(b"\r\n");
+    // Bound the self-test with TSC cycles instead of PIT/APIC ticks. The PIC
+    // fallback is exactly the path under test, so depending on its timer IRQ
+    // for the timeout could leave a broken legacy interrupt path spinning
+    // forever and hide the useful IRQ/byte diagnostics.
+    let started_at = clock::read_tsc();
+    const MAX_SELF_TEST_CYCLES: u64 = 10_000_000_000;
     let mut saw_motion = false;
     let mut saw_button = false;
     let mut saw_release = false;
     interrupts::enable();
 
-    while clock::ticks() < deadline && !(saw_motion && saw_button && saw_release) {
+    while clock::read_tsc().wrapping_sub(started_at) < MAX_SELF_TEST_CYCLES
+        && !(saw_motion && saw_button && saw_release)
+    {
         while let Some(event) = input::POINTER_EVENTS.pop() {
             if event.delta_x != 0 || event.delta_y != 0 {
                 saw_motion = true;
@@ -471,13 +497,23 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         }
         if !(saw_motion && saw_button && saw_release) {
             unsafe {
-                asm!("hlt", options(nomem, nostack));
+                asm!("pause", options(nomem, nostack, preserves_flags));
             }
         }
     }
 
     interrupts::disable();
     if !saw_motion {
+        let (irq_count, byte_count, packet_count) = mouse::diagnostic_counts();
+        serial_write(b"SHINU_MOUSE_DIAG_IRQS=");
+        serial_write_u64(irq_count);
+        serial_write(b" BYTES=");
+        serial_write_u64(byte_count);
+        serial_write(b" PACKETS=");
+        serial_write_u64(packet_count);
+        serial_write(b" TICKS=");
+        serial_write_u64(clock::ticks());
+        serial_write(b"\r\n");
         fail(b"PS/2 mouse movement did not reach the pointer event queue");
     }
     if !saw_button {
@@ -776,10 +812,10 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"\r\nSHINU_CPU_READY\r\n");
 
     if !BASE_REVISION.is_supported() {
-        fail(b"Limine base revision 3 is not supported");
+        fail(b"Limine base revision 6 is not supported");
     }
 
-    serial_write(b"Limine base revision 3: supported\r\n");
+    serial_write(b"Limine base revision 6: supported\r\n");
 
     // Capture only copied framebuffer metadata now; the backbuffer allocation
     // must wait until the physical allocator and kernel heap are initialized.
@@ -854,6 +890,43 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write_u64(heap_summary.vector_capacity as u64);
     serial_write(b"\r\nSHINU_HEAP_RECLAIM_READY\r\nSHINU_HEAP_READY\r\n");
 
+    if !uefi_runtime::self_test() {
+        fail(b"UEFI runtime memory-map parser self-test failed");
+    }
+    serial_write(b"SHINU_UEFI_RUNTIME_PARSER_SELF_TEST_READY\r\n");
+    let efi_system_table = EFI_REQUEST
+        .response()
+        .map(|response| response.address as u64);
+    let efi_memory_map = EFI_MEMMAP_REQUEST.response().map(|response| {
+        (
+            response.memmap(),
+            response.desc_size as usize,
+            response.desc_version as u32,
+        )
+    });
+    match uefi_runtime::discover(efi_system_table, efi_memory_map) {
+        uefi_runtime::Discovery::Ready(info) => {
+            serial_write(b"UEFI Runtime Services metadata: ");
+            serial_write_u64(info.runtime_region_count as u64);
+            serial_write(b" runtime regions, ");
+            serial_write_u64(info.runtime_page_count);
+            serial_write(b" pages; runtime mapping initialization pending\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_READY\r\n");
+        }
+        uefi_runtime::Discovery::Unavailable => {
+            serial_write(
+                b"UEFI Runtime Services metadata unavailable; guest reset/shutdown disabled\r\n",
+            );
+            serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_UNAVAILABLE\r\n");
+        }
+        uefi_runtime::Discovery::Invalid => {
+            serial_write(
+                b"UEFI Runtime Services metadata invalid; guest reset/shutdown disabled\r\n",
+            );
+            serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_INVALID\r\n");
+        }
+    }
+
     let video_ready = framebuffer_info.and_then(|info| terminal::initialize(info).ok());
     if let Some((width, height)) = video_ready {
         input::set_display_size(width, height);
@@ -881,10 +954,15 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b"TTY canonical line buffer bounds: verified\r\nSHINU_TTY_BUFFER_READY\r\n");
     serial_write(b"SHINU_ELF_PARSER_READY\r\n");
 
-    let rsdp_physical = RSDP
+    let rsdp_address = RSDP
         .response()
         .map(|response| response.address as u64)
         .unwrap_or(0);
+    // Base Revision 6 reports the RSDP as an HHDM virtual address.
+    let rsdp_physical = rsdp_address
+        .checked_sub(hhdm.offset)
+        .filter(|_| rsdp_address >= hhdm.offset)
+        .unwrap_or(rsdp_address);
 
     let acpi_info = match acpi::discover(
         rsdp_physical,
@@ -971,6 +1049,68 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b" (kernel-half shared, user-half isolated, CR3 unchanged)\r\n");
     serial_write(b"SHINU_ADDRESS_SPACE_READY\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
+
+    match uefi_runtime::initialize(efi_system_table, efi_memory_map, hhdm.offset) {
+        Ok(Some(info)) if uefi_runtime::reset_system_available() => {
+            serial_write(b"UEFI Runtime Services virtual map initialized: ");
+            serial_write_u64(info.runtime_region_count as u64);
+            serial_write(b" regions, ");
+            serial_write_u64(info.runtime_page_count);
+            serial_write(b" pages; ResetSystem validated on BSP\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_READY\r\n");
+            serial_write(b"SHINU_UEFI_RESET_SYSTEM_READY\r\n");
+        }
+        Ok(Some(_)) => {
+            serial_write(b"WARNING: UEFI virtual map initialized but ResetSystem validation failed; guest power control disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_READY\r\n");
+            serial_write(b"SHINU_UEFI_RESET_SYSTEM_UNAVAILABLE\r\n");
+        }
+        Ok(None) => {
+            serial_write(b"UEFI Runtime Services unavailable on this boot path; guest power control disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_UNAVAILABLE\r\n");
+        }
+        Err(error) => {
+            serial_write(b"WARNING: UEFI Runtime Services mapping or validation failed; guest power control disabled\r\n");
+            match error {
+                uefi_runtime::InitializationError::InvalidMemoryMap => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_MEMORY_MAP\r\n");
+                }
+                uefi_runtime::InitializationError::InvalidSystemTable => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_SYSTEM_TABLE\r\n");
+                }
+                uefi_runtime::InitializationError::InvalidRuntimeServicesTable => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=INVALID_RUNTIME_SERVICES_TABLE\r\n");
+                }
+                uefi_runtime::InitializationError::UnsupportedRuntimeDescriptor => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=UNSUPPORTED_RUNTIME_DESCRIPTOR\r\n");
+                    if let Some((memory_type, attributes)) =
+                        uefi_runtime::first_unsupported_runtime_descriptor(efi_memory_map)
+                    {
+                        serial_write(b"SHINU_UEFI_RUNTIME_UNSUPPORTED_TYPE=0x");
+                        serial_write_hex(memory_type as u64);
+                        serial_write(b" ATTRIBUTES=0x");
+                        serial_write_hex(attributes);
+                        serial_write(b"\r\n");
+                    }
+                }
+                uefi_runtime::InitializationError::UnsupportedMemoryAttributes => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=UNSUPPORTED_MEMORY_ATTRIBUTES\r\n");
+                }
+                uefi_runtime::InitializationError::RuntimeMappingFailed => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=RUNTIME_MAPPING_FAILED\r\n");
+                }
+                uefi_runtime::InitializationError::SetVirtualAddressMapFailed => {
+                    serial_write(b"SHINU_UEFI_RUNTIME_ERROR=SET_VIRTUAL_ADDRESS_MAP_FAILED\r\n");
+                }
+                uefi_runtime::InitializationError::InvalidConvertedRuntimeServices => {
+                    serial_write(
+                        b"SHINU_UEFI_RUNTIME_ERROR=INVALID_CONVERTED_RUNTIME_SERVICES\r\n",
+                    );
+                }
+            }
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_FAILED\r\n");
+        }
+    }
 
     if !pci::extended_capability_decode_self_test() {
         fail(b"PCI Express extended-capability decoding self-test failed");
@@ -1108,10 +1248,12 @@ pub extern "C" fn kernel_main() -> ! {
     let force_legacy_pic = apic_disabled_requested();
 
     if force_legacy_pic {
-        serial_write(b"APIC disabled by boot parameter; testing legacy PIC/PIT path\r\n");
+        serial_write(
+            b"Legacy PIC/PIT forced by boot parameter; preferring LINT0 ExtINT virtual-wire delivery\r\n",
+        );
     }
 
-    if !force_legacy_pic && cpu_info.features.apic && cpu_info.features.msr {
+    if cpu_info.features.apic && cpu_info.features.msr {
         if let Some(info) = acpi_info.as_ref() {
             match apic::probe(info) {
                 Ok(summary) => {
@@ -1131,8 +1273,16 @@ pub extern "C" fn kernel_main() -> ! {
                         serial_write_u64(io_apic.redirection_entries as u64);
                     }
 
-                    serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
-                    apic_probe = Some((*info, summary));
+                    if force_legacy_pic
+                        && !apic::supports_legacy_pic_virtual_wire(info, summary.local_apic_id)
+                    {
+                        serial_write(
+                            b"WARNING: LINT0 is reserved for NMI; cannot use PIC virtual-wire delivery\r\n",
+                        );
+                    } else {
+                        serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
+                        apic_probe = Some((*info, summary));
+                    }
                 }
                 Err(_) => {
                     serial_write(b"WARNING: APIC MMIO probe failed; keeping legacy PIC\r\n");
@@ -1141,6 +1291,13 @@ pub extern "C" fn kernel_main() -> ! {
         }
     } else {
         serial_write(b"WARNING: CPU APIC/MSR support unavailable; keeping legacy PIC\r\n");
+    }
+
+    if force_legacy_pic && apic_probe.is_none() && cpu_info.features.apic && cpu_info.features.msr {
+        if apic::disable_for_legacy_pic().is_err() {
+            fail(b"local APIC could not be disabled after PIC virtual-wire probe failed");
+        }
+        serial_write(b"Local APIC disabled; using direct legacy PIC/PIT fallback\r\n");
     }
 
     pic::initialize_timer();
@@ -1223,9 +1380,23 @@ pub extern "C" fn kernel_main() -> ! {
         Some((info, probe)) => match apic::initialize(
             &info,
             &probe,
-            keyboard_ready,
-            mouse_ready && !mouse_route_disabled,
+            keyboard_ready && !force_legacy_pic,
+            mouse_ready && !mouse_route_disabled && !force_legacy_pic,
         ) {
+            Ok(routes) if force_legacy_pic => {
+                if apic::enable_legacy_pic_virtual_wire().is_err() {
+                    fail(b"Local APIC could not establish the legacy PIC ExtINT route");
+                }
+                // APIC initialization masks the 8259s; restore PIT/IRQ0 now
+                // that LINT0 is configured to forward the PIC's ExtINT signal.
+                pic::initialize_timer();
+                serial_write(
+                    b"Local APIC LINT0 ExtINT virtual-wire active; device/timer IRQs use 8259 PIC/PIT\r\n",
+                );
+                serial_write(b"SHINU_PIC_VIRTUAL_WIRE_READY\r\n");
+                let _ = routes;
+                false
+            }
             Ok(routes) => {
                 serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
                 serial_write_u64(routes.local_timer_initial_count as u64);
@@ -1247,7 +1418,12 @@ pub extern "C" fn kernel_main() -> ! {
                 serial_write(b"SHINU_APIC_READY\r\n");
                 true
             }
-            Err(_) => false,
+            Err(_) => {
+                if force_legacy_pic && apic::disable_for_legacy_pic().is_err() {
+                    fail(b"local APIC could not be disabled after virtual-wire initialization failed");
+                }
+                false
+            }
         },
         None => false,
     };

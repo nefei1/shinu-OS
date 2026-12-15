@@ -42,6 +42,8 @@ const LOCAL_APIC_LVT_THERMAL: usize = 0x330;
 const LOCAL_APIC_LVT_PERFORMANCE: usize = 0x340;
 const LOCAL_APIC_LVT_ERROR: usize = 0x370;
 const LOCAL_APIC_LVT_MASKED: u32 = 1 << 16;
+const LOCAL_APIC_LVT_DELIVERY_MODE_MASK: u32 = 7 << 8;
+const LOCAL_APIC_LVT_DELIVERY_EXTINT: u32 = 7 << 8;
 const LOCAL_APIC_LVT_TIMER_PERIODIC: u32 = 1 << 17;
 const LOCAL_APIC_LVT_DELIVERY_NMI: u32 = 4 << 8;
 const LOCAL_APIC_LVT_NMI_CONFIG_MASK: u32 =
@@ -60,6 +62,7 @@ const MAX_IO_APICS: usize = 8;
 const MAX_IO_APIC_REDIRECTIONS: u16 = 120;
 
 static APIC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LEGACY_PIC_VIRTUAL_WIRE: AtomicBool = AtomicBool::new(false);
 static BSP_LOCAL_TIMER_INITIAL_COUNT: AtomicU32 = AtomicU32::new(0);
 static LOCAL_APIC_MMIO: AtomicUsize = AtomicUsize::new(0);
 
@@ -88,6 +91,7 @@ pub enum ApicError {
     InvalidIpiVector,
     IpiDeliveryTimeout,
     AlreadyInitialized,
+    LegacyPicTransitionFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,6 +149,21 @@ fn read_msr(index: u32) -> u64 {
     }
 
     ((high as u64) << 32) | low as u64
+}
+
+fn write_msr(index: u32, value: u64) {
+    let low = value as u32;
+    let high = (value >> 32) as u32;
+
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") index,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
 }
 
 fn read_local_register(base: *const u8, offset: usize) -> u32 {
@@ -500,6 +519,15 @@ fn resolve_local_apic_nmis(
     Ok(lint_config)
 }
 
+/// Returns whether LINT0 is available for the 8259 ExtINT virtual-wire route.
+pub fn supports_legacy_pic_virtual_wire(info: &AcpiInfo, local_apic_id: u8) -> bool {
+    info.nmi_source_count == 0
+        && matches!(
+            resolve_local_apic_nmis(info, local_apic_id),
+            Ok(config) if config[0].is_none()
+        )
+}
+
 /// Initializes xAPIC interrupt delivery while retaining the legacy PIC as a
 /// fallback. I/O APIC NMI Source entries are detected before any I/O APIC
 /// register is changed; until those routes are implemented, the firmware's
@@ -801,6 +829,55 @@ pub fn initialize(
     })
 }
 
+/// Routes legacy 8259 interrupts through the Local APIC LINT0 ExtINT input.
+/// The local timer and I/O APIC device routes remain masked; the PIC/PIT stays
+/// responsible for timer, keyboard, and PS/2 mouse interrupts.
+pub fn enable_legacy_pic_virtual_wire() -> Result<(), ApicError> {
+    if !APIC_ACTIVE.load(Ordering::Acquire) {
+        return Err(ApicError::LocalApicDisabled);
+    }
+    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
+    if base.is_null() {
+        return Err(ApicError::PagingUnavailable);
+    }
+
+    let lint0 = read_local_register(base, LOCAL_APIC_LVT_LINT0);
+    if lint0 & LOCAL_APIC_LVT_DELIVERY_MODE_MASK == LOCAL_APIC_LVT_DELIVERY_NMI {
+        return Err(ApicError::ConflictingInterruptRoutes);
+    }
+
+    write_local_register(
+        base,
+        LOCAL_APIC_LVT_TIMER,
+        LOCAL_APIC_LVT_MASKED | LOCAL_APIC_TIMER_VECTOR as u32,
+    );
+    let extint = (lint0 & !(LOCAL_APIC_LVT_MASKED | LOCAL_APIC_LVT_DELIVERY_MODE_MASK))
+        | LOCAL_APIC_LVT_DELIVERY_EXTINT;
+    write_local_register(base, LOCAL_APIC_LVT_LINT0, extint);
+
+    let observed = read_local_register(base, LOCAL_APIC_LVT_LINT0);
+    if observed & (LOCAL_APIC_LVT_MASKED | LOCAL_APIC_LVT_DELIVERY_MODE_MASK)
+        != LOCAL_APIC_LVT_DELIVERY_EXTINT
+    {
+        return Err(ApicError::InvalidLocalApicVersion);
+    }
+    if read_local_register(base, LOCAL_APIC_LVT_TIMER) & LOCAL_APIC_LVT_MASKED == 0 {
+        return Err(ApicError::LocalApicTimerCalibrationFailed);
+    }
+
+    LEGACY_PIC_VIRTUAL_WIRE.store(true, Ordering::Release);
+    // Keep the MMIO base for the required LAPIC EOI, but make the rest of the
+    // kernel select the PIC/PIT fallback path and avoid AP startup.
+    APIC_ACTIVE.store(false, Ordering::Release);
+    Ok(())
+}
+
+/// True when legacy PIC vectors arrive through LINT0 ExtINT and require EOI
+/// acknowledgement to both the 8259 PIC and the Local APIC.
+pub fn legacy_pic_virtual_wire_active() -> bool {
+    LEGACY_PIC_VIRTUAL_WIRE.load(Ordering::Acquire)
+}
+
 /// Initializes the current AP's Local APIC without enabling its timer or
 /// changing I/O APIC routes. The BSP remains the sole owner of device routing.
 pub fn initialize_ap(info: &AcpiInfo, expected_id: u8) -> Result<(), ApicError> {
@@ -1022,6 +1099,45 @@ pub fn send_fixed_ipi(destination: u8, vector: u8) -> Result<(), ApicError> {
     }
 
     Err(ApicError::IpiDeliveryTimeout)
+}
+
+/// Disables the local APIC for the explicit single-CPU legacy PIC/PIT
+/// diagnostic mode. General APIC probe failures must not use this path because
+/// firmware NMI routing may still depend on the local APIC.
+pub fn disable_for_legacy_pic() -> Result<(), ApicError> {
+    if APIC_ACTIVE.load(Ordering::Acquire) {
+        return Err(ApicError::AlreadyInitialized);
+    }
+
+    interrupts::disable();
+    let mut apic_base = read_msr(IA32_APIC_BASE_MSR);
+
+    // Intel permits a transition from x2APIC to xAPIC mode by clearing bit 10
+    // while the global-enable bit remains set. Disable the controller only
+    // after that transition has completed.
+    if apic_base & APIC_X2APIC_ENABLE != 0 {
+        write_msr(IA32_APIC_BASE_MSR, apic_base & !APIC_X2APIC_ENABLE);
+        compiler_fence(Ordering::SeqCst);
+        apic_base = read_msr(IA32_APIC_BASE_MSR);
+        if apic_base & APIC_X2APIC_ENABLE != 0 {
+            return Err(ApicError::LegacyPicTransitionFailed);
+        }
+    }
+
+    if apic_base & APIC_GLOBAL_ENABLE != 0 {
+        write_msr(IA32_APIC_BASE_MSR, apic_base & !APIC_GLOBAL_ENABLE);
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    let verified = read_msr(IA32_APIC_BASE_MSR);
+    if verified & (APIC_GLOBAL_ENABLE | APIC_X2APIC_ENABLE) != 0 {
+        return Err(ApicError::LegacyPicTransitionFailed);
+    }
+
+    LOCAL_APIC_MMIO.store(0, Ordering::Release);
+    LEGACY_PIC_VIRTUAL_WIRE.store(false, Ordering::Release);
+    APIC_ACTIVE.store(false, Ordering::Release);
+    Ok(())
 }
 
 /// True once timer/device IRQs are delivered through the Local APIC.

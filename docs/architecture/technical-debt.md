@@ -42,6 +42,16 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Remediation direction:** Keep the coarse lock while it provides the simplest safe synchronization boundary. Consider fine-grained subsystem synchronization only after reproducible lock-contention and syscall-latency measurements demonstrate a material bottleneck under SMP-03.
 - **Status:** planned — intentional performance trade-off; no correctness work is blocked by its replacement.
 
+## TD-006 — No validated UEFI runtime reset path or BSP/AP quiescence protocol
+
+- **Location:** `src/main.rs`, `src/smp.rs`, `src/scheduler.rs`, `src/interrupts.rs`, and the future UEFI runtime-services gate.
+- **Cause:** The project pins Limine v12.11.3 and requests Base Revision 6, the EFI System Table, and the EFI memory map. Early BSP initialization now maps supported runtime descriptors through the physical-mode `SetVirtualAddressMap` transition and validates the converted Runtime Services table and `ResetSystem` entry point. The kernel still has no BSP-pinned firmware worker, lock-safe request/result handoff, bounded AP-quiescence acknowledgement/release protocol, or power-transition storage-flush gate.
+- **Impact:** A shell task may execute on an AP, while UEFI Runtime Services must be called from BSP process context. Calling firmware directly from the current shell or stopping APs without a verified release path could leave the machine in an unsafe partially quiesced state. Consequently, guest `reboot` and `poweroff` remain explicitly unavailable; host-side QEMU relaunch is not a guest reset.
+- **Priority:** high.
+- **Dependencies:** ADR 0009 runtime-services mapping, ADR 0014 reset/shutdown gate, and CON-03.
+- **Remediation direction:** Add a BSP-pinned process-context worker and lock-safe request/result handoff; implement generation-tagged AP-quiescence acknowledgements with timeout release; gate the transition on successful writable-root flush; and prove real QMP reset/shutdown events without host-side process termination.
+- **Status:** open — blocks completion of CON-03 power-control acceptance. ADR 0014 documents the safety gate but does not implement firmware reset or shutdown.
+
 ## TD-005 — No persistent intent/recovery protocol for compound file publication
 
 - **Location:** `src/vfs_publication.rs`, `src/vfs.rs`, JFS and FAT32 rename/removal metadata paths.

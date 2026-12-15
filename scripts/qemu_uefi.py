@@ -104,9 +104,12 @@ def prepare_vars(template: Path, writable: Path) -> None:
 def build_command(
     qemu: str, disk: Path, code: Path, vars_image: Path, memory: str,
     serial: str = "stdio", qmp: Path | None = None, cpus: int = 1,
+    iso: Path | None = None,
 ) -> list[str]:
     if not 1 <= cpus <= 16:
         raise FirmwareError("CPU count must be between 1 and 16")
+    if iso is not None and (iso.is_symlink() or not iso.is_file()):
+        raise FirmwareError(f"UEFI boot ISO must be an existing regular file: {iso}")
     command = [
         qemu,
         "-machine", "q35",
@@ -119,12 +122,15 @@ def build_command(
         "-device", "virtio-blk-pci,drive=shinu-disk,bus=pci.1,addr=0x0,disable-legacy=on",
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={vars_image}",
-        "-boot", "order=c,strict=on",
         "-serial", serial,
         "-monitor", "none",
         "-display", "none",
         "-no-reboot",
     ]
+    if iso is None:
+        command.extend(["-boot", "order=c,strict=on"])
+    else:
+        command.extend(["-cdrom", str(iso), "-boot", "order=d,strict=on"])
     if qmp is not None:
         command.extend(["-qmp", f"unix:{qmp},server=on,wait=off", "-no-shutdown"])
     return command
@@ -134,6 +140,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--vars-image", type=Path, required=True)
+    parser.add_argument("--iso", type=Path, help="optional hybrid ISO to boot under OVMF")
     parser.add_argument("--code", type=Path)
     parser.add_argument("--vars-template", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
@@ -143,6 +150,8 @@ def main() -> int:
     try:
         if args.disk.is_symlink() or not args.disk.is_file():
             raise FirmwareError(f"QEMU disk must be an existing regular file: {args.disk}")
+        if args.iso is not None and (args.iso.is_symlink() or not args.iso.is_file()):
+            raise FirmwareError(f"UEFI boot ISO must be an existing regular file: {args.iso}")
         code, template = resolve_firmware(args.code, args.vars_template)
         writable = args.vars_image.expanduser().resolve()
         if writable in (code.resolve(), template.resolve()):
@@ -153,7 +162,8 @@ def main() -> int:
 
     try:
         command = build_command(
-            args.qemu, args.disk, code, args.vars_image, args.memory, cpus=args.cpus
+            args.qemu, args.disk, code, args.vars_image, args.memory,
+            cpus=args.cpus, iso=args.iso,
         )
     except FirmwareError as error:
         parser.exit(2, f"UEFI QEMU: {error}\n")

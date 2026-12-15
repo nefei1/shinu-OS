@@ -58,19 +58,34 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         "id": "select-ps2-mouse",
     }, "select-ps2-mouse")
 
-    for command_id, command_line in [
-        ("move-mouse", "mouse_move 45 25"),
-        ("press-left", "mouse_button 1"),
-        ("release-left", "mouse_button 0"),
+    # Inject relative pointer events through QMP's input API. The HMP
+    # mouse_move command is display-oriented and can target an absolute
+    # tablet instead of the selected PS/2 device in headless QEMU.
+    for command_id, events in [
+        (
+            "move-mouse",
+            [
+                {"type": "rel", "data": {"axis": "x", "value": 45}},
+                {"type": "rel", "data": {"axis": "y", "value": 25}},
+            ],
+        ),
+        (
+            "press-left",
+            [{"type": "btn", "data": {"down": True, "button": "left"}}],
+        ),
+        (
+            "release-left",
+            [{"type": "btn", "data": {"down": False, "button": "left"}}],
+        ),
     ]:
         command({
-            "execute": "human-monitor-command",
-            "arguments": {"command-line": command_line},
+            "execute": "input-send-event",
+            "arguments": {"events": events},
             "id": command_id,
         }, command_id)
-        time.sleep(0.05)
+        time.sleep(0.1)
 
-deadline = time.monotonic() + 8
+deadline = time.monotonic() + 20
 while not (log_contains(b"SHINU_MOUSE_MOTION_READY") and log_contains(b"SHINU_MOUSE_BUTTON_READY")):
     if time.monotonic() > deadline:
         try:

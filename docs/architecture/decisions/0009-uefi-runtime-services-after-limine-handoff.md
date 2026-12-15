@@ -1,7 +1,9 @@
 # ADR 0009: UEFI Runtime Services after Limine handoff
 
-- **Status:** accepted
+- **Status:** superseded in part by ADR 0015
 - **Date:** 2026-12-14
+
+> Supersession note (2026-12-15): ADR 0015 replaces this ADR's `SetVirtualAddressMap` physical/virtual transition details. The Limine Base Revision 6 discovery contract and narrow Shinu Switch firmware interface remain in effect.
 
 ## Context
 

@@ -36,8 +36,11 @@ mod tests {
     #[derive(Clone)]
     struct Disk {
         bytes: Vec<u8>,
+        reads: usize,
         flushes: usize,
         writes: usize,
+        fail_read_at: Option<usize>,
+        fail_read_lba: Option<u64>,
         fail_write_at: Option<usize>,
         fail_flush_at: Option<usize>,
         flush_supported: bool,
@@ -47,8 +50,11 @@ mod tests {
         fn new(n: usize) -> Self {
             Self {
                 bytes: vec![0; n * SECTOR_SIZE],
+                reads: 0,
                 flushes: 0,
                 writes: 0,
+                fail_read_at: None,
+                fail_read_lba: None,
                 fail_write_at: None,
                 fail_flush_at: None,
                 flush_supported: true,
@@ -67,6 +73,12 @@ mod tests {
         fn read_sectors(&mut self, lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
             if out.len() % SECTOR_SIZE != 0 {
                 return Err(BlockError::InvalidBufferLength);
+            }
+            self.reads += 1;
+            if self.fail_read_at == Some(self.reads) || self.fail_read_lba == Some(lba) {
+                self.fail_read_at = None;
+                self.fail_read_lba = None;
+                return Err(BlockError::DeviceError);
             }
             let s = (lba as usize)
                 .checked_mul(SECTOR_SIZE)
@@ -215,6 +227,107 @@ mod tests {
         );
         assert!(d.bytes.iter().all(|b| *b == 0));
     }
+    fn leave_committed_metadata_transaction(disk: &mut Disk) -> (u64, [u8; BLOCK_SIZE], u64, u64) {
+        let mut volume = Volume::format(disk, 8, 66_600, [0x3A; 16]).unwrap();
+        let target = volume.superblock().geometry.inode_table_start + 1;
+        let mut image = [0u8; BLOCK_SIZE];
+        image[0] = 0xA5;
+        let next_write = disk.writes + 4;
+        disk.fail_write_at = Some(next_write);
+        assert_eq!(
+            volume.commit_metadata(
+                disk,
+                &[MetadataImage {
+                    target_block: target,
+                    bytes: &image,
+                }],
+            ),
+            Err(Error::Block(BlockError::DeviceError))
+        );
+
+        let superblock = volume.superblock();
+        let geometry = superblock.geometry;
+        let slot_blocks = MAX_TRANSACTION_BLOCKS as u64 + 2;
+        let slot_start = geometry.journal_start + 2 + superblock.journal_head * slot_blocks;
+        let commit_block = slot_start + slot_blocks - 1;
+        let commit_lba = 8 + commit_block * SECTORS_PER_BLOCK;
+        let image_lba = 8 + (slot_start + 1) * SECTORS_PER_BLOCK;
+        (target, image, commit_lba, image_lba)
+    }
+
+    #[test]
+    fn mount_fails_closed_at_every_read_boundary_without_writes() {
+        let mut base = Disk::new(66_600 + 64);
+        Volume::format(&mut base, 8, 66_600, [0x61; 16]).unwrap();
+
+        let mut probe = base.clone();
+        let reads_before = probe.reads;
+        Volume::mount(&mut probe, 8, 66_600).unwrap();
+        let read_steps = probe.reads - reads_before;
+        assert!(read_steps > 0);
+
+        for offset in 1..=read_steps {
+            let mut disk = base.clone();
+            let writes_before = disk.writes;
+            disk.fail_read_at = Some(disk.reads + offset);
+            assert!(
+                Volume::mount(&mut disk, 8, 66_600).is_err(),
+                "mount read boundary {offset} unexpectedly succeeded"
+            );
+            assert_eq!(
+                disk.writes, writes_before,
+                "mount wrote to the volume after read boundary {offset} failed"
+            );
+        }
+    }
+
+    #[test]
+    fn corrupt_journal_commit_fails_closed_without_writes() {
+        let mut disk = Disk::new(66_600 + 64);
+        let (_, _, commit_lba, _) = leave_committed_metadata_transaction(&mut disk);
+        disk.bytes[commit_lba as usize * SECTOR_SIZE] ^= 0x01;
+        let writes_before = disk.writes;
+
+        assert!(matches!(
+            Volume::mount(&mut disk, 8, 66_600),
+            Err(Error::JournalCorrupt)
+        ));
+        assert_eq!(disk.writes, writes_before);
+    }
+
+    #[test]
+    fn journal_replay_read_failure_fails_closed_without_writes() {
+        let mut disk = Disk::new(66_600 + 64);
+        let (_, _, _, image_lba) = leave_committed_metadata_transaction(&mut disk);
+        let writes_before = disk.writes;
+        disk.fail_read_lba = Some(image_lba);
+
+        assert!(matches!(
+            Volume::mount(&mut disk, 8, 66_600),
+            Err(Error::Block(BlockError::DeviceError))
+        ));
+        assert_eq!(disk.writes, writes_before);
+    }
+
+    #[test]
+    fn journal_replay_flush_failure_keeps_committed_record_retryable() {
+        let mut disk = Disk::new(66_600 + 64);
+        let (target, image, _, _) = leave_committed_metadata_transaction(&mut disk);
+        disk.fail_flush_at = Some(disk.flushes + 1);
+
+        assert!(matches!(
+            Volume::mount(&mut disk, 8, 66_600),
+            Err(Error::Block(BlockError::DeviceError))
+        ));
+
+        let recovered = Volume::mount(&mut disk, 8, 66_600).unwrap();
+        assert_eq!(recovered.superblock().uuid, [0x3A; 16]);
+        let mut actual = [0u8; BLOCK_SIZE];
+        disk.read_sectors(8 + target * SECTORS_PER_BLOCK, &mut actual)
+            .unwrap();
+        assert_eq!(actual, image);
+    }
+
     #[test]
     fn committed_metadata_is_replayed_after_home_write_failure() {
         let mut d = Disk::new(66_600 + 64);

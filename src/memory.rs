@@ -326,7 +326,7 @@ pub fn allocate_zeroed_pages_below(
                 Ordering::Relaxed,
             ) {
                 Ok(_) => {
-                    // Limine maps usable regions into the HHDM for base revision 3.
+                    // Limine maps usable regions into the HHDM; reserved regions remain unavailable to the allocator.
                     unsafe {
                         pointer.as_ptr().write_bytes(0, byte_count_usize);
                     }

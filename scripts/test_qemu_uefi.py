@@ -66,6 +66,29 @@ class QemuUefiTests(unittest.TestCase):
         self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
         self.assertEqual(command[command.index("-smp") + 1], "1")
 
+    def test_hybrid_iso_command_selects_cdrom_under_ovmf(self):
+        with tempfile.TemporaryDirectory() as directory:
+            iso = Path(directory) / "shinu.iso"
+            iso.write_bytes(b"iso")
+            command = qemu_uefi.build_command(
+                "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+                Path("OVMF_VARS.fd"), "512M", qmp=Path("qemu.qmp"), iso=iso,
+            )
+        self.assertIn("-cdrom", command)
+        self.assertEqual(command[command.index("-cdrom") + 1], str(iso))
+        self.assertEqual(command[command.index("-boot") + 1], "order=d,strict=on")
+        self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
+        self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
+
+    def test_hybrid_iso_must_be_a_regular_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            iso = Path(directory) / "missing.iso"
+            with self.assertRaises(qemu_uefi.FirmwareError):
+                qemu_uefi.build_command(
+                    "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+                    Path("OVMF_VARS.fd"), "512M", iso=iso,
+                )
+
     def test_build_command_accepts_a_bounded_smp_topology(self):
         command = qemu_uefi.build_command(
             "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),

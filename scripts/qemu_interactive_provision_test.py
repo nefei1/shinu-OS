@@ -218,7 +218,23 @@ def main() -> int:
                      "SHINU_USER_SHELL_STARTED",
                      "SHINU_USER_SHELL_READY",
                  )),
-                (("SHINU_USER_SHELL_READY",), "help", ("Commands: help", "edit <path>", "Pipelines: up to four external commands")),
+                (
+                    ("SHINU_USER_SHELL_READY",),
+                    "reboot",
+                    (
+                        "sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker",
+                        "shinu$ ",
+                    ),
+                ),
+                (
+                    ("shinu$ ",),
+                    "poweroff",
+                    (
+                        "sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker",
+                        "shinu$ ",
+                    ),
+                ),
+                (("shinu$ ",), "help", ("Commands: help", "edit <path>", "Pipelines: up to four external commands")),
                 (("Commands: help",), "write /var/lib/shinu/persist durable", ("shinu$ ",)),
                 (("shinu$ ",), "cat /var/lib/shinu/persist", ("durable",)),
                 (("durable",), "edit /var/lib/shinu/new.txt", ("edit> ",)),
@@ -240,11 +256,15 @@ def main() -> int:
                 (("shinu$ ",), "test editor-oversized-fixture", ("SHINU_EDITOR_OVERSIZED_FIXTURE_OK", "exit status: 0")),
                 (("shinu$ ",), "edit /.shinu-editor-oversized", ("edit: cannot load file (errno 27)", "exit status: 1", "shinu$ ")),
                 (("shinu$ ",), "test editor-oversized-verify", ("SHINU_EDITOR_OVERSIZED_PRESERVED_OK", "exit status: 0")),
-                (("durable", "jfs-editor-second"), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("durable", "jfs-editor-second"), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
+        if "SHINU_UEFI_RUNTIME_PARSER_SELF_TEST_READY" not in first:
+            raise AssertionError("UEFI runtime descriptor parser self-test did not pass")
+        if "SHINU_UEFI_RUNTIME_DISCOVERY_UNAVAILABLE" not in first:
+            raise AssertionError("BIOS boot did not report UEFI Runtime Services as unavailable")
         if "Enter size in whole GiB" not in first:
             raise AssertionError("first boot did not enter the interactive provisioning flow")
         if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in first or "SHINU_USER_SHELL_READY" not in first:
@@ -275,9 +295,9 @@ def main() -> int:
                 (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
                 (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
                 (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
-                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "Enter size in whole GiB" in reboot or "SHINU_VFS_JFS_PROVISIONED" in reboot:
@@ -301,9 +321,9 @@ def main() -> int:
                 ),
                 (("fault.elf",), "cd /bin", ("shinu$ ",)),
                 (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
-                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in recovered:
@@ -323,15 +343,73 @@ def main() -> int:
                     "cat /bin/test.elf",
                     ("modified",),
                 ),
-                (("modified",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("modified",), "truncate /bin/sh.elf 1048577", ("shinu$ ",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "SHINU_USERLAND_BOOTSTRAP_CONFLICT" not in conflict:
             raise AssertionError("modified system executable was not reported as a conflict")
         if "modified" not in conflict:
             raise AssertionError("bootstrap overwrote a user-modified executable")
+
+        oversized_shell = run_qemu(
+            args.qemu, args.iso, args.image, directory, "oversized-shell",
+            (
+                (
+                    (
+                        "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                        "SHINU_RECOVERY_REASON=USER_SHELL_INVALID",
+                        "SHINU_RECOVERY_CONSOLE_READY",
+                    ),
+                    "truncate /bin/sh.elf 64",
+                    ("SHINU_SHELL_TRUNCATE_OK", "shinu> "),
+                ),
+            ),
+            ("shinu> ",),
+            args.timeout,
+        )
+        if "SHINU_USER_SHELL_STARTED" in oversized_shell:
+            raise AssertionError("oversized user shell unexpectedly started")
+        if "SHINU_RECOVERY_REASON=USER_SHELL_INVALID" not in oversized_shell:
+            raise AssertionError("oversized user shell did not select the invalid-shell recovery reason")
+
+        malformed_shell = run_qemu(
+            args.qemu, args.iso, args.image, directory, "malformed-shell",
+            (
+                (
+                    (
+                        "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                        "SHINU_RECOVERY_REASON=USER_SHELL_START_FAILED",
+                        "SHINU_RECOVERY_CONSOLE_READY",
+                    ),
+                    "rm /bin/sh.elf",
+                    ("SHINU_SHELL_RM_OK", "shinu> "),
+                ),
+            ),
+            ("shinu> ",),
+            args.timeout,
+        )
+        if "SHINU_USER_SHELL_STARTED" in malformed_shell:
+            raise AssertionError("truncated ELF user shell unexpectedly started")
+        if "SHINU_RECOVERY_REASON=USER_SHELL_START_FAILED" not in malformed_shell:
+            raise AssertionError("truncated ELF user shell did not select the startup-failure recovery reason")
+
+        missing_shell = run_qemu(
+            args.qemu, args.iso, args.image, directory, "missing-shell",
+            (),
+            (
+                "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                "SHINU_RECOVERY_REASON=USER_SHELL_MISSING",
+                "SHINU_RECOVERY_CONSOLE_READY",
+            ),
+            args.timeout,
+        )
+        if "SHINU_USER_SHELL_STARTED" in missing_shell:
+            raise AssertionError("missing user shell unexpectedly started")
+        if "SHINU_RECOVERY_REASON=USER_SHELL_MISSING" not in missing_shell:
+            raise AssertionError("missing user shell did not select the missing-shell recovery reason")
 
         cancel_image = directory / "cancel-disk.img"
         qemu_disk.ensure_disk_image(cancel_image, 2, 128)
@@ -358,7 +436,7 @@ def main() -> int:
         if initial_entries == gpt_state(args.image)[0]:
             raise AssertionError("successful provisioning did not update GPT")
 
-    print("Verified JFS editor create/replacement, first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, ESP preservation, and provisioning cancellation.")
+    print("Verified JFS editor create/replacement, first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, missing/oversized/truncated user-shell recovery, ESP preservation, and provisioning cancellation.")
     return 0
 
 

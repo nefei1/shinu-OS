@@ -137,7 +137,7 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+            src/path.rs src/graphics.rs src/main.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
@@ -405,11 +405,22 @@ jobs:
             cp "$ovmf_vars" "$vars_file"
             rm -f "$log_file" "$qmp_socket"
 
+            machine="q35"
+            qemu_devices=(
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5
+              -netdev user,id=net-rp1
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0
+            )
+            if [ "$mode" = pic ]; then
+              # Q35 routes legacy PIC IRQs through LAPIC LINT0. Use the
+              # legacy PC chipset for a real 8259 IRQ12 path.
+              machine="pc"
+              qemu_devices=()
+            fi
+
             qemu-system-x86_64 \
-              -machine q35 \
-              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-              -netdev user,id=net-rp1 \
-              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -machine "$machine" \
+              "${qemu_devices[@]}" \
               -m 512M \
               -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
               -drive if=pflash,format=raw,file="$vars_file" \
@@ -450,11 +461,9 @@ jobs:
           cp "$ovmf_vars" build/OVMF_VARS-pic.fd
           rm -f build/qemu-pic.log build/qmp-pic.sock
 
+          # Use the legacy PC chipset for direct 8259/PIT interrupt delivery.
           qemu-system-x86_64 \
-            -machine q35 \
-            -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-            -netdev user,id=net-rp1 \
-            -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+            -machine pc \
             -m 512M \
             -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS-pic.fd \
@@ -524,7 +533,8 @@ jobs:
           PY
 
           cat build/qemu-pic.log
-          grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
+          grep -Fq "Legacy PIC/PIT forced by boot parameter" build/qemu-pic.log
+          grep -Fq "SHINU_PIC_VIRTUAL_WIRE_READY" build/qemu-pic.log
           if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
             echo "Local APIC timer unexpectedly active in PIC fallback." >&2
             exit 1
@@ -533,6 +543,7 @@ jobs:
           grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_ACPI_MCFG_UNAVAILABLE" build/qemu-pic.log
           grep -Fq "SHINU_MOUSE_DISABLED_FALLBACK" build/qemu-pic.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-pic.log
@@ -543,13 +554,9 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
+          grep -Fq "SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
@@ -2883,11 +2890,22 @@ jobs:
             cp "$ovmf_vars" "$vars_file"
             rm -f "$log_file" "$artifact_log" "$qmp_socket"
 
+            machine="q35"
+            qemu_devices=(
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5
+              -netdev user,id=net-rp1
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0
+            )
+            if [ "$mode" = pic ]; then
+              # Exercise the 8259 path on a legacy PC chipset. Q35 routes the
+              # PIC through LAPIC LINT0 and is reserved for the APIC test.
+              machine="pc"
+              qemu_devices=()
+            fi
+
             qemu-system-x86_64 \
-              -machine q35 \
-              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-              -netdev user,id=net-rp1 \
-              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -machine "$machine" \
+              "${qemu_devices[@]}" \
               -m 512M \
               -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
               -drive if=pflash,format=raw,file="$vars_file" \
@@ -3016,7 +3034,8 @@ jobs:
           cleanup_pic_qemu
           trap - EXIT
           cat build/qemu-pic.log
-          grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
+          grep -Fq "Legacy PIC/PIT forced by boot parameter" build/qemu-pic.log
+          grep -Fq "SHINU_PIC_VIRTUAL_WIRE_READY" build/qemu-pic.log
           if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
             echo "Local APIC timer unexpectedly active in PIC fallback." >&2
             exit 1
@@ -3035,10 +3054,13 @@ jobs:
           grep -Fq "SHINU_SCHEDULER_FPU_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_EXT_CAPABILITY_DECODE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
+          grep -Fq "SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
+          grep -Fq "SHINU_ACPI_MCFG_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_CAPABILITY_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_EXT_CAPABILITY_READY" build/qemu-pic.log
+          grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-pic.log
@@ -4547,7 +4569,7 @@ jobs:
 
 
   uefi-disk-boot-tests:
-    name: Direct UEFI disk boot without ISO
+    name: OVMF direct-disk and hybrid ISO boot
     needs: [changes, ci-image]
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.uefi_tests == 'true' }}
     runs-on: ubuntu-latest
@@ -4566,18 +4588,22 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_qemu_esp.py' -v
           python3 -m unittest discover -s scripts -p 'test_qemu_uefi.py' -v
 
-      - name: Boot directly from disk with one and four CPUs
+      - name: Build the hybrid ISO for OVMF boot coverage
+        run: make image
+
+      - name: Boot directly from disk and hybrid ISO with one, two, and four CPUs
         run: |
           set -euo pipefail
-          for cpus in 1 4; do
+          for cpus in 1 2 4; do
             image="build/uefi-disk-test-${cpus}cpu.img"
             vars_image="build/OVMF_VARS-uefi-disk-test-${cpus}cpu.fd"
             make install-disk QEMU_DISK_IMAGE="$image"
             python3 scripts/qemu_uefi_disk_test.py \
               --image "$image" \
-              --loader tools/limine/BOOTX64.EFI \
+              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
               --kernel target/x86_64-unknown-none/release/shinu-kernel \
               --config limine.conf \
+              --iso build/shinu.iso \
               --vars-image "$vars_image" \
               --cpus "$cpus" \
               --timeout 240

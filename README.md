@@ -26,7 +26,7 @@ The supported development environment is **Linux or WSL2 with Ubuntu**. Install 
 
 ~~~bash
 sudo apt update
-sudo apt install -y build-essential curl git make mtools nasm ovmf python3 qemu-system-x86 xorriso
+sudo apt install -y build-essential clang curl git lld llvm make mtools nasm ovmf python3 qemu-system-x86 xorriso
 ~~~
 
 Install Rust with rustup. The repository pins the nightly toolchain in rust-toolchain.toml; the userland build also requires rust-src:
@@ -53,7 +53,7 @@ This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts
 
 On the first boot, Shinu displays the proposed JFS partition range and asks for explicit confirmation before creating the root volume. After provisioning, the JFS filesystem and installed userland persist across subsequent runs. make clean removes build outputs but preserves .local/.
 
-The first build downloads and builds Limine under tools/limine/; this generated directory is not committed.
+The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and builds it under tools/limine-12.11.3/; this generated directory is not committed. The UEFI build requires clang and lld.
 
 ## Direct UEFI boot from the QEMU disk
 
@@ -87,6 +87,63 @@ make run QEMU_DISK_IMAGE=.local/dev-disk.img QEMU_DISK_SIZE_GIB=12 QEMU_ESP_SIZE
 The size variables do not resize an existing image. Stop QEMU before removing an image. Deleting the configured image permanently deletes its JFS volume and all data stored on it. The writable OVMF variable store is initialized only when absent and is preserved by make clean.
 
 **Never set QEMU_DISK_IMAGE to a physical disk, host block device, removable drive, or other device containing data.** The installer is designed only for the project's regular-file QEMU image.
+
+## Offline QEMU disk backup and restore
+
+The primary backup is the raw disk image `.local/shinu-qemu-disk.img`; it contains both the EFI System Partition and JFS data. The writable OVMF variable store `.local/shinu-ovmf-vars.fd` is a separate, optional companion. If the Makefile paths are overridden, use the configured paths instead.
+
+Stop the QEMU process before copying either file. Guest-initiated poweroff is currently disabled, so host termination is an abrupt stop and JFS journal replay may be needed on the next boot. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes. `make clean` preserving `.local/` is not a backup, restore, or integrity check:
+
+```bash
+set -eu
+DISK=.local/shinu-qemu-disk.img
+VARS=.local/shinu-ovmf-vars.fd
+BACKUP="$HOME/shinu-os-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+test -f "$DISK" && test ! -L "$DISK"
+mkdir -p "$(dirname "$BACKUP")"
+test ! -e "$BACKUP" && test ! -L "$BACKUP"
+mkdir "$BACKUP"
+cp --reflink=auto -- "$DISK" "$BACKUP/shinu-qemu-disk.img"
+stat -c '%s %n' "$BACKUP/shinu-qemu-disk.img"
+sha256sum "$BACKUP/shinu-qemu-disk.img" > "$BACKUP/SHA256SUMS"
+if test -e "$VARS" || test -L "$VARS"; then
+    test -f "$VARS" && test ! -L "$VARS"
+    cp --reflink=auto -- "$VARS" "$BACKUP/shinu-ovmf-vars.fd"
+    stat -c '%s %n' "$BACKUP/shinu-ovmf-vars.fd"
+    sha256sum "$BACKUP/shinu-ovmf-vars.fd" >> "$BACKUP/SHA256SUMS"
+fi
+(cd "$BACKUP" && sha256sum -c SHA256SUMS)
+```
+
+For restore, preserve the current image, copy the backup to a separate same-directory working file, validate its hash/size and MBR/GPT metadata, and only then rename the working copy over the configured image. Keep the preserved copy until a separate QEMU boot and filesystem inspection succeed:
+
+```bash
+set -eu
+DISK=.local/shinu-qemu-disk.img
+BACKUP="$HOME/shinu-os-backups/REPLACE_WITH_BACKUP_TIMESTAMP"
+SOURCE="$BACKUP/shinu-qemu-disk.img"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+PRESERVED="$DISK.pre-restore-$STAMP"
+WORK="$DISK.restore-$STAMP"
+
+test -f "$DISK" && test ! -L "$DISK"
+test -f "$SOURCE" && test ! -L "$SOURCE"
+test ! -e "$PRESERVED" && test ! -L "$PRESERVED"
+test ! -e "$WORK" && test ! -L "$WORK"
+(cd "$BACKUP" && sha256sum -c SHA256SUMS)
+cp --reflink=auto -- "$DISK" "$PRESERVED"
+cp --reflink=auto -- "$SOURCE" "$WORK"
+cmp --silent -- "$DISK" "$PRESERVED"
+cmp --silent -- "$SOURCE" "$WORK"
+python3 scripts/qemu_disk.py --path "$WORK"
+mv -- "$WORK" "$DISK"
+```
+
+Restore the OVMF VARS companion separately using the same preserve/copy/verify/rename discipline. The complete commands and limitations are in [the QEMU backup/restore procedure](docs/qemu-disk-recovery.md). This is only for QEMU regular files, never physical or host block devices.
+
+## Reboot and shutdown availability
+
+The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel now maps supported EFI runtime descriptors through ADR 0015's physical-mode `SetVirtualAddressMap` transition and validates the converted Runtime Services table and `ResetSystem` entry point during early BSP initialization. The commands remain disabled because there is no BSP-pinned firmware worker, lock-safe request/result handoff, acknowledged AP-quiescence/release protocol, or power-transition storage-flush gate. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
 
 ## Shell process supervision
 
@@ -135,6 +192,8 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 - [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
 - [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
 - [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
+- [ADR 0014: Gated guest reset and shutdown](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md)
+- [QEMU disk backup and restore](docs/qemu-disk-recovery.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
 
 

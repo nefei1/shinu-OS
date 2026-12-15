@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::i8042;
 
@@ -90,6 +90,9 @@ fn signed_delta(value: u8, negative: bool) -> i16 {
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
+static BYTE_COUNT: AtomicU64 = AtomicU64::new(0);
+static PACKET_COUNT: AtomicU64 = AtomicU64::new(0);
 static mut PARSER: MouseParser = MouseParser {
     bytes: [0; 3],
     index: 0,
@@ -108,6 +111,9 @@ fn command(value: u8) -> Result<(), MouseInitError> {
 
 pub fn initialize() -> Result<(), MouseInitError> {
     INITIALIZED.store(false, Ordering::Release);
+    IRQ_COUNT.store(0, Ordering::Relaxed);
+    BYTE_COUNT.store(0, Ordering::Relaxed);
+    PACKET_COUNT.store(0, Ordering::Relaxed);
     if !i8042::auxiliary_available() {
         return Err(MouseInitError::AuxiliaryUnavailable);
     }
@@ -124,6 +130,15 @@ pub fn is_initialized() -> bool {
     INITIALIZED.load(Ordering::Acquire)
 }
 
+/// Returns bounded IRQ/byte/packet counters for diagnosing input self-test failures.
+pub fn diagnostic_counts() -> (u64, u64, u64) {
+    (
+        IRQ_COUNT.load(Ordering::Acquire),
+        BYTE_COUNT.load(Ordering::Acquire),
+        PACKET_COUNT.load(Ordering::Acquire),
+    )
+}
+
 /// Starts asynchronous packet delivery only after an IRQ12 route is active.
 pub fn enable_streaming() -> Result<(), MouseInitError> {
     if !is_initialized() {
@@ -137,10 +152,13 @@ pub fn handle_interrupt() {
     if !is_initialized() {
         return;
     }
+    IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
     match i8042::read_irq_byte() {
         i8042::IrqReadResult::Byte(byte) => {
+            BYTE_COUNT.fetch_add(1, Ordering::Relaxed);
             let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
             if let PacketResult::Complete(packet) = result {
+                PACKET_COUNT.fetch_add(1, Ordering::Relaxed);
                 crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
             }
         }
