@@ -924,11 +924,28 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         }
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => ERROR_NOT_DIRECTORY,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory)) => ERROR_IS_DIRECTORY,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists)) => {
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
+        | scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::AlreadyExists)) => {
             ERROR_FILE_EXISTS
         }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NoSpace)) => {
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NoSpace))
+        | scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NoSpace)) => {
             ERROR_NO_SPACE
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::DirectoryNotEmpty)) => {
+            ERROR_DIRECTORY_NOT_EMPTY
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::FileTooLarge)) => {
+            ERROR_FILE_TOO_LARGE
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::IsDirectory)) => {
+            ERROR_IS_DIRECTORY
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NotDirectory)) => {
+            ERROR_NOT_DIRECTORY
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::ReadOnly)) => {
+            ERROR_PERMISSION_DENIED
         }
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Busy) => ERROR_BUSY,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::DirectoryNotEmpty)) => {
