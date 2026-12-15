@@ -487,6 +487,14 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
 
     interrupts::disable();
     if !saw_motion {
+        let (irq_count, byte_count, packet_count) = mouse::diagnostic_counts();
+        serial_write(b"SHINU_MOUSE_DIAG_IRQS=");
+        serial_write_u64(irq_count);
+        serial_write(b" BYTES=");
+        serial_write_u64(byte_count);
+        serial_write(b" PACKETS=");
+        serial_write_u64(packet_count);
+        serial_write(b"\r\n");
         fail(b"PS/2 mouse movement did not reach the pointer event queue");
     }
     if !saw_button {
