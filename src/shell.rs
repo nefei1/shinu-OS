@@ -12,10 +12,23 @@ const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecoveryReason {
-    NoRootVolume, BlockDeviceUnavailable, JfsMountFailed, Fat32MountFailed,
-    PartitionTableInvalid, NoEligibleExtent, StaleProvisioningPlan, ReadOnlyStorage,
-    ProvisioningUnavailable, ProvisioningIncomplete, BootstrapFailed, UserShellMissing, UserShellInvalid,
-    UserShellLoadFailed, UserShellStartFailed, UserShellWaitFailed, UserShellExited,
+    NoRootVolume,
+    BlockDeviceUnavailable,
+    JfsMountFailed,
+    Fat32MountFailed,
+    PartitionTableInvalid,
+    NoEligibleExtent,
+    StaleProvisioningPlan,
+    ReadOnlyStorage,
+    ProvisioningUnavailable,
+    ProvisioningIncomplete,
+    BootstrapFailed,
+    UserShellMissing,
+    UserShellInvalid,
+    UserShellLoadFailed,
+    UserShellStartFailed,
+    UserShellWaitFailed,
+    UserShellExited,
 }
 impl RecoveryReason {
     const fn marker(self) -> &'static [u8] {
@@ -63,13 +76,28 @@ impl RecoveryReason {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StorageStartupOutcome {
-    ExistingRoot, ProvisionedRoot, NoRootVolume, DeviceUnavailable,
+    ExistingRoot,
+    ProvisionedRoot,
+    NoRootVolume,
+    DeviceUnavailable,
     RecoveryRequired(RecoveryReason),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BootstrapStartupOutcome { NotRequired, Ready, ConflictPreserved, Failed }
+enum BootstrapStartupOutcome {
+    NotRequired,
+    Ready,
+    ConflictPreserved,
+    Failed,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum UserShellOutcome { Missing, Invalid, LoadFailed, StartFailed, WaitFailed, Exited }
+enum UserShellOutcome {
+    Missing,
+    Invalid,
+    LoadFailed,
+    StartFailed,
+    WaitFailed,
+    Exited,
+}
 
 
 fn print_prompt() {
