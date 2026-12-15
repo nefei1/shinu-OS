@@ -910,6 +910,7 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::PipeGenerationExhausted => (-11i64) as u64,
         scheduler::UserFileError::PipeDirectionMismatch => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::NotMounted) => ERROR_NO_DEVICE,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::PermissionDenied) => ERROR_PERMISSION_DENIED,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryRegistryFull) => ERROR_NO_SPACE,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryPathTooLong) => ERROR_NAME_TOO_LONG,
