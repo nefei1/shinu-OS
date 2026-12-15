@@ -470,7 +470,7 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         serial_write(b" I8042_CONFIG=0x");
         serial_write_hex(configuration as u64);
     }
-    serial_write(b"\\r\\n");
+    serial_write(b"\r\n");
     // Bound the self-test with TSC cycles instead of PIT/APIC ticks. The PIC
     // fallback is exactly the path under test, so depending on its timer IRQ
     // for the timeout could leave a broken legacy interrupt path spinning
