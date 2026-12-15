@@ -461,13 +461,20 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
     }
 
     serial_write(b"SHINU_MOUSE_TEST_READY\r\n");
-    let deadline = clock::ticks().saturating_add(500);
+    // Bound the self-test with TSC cycles instead of PIT/APIC ticks. The PIC
+    // fallback is exactly the path under test, so depending on its timer IRQ
+    // for the timeout could leave a broken legacy interrupt path spinning
+    // forever and hide the useful IRQ/byte diagnostics.
+    let started_at = clock::read_tsc();
+    const MAX_SELF_TEST_CYCLES: u64 = 10_000_000_000;
     let mut saw_motion = false;
     let mut saw_button = false;
     let mut saw_release = false;
     interrupts::enable();
 
-    while clock::ticks() < deadline && !(saw_motion && saw_button && saw_release) {
+    while clock::read_tsc().wrapping_sub(started_at) < MAX_SELF_TEST_CYCLES
+        && !(saw_motion && saw_button && saw_release)
+    {
         while let Some(event) = input::POINTER_EVENTS.pop() {
             if event.delta_x != 0 || event.delta_y != 0 {
                 saw_motion = true;
@@ -480,7 +487,7 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         }
         if !(saw_motion && saw_button && saw_release) {
             unsafe {
-                asm!("hlt", options(nomem, nostack));
+                asm!("pause", options(nomem, nostack, preserves_flags));
             }
         }
     }
