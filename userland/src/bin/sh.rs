@@ -810,20 +810,29 @@ fn wait_for_pipeline_children(
     report_status: bool,
 ) {
     let mut final_status = 0i64;
-    let mut wait_failed = false;
+    let mut final_status_available = false;
     for index in 0..count {
         let mut status = 0i64;
         let result = runtime::wait(process_ids[index], &mut status);
         if result < 0 {
-            wait_failed = true;
             write_error(b"sh: pipeline wait failed (errno ");
-            write_signed(result);
+            write_signed_to(STDERR, result);
             write_error(b")\n");
-        } else if index == final_stage {
+            continue;
+        }
+
+        if index == final_stage {
             final_status = status;
+            final_status_available = true;
+        } else if status != 0 {
+            write_error(b"sh: pipeline stage ");
+            write_unsigned_to(STDERR, (index + 1) as u64);
+            write_error(b" exited with status ");
+            write_signed_to(STDERR, status);
+            write_error(b"\n");
         }
     }
-    if report_status && !wait_failed {
+    if report_status && final_status_available {
         let _ = runtime::write_all(STDOUT, b"exit status: ");
         write_signed(final_status);
         let _ = runtime::write_all(STDOUT, b"\n");

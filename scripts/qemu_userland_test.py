@@ -312,6 +312,7 @@ def main() -> int:
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test pipe-exit-23 | test pipe-exit-0")
         press_key(stream, "ret")
+        wait_for_log(args.log, ("sh: pipeline stage 1 exited with status 23",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 23")
