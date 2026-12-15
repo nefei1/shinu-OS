@@ -316,9 +316,9 @@ impl PageMapper {
         if pml4e & PAGE_PRESENT == 0 {
             return Err(PagingError::NotMapped);
         }
-        if pml4e & PAGE_USER != 0 {
-            return Err(PagingError::UserAccessConflict);
-        }
+        // A user-enabled ancestor does not grant access when the leaf is
+        // supervisor-only. Preserve ancestor bits so sibling user mappings
+        // remain usable; the leaf U/S bit is checked below.
         if writable && pml4e & PAGE_WRITABLE == 0 {
             return Err(PagingError::ReadOnlyIntermediate);
         }
@@ -330,9 +330,6 @@ impl PageMapper {
         let mut pdpte = Self::read_entry(pdpt, pdpt_index);
         if pdpte & PAGE_PRESENT == 0 {
             return Err(PagingError::NotMapped);
-        }
-        if pdpte & PAGE_USER != 0 {
-            return Err(PagingError::UserAccessConflict);
         }
         if pdpte & PAGE_LARGE != 0 {
             self.split_1g_page(pdpt, pdpt_index, pdpte)?;
@@ -350,9 +347,6 @@ impl PageMapper {
         let mut pde = Self::read_entry(pd, pd_index);
         if pde & PAGE_PRESENT == 0 {
             return Err(PagingError::NotMapped);
-        }
-        if pde & PAGE_USER != 0 {
-            return Err(PagingError::UserAccessConflict);
         }
         if pde & PAGE_LARGE != 0 {
             self.split_2m_page(pd, pd_index, pde)?;
@@ -1573,6 +1567,19 @@ pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
     if user_translation != physical_address
         || supervisor_translation != physical_address
         || !mapper.is_user_accessible(user_virtual)?
+        || mapper.is_user_accessible(supervisor_virtual)?
+    {
+        return Err(PagingError::VerificationFailed);
+    }
+
+    // Re-protecting a supervisor leaf under user-enabled ancestors must not
+    // reject the safe mapping or widen the leaf's U/S permission.
+    mapper.protect_page(
+        supervisor_virtual,
+        physical_address,
+        PAGE_PRESENT | PAGE_WRITABLE | PAGE_NO_EXECUTE,
+    )?;
+    if !mapper.is_user_accessible(user_virtual)?
         || mapper.is_user_accessible(supervisor_virtual)?
     {
         return Err(PagingError::VerificationFailed);
