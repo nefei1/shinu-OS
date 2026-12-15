@@ -2898,29 +2898,57 @@ fn temporary_probe_process() -> i64 {
 }
 
 fn temporary_descriptor_capacity_self_test() -> i64 {
+    // Build the fixture in the test itself: first-boot JFS images do not
+    // contain the FAT32 fixture files used by the general userland suite.
+    let fixture_path = b"/.shinu-descriptor-capacity-fixture";
+    let _ = shinu_userland::unlink(fixture_path);
+    let fixture = shinu_userland::open(
+        fixture_path,
+        shinu_userland::OPEN_WRITE | shinu_userland::OPEN_CREATE,
+    );
+    if fixture < 3 || shinu_userland::close(fixture as u64) != 0 {
+        let _ = shinu_userland::unlink(fixture_path);
+        return 250;
+    }
+
     let mut descriptors = [0u64; 8];
     for descriptor in &mut descriptors {
-        let opened = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+        let opened = shinu_userland::open(fixture_path, shinu_userland::OPEN_READ);
         if opened < 3 {
             for existing in descriptors.iter().copied().filter(|value| *value != 0) {
                 let _ = shinu_userland::close(existing);
             }
+            let _ = shinu_userland::unlink(fixture_path);
             return 250;
         }
         *descriptor = opened as u64;
     }
+
     let path = b"/.shinu-descriptor-capacity";
     let _ = shinu_userland::unlink(path);
-    if shinu_userland::create_temporary_file(path) != -24
-        || shinu_userland::open(path, shinu_userland::OPEN_READ) != -2
-    {
+    let temporary = shinu_userland::create_temporary_file(path);
+    let hidden_while_full = shinu_userland::open(path, shinu_userland::OPEN_READ) == -2;
+    if temporary != -24 || !hidden_while_full {
+        if temporary >= 3 {
+            let _ = shinu_userland::close(temporary as u64);
+            let _ = shinu_userland::discard_temporary_file(path);
+        }
         for descriptor in descriptors { let _ = shinu_userland::close(descriptor); }
+        let _ = shinu_userland::unlink(fixture_path);
         let _ = write_all(STDERR, b"SHINU_TEMP_DESCRIPTOR_CAPACITY_FAILED\n");
         return 251;
     }
+
     for descriptor in descriptors {
-        if shinu_userland::close(descriptor) != 0 { return 252; }
+        if shinu_userland::close(descriptor) != 0 {
+            let _ = shinu_userland::unlink(fixture_path);
+            return 252;
+        }
     }
+    if shinu_userland::unlink(fixture_path) != 0 {
+        return 254;
+    }
+
     let descriptor = shinu_userland::create_temporary_file(path);
     if descriptor < 3 || shinu_userland::close(descriptor as u64) != 0
         || shinu_userland::discard_temporary_file(path) != 0
