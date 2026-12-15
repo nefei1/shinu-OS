@@ -250,7 +250,10 @@ fn handle_irq(vector: u64) {
         _ => {}
     }
 
-    if crate::apic::is_active() {
+    if crate::apic::legacy_pic_virtual_wire_active() {
+        acknowledge(vector);
+        crate::apic::end_of_interrupt();
+    } else if crate::apic::is_active() {
         crate::apic::end_of_interrupt();
     } else {
         acknowledge(vector);

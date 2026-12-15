@@ -1248,17 +1248,12 @@ pub extern "C" fn kernel_main() -> ! {
     let force_legacy_pic = apic_disabled_requested();
 
     if force_legacy_pic {
-        serial_write(b"APIC disabled by boot parameter; testing legacy PIC/PIT path\r\n");
-        if cpu_info.features.apic && cpu_info.features.msr {
-            if apic::disable_for_legacy_pic().is_err() {
-                fail(b"local APIC could not be disabled for legacy PIC/PIT test mode");
-            }
-            serial_write(b"Local APIC disabled for explicit legacy PIC/PIT test mode\r\n");
-            serial_write(b"SHINU_LOCAL_APIC_DISABLED_FOR_PIC\r\n");
-        }
+        serial_write(
+            b"Legacy PIC/PIT forced by boot parameter; preferring LINT0 ExtINT virtual-wire delivery\r\n",
+        );
     }
 
-    if !force_legacy_pic && cpu_info.features.apic && cpu_info.features.msr {
+    if cpu_info.features.apic && cpu_info.features.msr {
         if let Some(info) = acpi_info.as_ref() {
             match apic::probe(info) {
                 Ok(summary) => {
@@ -1278,8 +1273,16 @@ pub extern "C" fn kernel_main() -> ! {
                         serial_write_u64(io_apic.redirection_entries as u64);
                     }
 
-                    serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
-                    apic_probe = Some((*info, summary));
+                    if force_legacy_pic
+                        && !apic::supports_legacy_pic_virtual_wire(info, summary.local_apic_id)
+                    {
+                        serial_write(
+                            b"WARNING: LINT0 is reserved for NMI; cannot use PIC virtual-wire delivery\r\n",
+                        );
+                    } else {
+                        serial_write(b"\r\nSHINU_APIC_PROBE_READY\r\n");
+                        apic_probe = Some((*info, summary));
+                    }
                 }
                 Err(_) => {
                     serial_write(b"WARNING: APIC MMIO probe failed; keeping legacy PIC\r\n");
@@ -1288,6 +1291,17 @@ pub extern "C" fn kernel_main() -> ! {
         }
     } else {
         serial_write(b"WARNING: CPU APIC/MSR support unavailable; keeping legacy PIC\r\n");
+    }
+
+    if force_legacy_pic
+        && apic_probe.is_none()
+        && cpu_info.features.apic
+        && cpu_info.features.msr
+    {
+        if apic::disable_for_legacy_pic().is_err() {
+            fail(b"local APIC could not be disabled after PIC virtual-wire probe failed");
+        }
+        serial_write(b"Local APIC disabled; using direct legacy PIC/PIT fallback\r\n");
     }
 
     pic::initialize_timer();
@@ -1370,9 +1384,23 @@ pub extern "C" fn kernel_main() -> ! {
         Some((info, probe)) => match apic::initialize(
             &info,
             &probe,
-            keyboard_ready,
-            mouse_ready && !mouse_route_disabled,
+            keyboard_ready && !force_legacy_pic,
+            mouse_ready && !mouse_route_disabled && !force_legacy_pic,
         ) {
+            Ok(routes) if force_legacy_pic => {
+                if apic::enable_legacy_pic_virtual_wire().is_err() {
+                    fail(b"Local APIC could not establish the legacy PIC ExtINT route");
+                }
+                // APIC initialization masks the 8259s; restore PIT/IRQ0 now
+                // that LINT0 is configured to forward the PIC's ExtINT signal.
+                pic::initialize_timer();
+                serial_write(
+                    b"Local APIC LINT0 ExtINT virtual-wire active; device/timer IRQs use 8259 PIC/PIT\r\n",
+                );
+                serial_write(b"SHINU_PIC_VIRTUAL_WIRE_READY\r\n");
+                let _ = routes;
+                false
+            }
             Ok(routes) => {
                 serial_write(b"xAPIC + I/O APIC routing active; Local APIC timer initial count ");
                 serial_write_u64(routes.local_timer_initial_count as u64);
@@ -1394,7 +1422,12 @@ pub extern "C" fn kernel_main() -> ! {
                 serial_write(b"SHINU_APIC_READY\r\n");
                 true
             }
-            Err(_) => false,
+            Err(_) => {
+                if force_legacy_pic && apic::disable_for_legacy_pic().is_err() {
+                    fail(b"local APIC could not be disabled after virtual-wire initialization failed");
+                }
+                false
+            }
         },
         None => false,
     };

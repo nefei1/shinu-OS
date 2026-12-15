@@ -533,7 +533,8 @@ jobs:
           PY
 
           cat build/qemu-pic.log
-          grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
+          grep -Fq "Legacy PIC/PIT forced by boot parameter" build/qemu-pic.log
+          grep -Fq "SHINU_PIC_VIRTUAL_WIRE_READY" build/qemu-pic.log
           if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
             echo "Local APIC timer unexpectedly active in PIC fallback." >&2
             exit 1
@@ -3036,7 +3037,8 @@ jobs:
           cleanup_pic_qemu
           trap - EXIT
           cat build/qemu-pic.log
-          grep -Fq "APIC disabled by boot parameter" build/qemu-pic.log
+          grep -Fq "Legacy PIC/PIT forced by boot parameter" build/qemu-pic.log
+          grep -Fq "SHINU_PIC_VIRTUAL_WIRE_READY" build/qemu-pic.log
           if grep -Fq "SHINU_LAPIC_TIMER_READY" build/qemu-pic.log; then
             echo "Local APIC timer unexpectedly active in PIC fallback." >&2
             exit 1
