@@ -70,11 +70,11 @@ mod smp_validation;
 mod syscall;
 mod terminal;
 mod tty;
+mod uefi_runtime;
 mod user;
 mod user_layout;
 mod user_mapping;
 mod userland_bootstrap;
-mod uefi_runtime;
 mod vfs;
 mod virtio_blk;
 
@@ -866,17 +866,17 @@ pub extern "C" fn kernel_main() -> ! {
     if !uefi_runtime::self_test() {
         fail(b"UEFI runtime memory-map parser self-test failed");
     }
-    serial_write(b"SHINU_UEFI_RUNTIME_PARSER_SELF_TEST_READY\\r\\n");
-    let efi_system_table = EFI_REQUEST.response().map(|response| response.address as u64);
-    let efi_memory_map = EFI_MEMMAP_REQUEST
+    serial_write(b"SHINU_UEFI_RUNTIME_PARSER_SELF_TEST_READY\r\n");
+    let efi_system_table = EFI_REQUEST
         .response()
-        .map(|response| {
-            (
-                response.memmap(),
-                response.desc_size as usize,
-                response.desc_version as u32,
-            )
-        });
+        .map(|response| response.address as u64);
+    let efi_memory_map = EFI_MEMMAP_REQUEST.response().map(|response| {
+        (
+            response.memmap(),
+            response.desc_size as usize,
+            response.desc_version as u32,
+        )
+    });
     match uefi_runtime::discover(efi_system_table, efi_memory_map) {
         uefi_runtime::Discovery::Ready(info) => {
             serial_write(b"UEFI Runtime Services metadata: ");
@@ -887,11 +887,15 @@ pub extern "C" fn kernel_main() -> ! {
             serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_READY\r\n");
         }
         uefi_runtime::Discovery::Unavailable => {
-            serial_write(b"UEFI Runtime Services metadata unavailable; guest reset/shutdown disabled\r\n");
+            serial_write(
+                b"UEFI Runtime Services metadata unavailable; guest reset/shutdown disabled\r\n",
+            );
             serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_UNAVAILABLE\r\n");
         }
         uefi_runtime::Discovery::Invalid => {
-            serial_write(b"UEFI Runtime Services metadata invalid; guest reset/shutdown disabled\r\n");
+            serial_write(
+                b"UEFI Runtime Services metadata invalid; guest reset/shutdown disabled\r\n",
+            );
             serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_INVALID\r\n");
         }
     }

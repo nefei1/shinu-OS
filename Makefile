@@ -2,9 +2,12 @@ RUST_TOOLCHAIN ?= nightly-2026-06-07
 RUST_TARGET ?= x86_64-unknown-none
 BUILD_PROFILE ?= release
 
-LIMINE_REPO ?= https://github.com/Limine-Bootloader/Limine.git
-LIMINE_REF ?= v9.x-binary
-LIMINE_DIR ?= tools/limine
+# Limine v12.11.3 is the first pinned bootloader release in this project
+# that accepts the kernel's requested Limine Base Revision 6.
+LIMINE_VERSION ?= 12.11.3
+LIMINE_URL ?= https://github.com/Limine-Bootloader/Limine/releases/download/v$(LIMINE_VERSION)/limine-$(LIMINE_VERSION).tar.gz
+LIMINE_SHA256 ?= cd64a0987cb6ee91a9f66bc0d3ebd207d08e53e5cf1c6bf9e72bcfbb0033ab97
+LIMINE_DIR ?= tools/limine-$(LIMINE_VERSION)
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
@@ -51,9 +54,26 @@ kernel: userland
 	SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE)
 
 limine:
-	@if [ ! -d "$(LIMINE_DIR)/.git" ]; then \
-		mkdir -p tools; \
-		git clone --depth=1 --branch "$(LIMINE_REF)" "$(LIMINE_REPO)" "$(LIMINE_DIR)"; \
+	@if [ ! -f "$(LIMINE_DIR)/configure" ]; then \
+		if [ -e "$(LIMINE_DIR)" ]; then \
+			echo "Limine source directory exists but is incomplete: $(LIMINE_DIR)" >&2; \
+			exit 1; \
+		fi; \
+		set -eu; \
+		mkdir -p build "$(dir $(LIMINE_DIR))"; \
+		archive="build/limine-$(LIMINE_VERSION).tar.gz"; \
+		curl --proto '=https' --tlsv1.2 --fail --location --retry 3 "$(LIMINE_URL)" -o "$archive"; \
+		printf '%s  %s\\n' "$(LIMINE_SHA256)" "$archive" | sha256sum --check; \
+		temporary="$(mktemp -d)"; \
+		trap 'rm -rf "$temporary"' EXIT; \
+		tar -xzf "$archive" -C "$temporary"; \
+		source_dir="$(find "$temporary" -type f -name configure -print -quit | sed 's#/configure$##')"; \
+		test -n "$source_dir"; \
+		mkdir -p "$(LIMINE_DIR)"; \
+		cp -a "$source_dir"/. "$(LIMINE_DIR)"/; \
+	fi
+	@if [ ! -f "$(LIMINE_DIR)/config.status" ]; then \
+		cd "$(LIMINE_DIR)" && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
 	fi
 	$(MAKE) -C $(LIMINE_DIR)
 

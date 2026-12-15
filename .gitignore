@@ -11,7 +11,7 @@
 /*.qcow2
 
 # Downloaded build-time bootloader
-/tools/limine/
+/tools/limine*/
 
 # Local editor and OS files
 /.idea/
