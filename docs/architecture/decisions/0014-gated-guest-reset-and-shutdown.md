@@ -5,12 +5,14 @@
 
 ## Context
 
+**Implementation status:** ADR 0015's runtime mapping and converted `ResetSystem` pointer validation are implemented and exercised by OVMF boot tests in PR #43. The remaining safety gates in this ADR are not implemented; both shell commands remain disabled.
+
 Brief 027 requires `reboot` and `poweroff` to invoke UEFI `ResetSystem` only after storage durability and CPU-quiescence conditions have been established.
 
 The current kernel does not satisfy the required firmware or execution contract:
 
 - `src/main.rs` now requests Limine Base Revision 6, the EFI System Table, and the EFI memory map, and validates the basic geometry and runtime attributes of the returned descriptors.
-- The kernel does not yet map the EFI runtime regions, call `SetVirtualAddressMap`, or convert the Runtime Services pointers. The accepted ADR 0009 describes that mapping design, but it is not implemented.
+- Early BSP initialization now implements ADR 0015's physical-mode `SetVirtualAddressMap` transition, maps supported EFI runtime descriptors, validates the converted System Table and Runtime Services table, and retains a validated `ResetSystem` entry point. This does not enable power control: the BSP worker, lock-safe request/result handoff, AP-quiescence/release protocol, and storage-flush gate remain absent.
 - Ring-3 tasks are pinned to scheduler-online CPUs. The first user shell can execute on an AP, while the privileged recovery shell remains on the BSP.
 - Process-context kernel operations use a global kernel lock. The current scheduler has no dedicated BSP-pinned firmware worker with a request/wait contract that is safe while a user task is running on an AP.
 - The fixed IPI handler acknowledges TLB invalidation and returns; it does not implement a bounded AP quiescence rendezvous with an acknowledgement and cancellation/release path.
