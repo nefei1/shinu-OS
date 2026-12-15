@@ -238,7 +238,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
+        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, reboot, poweroff, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
     );
 }
 
@@ -679,7 +679,7 @@ fn is_builtin_command(command: *const u8) -> bool {
     [
         b"help".as_slice(), b"clear", b"sysinfo", b"status", b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
         b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
-        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill",
+        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill", b"reboot", b"poweroff",
     ].iter().any(|name| argument_equals(command, name))
 }
 
@@ -1572,6 +1572,22 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             }
         } else if argument_equals(arguments[0], b"exit") {
             return 0;
+        } else if argument_equals(arguments[0], b"reboot") {
+            if count != 1 {
+                write_error(b"Usage: reboot\n");
+                command_status = -22;
+            } else {
+                write_error(b"sh: reboot unavailable: UEFI Runtime Services and a safe BSP/AP handoff are not initialized; no state changed\n");
+                command_status = -38;
+            }
+        } else if argument_equals(arguments[0], b"poweroff") {
+            if count != 1 {
+                write_error(b"Usage: poweroff\n");
+                command_status = -22;
+            } else {
+                write_error(b"sh: poweroff unavailable: UEFI Runtime Services and a safe BSP/AP handoff are not initialized; no state changed\n");
+                command_status = -38;
+            }
         } else if argument_equals(arguments[0], b"echo") {
             execute_echo(arguments, count);
         } else if argument_equals(arguments[0], b"pwd") {

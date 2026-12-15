@@ -88,6 +88,10 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 **Never set QEMU_DISK_IMAGE to a physical disk, host block device, removable drive, or other device containing data.** The installer is designed only for the project's regular-file QEMU image.
 
+## Reboot and shutdown availability
+
+The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel does not yet have a validated UEFI Runtime Services handoff or a safe BSP worker/AP-quiescence protocol. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
+
 ## Shell process supervision
 
 The userland shell keeps foreground commands and foreground pipelines synchronous. Foreground pipelines support up to four external stages. A non-zero intermediate-stage exit is reported on stderr, while the final stage's exact exit status remains the pipeline result; launch and wait failures are reported separately. Append one unquoted ampersand to a single external command to start it in the background:
@@ -135,6 +139,8 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 - [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
 - [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
 - [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
+- [ADR 0014: Gated guest reset and shutdown](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md)
+- [QEMU disk backup and restore](docs/qemu-disk-recovery.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
 
 

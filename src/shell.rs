@@ -10,6 +10,64 @@ use crate::{
 const INPUT_CAPACITY: usize = tty::LINE_CAPACITY;
 const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecoveryReason {
+    NoRootVolume, BlockDeviceUnavailable, JfsMountFailed, Fat32MountFailed,
+    PartitionTableInvalid, ReadOnlyStorage, ProvisioningUnavailable,
+    ProvisioningIncomplete, BootstrapFailed, UserShellMissing, UserShellInvalid,
+    UserShellLoadFailed, UserShellStartFailed, UserShellWaitFailed, UserShellExited,
+}
+impl RecoveryReason {
+    const fn marker(self) -> &'static [u8] {
+        match self {
+            Self::NoRootVolume => b"NO_ROOT_VOLUME",
+            Self::BlockDeviceUnavailable => b"BLOCK_DEVICE_UNAVAILABLE",
+            Self::JfsMountFailed => b"JFS_MOUNT_FAILED",
+            Self::Fat32MountFailed => b"FAT32_MOUNT_FAILED",
+            Self::PartitionTableInvalid => b"PARTITION_TABLE_INVALID",
+            Self::ReadOnlyStorage => b"READ_ONLY_STORAGE",
+            Self::ProvisioningUnavailable => b"PROVISIONING_UNAVAILABLE",
+            Self::ProvisioningIncomplete => b"PROVISIONING_INCOMPLETE",
+            Self::BootstrapFailed => b"BOOTSTRAP_FAILED",
+            Self::UserShellMissing => b"USER_SHELL_MISSING",
+            Self::UserShellInvalid => b"USER_SHELL_INVALID",
+            Self::UserShellLoadFailed => b"USER_SHELL_LOAD_FAILED",
+            Self::UserShellStartFailed => b"USER_SHELL_START_FAILED",
+            Self::UserShellWaitFailed => b"USER_SHELL_WAIT_FAILED",
+            Self::UserShellExited => b"USER_SHELL_EXITED",
+        }
+    }
+    const fn description(self) -> &'static [u8] {
+        match self {
+            Self::NoRootVolume => b"No supported root volume is mounted.",
+            Self::BlockDeviceUnavailable => b"The block storage device is unavailable.",
+            Self::JfsMountFailed => b"An existing JFS root volume could not be mounted; it was not reformatted.",
+            Self::Fat32MountFailed => b"An existing FAT32 compatibility volume could not be mounted; it was not reformatted.",
+            Self::PartitionTableInvalid => b"The partition table could not be validated; disk contents were left unchanged.",
+            Self::ReadOnlyStorage => b"The storage device is read-only; provisioning was not attempted.",
+            Self::ProvisioningUnavailable => b"Safe root provisioning is unavailable; disk contents were left unchanged.",
+            Self::ProvisioningIncomplete => b"Root provisioning failed after a commit; automatic formatting is disabled.",
+            Self::BootstrapFailed => b"System userland bootstrap failed; the kernel recovery shell remains available.",
+            Self::UserShellMissing => b"The user shell executable is missing; the kernel recovery shell remains available.",
+            Self::UserShellInvalid => b"The user shell executable is invalid; the kernel recovery shell remains available.",
+            Self::UserShellLoadFailed => b"The user shell could not be read; the kernel recovery shell remains available.",
+            Self::UserShellStartFailed => b"The user shell could not be started; the kernel recovery shell remains available.",
+            Self::UserShellWaitFailed => b"The user shell could not be supervised; the kernel recovery shell remains available.",
+            Self::UserShellExited => b"The user shell exited; control returned to the kernel recovery shell.",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StorageStartupOutcome {
+    ExistingRoot, ProvisionedRoot, NoRootVolume, DeviceUnavailable,
+    RecoveryRequired(RecoveryReason),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapStartupOutcome { NotRequired, Ready, ConflictPreserved, Failed }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UserShellOutcome { Missing, Invalid, LoadFailed, StartFailed, WaitFailed, Exited }
+
+
 fn print_prompt() {
     serial_write(b"\r\nshinu> ");
 }
@@ -45,6 +103,8 @@ fn print_help() {
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show kernel tasks and supervised user processes\r\n");
     serial_write(b"  kill     Request termination of a user process: kill <PID>\r\n");
+    serial_write(b"  reboot   Request a guest reboot (currently unavailable)\r\n");
+    serial_write(b"  poweroff Request guest shutdown (currently unavailable)\r\n");
     serial_write(b"  version  Show Shinu build information\r\n");
 }
 
@@ -456,9 +516,12 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
     }
 }
 
-fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
+fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutcome {
     match vfs::initialize() {
-        Ok(Some(info)) => report_mounted_root(info, false),
+        Ok(Some(info)) => {
+            report_mounted_root(info, false);
+            StorageStartupOutcome::ExistingRoot
+        }
         Ok(None) if provisioning_test => {
             serial_write(b"SHINU_VFS_PROVISION_TEST_MODE\r\n");
             let plan = match vfs::plan_root_custom_gib(1) {
@@ -470,29 +533,32 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
                 Err(_) => fail_storage_self_test(b"test provisioning failed"),
             };
             report_mounted_root(info, true);
+            StorageStartupOutcome::ProvisionedRoot
         }
-        Ok(None) if vfs_test => {
-            fail_storage_self_test(b"requested root filesystem was not found");
+        Ok(None) if vfs_test => fail_storage_self_test(b"requested root filesystem was not found"),
+        Ok(None) if virtio_blk::info().is_none() => {
+            serial_write(b"No usable VirtIO block device is available; disk was not modified.\r\n");
+            StorageStartupOutcome::DeviceUnavailable
         }
         Ok(None) => {
             serial_write(b"No mountable JFS root volume found. Inspecting partition table without writing.\r\n");
             let info = match vfs::provisioning_info() {
                 Ok(info) => info,
-                Err(vfs::VfsError::Provisioning(
-                    crate::partition_provision::ProvisionError::ExistingFat32Damaged,
-                )) => {
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ExistingFat32Damaged)) => {
                     serial_write(b"An existing FAT32 compatibility volume appears damaged; disk left unchanged.\r\n");
-                    return;
+                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::Fat32MountFailed);
                 }
-                Err(vfs::VfsError::Provisioning(
-                    crate::partition_provision::ProvisionError::ReadOnly,
-                )) => {
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::ReadOnly)) => {
                     serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
-                    return;
+                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::ReadOnlyStorage);
+                }
+                Err(vfs::VfsError::Partition(_)) => {
+                    serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
+                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::PartitionTableInvalid);
                 }
                 Err(_) => {
                     serial_write(b"Safe JFS provisioning is unavailable; disk left unchanged.\r\n");
-                    return;
+                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningUnavailable);
                 }
             };
             serial_write(b"Storage device: VirtIO block device\r\n");
@@ -504,44 +570,38 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
             serial_write(b"Largest eligible contiguous free extent: ");
             serial_write_u64(info.maximum_gib_hundredths / 100);
             serial_write(b".");
-            if info.maximum_gib_hundredths % 100 < 10 {
-                serial_write(b"0");
-            }
+            if info.maximum_gib_hundredths % 100 < 10 { serial_write(b"0"); }
             serial_write_u64(info.maximum_gib_hundredths % 100);
             serial_write(b" GiB (");
             serial_write_u64(info.maximum_sectors / 2048);
             serial_write(b" MiB).\r\n");
-
             let mut input = [0u8; tty::LINE_CAPACITY];
             let Some(length) = read_provisioning_line(
                 b"Enter size in whole GiB, 'max' for the largest extent, or 'cancel': ",
                 &mut input,
             ) else {
                 serial_write(b"Interactive input unavailable; disk left unchanged.\r\n");
-                return;
+                return StorageStartupOutcome::NoRootVolume;
             };
             let choice = &input[..length];
             let plan = if choice.eq_ignore_ascii_case(b"cancel") {
                 serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
-                return;
+                return StorageStartupOutcome::NoRootVolume;
             } else if choice.eq_ignore_ascii_case(b"max") {
                 vfs::plan_root_maximum()
             } else if let Some(gib) = parse_provisioning_gib(choice) {
                 vfs::plan_root_custom_gib(gib)
             } else {
                 serial_write(b"Invalid size selection; disk left unchanged.\r\n");
-                return;
+                return StorageStartupOutcome::NoRootVolume;
             };
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(_) => {
-                    serial_write(
-                        b"Requested size is unavailable or invalid; disk left unchanged.\r\n",
-                    );
-                    return;
+                    serial_write(b"Requested size is unavailable or invalid; disk left unchanged.\r\n");
+                    return StorageStartupOutcome::NoRootVolume;
                 }
             };
-
             serial_write(b"Proposed JFS partition: LBA ");
             serial_write_u64(plan.start_lba);
             serial_write(b" through ");
@@ -554,36 +614,55 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) {
                 &mut input,
             ) else {
                 serial_write(b"Interactive confirmation unavailable; disk left unchanged.\r\n");
-                return;
+                return StorageStartupOutcome::NoRootVolume;
             };
             if !input[..confirm_length].eq_ignore_ascii_case(b"yes") {
                 serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
-                return;
+                return StorageStartupOutcome::NoRootVolume;
             }
             match vfs::commit_root_provisioning(plan) {
-                Ok(info) => report_mounted_root(info, true),
-                Err(_) => serial_write(b"JFS provisioning failed. The disk may contain a committed partition entry with an incomplete filesystem; no automatic retry will be attempted.\r\n"),
+                Ok(info) => {
+                    report_mounted_root(info, true);
+                    StorageStartupOutcome::ProvisionedRoot
+                }
+                Err(vfs::VfsError::ProvisioningIncompleteJfs(_)) => {
+                    serial_write(b"JFS formatting failed after partition commit. The disk may contain an incomplete filesystem; no automatic retry will be attempted.\r\n");
+                    StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
+                }
+                Err(_) => {
+                    serial_write(b"JFS provisioning failed. Existing data was not automatically reformatted.\r\n");
+                    StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningUnavailable)
+                }
             }
         }
         Err(vfs::VfsError::Fat32(_)) => {
             serial_write(b"An existing FAT32 compatibility partition appears damaged or unsupported; disk left unchanged.\r\n");
-            if vfs_test {
-                fail_storage_self_test(b"requested root filesystem could not be mounted");
-            }
+            if vfs_test { fail_storage_self_test(b"requested root filesystem could not be mounted"); }
+            StorageStartupOutcome::RecoveryRequired(RecoveryReason::Fat32MountFailed)
+        }
+        Err(vfs::VfsError::Jfs(_)) => {
+            serial_write(b"An existing JFS root volume could not be mounted; it was not reformatted.\r\n");
+            if vfs_test { fail_storage_self_test(b"requested JFS root filesystem could not be mounted"); }
+            StorageStartupOutcome::RecoveryRequired(RecoveryReason::JfsMountFailed)
         }
         Err(vfs::VfsError::Partition(_)) => {
             serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
-            if vfs_test {
-                fail_storage_self_test(b"requested root filesystem could not be mounted");
-            }
+            if vfs_test { fail_storage_self_test(b"requested root filesystem could not be mounted"); }
+            StorageStartupOutcome::RecoveryRequired(RecoveryReason::PartitionTableInvalid)
+        }
+        Err(vfs::VfsError::Block(_)) => {
+            serial_write(b"Block storage I/O failed during root discovery; disk was not reformatted.\r\n");
+            if vfs_test { fail_storage_self_test(b"block storage failed during root discovery"); }
+            StorageStartupOutcome::RecoveryRequired(RecoveryReason::BlockDeviceUnavailable)
+        }
+        Err(vfs::VfsError::ProvisioningIncompleteJfs(_)) => {
+            serial_write(b"Root provisioning is incomplete; automatic formatting is disabled.\r\n");
+            StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
         }
         Err(_) => {
-            serial_write(
-                b"WARNING: root filesystem initialization failed; disk left unchanged.\r\n",
-            );
-            if vfs_test {
-                fail_storage_self_test(b"requested FAT32 VFS could not be mounted");
-            }
+            serial_write(b"Root filesystem initialization failed; disk left unchanged.\r\n");
+            if vfs_test { fail_storage_self_test(b"requested VFS could not be mounted"); }
+            StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningUnavailable)
         }
     }
 }
@@ -2563,6 +2642,20 @@ fn execute_command(command: &[u8]) {
         b"sleep" => execute_sleep(argument),
         b"tasks" | b"ps" => print_task_info(),
         b"kill" => execute_kill(argument),
+        b"reboot" => {
+            if argument.is_empty() {
+                serial_write(b"Power transition unavailable: reboot is disabled until UEFI Runtime Services and a safe BSP/AP handoff are implemented; no state changed.\r\n");
+            } else {
+                serial_write(b"Usage: reboot\r\n");
+            }
+        }
+        b"poweroff" => {
+            if argument.is_empty() {
+                serial_write(b"Power transition unavailable: poweroff is disabled until UEFI Runtime Services and a safe BSP/AP handoff are implemented; no state changed.\r\n");
+            } else {
+                serial_write(b"Usage: poweroff\r\n");
+            }
+        }
         b"version" => serial_write(b"Shinu OS 0.1.0-dev (x86_64)\r\n"),
         _ => {
             serial_write(b"Unknown command: ");
@@ -2583,54 +2676,48 @@ fn serial_write_i64(value: i64) {
 
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
-fn run_user_shell_if_available() {
+fn run_user_shell_if_available() -> UserShellOutcome {
     let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
-        Err(_) => {
-            crate::halt();
-        }
+        Err(_) => crate::halt(),
     };
     crate::scheduler::reap_terminated_tasks();
     let mut file = match vfs::open(b"/bin/sh.elf") {
         Ok(file) => file,
         Err(_) => {
             serial_write(b"User shell /bin/sh.elf is unavailable; using kernel shell.\r\n");
-            return;
+            return UserShellOutcome::Missing;
         }
     };
-
     let file_size = match usize::try_from(file.size()) {
-        Ok(size) if (64..=1024 * 1024).contains(&size) => size,
+        Ok(size) if (64..=MAX_EXECUTABLE_FILE_SIZE).contains(&size) => size,
         _ => {
             serial_write(b"User shell has an unsupported executable size; using kernel shell.\r\n");
-            return;
+            return UserShellOutcome::Invalid;
         }
     };
-
     let mut image = Vec::new();
     if image.try_reserve_exact(file_size).is_err() {
         serial_write(b"Not enough memory to load user shell; using kernel shell.\r\n");
-        return;
+        return UserShellOutcome::LoadFailed;
     }
     image.resize(file_size, 0);
-
     let mut offset = 0usize;
     while offset < image.len() {
         let remaining = &mut image[offset..];
         match vfs::read(&mut file, remaining) {
             Ok(0) | Err(_) => {
                 serial_write(b"Unable to read user shell; using kernel shell.\r\n");
-                return;
+                return UserShellOutcome::LoadFailed;
             }
             Ok(count) if count <= remaining.len() => offset += count,
             Ok(_) => {
                 serial_write(b"Invalid user shell read result; using kernel shell.\r\n");
-                return;
+                return UserShellOutcome::LoadFailed;
             }
         }
     }
     drop(file);
-
     scheduler::reset_input_wait_verification();
     scheduler::reset_ipc_wait_verification();
     let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
@@ -2638,10 +2725,9 @@ fn run_user_shell_if_available() {
         Ok(task) => task,
         Err(_) => {
             serial_write(b"User shell ELF validation or startup failed; using kernel shell.\r\n");
-            return;
+            return UserShellOutcome::StartFailed;
         }
     };
-
     serial_write(b"SHINU_USER_SHELL_STARTED\r\n");
     match scheduler::wait_for(task) {
         Ok(status) => {
@@ -2651,41 +2737,12 @@ fn run_user_shell_if_available() {
             serial_write(b"SHINU_USER_SHELL_EXIT_STATUS=");
             serial_write_i64(status);
             serial_write(b"\r\n");
+            UserShellOutcome::Exited
         }
         Err(_) => {
             serial_write(b"User shell wait failed; using kernel shell.\r\n");
+            UserShellOutcome::WaitFailed
         }
-    }
-
-    let mut ap_user_execution = false;
-    for cpu in 0..crate::smp::MAX_CPUS {
-        let count = scheduler::user_execution_count(cpu);
-        if count != 0 && cpu != 0 {
-            ap_user_execution = true;
-        }
-        if crate::smp::scheduler_online(cpu) {
-            serial_write(b"SHINU_SMP_USER_EXECUTION_CPU_");
-            serial_write_u64(cpu as u64);
-            serial_write(b"=");
-            serial_write_u64(count);
-            serial_write(b"\r\n");
-        }
-    }
-    serial_write(b"SHINU_SMP_USER_EXECUTION_AP=");
-    serial_write_u64(u64::from(ap_user_execution));
-    serial_write(b"\r\nSHINU_SMP_TLB_SHOOTDOWN_ACKS=");
-    serial_write_u64(crate::smp::tlb_shootdown_acknowledgements());
-    serial_write(b"\r\n");
-
-    if scheduler::ipc_wait_spurious_resumes() == 0 {
-        serial_write(b"SHINU_IPC_WAIT_WAKEUP_OK\r\n");
-    } else {
-        serial_write(b"SHINU_IPC_WAIT_WAKEUP_FAILED\r\n");
-    }
-    if scheduler::input_wait_spurious_resumes() == 0 {
-        serial_write(b"SHINU_TTY_UNRELATED_WAKE_OK\r\n");
-    } else {
-        serial_write(b"SHINU_TTY_UNRELATED_WAKE_FAILED\r\n");
     }
 }
 
@@ -2695,14 +2752,9 @@ fn run_user_shell_if_available() {
 pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];
-
     interrupts::enable();
-
-    initialize_vfs(vfs_test, provisioning_test);
-
-    if block_test {
-        run_block_self_test();
-    }
+    let storage_outcome = initialize_vfs(vfs_test, provisioning_test);
+    if block_test { run_block_self_test(); }
     if vfs_test {
         match vfs::mounted_info().map(|info| info.filesystem) {
             Some(vfs::FilesystemType::Jfs) => run_jfs_vfs_self_test(),
@@ -2710,44 +2762,49 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
             None => fail_storage_self_test(b"VFS test requested without a mounted filesystem"),
         }
     }
-
-    if !vfs_test
-        && matches!(
-            vfs::mounted_info().map(|info| info.filesystem),
-            Some(vfs::FilesystemType::Jfs)
-        )
+    let bootstrap_outcome = if !vfs_test
+        && matches!(storage_outcome, StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot)
+        && matches!(vfs::mounted_info().map(|info| info.filesystem), Some(vfs::FilesystemType::Jfs))
     {
         match crate::userland_bootstrap::install() {
             Ok(crate::userland_bootstrap::InstallOutcome::Installed) => {
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_INSTALLED\r\n");
+                BootstrapStartupOutcome::Ready
             }
             Ok(crate::userland_bootstrap::InstallOutcome::AlreadyInstalled) => {
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_ALREADY_INSTALLED\r\n");
+                BootstrapStartupOutcome::Ready
             }
             Err(crate::userland_bootstrap::InstallError::Conflict(path)) => {
                 serial_write(b"Userland bootstrap conflict at ");
                 serial_write(path);
-                serial_write(b"; existing data preserved.\r\n");
+                serial_write(b"; existing data preserved. The user shell will be validated independently.\r\n");
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_CONFLICT\r\n");
+                BootstrapStartupOutcome::ConflictPreserved
             }
             Err(crate::userland_bootstrap::InstallError::Verification(path)) => {
                 serial_write(b"Userland bootstrap verification failed at ");
                 serial_write(path);
-                serial_write(b"; using kernel shell if needed.\r\n");
+                serial_write(b"; entering kernel recovery shell.\r\n");
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
+                BootstrapStartupOutcome::Failed
             }
             Err(crate::userland_bootstrap::InstallError::WriteFailed(path)) => {
                 serial_write(b"Userland bootstrap write failed at ");
                 serial_write(path);
-                serial_write(b"; using kernel shell if needed.\r\n");
+                serial_write(b"; entering kernel recovery shell.\r\n");
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
+                BootstrapStartupOutcome::Failed
             }
             Err(crate::userland_bootstrap::InstallError::Filesystem(_)) => {
-                serial_write(b"Userland bootstrap filesystem operation failed; using kernel shell if needed.\r\n");
+                serial_write(b"Userland bootstrap filesystem operation failed; entering kernel recovery shell.\r\n");
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
+                BootstrapStartupOutcome::Failed
             }
         }
-    }
+    } else {
+        BootstrapStartupOutcome::NotRequired
+    };
 
     let calibrated_aps = crate::smp::prepare_scheduler_aps();
     let scheduler_online_cpus = crate::smp::start_scheduler_aps();
@@ -2764,13 +2821,42 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         serial_write(b"\r\n");
     }
 
-    run_user_shell_if_available();
+    let user_shell_outcome = match storage_outcome {
+        StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot
+            if bootstrap_outcome != BootstrapStartupOutcome::Failed => Some(run_user_shell_if_available()),
+        _ => None,
+    };
+    let recovery_reason = match storage_outcome {
+        StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot => {
+            if bootstrap_outcome == BootstrapStartupOutcome::Failed {
+                RecoveryReason::BootstrapFailed
+            } else {
+                match user_shell_outcome {
+                    Some(UserShellOutcome::Missing) => RecoveryReason::UserShellMissing,
+                    Some(UserShellOutcome::Invalid) => RecoveryReason::UserShellInvalid,
+                    Some(UserShellOutcome::LoadFailed) => RecoveryReason::UserShellLoadFailed,
+                    Some(UserShellOutcome::StartFailed) => RecoveryReason::UserShellStartFailed,
+                    Some(UserShellOutcome::WaitFailed) => RecoveryReason::UserShellWaitFailed,
+                    Some(UserShellOutcome::Exited) | None => RecoveryReason::UserShellExited,
+                }
+            }
+        }
+        StorageStartupOutcome::NoRootVolume => RecoveryReason::NoRootVolume,
+        StorageStartupOutcome::DeviceUnavailable => RecoveryReason::BlockDeviceUnavailable,
+        StorageStartupOutcome::RecoveryRequired(reason) => reason,
+    };
 
     match crate::kernel_lock::acquire() {
         Ok(_kernel_lock) => {
             crate::scheduler::reap_terminated_tasks();
+            serial_write(b"SHINU_RECOVERY_REASON=");
+            serial_write(recovery_reason.marker());
+            serial_write(b"\r\n");
+            serial_write(recovery_reason.description());
+            serial_write(b"\r\n");
             serial_write(b"SHINU_SHELL_READY\r\n");
             print_prompt();
+            serial_write(b"SHINU_RECOVERY_CONSOLE_READY\r\n");
         }
         Err(_) => crate::halt(),
     }

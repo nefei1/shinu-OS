@@ -4566,7 +4566,10 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_qemu_esp.py' -v
           python3 -m unittest discover -s scripts -p 'test_qemu_uefi.py' -v
 
-      - name: Boot directly from disk with one and four CPUs
+      - name: Build the hybrid ISO for OVMF boot coverage
+        run: make image
+
+      - name: Boot directly from disk and hybrid ISO with one and four CPUs
         run: |
           set -euo pipefail
           for cpus in 1 4; do
@@ -4578,6 +4581,7 @@ jobs:
               --loader tools/limine/BOOTX64.EFI \
               --kernel target/x86_64-unknown-none/release/shinu-kernel \
               --config limine.conf \
+              --iso build/shinu.iso \
               --vars-image "$vars_image" \
               --cpus "$cpus" \
               --timeout 240

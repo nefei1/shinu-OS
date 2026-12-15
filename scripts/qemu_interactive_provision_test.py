@@ -240,9 +240,9 @@ def main() -> int:
                 (("shinu$ ",), "test editor-oversized-fixture", ("SHINU_EDITOR_OVERSIZED_FIXTURE_OK", "exit status: 0")),
                 (("shinu$ ",), "edit /.shinu-editor-oversized", ("edit: cannot load file (errno 27)", "exit status: 1", "shinu$ ")),
                 (("shinu$ ",), "test editor-oversized-verify", ("SHINU_EDITOR_OVERSIZED_PRESERVED_OK", "exit status: 0")),
-                (("durable", "jfs-editor-second"), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("durable", "jfs-editor-second"), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "Enter size in whole GiB" not in first:
@@ -275,9 +275,9 @@ def main() -> int:
                 (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
                 (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
                 (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
-                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "Enter size in whole GiB" in reboot or "SHINU_VFS_JFS_PROVISIONED" in reboot:
@@ -301,9 +301,9 @@ def main() -> int:
                 ),
                 (("fault.elf",), "cd /bin", ("shinu$ ",)),
                 (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
-                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in recovered:
@@ -323,9 +323,9 @@ def main() -> int:
                     "cat /bin/test.elf",
                     ("modified",),
                 ),
-                (("modified",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
+                (("modified",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0",),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "SHINU_USERLAND_BOOTSTRAP_CONFLICT" not in conflict:
