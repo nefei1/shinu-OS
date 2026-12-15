@@ -4547,7 +4547,7 @@ jobs:
 
 
   uefi-disk-boot-tests:
-    name: Direct UEFI disk boot without ISO
+    name: OVMF direct-disk and hybrid ISO boot
     needs: [changes, ci-image]
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.uefi_tests == 'true' }}
     runs-on: ubuntu-latest

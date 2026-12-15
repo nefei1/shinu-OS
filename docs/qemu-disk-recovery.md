@@ -29,10 +29,12 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP="$HOME/shinu-os-backups/$STAMP"
 
 test -f "$DISK" && test ! -L "$DISK"
-mkdir -p "$BACKUP"
+mkdir -p "$(dirname "$BACKUP")"
+test ! -e "$BACKUP" && test ! -L "$BACKUP"
+mkdir "$BACKUP"
 cp --reflink=auto -- "$DISK" "$BACKUP/shinu-qemu-disk.img"
 
-if test -e "$VARS"; then
+if test -e "$VARS" || test -L "$VARS"; then
     test -f "$VARS" && test ! -L "$VARS"
     cp --reflink=auto -- "$VARS" "$BACKUP/shinu-ovmf-vars.fd"
 fi
@@ -71,6 +73,8 @@ WORK="$DISK.restore-$STAMP"
 
 test -f "$SOURCE" && test ! -L "$SOURCE"
 test -f "$DISK" && test ! -L "$DISK"
+test ! -e "$PRESERVED" && test ! -L "$PRESERVED"
+test ! -e "$WORK" && test ! -L "$WORK"
 (cd "$BACKUP" && sha256sum -c SHA256SUMS)
 
 cp --reflink=auto -- "$DISK" "$PRESERVED"
