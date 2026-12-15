@@ -160,7 +160,9 @@ def main() -> int:
             "SHINU_USER_SHELL_READY",
         ):
             if marker not in first:
-                raise AssertionError(f"first direct-disk boot did not emit {marker}")
+                raise AssertionError(
+                    f"first direct-disk boot did not emit {marker}; serial log tail:\n{first[-12000:]}"
+                )
 
         qemu_disk.validate_existing_image(args.image)
         offset, esp_size, _ = qemu_esp._read_gpt(args.image)
@@ -187,7 +189,9 @@ def main() -> int:
             "SHINU_UEFI_RESET_SYSTEM_READY",
         ):
             if marker not in second:
-                raise AssertionError(f"second OVMF boot did not emit {marker}")
+                raise AssertionError(
+                    f"second OVMF boot did not emit {marker}; serial log tail:\n{second[-12000:]}"
+                )
         if "SHINU_VFS_JFS_READY" not in second or "SHINU_USER_SHELL_STARTED" not in second:
             raise AssertionError("direct-disk reboot did not mount JFS and start userland")
         if "durable" not in second:
@@ -232,7 +236,9 @@ def main() -> int:
             "SHINU_RECOVERY_CONSOLE_READY",
         ):
             if marker not in iso_log:
-                raise AssertionError(f"hybrid ISO OVMF boot did not emit {marker}")
+                raise AssertionError(
+                    f"hybrid ISO OVMF boot did not emit {marker}; serial log tail:\n{iso_log[-12000:]}"
+                )
         qemu_disk.validate_existing_image(iso_image)
         if hash_esp(iso_image, iso_offset, iso_esp_size) != iso_esp_before:
             raise AssertionError("hybrid ISO provisioning modified the EFI System Partition")
