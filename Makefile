@@ -61,15 +61,15 @@ limine:
 		set -eu; \
 		mkdir -p build "$(dir $(LIMINE_DIR))"; \
 		archive="build/limine-$(LIMINE_VERSION).tar.gz"; \
-		curl --proto '=https' --tlsv1.2 --fail --location --retry 3 "$(LIMINE_URL)" -o "$archive"; \
-		printf '%s  %s\n' "$(LIMINE_SHA256)" "$archive" | sha256sum --check; \
-		temporary="$(mktemp -d)"; \
-		trap 'rm -rf "$temporary"' EXIT; \
-		tar -xzf "$archive" -C "$temporary"; \
-		source_dir="$(find "$temporary" -type f -name configure -print -quit | sed 's#/configure$##')"; \
-		test -n "$source_dir"; \
+		curl --proto '=https' --tlsv1.2 --fail --location --retry 3 "$(LIMINE_URL)" -o "$$archive"; \
+		printf '%s  %s\n' "$(LIMINE_SHA256)" "$$archive" | sha256sum --check; \
+		temporary="$$(mktemp -d)"; \
+		trap 'rm -rf "$$temporary"' EXIT; \
+		tar -xzf "$$archive" -C "$$temporary"; \
+		source_dir="$$(find "$$temporary" -type f -name configure -print -quit | sed 's#/configure$$##')"; \
+		test -n "$$source_dir"; \
 		mkdir -p "$(LIMINE_DIR)"; \
-		cp -a "$source_dir"/. "$(LIMINE_DIR)"/; \
+		cp -a "$$source_dir"/. "$(LIMINE_DIR)"/; \
 	fi
 	@if [ ! -f "$(LIMINE_DIR)/config.status" ]; then \
 		cd "$(LIMINE_DIR)" && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
