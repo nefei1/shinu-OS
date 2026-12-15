@@ -6,8 +6,7 @@ mod publication;
 mod temporary;
 use self::publication::{PathState, PublicationOps, PublicationOutcome};
 use self::temporary::{
-    TemporaryFileEntry, TEMPORARY_CLEANUP_RETRIES, TEMPORARY_FILE_CAPACITY,
-    TEMPORARY_PATH_CAPACITY,
+    TEMPORARY_CLEANUP_RETRIES, TEMPORARY_FILE_CAPACITY, TEMPORARY_PATH_CAPACITY, TemporaryFileEntry,
 };
 
 use core::{
@@ -1006,8 +1005,12 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
     let identity = inner.identity(volume);
     if let Some(temporary_slot) = find_temporary_identity(identity) {
         let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
-        if !temporary::allows_open(&entry, owner_pid, entry.identity == Some(identity), write_access)
-        {
+        if !temporary::allows_open(
+            &entry,
+            owner_pid,
+            entry.identity == Some(identity),
+            write_access,
+        ) {
             return Err(VfsError::PermissionDenied);
         }
     }
@@ -1145,9 +1148,7 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
                 }
                 continue;
             }
-            Ok(current)
-                if !temporary::cleanup_identity_matches(Some(identity), Some(current)) =>
-            {
+            Ok(current) if !temporary::cleanup_identity_matches(Some(identity), Some(current)) => {
                 quarantine_temporary_file(slot);
                 continue;
             }
@@ -1167,9 +1168,7 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
             Err(error) if is_not_found(error) => unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY;
             },
-            Ok(current)
-                if !temporary::cleanup_identity_matches(Some(identity), Some(current)) =>
-            {
+            Ok(current) if !temporary::cleanup_identity_matches(Some(identity), Some(current)) => {
                 quarantine_temporary_file(slot)
             }
             _ => complete &= retry_temporary_cleanup(slot),
@@ -1339,9 +1338,11 @@ struct MountedVolumePublicationOps<'a> {
 }
 
 impl PublicationOps for MountedVolumePublicationOps<'_> {
-    fn path_state(&mut self, path: &[u8]) -> PathState {
+    type Identity = FileIdentity;
+
+    fn path_state(&mut self, path: &[u8]) -> PathState<Self::Identity> {
         match optional_file_identity(self.volume, self.device, path) {
-            Ok(Some(_)) => PathState::Present,
+            Ok(Some(identity)) => PathState::Present(identity),
             Ok(None) => PathState::Absent,
             Err(_) => PathState::Unknown,
         }
@@ -1432,7 +1433,14 @@ pub fn publish_temporary_file_for_process(
                 volume,
                 device: &mut device,
             };
-            publication::publish(&mut operations, temporary_path, target_path, None, false)
+            publication::publish(
+                &mut operations,
+                temporary_path,
+                target_path,
+                None,
+                expected_identity,
+                None,
+            )
         };
         output.outcome = match report.outcome {
             PublicationOutcome::Published => {
@@ -1495,7 +1503,8 @@ pub fn publish_temporary_file_for_process(
             temporary_path,
             target_path,
             Some(backup_path),
-            true,
+            expected_identity,
+            original_target,
         )
     };
     let (outcome, reported_backup) = match report.outcome {
@@ -1522,11 +1531,7 @@ pub fn publish_temporary_file_for_process(
             } else {
                 let staged_identity =
                     observed_recovery_identity(volume, &mut device, temporary_path);
-                retain_recovery_artifact(
-                    temporary_slot,
-                    temporary_path,
-                    staged_identity
-                );
+                retain_recovery_artifact(temporary_slot, temporary_path, staged_identity);
             }
             if report.backup != PathState::Absent {
                 let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
@@ -1534,11 +1539,7 @@ pub fn publish_temporary_file_for_process(
             }
             if report.target != PathState::Absent {
                 let target_identity = observed_recovery_identity(volume, &mut device, target_path);
-                retain_recovery_artifact(
-                    target_recovery_slot,
-                    target_path,
-                    target_identity
-                );
+                retain_recovery_artifact(target_recovery_slot, target_path, target_identity);
             }
             (abi::PUBLICATION_RECOVERY_REQUIRED, Some(backup_path))
         }

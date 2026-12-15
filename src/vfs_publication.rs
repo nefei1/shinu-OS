@@ -75,8 +75,7 @@ pub fn publish<Ops: PublicationOps>(
 ) -> PublicationReport<Ops::Identity> {
     let staged_before = ops.path_state(temporary_path);
     let target_before = ops.path_state(target_path);
-    let expected_target = original_target_identity
-        .map_or(PathState::Absent, PathState::Present);
+    let expected_target = original_target_identity.map_or(PathState::Absent, PathState::Present);
 
     if staged_before != PathState::Present(staged_identity)
         || target_before != expected_target
@@ -97,9 +96,7 @@ pub fn publish<Ops: PublicationOps>(
         let target = ops.path_state(target_path);
         let outcome = match (staged, target) {
             (PathState::Absent, PathState::Present(_)) => PublicationOutcome::Published,
-            (PathState::Present(identity), PathState::Absent)
-                if identity == staged_identity =>
-            {
+            (PathState::Present(identity), PathState::Absent) if identity == staged_identity => {
                 PublicationOutcome::NotPublished
             }
             _ => PublicationOutcome::RecoveryRequired,
@@ -140,11 +137,9 @@ pub fn publish<Ops: PublicationOps>(
         target_after_backup,
         backup_after_backup,
     ) {
-        (
-            PathState::Present(identity),
-            PathState::Present(target_identity),
-            PathState::Absent,
-        ) if identity == staged_identity && target_identity == original_target_identity => {
+        (PathState::Present(identity), PathState::Present(target_identity), PathState::Absent)
+            if identity == staged_identity && target_identity == original_target_identity =>
+        {
             return PublicationReport {
                 outcome: PublicationOutcome::NotPublished,
                 staged: staged_after_backup,
@@ -180,9 +175,7 @@ pub fn publish<Ops: PublicationOps>(
             PathState::Absent,
             PathState::Present(target_identity),
             PathState::Present(current_backup_identity),
-        ) if current_backup_identity == backup_identity
-            && target_identity != backup_identity =>
-        {
+        ) if current_backup_identity == backup_identity && target_identity != backup_identity => {
             let backup_before_cleanup = ops.path_state(backup_path);
             if backup_before_cleanup != PathState::Present(backup_identity) {
                 return PublicationReport {
@@ -408,7 +401,14 @@ mod tests {
     fn publish_fixture(backend: &mut FakeBackend) -> PublicationReport<FileRecord> {
         let staged = backend.file(b"stage").expect("fixture stage exists");
         let target = backend.file(b"target");
-        publish(backend, b"stage", b"target", Some(b"backup"), staged, target)
+        publish(
+            backend,
+            b"stage",
+            b"target",
+            Some(b"backup"),
+            staged,
+            target,
+        )
     }
 
     #[test]
