@@ -394,6 +394,7 @@ fn map_runtime_descriptors(
     bytes: &[u8],
     descriptor_size: usize,
     hhdm_offset: u64,
+    mapping: &paging::FirmwareMapping,
 ) -> Result<(), InitializationError> {
     for descriptor in bytes.chunks_exact(descriptor_size) {
         let attributes = read_u64(descriptor, 32).ok_or(InitializationError::InvalidMemoryMap)?;
@@ -406,6 +407,8 @@ fn map_runtime_descriptors(
         }
         let physical_start =
             read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
+        let virtual_start =
+            read_u64(descriptor, 16).ok_or(InitializationError::InvalidMemoryMap)?;
         let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
 
         if !runtime_descriptor_supported(memory_type, attributes) {
@@ -414,8 +417,8 @@ fn map_runtime_descriptors(
         let (uncacheable, write_through) = runtime_cache_policy(memory_type, attributes)
             .ok_or(InitializationError::UnsupportedMemoryAttributes)?;
 
-        // EFI_MEMORY_XP/RO/WP describe supported capabilities, not the
-        // active page permissions. Enforce W^X from the runtime memory type.
+        // EFI_MEMORY_XP/RO/WP describe supported capabilities, not active
+        // permissions. Enforce W^X from the runtime memory type.
         let (writable, executable) = match memory_type {
             5 => (false, true),
             6 | 11 => (true, false),
@@ -429,18 +432,36 @@ fn map_runtime_descriptors(
             let physical = physical_start
                 .checked_add(offset)
                 .ok_or(InitializationError::InvalidMemoryMap)?;
-            let virtual_address = hhdm_offset
-                .checked_add(physical)
+            let virtual_address = virtual_start
+                .checked_add(offset)
                 .ok_or(InitializationError::InvalidMemoryMap)?;
-            paging::protect_firmware_page(
-                virtual_address,
-                physical,
-                writable,
-                executable,
-                uncacheable,
-                write_through,
-            )
-            .map_err(|_| InitializationError::RuntimeMappingFailed)?;
+            mapping
+                .map_page(
+                    virtual_address,
+                    physical,
+                    writable,
+                    executable,
+                    uncacheable,
+                    write_through,
+                )
+                .map_err(|_| InitializationError::RuntimeMappingFailed)?;
+
+            // Keep the original HHDM alias NX, but give MMIO aliases the same
+            // cache mode so the two virtual aliases cannot disagree.
+            if memory_type == 11 {
+                let hhdm_address = hhdm_offset
+                    .checked_add(physical)
+                    .ok_or(InitializationError::InvalidMemoryMap)?;
+                paging::protect_firmware_page(
+                    hhdm_address,
+                    physical,
+                    true,
+                    false,
+                    uncacheable,
+                    write_through,
+                )
+                .map_err(|_| InitializationError::RuntimeMappingFailed)?;
+            }
         }
     }
     Ok(())
@@ -451,7 +472,7 @@ type SetVirtualAddressMap = unsafe extern "efiapi" fn(usize, usize, u32, *mut u8
 fn prepare_virtual_map(
     bytes: &[u8],
     descriptor_size: usize,
-    hhdm_offset: u64,
+    virtual_base: u64,
 ) -> Result<Vec<u64>, InitializationError> {
     let word_count = bytes
         .len()
@@ -463,22 +484,84 @@ fn prepare_virtual_map(
         unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), bytes.len()) };
     map_bytes.copy_from_slice(bytes);
 
+    let mut next_virtual_address = virtual_base;
     for descriptor in map_bytes.chunks_exact_mut(descriptor_size) {
         let attributes = read_u64(descriptor, 32).ok_or(InitializationError::InvalidMemoryMap)?;
+        let memory_type = read_u32(descriptor, 0).ok_or(InitializationError::InvalidMemoryMap)?;
         if attributes & EFI_MEMORY_RUNTIME == 0
-            || read_u32(descriptor, 0) == Some(EFI_MEMORY_MAPPED_IO_PORT_SPACE)
+            || memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE
         {
+            write_u64(descriptor, 16, 0)
+                .map_err(|_| InitializationError::InvalidMemoryMap)?;
             continue;
         }
-        let physical_start =
-            read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
-        let virtual_start = hhdm_offset
-            .checked_add(physical_start)
+
+        let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
+        let length = page_count
+            .checked_mul(EFI_PAGE_SIZE)
             .ok_or(InitializationError::InvalidMemoryMap)?;
-        write_u64(descriptor, 16, virtual_start)
+        let next = next_virtual_address
+            .checked_add(length)
+            .ok_or(InitializationError::InvalidMemoryMap)?;
+        write_u64(descriptor, 16, next_virtual_address)
             .map_err(|_| InitializationError::InvalidMemoryMap)?;
+        next_virtual_address = next;
+    }
+    if next_virtual_address
+        .checked_sub(virtual_base)
+        .is_none_or(|length| length > MAX_RUNTIME_PAGES * EFI_PAGE_SIZE)
+    {
+        return Err(InitializationError::InvalidMemoryMap);
     }
     Ok(words)
+}
+
+fn runtime_virtual_address_for_physical(
+    bytes: &[u8],
+    descriptor_size: usize,
+    physical_address: u64,
+    expected_type: u32,
+) -> Option<u64> {
+    for descriptor in bytes.chunks_exact(descriptor_size) {
+        let memory_type = read_u32(descriptor, 0)?;
+        let attributes = read_u64(descriptor, 32)?;
+        if memory_type != expected_type || attributes & EFI_MEMORY_RUNTIME == 0 {
+            continue;
+        }
+        let physical_start = read_u64(descriptor, 8)?;
+        let page_count = read_u64(descriptor, 24)?;
+        let length = page_count.checked_mul(EFI_PAGE_SIZE)?;
+        let physical_end = physical_start.checked_add(length)?;
+        if physical_address >= physical_start && physical_address < physical_end {
+            let virtual_start = read_u64(descriptor, 16)?;
+            return virtual_start.checked_add(physical_address - physical_start);
+        }
+    }
+    None
+}
+
+fn runtime_physical_address_for_virtual(
+    bytes: &[u8],
+    descriptor_size: usize,
+    virtual_address: u64,
+    expected_type: u32,
+) -> Option<u64> {
+    for descriptor in bytes.chunks_exact(descriptor_size) {
+        let memory_type = read_u32(descriptor, 0)?;
+        let attributes = read_u64(descriptor, 32)?;
+        if memory_type != expected_type || attributes & EFI_MEMORY_RUNTIME == 0 {
+            continue;
+        }
+        let virtual_start = read_u64(descriptor, 16)?;
+        let page_count = read_u64(descriptor, 24)?;
+        let length = page_count.checked_mul(EFI_PAGE_SIZE)?;
+        let virtual_end = virtual_start.checked_add(length)?;
+        if virtual_address >= virtual_start && virtual_address < virtual_end {
+            let physical_start = read_u64(descriptor, 8)?;
+            return physical_start.checked_add(virtual_address - virtual_start);
+        }
+    }
+    None
 }
 
 /// Builds the HHDM runtime map, calls SetVirtualAddressMap exactly once, and
@@ -586,11 +669,67 @@ pub fn initialize(
         }
     }
 
-    let mut virtual_map = prepare_virtual_map(bytes, descriptor_size, hhdm_offset)?;
-    map_runtime_descriptors(bytes, descriptor_size, hhdm_offset)?;
+    let firmware_mapping =
+        paging::FirmwareMapping::new().map_err(|_| InitializationError::RuntimeMappingFailed)?;
+    let mut virtual_map = prepare_virtual_map(bytes, descriptor_size, firmware_mapping.base())?;
+    let (
+        set_virtual_address_map_virtual,
+        system_table_virtual,
+        runtime_services_virtual,
+    ) = {
+        let virtual_map_bytes = unsafe {
+            core::slice::from_raw_parts(virtual_map.as_ptr().cast::<u8>(), bytes.len())
+        };
+        map_runtime_descriptors(
+            virtual_map_bytes,
+            descriptor_size,
+            hhdm_offset,
+            &firmware_mapping,
+        )?;
+
+        let set_virtual_address_map_virtual = runtime_virtual_address_for_physical(
+            virtual_map_bytes,
+            descriptor_size,
+            set_virtual_address_map_physical,
+            5,
+        )
+        .ok_or(InitializationError::InvalidRuntimeServicesTable)?;
+        let system_table_virtual = runtime_virtual_address_for_physical(
+            virtual_map_bytes,
+            descriptor_size,
+            system_table_physical,
+            6,
+        )
+        .ok_or(InitializationError::InvalidSystemTable)?;
+        let runtime_services_virtual = runtime_virtual_address_for_physical(
+            virtual_map_bytes,
+            descriptor_size,
+            runtime_services_physical,
+            6,
+        )
+        .ok_or(InitializationError::InvalidRuntimeServicesTable)?;
+
+        for (virtual_address, physical_address) in [
+            (set_virtual_address_map_virtual, set_virtual_address_map_physical),
+            (system_table_virtual, system_table_physical),
+            (runtime_services_virtual, runtime_services_physical),
+        ] {
+            if paging::current_translation(virtual_address).ok().flatten()
+                != Some(physical_address)
+            {
+                return Err(InitializationError::RuntimeMappingFailed);
+            }
+        }
+
+        (
+            set_virtual_address_map_virtual,
+            system_table_virtual,
+            runtime_services_virtual,
+        )
+    };
 
     let set_virtual_address_map: SetVirtualAddressMap =
-        unsafe { core::mem::transmute(set_virtual_address_map as usize) };
+        unsafe { core::mem::transmute(set_virtual_address_map_virtual as usize) };
     let map_pointer = virtual_map.as_mut_ptr().cast::<u8>();
     let status = unsafe {
         set_virtual_address_map(
@@ -604,42 +743,47 @@ pub fn initialize(
         return Err(InitializationError::SetVirtualAddressMapFailed);
     }
 
-    // SetVirtualAddressMap converts the pointers stored in the EFI System
-    // Table and Runtime Services table to the virtual map just supplied.
-    if !mapped_range(system_table, system_table_size) {
+    // SetVirtualAddressMap converts pointers to the dedicated runtime aliases.
+    if !mapped_range(system_table_virtual, system_table_size) {
         return Err(InitializationError::InvalidConvertedRuntimeServices);
     }
     validate_table_header(
-        system_table,
+        system_table_virtual,
         EFI_SYSTEM_TABLE_SIGNATURE,
         EFI_SYSTEM_TABLE_MIN_SIZE,
     )
     .map_err(|_| InitializationError::InvalidConvertedRuntimeServices)?;
-    let converted_runtime_services_raw =
-        read_table_u64(system_table, EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET)
-            .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
     let converted_runtime_services =
-        resolve_firmware_pointer(converted_runtime_services_raw, hhdm_offset)
+        read_table_u64(system_table_virtual, EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET)
             .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
+    if converted_runtime_services != runtime_services_virtual
+        || !mapped_range(runtime_services_virtual, EFI_RUNTIME_SERVICES_MIN_SIZE)
+    {
+        return Err(InitializationError::InvalidConvertedRuntimeServices);
+    }
     validate_table_header(
-        converted_runtime_services,
+        runtime_services_virtual,
         EFI_RUNTIME_SERVICES_SIGNATURE,
         EFI_RUNTIME_SERVICES_MIN_SIZE,
     )
     .map_err(|_| InitializationError::InvalidConvertedRuntimeServices)?;
 
-    let reset_system_raw = read_table_u64(
-        converted_runtime_services,
+    let reset_system = read_table_u64(
+        runtime_services_virtual,
         EFI_RUNTIME_SERVICES_RESET_SYSTEM_OFFSET,
     )
     .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
-    let reset_system = resolve_firmware_pointer(reset_system_raw, hhdm_offset)
-        .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
-    let reset_system_physical = paging::current_translation(reset_system)
-        .ok()
-        .flatten()
-        .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
-    if !runtime_descriptor_for_address(bytes, descriptor_size, reset_system_physical, 5) {
+    let virtual_map_bytes = unsafe {
+        core::slice::from_raw_parts(virtual_map.as_ptr().cast::<u8>(), bytes.len())
+    };
+    let reset_system_physical = runtime_physical_address_for_virtual(
+        virtual_map_bytes,
+        descriptor_size,
+        reset_system,
+        5,
+    )
+    .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
+    if paging::current_translation(reset_system).ok().flatten() != Some(reset_system_physical) {
         return Err(InitializationError::InvalidConvertedRuntimeServices);
     }
 
@@ -696,6 +840,53 @@ pub fn self_test() -> bool {
     overflow[8..16].copy_from_slice(&(u64::MAX & !(EFI_PAGE_SIZE - 1)).to_le_bytes());
     overflow[24..32].copy_from_slice(&1u64.to_le_bytes());
     if parse_memory_map(&overflow, overflow.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_ok() {
+        return false;
+    }
+
+    let mut layout = [0u8; EFI_MEMORY_DESCRIPTOR_MIN_SIZE * 3];
+    for (index, (memory_type, physical_start, page_count, attributes)) in [
+        (5u32, 0x20_0000u64, 2u64, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB),
+        (6u32, 0x30_0000u64, 3u64, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB),
+        (7u32, 0x40_0000u64, 1u64, EFI_MEMORY_WB),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = index * EFI_MEMORY_DESCRIPTOR_MIN_SIZE;
+        let descriptor = &mut layout[start..start + EFI_MEMORY_DESCRIPTOR_MIN_SIZE];
+        descriptor[0..4].copy_from_slice(&memory_type.to_le_bytes());
+        descriptor[8..16].copy_from_slice(&physical_start.to_le_bytes());
+        descriptor[24..32].copy_from_slice(&page_count.to_le_bytes());
+        descriptor[32..40].copy_from_slice(&attributes.to_le_bytes());
+    }
+    const TEST_RUNTIME_BASE: u64 = 0xFFFF_C000_0000_0000;
+    let Ok(layout_words) = prepare_virtual_map(
+        &layout,
+        EFI_MEMORY_DESCRIPTOR_MIN_SIZE,
+        TEST_RUNTIME_BASE,
+    ) else {
+        return false;
+    };
+    let layout_bytes = unsafe {
+        core::slice::from_raw_parts(layout_words.as_ptr().cast::<u8>(), layout.len())
+    };
+    if read_u64(layout_bytes, 16) != Some(TEST_RUNTIME_BASE)
+        || read_u64(layout_bytes, EFI_MEMORY_DESCRIPTOR_MIN_SIZE + 16)
+            != Some(TEST_RUNTIME_BASE + 2 * EFI_PAGE_SIZE)
+        || read_u64(layout_bytes, EFI_MEMORY_DESCRIPTOR_MIN_SIZE * 2 + 16) != Some(0)
+        || runtime_virtual_address_for_physical(
+            layout_bytes,
+            EFI_MEMORY_DESCRIPTOR_MIN_SIZE,
+            0x30_1000,
+            6,
+        ) != Some(TEST_RUNTIME_BASE + 3 * EFI_PAGE_SIZE)
+        || runtime_physical_address_for_virtual(
+            layout_bytes,
+            EFI_MEMORY_DESCRIPTOR_MIN_SIZE,
+            TEST_RUNTIME_BASE + 3 * EFI_PAGE_SIZE,
+            6,
+        ) != Some(0x30_1000)
+    {
         return false;
     }
 

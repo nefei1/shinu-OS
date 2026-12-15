@@ -693,6 +693,69 @@ impl PageMapper {
 
 
 
+/// A dedicated supervisor-only virtual region for firmware runtime pages.
+///
+/// Runtime code must be executable without relaxing the HHDM's NX policy.
+/// The region reserves one otherwise-unused kernel-half PML4 slot and keeps
+/// permissions on individual 4 KiB leaves.
+const MAX_FIRMWARE_MAPPING_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+
+pub struct FirmwareMapping {
+    mapper: PageMapper,
+    base: u64,
+}
+
+impl FirmwareMapping {
+    pub fn new() -> Result<Self, PagingError> {
+        let mapper = PageMapper::current()?;
+        let base = mapper.find_unused_test_address()?;
+        let root = mapper.table_pointer(mapper.root_physical)?;
+        let pml4_index = ((base >> 39) & 0x1FF) as usize;
+
+        // Reserve the PML4 slot before any leaf is installed so another
+        // temporary mapping window cannot select the same virtual region.
+        let _pdpt = mapper.ensure_child(root, pml4_index, false)?;
+        Ok(Self { mapper, base })
+    }
+
+    pub const fn base(&self) -> u64 {
+        self.base
+    }
+
+    pub fn map_page(
+        &self,
+        virtual_address: u64,
+        physical_address: u64,
+        writable: bool,
+        executable: bool,
+        uncacheable: bool,
+        write_through: bool,
+    ) -> Result<(), PagingError> {
+        let end = self
+            .base
+            .checked_add(MAX_FIRMWARE_MAPPING_SIZE)
+            .ok_or(PagingError::AddressOverflow)?;
+        if virtual_address < self.base || virtual_address >= end {
+            return Err(PagingError::InvalidAddress);
+        }
+
+        let mut flags = PAGE_PRESENT;
+        if writable {
+            flags |= PAGE_WRITABLE;
+        }
+        if !executable {
+            flags |= PAGE_NO_EXECUTE;
+        }
+        if uncacheable {
+            flags |= PAGE_CACHE_DISABLE | PAGE_WRITE_THROUGH;
+        } else if write_through {
+            flags |= PAGE_WRITE_THROUGH;
+        }
+        self.mapper
+            .map_page(virtual_address, physical_address, flags)
+    }
+}
+
 /// Inspects a mapping using the current HHDM but a specified PML4 root.
 pub fn inspect_kernel_mapping_from_root(root_physical: u64, virtual_address: u64) -> [u64; 4] {
     let Ok(mapper) = PageMapper::current() else {
