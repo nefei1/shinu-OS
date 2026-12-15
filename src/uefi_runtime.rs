@@ -343,13 +343,27 @@ fn runtime_descriptor_for_address(
     })
 }
 
-fn runtime_descriptor_supported(memory_type: u32, attributes: u64) -> bool {
-    if !matches!(memory_type, 5 | 6 | 11) || (memory_type == 5 && attributes & EFI_MEMORY_XP != 0) {
-        return false;
-    }
+fn runtime_cache_policy(attributes: u64) -> Option<(bool, bool)> {
     let cache_attributes = attributes
         & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
-    cache_attributes.count_ones() == 1 && cache_attributes != EFI_MEMORY_WC
+    if cache_attributes & EFI_MEMORY_WB != 0 {
+        // UEFI descriptors advertise supported cache modes. Prefer WB when
+        // available; OVMF commonly advertises UC|WC|WT|WB together.
+        Some((false, false))
+    } else if cache_attributes & EFI_MEMORY_WT != 0 {
+        Some((false, true))
+    } else if cache_attributes & (EFI_MEMORY_UC | EFI_MEMORY_UCE) != 0 {
+        Some((true, false))
+    } else {
+        // WC requires a PAT entry that the kernel has not configured.
+        None
+    }
+}
+
+fn runtime_descriptor_supported(memory_type: u32, attributes: u64) -> bool {
+    matches!(memory_type, 5 | 6 | 11)
+        && !(memory_type == 5 && attributes & EFI_MEMORY_XP != 0)
+        && runtime_cache_policy(attributes).is_some()
 }
 
 /// Returns the first runtime descriptor rejected by the current permission/cache policy.
@@ -399,15 +413,8 @@ fn map_runtime_descriptors(
         if !runtime_descriptor_supported(memory_type, attributes) {
             return Err(InitializationError::UnsupportedRuntimeDescriptor);
         }
-        let cache_attributes = attributes
-            & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
-        let (uncacheable, write_through) = match cache_attributes {
-            EFI_MEMORY_UC | EFI_MEMORY_UCE => (true, false),
-            EFI_MEMORY_WT => (false, true),
-            EFI_MEMORY_WB => (false, false),
-            EFI_MEMORY_WC => return Err(InitializationError::UnsupportedMemoryAttributes),
-            _ => return Err(InitializationError::UnsupportedMemoryAttributes),
-        };
+        let (uncacheable, write_through) = runtime_cache_policy(attributes)
+            .ok_or(InitializationError::UnsupportedMemoryAttributes)?;
 
         let read_only = attributes & (EFI_MEMORY_WP | EFI_MEMORY_RO) != 0;
         let (writable, executable) = match memory_type {
@@ -694,6 +701,14 @@ pub fn self_test() -> bool {
         return false;
     }
 
+    let all_cache_modes = EFI_MEMORY_RUNTIME
+        | EFI_MEMORY_UC
+        | EFI_MEMORY_WC
+        | EFI_MEMORY_WT
+        | EFI_MEMORY_WB;
+    if runtime_cache_policy(all_cache_modes) != Some((false, false)) {
+        return false;
+    }
     let mut wc = descriptor;
     wc[32..40].copy_from_slice(&(EFI_MEMORY_RUNTIME | EFI_MEMORY_WC).to_le_bytes());
     if parse_memory_map(&wc, wc.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_err()
