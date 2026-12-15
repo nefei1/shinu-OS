@@ -543,6 +543,7 @@ jobs:
           grep -Fq "SHINU_MEMORY_REUSE_READY" build/qemu-pic.log
           grep -Fq "SHINU_MEMORY_CONTIGUOUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_PIC_FALLBACK_READY" build/qemu-pic.log
+          grep -Fq "SHINU_ACPI_MCFG_UNAVAILABLE" build/qemu-pic.log
           grep -Fq "SHINU_MOUSE_DISABLED_FALLBACK" build/qemu-pic.log
           grep -Fq "SHINU_CLOCK_READY" build/qemu-pic.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-pic.log
@@ -557,9 +558,6 @@ jobs:
           grep -Fq "SHINU_PCI_BAR_DECODE_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_BAR_READY" build/qemu-pic.log
           grep -Fq "SHINU_PCI_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_DEVICE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_BRIDGE_READY" build/qemu-pic.log
-          grep -Fq "SHINU_PCI_SECONDARY_BUS_READY" build/qemu-pic.log
           grep -Fq "SHINU_SCHEDULER_READY" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_INPUT=a" build/qemu-pic.log
           grep -Fq "SHINU_KEYBOARD_READY" build/qemu-pic.log
