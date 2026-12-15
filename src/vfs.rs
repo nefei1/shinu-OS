@@ -306,12 +306,12 @@ fn retain_recovery_artifact(
     }
 }
 
-fn reserve_recovery_slot(excluding: usize) -> Result<usize, VfsError> {
+fn reserve_recovery_slot(excluded: &[usize]) -> Result<usize, VfsError> {
     let entries = unsafe { &*TEMPORARY_FILES.0.get() };
     entries
         .iter()
         .enumerate()
-        .position(|(index, entry)| index != excluding && !entry.active)
+        .position(|(index, entry)| !excluded.contains(&index) && !entry.active)
         .ok_or(VfsError::TemporaryRegistryFull)
 }
 
@@ -1465,6 +1465,7 @@ pub fn publish_temporary_file_for_process(
     }
 
     if original_target.is_none() {
+        let recovery_slot = reserve_recovery_slot(&[temporary_slot])?;
         let report = {
             let mut operations = MountedVolumePublicationOps {
                 volume,
@@ -1493,6 +1494,10 @@ pub fn publish_temporary_file_for_process(
                     );
                     retain_recovery_artifact(temporary_slot, temporary_path, identity, owner_pid);
                 }
+                if report.target != PathState::Absent {
+                    let identity = observed_recovery_identity(volume, &mut device, target_path);
+                    retain_recovery_artifact(recovery_slot, target_path, identity, owner_pid);
+                }
                 abi::PUBLICATION_RECOVERY_REQUIRED
             }
         };
@@ -1520,7 +1525,8 @@ pub fn publish_temporary_file_for_process(
     let backup_path = &backup_buffer[..backup_length];
     // Reserve capacity before the first namespace mutation so every surviving
     // candidate can be retained even if rollback itself fails.
-    let recovery_slot = reserve_recovery_slot(temporary_slot)?;
+    let recovery_slot = reserve_recovery_slot(&[temporary_slot])?;
+    let target_recovery_slot = reserve_recovery_slot(&[temporary_slot, recovery_slot])?;
 
     let report = {
         let mut operations = MountedVolumePublicationOps {
@@ -1567,6 +1573,15 @@ pub fn publish_temporary_file_for_process(
             if report.backup != PathState::Absent {
                 let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
                 retain_recovery_artifact(recovery_slot, backup_path, backup_identity, owner_pid);
+            }
+            if report.target != PathState::Absent {
+                let target_identity = observed_recovery_identity(volume, &mut device, target_path);
+                retain_recovery_artifact(
+                    target_recovery_slot,
+                    target_path,
+                    target_identity,
+                    owner_pid,
+                );
             }
             (abi::PUBLICATION_RECOVERY_REQUIRED, Some(backup_path))
         }
