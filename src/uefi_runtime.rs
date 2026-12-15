@@ -451,15 +451,23 @@ fn map_runtime_descriptors(
                 let hhdm_address = hhdm_offset
                     .checked_add(physical)
                     .ok_or(InitializationError::InvalidMemoryMap)?;
-                paging::protect_firmware_page(
-                    hhdm_address,
-                    physical,
-                    true,
-                    false,
-                    uncacheable,
-                    write_through,
-                )
-                .map_err(|_| InitializationError::RuntimeMappingFailed)?;
+                match paging::current_translation(hhdm_address) {
+                    Ok(Some(mapped_physical)) if mapped_physical == physical => {
+                        paging::protect_firmware_page(
+                            hhdm_address,
+                            physical,
+                            true,
+                            false,
+                            uncacheable,
+                            write_through,
+                        )
+                        .map_err(|_| InitializationError::RuntimeMappingFailed)?;
+                    }
+                    Ok(None) => {}
+                    Ok(Some(_)) | Err(_) => {
+                        return Err(InitializationError::RuntimeMappingFailed);
+                    }
+                }
             }
         }
     }
@@ -629,39 +637,19 @@ pub fn initialize(
         return Err(InitializationError::InvalidRuntimeServicesTable);
     }
 
-    // Validate all descriptors before mutating any page-table entry.
+    // Validate every descriptor before allocating or mutating runtime mappings.
+    // The HHDM need not cover every firmware runtime page: the dedicated
+    // runtime region below provides the mappings required by SetVirtualAddressMap.
     for descriptor in bytes.chunks_exact(descriptor_size) {
         let attributes = read_u64(descriptor, 32).ok_or(InitializationError::InvalidMemoryMap)?;
         if attributes & EFI_MEMORY_RUNTIME == 0 {
             continue;
         }
         let memory_type = read_u32(descriptor, 0).ok_or(InitializationError::InvalidMemoryMap)?;
-        if memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
-            continue;
-        }
-        if !runtime_descriptor_supported(memory_type, attributes) {
+        if memory_type != EFI_MEMORY_MAPPED_IO_PORT_SPACE
+            && !runtime_descriptor_supported(memory_type, attributes)
+        {
             return Err(InitializationError::UnsupportedRuntimeDescriptor);
-        }
-        let physical_start =
-            read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
-        let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
-        let length = page_count
-            .checked_mul(EFI_PAGE_SIZE)
-            .ok_or(InitializationError::InvalidMemoryMap)?;
-        let end = physical_start
-            .checked_add(length)
-            .ok_or(InitializationError::InvalidMemoryMap)?;
-        let mut page = physical_start;
-        while page < end {
-            let virtual_address = hhdm_offset
-                .checked_add(page)
-                .ok_or(InitializationError::InvalidMemoryMap)?;
-            if paging::current_translation(virtual_address).ok().flatten() != Some(page) {
-                return Err(InitializationError::RuntimeMappingFailed);
-            }
-            page = page
-                .checked_add(EFI_PAGE_SIZE)
-                .ok_or(InitializationError::InvalidMemoryMap)?;
         }
     }
 
