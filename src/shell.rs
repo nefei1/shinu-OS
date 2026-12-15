@@ -13,8 +13,8 @@ const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecoveryReason {
     NoRootVolume, BlockDeviceUnavailable, JfsMountFailed, Fat32MountFailed,
-    PartitionTableInvalid, ReadOnlyStorage, ProvisioningUnavailable,
-    ProvisioningIncomplete, BootstrapFailed, UserShellMissing, UserShellInvalid,
+    PartitionTableInvalid, NoEligibleExtent, StaleProvisioningPlan, ReadOnlyStorage,
+    ProvisioningUnavailable, ProvisioningIncomplete, BootstrapFailed, UserShellMissing, UserShellInvalid,
     UserShellLoadFailed, UserShellStartFailed, UserShellWaitFailed, UserShellExited,
 }
 impl RecoveryReason {
@@ -25,6 +25,8 @@ impl RecoveryReason {
             Self::JfsMountFailed => b"JFS_MOUNT_FAILED",
             Self::Fat32MountFailed => b"FAT32_MOUNT_FAILED",
             Self::PartitionTableInvalid => b"PARTITION_TABLE_INVALID",
+            Self::NoEligibleExtent => b"NO_ELIGIBLE_ROOT_EXTENT",
+            Self::StaleProvisioningPlan => b"STALE_PROVISIONING_PLAN",
             Self::ReadOnlyStorage => b"READ_ONLY_STORAGE",
             Self::ProvisioningUnavailable => b"PROVISIONING_UNAVAILABLE",
             Self::ProvisioningIncomplete => b"PROVISIONING_INCOMPLETE",
@@ -44,6 +46,8 @@ impl RecoveryReason {
             Self::JfsMountFailed => b"An existing JFS root volume could not be mounted; it was not reformatted.",
             Self::Fat32MountFailed => b"An existing FAT32 compatibility volume could not be mounted; it was not reformatted.",
             Self::PartitionTableInvalid => b"The partition table could not be validated; disk contents were left unchanged.",
+            Self::NoEligibleExtent => b"No safe free partition extent is available; disk contents were left unchanged.",
+            Self::StaleProvisioningPlan => b"The disk changed after the provisioning plan was displayed; no stale plan was committed.",
             Self::ReadOnlyStorage => b"The storage device is read-only; provisioning was not attempted.",
             Self::ProvisioningUnavailable => b"Safe root provisioning is unavailable; disk contents were left unchanged.",
             Self::ProvisioningIncomplete => b"Root provisioning failed after a commit; automatic formatting is disabled.",
@@ -552,9 +556,19 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                     serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
                     return StorageStartupOutcome::RecoveryRequired(RecoveryReason::ReadOnlyStorage);
                 }
-                Err(vfs::VfsError::Partition(_)) => {
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::InvalidTable
+                    | crate::partition_provision::ProvisionError::DegradedGpt)) => {
                     serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
                     return StorageStartupOutcome::RecoveryRequired(RecoveryReason::PartitionTableInvalid);
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::NoFreeExtent
+                    | crate::partition_provision::ProvisionError::NoFreeEntry)) => {
+                    serial_write(b"No safe free partition extent is available; disk left unchanged.\r\n");
+                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::NoEligibleExtent);
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::Block(_))) => {
+                    serial_write(b"Block storage I/O failed during partition inspection; disk left unchanged.\r\n");
+                    return StorageStartupOutcome::RecoveryRequired(RecoveryReason::BlockDeviceUnavailable);
                 }
                 Err(_) => {
                     serial_write(b"Safe JFS provisioning is unavailable; disk left unchanged.\r\n");
@@ -566,6 +580,10 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
             match info.table {
                 crate::partition_provision::PartitionTable::Mbr => serial_write(b"MBR\r\n"),
                 crate::partition_provision::PartitionTable::Gpt => serial_write(b"GPT\r\n"),
+            }
+            if info.maximum_sectors == 0 {
+                serial_write(b"No safe free partition extent is available; disk left unchanged.\r\n");
+                return StorageStartupOutcome::RecoveryRequired(RecoveryReason::NoEligibleExtent);
             }
             serial_write(b"Largest eligible contiguous free extent: ");
             serial_write_u64(info.maximum_gib_hundredths / 100);
@@ -624,6 +642,18 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 Ok(info) => {
                     report_mounted_root(info, true);
                     StorageStartupOutcome::ProvisionedRoot
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::StalePlan)) => {
+                    serial_write(b"The disk changed after the provisioning plan was displayed; no stale plan was committed.\r\n");
+                    StorageStartupOutcome::RecoveryRequired(RecoveryReason::StaleProvisioningPlan)
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::VerificationFailed)) => {
+                    serial_write(b"Partition metadata verification failed; provisioning state is uncertain and automatic retry is disabled.\r\n");
+                    StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
+                }
+                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::Block(_))) => {
+                    serial_write(b"Block storage I/O failed during partition commit; automatic retry is disabled.\r\n");
+                    StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
                 }
                 Err(vfs::VfsError::ProvisioningIncompleteJfs(_)) => {
                     serial_write(b"JFS formatting failed after partition commit. The disk may contain an incomplete filesystem; no automatic retry will be attempted.\r\n");
@@ -2684,9 +2714,14 @@ fn run_user_shell_if_available() -> UserShellOutcome {
     crate::scheduler::reap_terminated_tasks();
     let mut file = match vfs::open(b"/bin/sh.elf") {
         Ok(file) => file,
-        Err(_) => {
-            serial_write(b"User shell /bin/sh.elf is unavailable; using kernel shell.\r\n");
+        Err(vfs::VfsError::Jfs(crate::jfs::Error::NotFound))
+        | Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotFound)) => {
+            serial_write(b"User shell /bin/sh.elf is missing; using kernel shell.\r\n");
             return UserShellOutcome::Missing;
+        }
+        Err(_) => {
+            serial_write(b"User shell /bin/sh.elf could not be opened; using kernel shell.\r\n");
+            return UserShellOutcome::LoadFailed;
         }
     };
     let file_size = match usize::try_from(file.size()) {
