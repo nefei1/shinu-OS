@@ -2,8 +2,7 @@ RUST_TOOLCHAIN ?= nightly-2026-06-07
 RUST_TARGET ?= x86_64-unknown-none
 BUILD_PROFILE ?= release
 
-# Limine v12.11.3 is the first pinned bootloader release in this project
-# that accepts the kernel's requested Limine Base Revision 6.
+# Limine v12.11.3 supports the kernel's requested Limine Base Revision 6.
 LIMINE_VERSION ?= 12.11.3
 LIMINE_URL ?= https://github.com/Limine-Bootloader/Limine/releases/download/v$(LIMINE_VERSION)/limine-$(LIMINE_VERSION).tar.gz
 LIMINE_SHA256 ?= cd64a0987cb6ee91a9f66bc0d3ebd207d08e53e5cf1c6bf9e72bcfbb0033ab97
@@ -63,7 +62,7 @@ limine:
 		mkdir -p build "$(dir $(LIMINE_DIR))"; \
 		archive="build/limine-$(LIMINE_VERSION).tar.gz"; \
 		curl --proto '=https' --tlsv1.2 --fail --location --retry 3 "$(LIMINE_URL)" -o "$archive"; \
-		printf '%s  %s\\n' "$(LIMINE_SHA256)" "$archive" | sha256sum --check; \
+		printf '%s  %s\n' "$(LIMINE_SHA256)" "$archive" | sha256sum --check; \
 		temporary="$(mktemp -d)"; \
 		trap 'rm -rf "$temporary"' EXIT; \
 		tar -xzf "$archive" -C "$temporary"; \
