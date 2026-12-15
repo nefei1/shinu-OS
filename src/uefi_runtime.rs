@@ -73,15 +73,21 @@ pub struct RuntimeServicesInfo {
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?))
+    Some(u64::from_le_bytes(
+        bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?,
+    ))
 }
 
 fn write_u64(bytes: &mut [u8], offset: usize, value: u64) -> Result<(), ()> {
-    let destination = bytes.get_mut(offset..offset.checked_add(8).ok_or(())?).ok_or(())?;
+    let destination = bytes
+        .get_mut(offset..offset.checked_add(8).ok_or(())?)
+        .ok_or(())?;
     destination.copy_from_slice(&value.to_le_bytes());
     Ok(())
 }
@@ -279,8 +285,8 @@ fn validate_table_header(
         .and_then(|value| usize::try_from(value).ok())
         .filter(|value| *value >= minimum_size && *value <= MAX_EFI_TABLE_SIZE)
         .ok_or(InitializationError::InvalidSystemTable)?;
-    let expected_crc = read_table_u32(address, 16)
-        .ok_or(InitializationError::InvalidSystemTable)?;
+    let expected_crc =
+        read_table_u32(address, 16).ok_or(InitializationError::InvalidSystemTable)?;
     if table_crc32(address, size) != Some(expected_crc) {
         return Err(InitializationError::InvalidSystemTable);
     }
@@ -332,8 +338,7 @@ fn map_runtime_descriptors(
         let memory_type = read_u32(descriptor, 0).ok_or(InitializationError::InvalidMemoryMap)?;
         let physical_start =
             read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
-        let page_count =
-            read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
+        let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
 
         let cache_attributes = attributes
             & (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
@@ -377,8 +382,7 @@ fn map_runtime_descriptors(
     Ok(())
 }
 
-type SetVirtualAddressMap =
-    unsafe extern "efiapi" fn(usize, usize, u32, *mut u8) -> usize;
+type SetVirtualAddressMap = unsafe extern "efiapi" fn(usize, usize, u32, *mut u8) -> usize;
 
 fn prepare_virtual_map(
     bytes: &[u8],
@@ -391,9 +395,8 @@ fn prepare_virtual_map(
         .ok_or(InitializationError::InvalidMemoryMap)?
         / core::mem::size_of::<u64>();
     let mut words = vec![0u64; word_count];
-    let map_bytes = unsafe {
-        core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), bytes.len())
-    };
+    let map_bytes =
+        unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), bytes.len()) };
     map_bytes.copy_from_slice(bytes);
 
     for descriptor in map_bytes.chunks_exact_mut(descriptor_size) {
@@ -437,11 +440,9 @@ pub fn initialize(
         EFI_SYSTEM_TABLE_MIN_SIZE,
     )?;
 
-    let runtime_services_raw = read_table_u64(
-        system_table,
-        EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET,
-    )
-    .ok_or(InitializationError::InvalidSystemTable)?;
+    let runtime_services_raw =
+        read_table_u64(system_table, EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET)
+            .ok_or(InitializationError::InvalidSystemTable)?;
     let runtime_services = resolve_firmware_pointer(runtime_services_raw, hhdm_offset)
         .ok_or(InitializationError::InvalidRuntimeServicesTable)?;
     validate_table_header(
@@ -463,12 +464,8 @@ pub fn initialize(
         .ok()
         .flatten()
         .ok_or(InitializationError::InvalidRuntimeServicesTable)?;
-    if !runtime_descriptor_for_address(
-        bytes,
-        descriptor_size,
-        set_virtual_address_map_physical,
-        5,
-    ) {
+    if !runtime_descriptor_for_address(bytes, descriptor_size, set_virtual_address_map_physical, 5)
+    {
         return Err(InitializationError::InvalidRuntimeServicesTable);
     }
 
@@ -504,8 +501,7 @@ pub fn initialize(
         }
         let physical_start =
             read_u64(descriptor, 8).ok_or(InitializationError::InvalidMemoryMap)?;
-        let page_count =
-            read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
+        let page_count = read_u64(descriptor, 24).ok_or(InitializationError::InvalidMemoryMap)?;
         let length = page_count
             .checked_mul(EFI_PAGE_SIZE)
             .ok_or(InitializationError::InvalidMemoryMap)?;
@@ -555,11 +551,9 @@ pub fn initialize(
         EFI_SYSTEM_TABLE_MIN_SIZE,
     )
     .map_err(|_| InitializationError::InvalidConvertedRuntimeServices)?;
-    let converted_runtime_services_raw = read_table_u64(
-        system_table,
-        EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET,
-    )
-    .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
+    let converted_runtime_services_raw =
+        read_table_u64(system_table, EFI_SYSTEM_TABLE_RUNTIME_SERVICES_OFFSET)
+            .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
     let converted_runtime_services =
         resolve_firmware_pointer(converted_runtime_services_raw, hhdm_offset)
             .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
@@ -607,16 +601,11 @@ pub fn self_test() -> bool {
     descriptor[24..32].copy_from_slice(&2u64.to_le_bytes());
     descriptor[32..40].copy_from_slice(&(EFI_MEMORY_RUNTIME | EFI_MEMORY_WB).to_le_bytes());
 
-    let Ok(info) = parse_memory_map(
-        &descriptor,
-        descriptor.len(),
-        EFI_MEMORY_DESCRIPTOR_VERSION,
-    ) else {
+    let Ok(info) = parse_memory_map(&descriptor, descriptor.len(), EFI_MEMORY_DESCRIPTOR_VERSION)
+    else {
         return false;
     };
-    if info.descriptor_count != 1
-        || info.runtime_region_count != 1
-        || info.runtime_page_count != 2
+    if info.descriptor_count != 1 || info.runtime_region_count != 1 || info.runtime_page_count != 2
     {
         return false;
     }
@@ -635,26 +624,14 @@ pub fn self_test() -> bool {
 
     let mut port_space = descriptor;
     port_space[0..4].copy_from_slice(&12u32.to_le_bytes());
-    if parse_memory_map(
-        &port_space,
-        port_space.len(),
-        EFI_MEMORY_DESCRIPTOR_VERSION,
-    )
-    .is_ok()
-    {
+    if parse_memory_map(&port_space, port_space.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_ok() {
         return false;
     }
 
     let mut overflow = descriptor;
     overflow[8..16].copy_from_slice(&(u64::MAX & !(EFI_PAGE_SIZE - 1)).to_le_bytes());
     overflow[24..32].copy_from_slice(&1u64.to_le_bytes());
-    if parse_memory_map(
-        &overflow,
-        overflow.len(),
-        EFI_MEMORY_DESCRIPTOR_VERSION,
-    )
-    .is_ok()
-    {
+    if parse_memory_map(&overflow, overflow.len(), EFI_MEMORY_DESCRIPTOR_VERSION).is_ok() {
         return false;
     }
 
