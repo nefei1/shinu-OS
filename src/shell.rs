@@ -556,17 +556,23 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                     serial_write(b"Storage device is read-only; disk left unchanged.\r\n");
                     return StorageStartupOutcome::RecoveryRequired(RecoveryReason::ReadOnlyStorage);
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::InvalidTable
-                    | crate::partition_provision::ProvisionError::DegradedGpt)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::InvalidTable
+                    | crate::partition_provision::ProvisionError::DegradedGpt,
+                )) => {
                     serial_write(b"Partition table validation failed; disk left unchanged.\r\n");
                     return StorageStartupOutcome::RecoveryRequired(RecoveryReason::PartitionTableInvalid);
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::NoFreeExtent
-                    | crate::partition_provision::ProvisionError::NoFreeEntry)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::NoFreeExtent
+                    | crate::partition_provision::ProvisionError::NoFreeEntry,
+                )) => {
                     serial_write(b"No safe free partition extent is available; disk left unchanged.\r\n");
                     return StorageStartupOutcome::RecoveryRequired(RecoveryReason::NoEligibleExtent);
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::Block(_))) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::Block(_),
+                )) => {
                     serial_write(b"Block storage I/O failed during partition inspection; disk left unchanged.\r\n");
                     return StorageStartupOutcome::RecoveryRequired(RecoveryReason::BlockDeviceUnavailable);
                 }
@@ -643,11 +649,15 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                     report_mounted_root(info, true);
                     StorageStartupOutcome::ProvisionedRoot
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::StalePlan)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::StalePlan,
+                )) => {
                     serial_write(b"The disk changed after the provisioning plan was displayed; no stale plan was committed.\r\n");
                     StorageStartupOutcome::RecoveryRequired(RecoveryReason::StaleProvisioningPlan)
                 }
-                Err(vfs::VfsError::Provisioning(crate::partition_provision::ProvisionError::VerificationFailed)) => {
+                Err(vfs::VfsError::Provisioning(
+                    crate::partition_provision::ProvisionError::VerificationFailed,
+                )) => {
                     serial_write(b"Partition metadata verification failed; provisioning state is uncertain and automatic retry is disabled.\r\n");
                     StorageStartupOutcome::RecoveryRequired(RecoveryReason::ProvisioningIncomplete)
                 }
