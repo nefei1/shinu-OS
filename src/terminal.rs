@@ -1,5 +1,8 @@
 use core::cell::UnsafeCell;
 
+#[path = "../abi/terminal_cursor.rs"]
+mod cursor;
+
 use limine::framebuffer::Framebuffer;
 
 use crate::graphics::{FramebufferInfo, Graphics, VideoError};
@@ -136,8 +139,8 @@ impl Terminal {
     }
 
     fn new_line(&mut self) {
-        self.cursor_x = 16;
-        self.cursor_y = self.cursor_y.saturating_add(CELL_HEIGHT);
+        (self.cursor_x, self.cursor_y) =
+            cursor::next_line(self.cursor_y, 16, CELL_HEIGHT);
 
         if self.cursor_y.saturating_add(CELL_HEIGHT) > self.graphics.height() {
             self.scroll();
@@ -145,7 +148,7 @@ impl Terminal {
     }
 
     fn put_character(&mut self, character: u8) {
-        if self.cursor_x.saturating_add(CELL_WIDTH) > self.graphics.width() {
+        if cursor::needs_wrap(self.cursor_x, self.graphics.width(), CELL_WIDTH) {
             self.new_line();
         }
 
@@ -160,14 +163,19 @@ impl Terminal {
     }
 
     fn backspace(&mut self) {
-        if self.cursor_x >= 16 + CELL_WIDTH {
-            self.cursor_x -= CELL_WIDTH;
-        } else if self.cursor_y >= CONTENT_TOP + 8 + CELL_HEIGHT {
-            self.cursor_y -= CELL_HEIGHT;
-            self.cursor_x = self.graphics.width().saturating_sub(CELL_WIDTH);
-        } else {
+        let Some((cursor_x, cursor_y)) = cursor::backspace_position(
+            self.cursor_x,
+            self.cursor_y,
+            self.graphics.width(),
+            16,
+            CELL_WIDTH,
+            CONTENT_TOP + 8,
+            CELL_HEIGHT,
+        ) else {
             return;
-        }
+        };
+        self.cursor_x = cursor_x;
+        self.cursor_y = cursor_y;
         self.fill_rect(
             self.cursor_x,
             self.cursor_y,

@@ -2,7 +2,13 @@ use alloc::string::String;
 
 #[path = "vfs_publication.rs"]
 mod publication;
+#[path = "vfs_temporary.rs"]
+mod temporary;
 use self::publication::{PathState, PublicationOps, PublicationOutcome};
+use self::temporary::{
+    TemporaryFileEntry, TEMPORARY_CLEANUP_RETRIES, TEMPORARY_FILE_CAPACITY,
+    TEMPORARY_PATH_CAPACITY,
+};
 
 use core::{
     cell::UnsafeCell,
@@ -39,9 +45,6 @@ static VFS_LOCK: AtomicBool = AtomicBool::new(false);
 const OPEN_FILE_CAPACITY: usize = 64;
 
 const OPEN_DIRECTORY_CAPACITY: usize = 64;
-const TEMPORARY_FILE_CAPACITY: usize = 16;
-const TEMPORARY_PATH_CAPACITY: usize = 256;
-const TEMPORARY_CLEANUP_RETRIES: u8 = 3;
 static TEMPORARY_BACKUP_SEQUENCE: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(1);
 
@@ -54,32 +57,9 @@ enum FileIdentity {
     Jfs(jfs::ObjectIdentity),
 }
 
-#[derive(Clone, Copy)]
-struct TemporaryFileEntry {
-    active: bool,
-    owner_pid: u64,
-    path: [u8; TEMPORARY_PATH_CAPACITY],
-    path_length: usize,
-    identity: Option<FileIdentity>,
-    cleanup_retries: u8,
-    quarantined: bool,
-    recovery_artifact: bool,
-}
-
-impl TemporaryFileEntry {
-    const EMPTY: Self = Self {
-        active: false,
-        owner_pid: 0,
-        path: [0; TEMPORARY_PATH_CAPACITY],
-        path_length: 0,
-        identity: None,
-        cleanup_retries: 0,
-        quarantined: false,
-        recovery_artifact: false,
-    };
-}
-
-struct TemporaryFileRegistry(UnsafeCell<[TemporaryFileEntry; TEMPORARY_FILE_CAPACITY]>);
+struct TemporaryFileRegistry(
+    UnsafeCell<[TemporaryFileEntry<FileIdentity>; TEMPORARY_FILE_CAPACITY]>,
+);
 
 // The registry is protected by VFS_LOCK; no storage I/O occurs under a separate registry lock.
 unsafe impl Sync for TemporaryFileRegistry {}
@@ -274,44 +254,29 @@ fn is_directory_open(identity: DirectoryIdentity) -> bool {
 }
 
 fn find_temporary_file(path: &[u8]) -> Option<usize> {
-    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
-    entries.iter().position(|entry| {
-        entry.active && entry.path_length == path.len() && &entry.path[..entry.path_length] == path
-    })
+    temporary::find_path(unsafe { &*TEMPORARY_FILES.0.get() }, path)
 }
 
 fn find_temporary_identity(identity: FileIdentity) -> Option<usize> {
-    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
-    entries
-        .iter()
-        .position(|entry| entry.active && entry.identity == Some(identity))
+    temporary::find_identity(unsafe { &*TEMPORARY_FILES.0.get() }, identity)
 }
 
-fn retain_recovery_artifact(
-    slot: usize,
-    path: &[u8],
-    identity: Option<FileIdentity>,
-    owner_pid: u64,
-) {
-    let mut entry = TemporaryFileEntry::EMPTY;
-    entry.active = true;
-    entry.owner_pid = owner_pid;
-    entry.path[..path.len()].copy_from_slice(path);
-    entry.path_length = path.len();
-    entry.identity = identity;
-    entry.quarantined = true;
-    entry.recovery_artifact = true;
+fn reserve_temporary_slot() -> Option<usize> {
+    temporary::reserve_slot(unsafe { &*TEMPORARY_FILES.0.get() })
+}
+
+fn retain_recovery_artifact(slot: usize, path: &[u8], identity: Option<FileIdentity>) {
+    let Some(entry) = TemporaryFileEntry::recovery_artifact(path, identity) else {
+        crate::serial_write(b"SHINU_RECOVERY_ARTIFACT_PATH_INVALID\\r\\n");
+        return;
+    };
     unsafe {
         (&mut *TEMPORARY_FILES.0.get())[slot] = entry;
     }
 }
 
 fn reserve_recovery_slot(excluded: &[usize]) -> Result<usize, VfsError> {
-    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
-    entries
-        .iter()
-        .enumerate()
-        .position(|(index, entry)| !excluded.contains(&index) && !entry.active)
+    temporary::reserve_slot_except(unsafe { &*TEMPORARY_FILES.0.get() }, excluded)
         .ok_or(VfsError::TemporaryRegistryFull)
 }
 
@@ -340,10 +305,8 @@ fn quarantine_temporary_file(slot: usize) {
 
 fn retry_temporary_cleanup(slot: usize) -> bool {
     let entries = unsafe { &mut *TEMPORARY_FILES.0.get() };
-    let retries = entries[slot].cleanup_retries.saturating_add(1);
-    entries[slot].cleanup_retries = retries;
-    if retries >= TEMPORARY_CLEANUP_RETRIES {
-        quarantine_temporary_file(slot);
+    if temporary::cleanup_retry_exhausted(&mut entries[slot], TEMPORARY_CLEANUP_RETRIES) {
+        crate::serial_write(b"SHINU_TEMP_CLEANUP_QUARANTINED\\r\\n");
         true
     } else {
         false
@@ -1025,17 +988,16 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
         .ok_or(VfsError::NotMounted)?;
+    let write_access = access & open_handle_abi::ACCESS_WRITE != 0;
     if let Some(temporary_slot) = find_temporary_file(path) {
         let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
         let current_identity = volume.file_identity(&mut VirtioBlockDevice, path)?;
-        if Some(current_identity) != entry.identity {
-            return Err(VfsError::PermissionDenied);
-        }
-        if entry.recovery_artifact {
-            if access & open_handle_abi::ACCESS_WRITE != 0 || entry.identity.is_none() {
-                return Err(VfsError::PermissionDenied);
-            }
-        } else if entry.owner_pid != owner_pid || entry.quarantined {
+        if !temporary::allows_open(
+            &entry,
+            owner_pid,
+            entry.identity == Some(current_identity),
+            write_access,
+        ) {
             return Err(VfsError::PermissionDenied);
         }
     }
@@ -1044,11 +1006,8 @@ pub fn open_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File,
     let identity = inner.identity(volume);
     if let Some(temporary_slot) = find_temporary_identity(identity) {
         let entry = unsafe { (&*TEMPORARY_FILES.0.get())[temporary_slot] };
-        if entry.recovery_artifact {
-            if access & open_handle_abi::ACCESS_WRITE != 0 || entry.identity != Some(identity) {
-                return Err(VfsError::PermissionDenied);
-            }
-        } else if entry.owner_pid != owner_pid || entry.quarantined {
+        if !temporary::allows_open(&entry, owner_pid, entry.identity == Some(identity), write_access)
+        {
             return Err(VfsError::PermissionDenied);
         }
     }
@@ -1078,11 +1037,7 @@ pub fn create_temporary_for_process(
     if find_temporary_file(path).is_some() {
         return Err(VfsError::Busy);
     }
-    let entries = unsafe { &*TEMPORARY_FILES.0.get() };
-    let temporary_slot = entries
-        .iter()
-        .position(|entry| !entry.active)
-        .ok_or(VfsError::TemporaryRegistryFull)?;
+    let temporary_slot = reserve_temporary_slot().ok_or(VfsError::TemporaryRegistryFull)?;
     let open_slot = find_free_open_file_slot()?;
     let volume = unsafe { &mut *MOUNT.0.get() }
         .as_mut()
@@ -1190,7 +1145,9 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
                 }
                 continue;
             }
-            Ok(current) if current != identity => {
+            Ok(current)
+                if !temporary::cleanup_identity_matches(Some(identity), Some(current)) =>
+            {
                 quarantine_temporary_file(slot);
                 continue;
             }
@@ -1210,7 +1167,11 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
             Err(error) if is_not_found(error) => unsafe {
                 (&mut *TEMPORARY_FILES.0.get())[slot] = TemporaryFileEntry::EMPTY;
             },
-            Ok(current) if current != identity => quarantine_temporary_file(slot),
+            Ok(current)
+                if !temporary::cleanup_identity_matches(Some(identity), Some(current)) =>
+            {
+                quarantine_temporary_file(slot)
+            }
             _ => complete &= retry_temporary_cleanup(slot),
         }
     }
@@ -1488,11 +1449,11 @@ pub fn publish_temporary_file_for_process(
                     }
                 } else {
                     let identity = observed_recovery_identity(volume, &mut device, temporary_path);
-                    retain_recovery_artifact(temporary_slot, temporary_path, identity, owner_pid);
+                    retain_recovery_artifact(temporary_slot, temporary_path, identity);
                 }
                 if report.target != PathState::Absent {
                     let identity = observed_recovery_identity(volume, &mut device, target_path);
-                    retain_recovery_artifact(recovery_slot, target_path, identity, owner_pid);
+                    retain_recovery_artifact(recovery_slot, target_path, identity);
                 }
                 abi::PUBLICATION_RECOVERY_REQUIRED
             }
@@ -1549,7 +1510,7 @@ pub fn publish_temporary_file_for_process(
                 (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = TemporaryFileEntry::EMPTY;
             }
             let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
-            retain_recovery_artifact(recovery_slot, backup_path, backup_identity, owner_pid);
+            retain_recovery_artifact(recovery_slot, backup_path, backup_identity);
             (abi::PUBLICATION_PUBLISHED_WITH_BACKUP, Some(backup_path))
         }
         PublicationOutcome::NotPublished => (abi::PUBLICATION_NOT_PUBLISHED, None),
@@ -1564,21 +1525,19 @@ pub fn publish_temporary_file_for_process(
                 retain_recovery_artifact(
                     temporary_slot,
                     temporary_path,
-                    staged_identity,
-                    owner_pid,
+                    staged_identity
                 );
             }
             if report.backup != PathState::Absent {
                 let backup_identity = observed_recovery_identity(volume, &mut device, backup_path);
-                retain_recovery_artifact(recovery_slot, backup_path, backup_identity, owner_pid);
+                retain_recovery_artifact(recovery_slot, backup_path, backup_identity);
             }
             if report.target != PathState::Absent {
                 let target_identity = observed_recovery_identity(volume, &mut device, target_path);
                 retain_recovery_artifact(
                     target_recovery_slot,
                     target_path,
-                    target_identity,
-                    owner_pid,
+                    target_identity
                 );
             }
             (abi::PUBLICATION_RECOVERY_REQUIRED, Some(backup_path))
@@ -1640,8 +1599,17 @@ pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError
         return Err(VfsError::NotMounted);
     }
 
-    if find_temporary_file(source_path).is_some() || find_temporary_file(destination_path).is_some()
-    {
+    let source_path_slot = find_temporary_file(source_path);
+    if let Some(slot) = source_path_slot {
+        let entry = unsafe { (&*TEMPORARY_FILES.0.get())[slot] };
+        if !entry.recovery_artifact {
+            return Err(VfsError::Busy);
+        }
+        if entry.identity.is_none() {
+            return Err(VfsError::PermissionDenied);
+        }
+    }
+    if find_temporary_file(destination_path).is_some() {
         return Err(VfsError::Busy);
     }
     let volume = unsafe { &mut *MOUNT.0.get() }
@@ -1649,8 +1617,19 @@ pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError
         .ok_or(VfsError::NotMounted)?;
     let mut device = VirtioBlockDevice;
     let mut source = volume.open(&mut device, source_path)?;
-    if find_temporary_identity(source.identity(volume)).is_some() {
-        return Err(VfsError::Busy);
+    let source_identity = source.identity(volume);
+    if let Some(slot) = source_path_slot {
+        let entry = unsafe { (&*TEMPORARY_FILES.0.get())[slot] };
+        if !temporary::allows_copy_source(&entry, entry.identity == Some(source_identity)) {
+            quarantine_temporary_file(slot);
+            return Err(VfsError::PermissionDenied);
+        }
+    }
+    if let Some(slot) = find_temporary_identity(source_identity) {
+        let entry = unsafe { (&*TEMPORARY_FILES.0.get())[slot] };
+        if !temporary::allows_copy_source(&entry, entry.identity == Some(source_identity)) {
+            return Err(VfsError::Busy);
+        }
     }
     if let Ok(identity) = volume.file_identity(&mut device, destination_path) {
         if find_temporary_identity(identity).is_some() {

@@ -1,8 +1,21 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PathState {
-    Present,
+pub enum PathState<Identity> {
+    Present(Identity),
     Absent,
     Unknown,
+}
+
+impl<Identity: Copy> PathState<Identity> {
+    pub fn identity(self) -> Option<Identity> {
+        match self {
+            Self::Present(identity) => Some(identity),
+            Self::Absent | Self::Unknown => None,
+        }
+    }
+
+    pub fn is_absent(self) -> bool {
+        matches!(self, Self::Absent)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,15 +27,17 @@ pub enum PublicationOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PublicationReport {
+pub struct PublicationReport<Identity> {
     pub outcome: PublicationOutcome,
-    pub staged: PathState,
-    pub target: PathState,
-    pub backup: PathState,
+    pub staged: PathState<Identity>,
+    pub target: PathState<Identity>,
+    pub backup: PathState<Identity>,
 }
 
 pub trait PublicationOps {
-    fn path_state(&mut self, path: &[u8]) -> PathState;
+    type Identity: Copy + Eq;
+
+    fn path_state(&mut self, path: &[u8]) -> PathState<Self::Identity>;
     fn rename(&mut self, source: &[u8], destination: &[u8]) -> Result<(), ()>;
     fn remove_file(&mut self, path: &[u8]) -> Result<(), ()>;
 }
@@ -33,7 +48,7 @@ fn report<Ops: PublicationOps>(
     target_path: &[u8],
     backup_path: Option<&[u8]>,
     outcome: PublicationOutcome,
-) -> PublicationReport {
+) -> PublicationReport<Ops::Identity> {
     PublicationReport {
         outcome,
         staged: ops.path_state(temporary_path),
@@ -44,23 +59,49 @@ fn report<Ops: PublicationOps>(
 
 /// Publishes a closed staged file while classifying every namespace transition.
 ///
-/// Backend return codes are advisory: after each rename/removal, the observed
-/// namespace decides whether the operation committed, rolled back, or needs
-/// manual recovery.
+/// The caller supplies the identities verified while holding the VFS namespace
+/// lock. Backend return codes are advisory: after each operation, the observed
+/// path identities decide whether the move committed, rolled back, or needs
+/// manual recovery. FAT32 may issue a new directory-entry identity on rename;
+/// the identity observed at each destination becomes the expected identity for
+/// the next transition.
 pub fn publish<Ops: PublicationOps>(
     ops: &mut Ops,
     temporary_path: &[u8],
     target_path: &[u8],
     backup_path: Option<&[u8]>,
-    target_was_present: bool,
-) -> PublicationReport {
-    if !target_was_present {
+    staged_identity: Ops::Identity,
+    original_target_identity: Option<Ops::Identity>,
+) -> PublicationReport<Ops::Identity> {
+    let staged_before = ops.path_state(temporary_path);
+    let target_before = ops.path_state(target_path);
+    let expected_target = original_target_identity
+        .map_or(PathState::Absent, PathState::Present);
+
+    if staged_before != PathState::Present(staged_identity)
+        || target_before != expected_target
+        || original_target_identity == Some(staged_identity)
+    {
+        return report(
+            ops,
+            temporary_path,
+            target_path,
+            backup_path,
+            PublicationOutcome::RecoveryRequired,
+        );
+    }
+
+    let Some(original_target_identity) = original_target_identity else {
         let _ = ops.rename(temporary_path, target_path);
         let staged = ops.path_state(temporary_path);
         let target = ops.path_state(target_path);
         let outcome = match (staged, target) {
-            (PathState::Absent, PathState::Present) => PublicationOutcome::Published,
-            (PathState::Present, PathState::Absent) => PublicationOutcome::NotPublished,
+            (PathState::Absent, PathState::Present(_)) => PublicationOutcome::Published,
+            (PathState::Present(identity), PathState::Absent)
+                if identity == staged_identity =>
+            {
+                PublicationOutcome::NotPublished
+            }
             _ => PublicationOutcome::RecoveryRequired,
         };
         return PublicationReport {
@@ -69,7 +110,7 @@ pub fn publish<Ops: PublicationOps>(
             target,
             backup: PathState::Absent,
         };
-    }
+    };
 
     let Some(backup_path) = backup_path else {
         return report(
@@ -80,17 +121,30 @@ pub fn publish<Ops: PublicationOps>(
             PublicationOutcome::RecoveryRequired,
         );
     };
+    if !ops.path_state(backup_path).is_absent() {
+        return report(
+            ops,
+            temporary_path,
+            target_path,
+            Some(backup_path),
+            PublicationOutcome::RecoveryRequired,
+        );
+    }
 
     let _ = ops.rename(target_path, backup_path);
+    let staged_after_backup = ops.path_state(temporary_path);
     let target_after_backup = ops.path_state(target_path);
     let backup_after_backup = ops.path_state(backup_path);
-    let staged_after_backup = ops.path_state(temporary_path);
-    match (
+    let backup_identity = match (
+        staged_after_backup,
         target_after_backup,
         backup_after_backup,
-        staged_after_backup,
     ) {
-        (PathState::Present, PathState::Absent, PathState::Present) => {
+        (
+            PathState::Present(identity),
+            PathState::Present(target_identity),
+            PathState::Absent,
+        ) if identity == staged_identity && target_identity == original_target_identity => {
             return PublicationReport {
                 outcome: PublicationOutcome::NotPublished,
                 staged: staged_after_backup,
@@ -98,7 +152,11 @@ pub fn publish<Ops: PublicationOps>(
                 backup: backup_after_backup,
             };
         }
-        (PathState::Absent, PathState::Present, PathState::Present) => {}
+        (PathState::Present(identity), PathState::Absent, PathState::Present(backup_identity))
+            if identity == staged_identity && backup_identity != staged_identity =>
+        {
+            backup_identity
+        }
         _ => {
             return PublicationReport {
                 outcome: PublicationOutcome::RecoveryRequired,
@@ -107,7 +165,7 @@ pub fn publish<Ops: PublicationOps>(
                 backup: backup_after_backup,
             };
         }
-    }
+    };
 
     let _ = ops.rename(temporary_path, target_path);
     let staged_after_publish = ops.path_state(temporary_path);
@@ -118,34 +176,62 @@ pub fn publish<Ops: PublicationOps>(
         target_after_publish,
         backup_after_publish,
     ) {
-        (PathState::Absent, PathState::Present, PathState::Present) => {
+        (
+            PathState::Absent,
+            PathState::Present(target_identity),
+            PathState::Present(current_backup_identity),
+        ) if current_backup_identity == backup_identity
+            && target_identity != backup_identity =>
+        {
+            let backup_before_cleanup = ops.path_state(backup_path);
+            if backup_before_cleanup != PathState::Present(backup_identity) {
+                return PublicationReport {
+                    outcome: PublicationOutcome::RecoveryRequired,
+                    staged: staged_after_publish,
+                    target: target_after_publish,
+                    backup: backup_before_cleanup,
+                };
+            }
             let _ = ops.remove_file(backup_path);
             let backup_after_cleanup = ops.path_state(backup_path);
-            PublicationReport {
-                outcome: if backup_after_cleanup == PathState::Absent {
-                    PublicationOutcome::Published
-                } else {
+            let outcome = match backup_after_cleanup {
+                PathState::Absent => PublicationOutcome::Published,
+                PathState::Present(identity) if identity == backup_identity => {
                     PublicationOutcome::PublishedWithBackup
-                },
+                }
+                _ => PublicationOutcome::RecoveryRequired,
+            };
+            PublicationReport {
+                outcome,
                 staged: staged_after_publish,
                 target: target_after_publish,
                 backup: backup_after_cleanup,
             }
         }
-        (PathState::Present, PathState::Absent, PathState::Present) => {
+        (
+            PathState::Present(identity),
+            PathState::Absent,
+            PathState::Present(current_backup_identity),
+        ) if identity == staged_identity && current_backup_identity == backup_identity => {
             let _ = ops.rename(backup_path, target_path);
             let staged_after_rollback = ops.path_state(temporary_path);
             let target_after_rollback = ops.path_state(target_path);
             let backup_after_rollback = ops.path_state(backup_path);
-            let outcome = if (
+            let outcome = match (
                 staged_after_rollback,
                 target_after_rollback,
                 backup_after_rollback,
-            ) == (PathState::Present, PathState::Present, PathState::Absent)
-            {
-                PublicationOutcome::NotPublished
-            } else {
-                PublicationOutcome::RecoveryRequired
+            ) {
+                (
+                    PathState::Present(staged_identity_after),
+                    PathState::Present(restored_identity),
+                    PathState::Absent,
+                ) if staged_identity_after == staged_identity
+                    && restored_identity != staged_identity =>
+                {
+                    PublicationOutcome::NotPublished
+                }
+                _ => PublicationOutcome::RecoveryRequired,
             };
             PublicationReport {
                 outcome,
@@ -256,13 +342,15 @@ mod tests {
     }
 
     impl PublicationOps for FakeBackend {
-        fn path_state(&mut self, path: &[u8]) -> PathState {
+        type Identity = FileRecord;
+
+        fn path_state(&mut self, path: &[u8]) -> PathState<Self::Identity> {
             self.lookup_calls += 1;
             if self.unknown_lookup_at == Some(self.lookup_calls) {
                 return PathState::Unknown;
             }
-            if self.file(path).is_some() {
-                PathState::Present
+            if let Some(file) = self.file(path) {
+                PathState::Present(file)
             } else {
                 PathState::Absent
             }
@@ -317,11 +405,45 @@ mod tests {
         test(BackendKind::Fat32);
     }
 
+    fn publish_fixture(backend: &mut FakeBackend) -> PublicationReport<FileRecord> {
+        let staged = backend.file(b"stage").expect("fixture stage exists");
+        let target = backend.file(b"target");
+        publish(backend, b"stage", b"target", Some(b"backup"), staged, target)
+    }
+
+    #[test]
+    fn existing_backup_candidate_is_never_overwritten_or_removed() {
+        for_backends(|kind| {
+            let mut backend = FakeBackend::new(kind, true);
+            let staged = backend.file(b"stage").unwrap();
+            let target = backend.file(b"target").unwrap();
+            let collision = FileRecord {
+                object_id: 99,
+                directory_entry_id: 99,
+            };
+            backend.files[2] = Some(collision);
+
+            let report = publish(
+                &mut backend,
+                b"stage",
+                b"target",
+                Some(b"backup"),
+                staged,
+                Some(target),
+            );
+            assert_eq!(report.outcome, PublicationOutcome::RecoveryRequired);
+            assert_eq!(backend.rename_calls, 0);
+            assert_eq!(backend.file(b"stage"), Some(staged));
+            assert_eq!(backend.file(b"target"), Some(target));
+            assert_eq!(backend.file(b"backup"), Some(collision));
+        });
+    }
+
     #[test]
     fn new_target_publication_is_classified_for_both_backends() {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, false);
-            let result = publish(&mut backend, b"stage", b"target", None, false);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::Published);
             assert_eq!(backend.file(b"stage"), None);
             assert_eq!(backend.file(b"target").unwrap().object_id, 2);
@@ -332,7 +454,7 @@ mod tests {
     fn existing_target_is_replaced_and_backup_removed_for_both_backends() {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, true);
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::Published);
             let published = backend.file(b"target").unwrap();
             assert_eq!(published.object_id, 2);
@@ -351,7 +473,7 @@ mod tests {
             let mut backend = FakeBackend::new(kind, true);
             backend.rename_faults[0] = Some(RenameFault::MoveThenError);
             backend.rename_faults[1] = Some(RenameFault::MoveThenError);
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::Published);
             assert_eq!(backend.file(b"target").unwrap().object_id, 2);
             assert_eq!(backend.file(b"backup"), None);
@@ -363,7 +485,7 @@ mod tests {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, true);
             backend.rename_faults[1] = Some(RenameFault::Noop);
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::NotPublished);
             assert_eq!(backend.file(b"target").unwrap().object_id, 1);
             assert_eq!(backend.file(b"stage").unwrap().object_id, 2);
@@ -377,7 +499,7 @@ mod tests {
             let mut backend = FakeBackend::new(kind, true);
             backend.rename_faults[1] = Some(RenameFault::Noop);
             backend.rename_faults[2] = Some(RenameFault::Noop);
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::RecoveryRequired);
             assert_eq!(backend.file(b"target"), None);
             assert_eq!(backend.file(b"stage").unwrap().object_id, 2);
@@ -390,11 +512,11 @@ mod tests {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, true);
             backend.rename_faults[1] = Some(RenameFault::DuplicateThenError);
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::RecoveryRequired);
-            assert_eq!(result.staged, PathState::Present);
-            assert_eq!(result.target, PathState::Present);
-            assert_eq!(result.backup, PathState::Present);
+            assert!(matches!(result.staged, PathState::Present(_)));
+            assert!(matches!(result.target, PathState::Present(_)));
+            assert!(matches!(result.backup, PathState::Present(_)));
         });
     }
 
@@ -403,7 +525,7 @@ mod tests {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, true);
             backend.remove_fault = RemoveFault::KeepThenError;
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::PublishedWithBackup);
             assert_eq!(backend.file(b"target").unwrap().object_id, 2);
             assert_eq!(backend.file(b"backup").unwrap().object_id, 1);
@@ -415,7 +537,7 @@ mod tests {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, true);
             backend.remove_fault = RemoveFault::RemoveThenError;
-            let result = publish(&mut backend, b"stage", b"target", Some(b"backup"), true);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::Published);
             assert_eq!(backend.file(b"backup"), None);
         });
@@ -426,7 +548,7 @@ mod tests {
         for_backends(|kind| {
             let mut backend = FakeBackend::new(kind, false);
             backend.unknown_lookup_at = Some(1);
-            let result = publish(&mut backend, b"stage", b"target", None, false);
+            let result = publish_fixture(&mut backend);
             assert_eq!(result.outcome, PublicationOutcome::RecoveryRequired);
         });
     }
