@@ -1577,7 +1577,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"Usage: reboot\n");
                 command_status = -22;
             } else {
-                write_error(b"sh: reboot unavailable: UEFI Runtime Services and a safe BSP/AP handoff are not initialized; no state changed\n");
+                write_error(b"sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed\n");
                 command_status = -38;
             }
         } else if argument_equals(arguments[0], b"poweroff") {
@@ -1585,7 +1585,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"Usage: poweroff\n");
                 command_status = -22;
             } else {
-                write_error(b"sh: poweroff unavailable: UEFI Runtime Services and a safe BSP/AP handoff are not initialized; no state changed\n");
+                write_error(b"sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed\n");
                 command_status = -38;
             }
         } else if argument_equals(arguments[0], b"echo") {
