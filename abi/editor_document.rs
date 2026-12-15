@@ -351,11 +351,11 @@ mod tests {
             MAX_DOCUMENT_LINES
         );
 
-        let bytes_per_line = MAX_DOCUMENT_BYTES / MAX_DOCUMENT_LINES;
+        const BYTES_PER_LINE: usize = MAX_DOCUMENT_BYTES / MAX_DOCUMENT_LINES;
         assert_eq!(MAX_DOCUMENT_BYTES % MAX_DOCUMENT_LINES, 0);
         let mut exact_byte_limit = alloc::vec::Vec::with_capacity(MAX_DOCUMENT_BYTES);
         for _ in 0..MAX_DOCUMENT_LINES {
-            exact_byte_limit.extend_from_slice(&[b'x'; bytes_per_line - 1]);
+            exact_byte_limit.extend_from_slice(&[b'x'; BYTES_PER_LINE - 1]);
             exact_byte_limit.push(b'\n');
         }
         assert_eq!(exact_byte_limit.len(), MAX_DOCUMENT_BYTES);

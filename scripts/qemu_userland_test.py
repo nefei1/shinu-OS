@@ -418,7 +418,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "draft-restored", 2, args.timeout)
 
-        wrapped_output = "wrapped-history-" * 7
+        wrapped_output = "wrapped-history-" * 10
         wrapped_count = args.log.read_text(errors="replace").count(wrapped_output)
         type_text(stream, "echo " + wrapped_output)
         press_key(stream, "ret")
@@ -427,7 +427,7 @@ def main() -> int:
         type_text(stream, "echo short-history")
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "short-history", short_count + 2, args.timeout)
-        type_text(stream, "echo draft-" + "x" * 100)
+        type_text(stream, "echo draft-" + "x" * 180)
         press_key(stream, "up")
         press_key(stream, "down")
         press_key(stream, "up")
