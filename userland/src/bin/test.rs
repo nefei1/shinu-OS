@@ -3022,7 +3022,9 @@ fn publication_precondition_self_test() -> i64 {
 
 fn editor_oversized_fixture() -> i64 {
     const FILE_SIZE: usize = 65_537;
-    const CHUNK_SIZE: usize = 4096;
+    // The test ELF has a single mapped user stack page. Keep this scratch
+    // buffer small enough that the fixture itself cannot overflow that stack.
+    const CHUNK_SIZE: usize = 256;
     let path = b"/.shinu-editor-oversized";
     let _ = shinu_userland::unlink(path);
     let descriptor = shinu_userland::open(
@@ -3049,7 +3051,7 @@ fn editor_oversized_verify() -> i64 {
     const FILE_SIZE: usize = 65_537;
     let descriptor = shinu_userland::open(b"/.shinu-editor-oversized", shinu_userland::OPEN_READ);
     if descriptor < 3 { return 272; }
-    let mut buffer = [0u8; 4096];
+    let mut buffer = [0u8; 256];
     let mut total = 0usize;
     loop {
         let count = shinu_userland::read(descriptor as u64, &mut buffer);
