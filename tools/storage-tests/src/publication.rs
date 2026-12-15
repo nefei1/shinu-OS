@@ -421,19 +421,28 @@ fn jfs_and_fat32_publication_cover_every_rename_remove_and_flush_failure_boundar
 
         let stage_fault = Fault { operation: Operation::Rename, call: 2, io: Io::Write, offset: 1 };
         let mut probe = base.clone();
-        let (_, rollback_trace) = run(backend, &mut probe, [Some(stage_fault), None], true);
-        assert_eq!(rollback_trace.rename_calls, 3);
-        for io in [Io::Write, Io::Flush] {
-            let count = match io {
-                Io::Write => rollback_trace.rename_writes[2],
-                Io::Flush => rollback_trace.rename_flushes[2],
-            };
-            for offset in 1..=count {
-                let mut disk = base.clone();
-                let rollback_fault = Fault { operation: Operation::Rename, call: 3, io, offset };
-                let (report, _) = run(backend, &mut disk, [Some(stage_fault), Some(rollback_fault)], true);
-                assert_existing_outcome(backend, &mut disk, report);
+        let (probe_report, rollback_trace) =
+            run(backend, &mut probe, [Some(stage_fault), None], true);
+        if rollback_trace.rename_calls == 3 {
+            for io in [Io::Write, Io::Flush] {
+                let count = match io {
+                    Io::Write => rollback_trace.rename_writes[2],
+                    Io::Flush => rollback_trace.rename_flushes[2],
+                };
+                for offset in 1..=count {
+                    let mut disk = base.clone();
+                    let rollback_fault = Fault { operation: Operation::Rename, call: 3, io, offset };
+                    let (report, _) =
+                        run(backend, &mut disk, [Some(stage_fault), Some(rollback_fault)], true);
+                    assert_existing_outcome(backend, &mut disk, report);
+                }
             }
+        } else {
+            // JFS becomes read-only after an uncertain metadata commit. Its path
+            // observations are intentionally Unknown, so publication retains all
+            // candidates instead of attempting a rollback from stale metadata.
+            assert_eq!(backend, Backend::Jfs);
+            assert_existing_outcome(backend, &mut probe, probe_report);
         }
     });
 }
