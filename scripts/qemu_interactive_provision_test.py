@@ -218,7 +218,7 @@ def main() -> int:
                      "SHINU_USER_SHELL_STARTED",
                      "SHINU_USER_SHELL_READY",
                  )),
-                (("SHINU_USER_SHELL_READY",), "help", ("Commands: help",)),
+                (("SHINU_USER_SHELL_READY",), "help", ("Commands: help", "edit <path>", "Pipelines: up to four external commands")),
                 (("Commands: help",), "write /var/lib/shinu/persist durable", ("shinu$ ",)),
                 (("shinu$ ",), "cat /var/lib/shinu/persist", ("durable",)),
                 (("durable",), "edit /var/lib/shinu/new.txt", ("edit> ",)),
