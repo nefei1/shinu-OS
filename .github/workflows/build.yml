@@ -239,6 +239,7 @@ jobs:
             target/userland/test/x86_64-unknown-none/release/test
             target/userland/test/x86_64-unknown-none/release/capacity
             target/userland/test/x86_64-unknown-none/release/fault
+            target/userland/test/x86_64-unknown-none/release/edit
           if-no-files-found: error
 
   qemu-fixtures:
@@ -2136,6 +2137,10 @@ jobs:
               subprocess.run([
                   "mcopy", "-i", image_spec,
                   "target/userland/test/x86_64-unknown-none/release/capacity", "::/BIN/CAPACITY.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/edit", "::/BIN/EDIT.ELF",
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,

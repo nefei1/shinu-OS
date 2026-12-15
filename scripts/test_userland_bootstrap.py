@@ -123,6 +123,15 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         ):
             self.assertIn(destination, source)
 
+    def test_editor_is_uploaded_and_installed_in_the_fat32_qemu_fixture(self) -> None:
+        workflow = (ROOT / ".github/workflows/build.yml").read_text()
+        qemu_test = (ROOT / "scripts/qemu_userland_test.py").read_text()
+
+        editor_binary = "target/userland/test/x86_64-unknown-none/release/edit"
+        self.assertIn(editor_binary, workflow)
+        self.assertIn('"::/BIN/EDIT.ELF"', workflow)
+        self.assertIn('"EDIT.ELF ("', qemu_test)
+
     def test_jfs_not_found_maps_to_the_userland_create_fallback_errno(self) -> None:
         syscall = (ROOT / "src/syscall.rs").read_text()
         self.assertIn(
