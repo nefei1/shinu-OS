@@ -3003,21 +3003,43 @@ fn publication_precondition_self_test() -> i64 {
         return 258;
     }
 
-    let target_fd = shinu_userland::open(b"/etc/os-release", shinu_userland::OPEN_READ);
+    // Use a target created by this test rather than assuming a fixture file
+    // exists in every filesystem image (notably a freshly provisioned JFS root).
+    let target_seed = shinu_userland::open(
+        target,
+        shinu_userland::OPEN_WRITE | shinu_userland::OPEN_CREATE,
+    );
+    if target_seed < 3 || shinu_userland::close(target_seed as u64) != 0 {
+        return 259;
+    }
+    let target_fd = shinu_userland::open(target, shinu_userland::OPEN_READ);
     let stage_fd = shinu_userland::create_temporary_file(stage);
     if target_fd < 3 || stage_fd < 3 {
         if target_fd >= 3 { let _ = shinu_userland::close(target_fd as u64); }
-        if stage_fd >= 3 { let _ = shinu_userland::close(stage_fd as u64); }
+        if stage_fd >= 3 {
+            let _ = shinu_userland::close(stage_fd as u64);
+            let _ = shinu_userland::discard_temporary_file(stage);
+        }
+        let _ = shinu_userland::unlink(target);
         return 259;
     }
-    if shinu_userland::publish_temporary_file(stage, b"/etc/os-release", &mut publication) != -16 {
+    if shinu_userland::close(stage_fd as u64) != 0 {
         let _ = shinu_userland::close(target_fd as u64);
-        let _ = shinu_userland::close(stage_fd as u64);
+        let _ = shinu_userland::discard_temporary_file(stage);
+        let _ = shinu_userland::unlink(target);
+        return 260;
+    }
+    if shinu_userland::publish_temporary_file(stage, target, &mut publication) != -16 {
+        let _ = shinu_userland::close(target_fd as u64);
+        let _ = shinu_userland::discard_temporary_file(stage);
+        let _ = shinu_userland::unlink(target);
         return 260;
     }
     let _ = shinu_userland::close(target_fd as u64);
-    let _ = shinu_userland::close(stage_fd as u64);
-    if shinu_userland::discard_temporary_file(stage) != 0 { return 261; }
+    if shinu_userland::discard_temporary_file(stage) != 0 {
+        let _ = shinu_userland::unlink(target);
+        return 261;
+    }
 
     let stage_fd = shinu_userland::create_temporary_file(stage);
     if stage_fd < 3 { return 262; }
@@ -3044,6 +3066,7 @@ fn publication_precondition_self_test() -> i64 {
         return 267;
     }
     if shinu_userland::discard_temporary_file(stage) != 0 { return 268; }
+    if shinu_userland::unlink(target) != 0 { return 269; }
     let _ = write_all(STDOUT, b"SHINU_PUBLICATION_PRECONDITIONS_OK\n");
     0
 }
