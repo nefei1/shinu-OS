@@ -26,7 +26,7 @@ The supported development environment is **Linux or WSL2 with Ubuntu**. Install 
 
 ~~~bash
 sudo apt update
-sudo apt install -y build-essential curl git make mtools nasm ovmf python3 qemu-system-x86 xorriso
+sudo apt install -y build-essential clang curl git lld make mtools nasm ovmf python3 qemu-system-x86 xorriso
 ~~~
 
 Install Rust with rustup. The repository pins the nightly toolchain in rust-toolchain.toml; the userland build also requires rust-src:
@@ -53,7 +53,7 @@ This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts
 
 On the first boot, Shinu displays the proposed JFS partition range and asks for explicit confirmation before creating the root volume. After provisioning, the JFS filesystem and installed userland persist across subsequent runs. make clean removes build outputs but preserves .local/.
 
-The first build downloads and builds Limine under tools/limine/; this generated directory is not committed.
+The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and builds it under tools/limine-12.11.3/; this generated directory is not committed. The UEFI build requires clang and lld.
 
 ## Direct UEFI boot from the QEMU disk
 
