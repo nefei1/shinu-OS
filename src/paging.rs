@@ -11,6 +11,10 @@ const PAGE_USER: u64 = 1 << 2;
 const PAGE_WRITE_THROUGH: u64 = 1 << 3;
 const PAGE_CACHE_DISABLE: u64 = 1 << 4;
 const PAGE_LARGE: u64 = 1 << 7;
+const PAGE_PAT_4K: u64 = 1 << 7;
+const PAGE_PAT_LARGE: u64 = 1 << 12;
+const PAGE_ACCESSED: u64 = 1 << 5;
+const PAGE_DIRTY: u64 = 1 << 6;
 const PAGE_GLOBAL: u64 = 1 << 8;
 const PAGE_NO_EXECUTE: u64 = 1 << 63;
 // A PT_LOAD can touch at most two PML4 slots because the complete image is
@@ -190,6 +194,201 @@ impl PageMapper {
         }
 
         self.table_pointer(entry & PHYSICAL_ADDRESS_MASK)
+    }
+
+    fn split_1g_page(
+        &self,
+        pdpt: *mut PageTable,
+        index: usize,
+        entry: u64,
+    ) -> Result<*mut PageTable, PagingError> {
+        if entry & (PAGE_PRESENT | PAGE_LARGE) != (PAGE_PRESENT | PAGE_LARGE)
+            || entry & PAGE_USER != 0
+        {
+            return Err(PagingError::VerificationFailed);
+        }
+
+        let (pd, pd_physical) = self.allocate_table()?;
+        let physical_base = entry & PAGE_1G_ADDRESS_MASK;
+        let leaf_flags = entry
+            & (PAGE_PRESENT
+                | PAGE_WRITABLE
+                | PAGE_USER
+                | PAGE_WRITE_THROUGH
+                | PAGE_CACHE_DISABLE
+                | PAGE_ACCESSED
+                | PAGE_DIRTY
+                | PAGE_LARGE
+                | PAGE_GLOBAL
+                | PAGE_PAT_LARGE
+                | PAGE_NO_EXECUTE);
+
+        for child in 0..512usize {
+            let physical = physical_base + (child as u64) * (1 << 21);
+            Self::write_entry(
+                pd,
+                child,
+                (physical & PAGE_2M_ADDRESS_MASK) | leaf_flags,
+            );
+        }
+
+        Self::write_entry(pdpt, index, pd_physical | PAGE_PRESENT | PAGE_WRITABLE);
+        Ok(pd)
+    }
+
+    fn split_2m_page(
+        &self,
+        pd: *mut PageTable,
+        index: usize,
+        entry: u64,
+    ) -> Result<*mut PageTable, PagingError> {
+        if entry & (PAGE_PRESENT | PAGE_LARGE) != (PAGE_PRESENT | PAGE_LARGE)
+            || entry & PAGE_USER != 0
+        {
+            return Err(PagingError::VerificationFailed);
+        }
+
+        let (pt, pt_physical) = self.allocate_table()?;
+        let physical_base = entry & PAGE_2M_ADDRESS_MASK;
+        let mut leaf_flags = entry
+            & (PAGE_PRESENT
+                | PAGE_WRITABLE
+                | PAGE_WRITE_THROUGH
+                | PAGE_CACHE_DISABLE
+                | PAGE_ACCESSED
+                | PAGE_DIRTY
+                | PAGE_GLOBAL
+                | PAGE_NO_EXECUTE);
+        if entry & PAGE_PAT_LARGE != 0 {
+            leaf_flags |= PAGE_PAT_4K;
+        }
+
+        for child in 0..512usize {
+            let physical = physical_base + (child as u64) * PAGE_SIZE;
+            Self::write_entry(pt, child, (physical & PHYSICAL_ADDRESS_MASK) | leaf_flags);
+        }
+
+        Self::write_entry(pd, index, pt_physical | PAGE_PRESENT | PAGE_WRITABLE);
+        Ok(pt)
+    }
+
+    /// Re-protects one existing HHDM page without creating a physical alias.
+    /// Huge pages are split while preserving the original permissions and
+    /// memory type of every unaffected page.
+    fn protect_page(
+        &self,
+        virtual_address: u64,
+        physical_address: u64,
+        flags: u64,
+    ) -> Result<(), PagingError> {
+        if !is_canonical(virtual_address) {
+            return Err(PagingError::InvalidAddress);
+        }
+        if virtual_address & (PAGE_SIZE - 1) != 0
+            || physical_address & (PAGE_SIZE - 1) != 0
+        {
+            return Err(PagingError::UnalignedAddress);
+        }
+
+        let allowed_flags = PAGE_PRESENT
+            | PAGE_WRITABLE
+            | PAGE_WRITE_THROUGH
+            | PAGE_CACHE_DISABLE
+            | PAGE_PAT_4K
+            | PAGE_GLOBAL
+            | PAGE_NO_EXECUTE;
+        if flags & !allowed_flags != 0 || flags & PAGE_PRESENT == 0 {
+            return Err(PagingError::InvalidAddress);
+        }
+        if self.translate(virtual_address)? != Some(physical_address) {
+            return Err(PagingError::VerificationFailed);
+        }
+
+        let executable = flags & PAGE_NO_EXECUTE == 0;
+        let writable = flags & PAGE_WRITABLE != 0;
+        let root = self.table_pointer(self.root_physical)?;
+        let pml4_index = ((virtual_address >> 39) & 0x1FF) as usize;
+        let pdpt_index = ((virtual_address >> 30) & 0x1FF) as usize;
+        let pd_index = ((virtual_address >> 21) & 0x1FF) as usize;
+        let pt_index = ((virtual_address >> 12) & 0x1FF) as usize;
+
+        let pml4e = Self::read_entry(root, pml4_index);
+        if pml4e & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pml4e & PAGE_USER != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+        if writable && pml4e & PAGE_WRITABLE == 0 {
+            return Err(PagingError::ReadOnlyIntermediate);
+        }
+        if executable && pml4e & PAGE_NO_EXECUTE != 0 {
+            return Err(PagingError::VerificationFailed);
+        }
+
+        let pdpt = self.table_pointer(pml4e & PHYSICAL_ADDRESS_MASK)?;
+        let mut pdpte = Self::read_entry(pdpt, pdpt_index);
+        if pdpte & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pdpte & PAGE_USER != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+        if pdpte & PAGE_LARGE != 0 {
+            self.split_1g_page(pdpt, pdpt_index, pdpte)?;
+            pdpte = Self::read_entry(pdpt, pdpt_index);
+        } else {
+            if writable && pdpte & PAGE_WRITABLE == 0 {
+                return Err(PagingError::ReadOnlyIntermediate);
+            }
+            if executable && pdpte & PAGE_NO_EXECUTE != 0 {
+                return Err(PagingError::VerificationFailed);
+            }
+        }
+
+        let pd = self.table_pointer(pdpte & PHYSICAL_ADDRESS_MASK)?;
+        let mut pde = Self::read_entry(pd, pd_index);
+        if pde & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if pde & PAGE_USER != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+        if pde & PAGE_LARGE != 0 {
+            self.split_2m_page(pd, pd_index, pde)?;
+            pde = Self::read_entry(pd, pd_index);
+        } else {
+            if writable && pde & PAGE_WRITABLE == 0 {
+                return Err(PagingError::ReadOnlyIntermediate);
+            }
+            if executable && pde & PAGE_NO_EXECUTE != 0 {
+                return Err(PagingError::VerificationFailed);
+            }
+        }
+
+        let pt = self.table_pointer(pde & PHYSICAL_ADDRESS_MASK)?;
+        let old_pte = Self::read_entry(pt, pt_index);
+        if old_pte & PAGE_PRESENT == 0 {
+            return Err(PagingError::NotMapped);
+        }
+        if old_pte & PAGE_USER != 0 {
+            return Err(PagingError::UserAccessConflict);
+        }
+
+        let preserved = old_pte & (PAGE_ACCESSED | PAGE_DIRTY);
+        Self::write_entry(
+            pt,
+            pt_index,
+            (physical_address & PHYSICAL_ADDRESS_MASK) | flags | preserved,
+        );
+        unsafe {
+            asm!(
+                "invlpg [{}]",
+                in(reg) virtual_address,
+                options(nostack, preserves_flags),
+            );
+        }
+        Ok(())
     }
 
     fn is_user_writable(&self, virtual_address: u64) -> Result<bool, PagingError> {
@@ -527,6 +726,36 @@ pub fn inspect_kernel_mapping_from_root(root_physical: u64, virtual_address: u64
         }
     }
     entries
+}
+
+/// Returns the physical translation for a virtual address in the active root.
+pub fn current_translation(virtual_address: u64) -> Result<Option<u64>, PagingError> {
+    PageMapper::current()?.translate(virtual_address)
+}
+
+/// Applies firmware-compatible page permissions to an existing HHDM alias.
+/// The caller must pass the exact physical page already mapped at that address.
+pub fn protect_firmware_page(
+    virtual_address: u64,
+    physical_address: u64,
+    writable: bool,
+    executable: bool,
+    uncacheable: bool,
+    write_through: bool,
+) -> Result<(), PagingError> {
+    let mut flags = PAGE_PRESENT;
+    if writable {
+        flags |= PAGE_WRITABLE;
+    }
+    if !executable {
+        flags |= PAGE_NO_EXECUTE;
+    }
+    if uncacheable {
+        flags |= PAGE_CACHE_DISABLE | PAGE_WRITE_THROUGH;
+    } else if write_through {
+        flags |= PAGE_WRITE_THROUGH;
+    }
+    PageMapper::current()?.protect_page(virtual_address, physical_address, flags)
 }
 
 /// Returns the current address-space entries for a virtual address, from PML4

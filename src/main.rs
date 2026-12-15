@@ -883,7 +883,7 @@ pub extern "C" fn kernel_main() -> ! {
             serial_write_u64(info.runtime_region_count as u64);
             serial_write(b" runtime regions, ");
             serial_write_u64(info.runtime_page_count);
-            serial_write(b" pages; SetVirtualAddressMap is not initialized\r\n");
+            serial_write(b" pages; runtime mapping initialization pending\r\n");
             serial_write(b"SHINU_UEFI_RUNTIME_DISCOVERY_READY\r\n");
         }
         uefi_runtime::Discovery::Unavailable => {
@@ -1022,6 +1022,31 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b" (kernel-half shared, user-half isolated, CR3 unchanged)\r\n");
     serial_write(b"SHINU_ADDRESS_SPACE_READY\r\n");
     serial_write(b"SHINU_PAGING_READY\r\n");
+
+    match uefi_runtime::initialize(efi_system_table, efi_memory_map, hhdm.offset) {
+        Ok(Some(info)) if uefi_runtime::reset_system_available() => {
+            serial_write(b"UEFI Runtime Services virtual map initialized: ");
+            serial_write_u64(info.runtime_region_count as u64);
+            serial_write(b" regions, ");
+            serial_write_u64(info.runtime_page_count);
+            serial_write(b" pages; ResetSystem validated on BSP\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_READY\r\n");
+            serial_write(b"SHINU_UEFI_RESET_SYSTEM_READY\r\n");
+        }
+        Ok(Some(_)) => {
+            serial_write(b"WARNING: UEFI virtual map initialized but ResetSystem validation failed; guest power control disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_READY\r\n");
+            serial_write(b"SHINU_UEFI_RESET_SYSTEM_UNAVAILABLE\r\n");
+        }
+        Ok(None) => {
+            serial_write(b"UEFI Runtime Services unavailable on this boot path; guest power control disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_UNAVAILABLE\r\n");
+        }
+        Err(_) => {
+            serial_write(b"WARNING: UEFI Runtime Services mapping or validation failed; guest power control disabled\r\n");
+            serial_write(b"SHINU_UEFI_RUNTIME_MAPPING_FAILED\r\n");
+        }
+    }
 
     if !pci::extended_capability_decode_self_test() {
         fail(b"PCI Express extended-capability decoding self-test failed");

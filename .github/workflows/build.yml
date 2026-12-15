@@ -137,7 +137,7 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/main.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+            src/path.rs src/graphics.rs src/main.rs src/paging.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \

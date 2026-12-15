@@ -152,6 +152,8 @@ def main() -> int:
         for marker in (
             "SHINU_KERNEL_READY",
             "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
+            "SHINU_UEFI_RUNTIME_MAPPING_READY",
+            "SHINU_UEFI_RESET_SYSTEM_READY",
             "SHINU_VFS_JFS_PROVISIONED",
             "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
             "SHINU_USER_SHELL_STARTED",
@@ -179,8 +181,13 @@ def main() -> int:
         assert_smp_markers(second, args.cpus, "direct-disk reboot")
         if "Enter size in whole GiB" in second or "SHINU_VFS_JFS_PROVISIONED" in second:
             raise AssertionError("direct-disk reboot unexpectedly repeated JFS provisioning")
-        if "SHINU_UEFI_RUNTIME_DISCOVERY_READY" not in second:
-            raise AssertionError("second OVMF boot did not rediscover UEFI runtime metadata")
+        for marker in (
+            "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
+            "SHINU_UEFI_RUNTIME_MAPPING_READY",
+            "SHINU_UEFI_RESET_SYSTEM_READY",
+        ):
+            if marker not in second:
+                raise AssertionError(f"second OVMF boot did not emit {marker}")
         if "SHINU_VFS_JFS_READY" not in second or "SHINU_USER_SHELL_STARTED" not in second:
             raise AssertionError("direct-disk reboot did not mount JFS and start userland")
         if "durable" not in second:
