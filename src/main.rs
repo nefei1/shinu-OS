@@ -1293,11 +1293,7 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(b"WARNING: CPU APIC/MSR support unavailable; keeping legacy PIC\r\n");
     }
 
-    if force_legacy_pic
-        && apic_probe.is_none()
-        && cpu_info.features.apic
-        && cpu_info.features.msr
-    {
+    if force_legacy_pic && apic_probe.is_none() && cpu_info.features.apic && cpu_info.features.msr {
         if apic::disable_for_legacy_pic().is_err() {
             fail(b"local APIC could not be disabled after PIC virtual-wire probe failed");
         }

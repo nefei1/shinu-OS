@@ -886,14 +886,10 @@ pub fn self_test() -> bool {
     }
 
     if runtime_descriptor_permissions(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB) != (true, true)
-        || runtime_descriptor_permissions(
-            5,
-            EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_RO,
-        ) != (false, true)
-        || runtime_descriptor_permissions(
-            5,
-            EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_XP,
-        ) != (true, false)
+        || runtime_descriptor_permissions(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_RO)
+            != (false, true)
+        || runtime_descriptor_permissions(5, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB | EFI_MEMORY_XP)
+            != (true, false)
         || runtime_descriptor_permissions(6, EFI_MEMORY_RUNTIME | EFI_MEMORY_WB) != (true, false)
     {
         return false;
