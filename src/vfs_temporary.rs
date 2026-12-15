@@ -59,12 +59,12 @@ pub fn find_identity<Identity: Copy + PartialEq>(
     entries: &[TemporaryFileEntry<Identity>],
     identity: Identity,
 ) -> Option<usize> {
-    entries.iter().position(|entry| entry.active && entry.identity == Some(identity))
+    entries
+        .iter()
+        .position(|entry| entry.active && entry.identity == Some(identity))
 }
 
-pub fn reserve_slot<Identity: Copy>(
-    entries: &[TemporaryFileEntry<Identity>],
-) -> Option<usize> {
+pub fn reserve_slot<Identity: Copy>(entries: &[TemporaryFileEntry<Identity>]) -> Option<usize> {
     entries.iter().position(|entry| !entry.active)
 }
 
