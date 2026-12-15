@@ -428,6 +428,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "short-history", short_count + 2, args.timeout)
         long_draft = "echo draft-" + "x" * 180
+        draft_count = args.log.read_text(errors="replace").count(long_draft)
         short_prompt_count = args.log.read_text(errors="replace").count("echo short-history")
         # Echo-confirm each bounded chunk so QMP cannot enqueue the entire long
         # input faster than the canonical TTY reader can consume and redraw it.
