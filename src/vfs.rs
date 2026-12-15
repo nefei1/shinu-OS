@@ -945,6 +945,30 @@ pub fn mounted_info() -> Option<MountInfo> {
     volume.mount_info(&mut device).ok()
 }
 
+/// Completes all synchronous filesystem writes and requests a device durability
+/// flush whenever the root is writable or the block layer still has writes
+/// that have not been flushed. No VFS lock is held while a caller waits elsewhere.
+pub fn sync() -> Result<(), VfsError> {
+    let _guard = VfsLockGuard::acquire();
+    let mut must_flush = crate::virtio_blk::has_unflushed_writes();
+
+    if MOUNTED.load(Ordering::Acquire) {
+        let volume = unsafe { &*MOUNT.0.get() }
+            .as_ref()
+            .ok_or(VfsError::NotMounted)?;
+        let mut device = VirtioBlockDevice;
+        let info = volume.mount_info(&mut device)?;
+        if !info.read_only {
+            must_flush = true;
+        }
+    }
+
+    if must_flush {
+        crate::virtio_blk::flush().map_err(VfsError::Block)?;
+    }
+    Ok(())
+}
+
 /// Opens a directory stream without retaining a VFS lock or volume borrow.
 pub fn open_directory(path: &[u8]) -> Result<Directory, VfsError> {
     open_directory_for_process(path, 0, open_handle_abi::ACCESS_READ)

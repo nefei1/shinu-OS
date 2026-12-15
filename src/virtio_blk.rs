@@ -742,6 +742,8 @@ unsafe impl Sync for DeviceSlot {}
 
 static DEVICE: DeviceSlot = DeviceSlot(UnsafeCell::new(None));
 static DEVICE_LOCK: AtomicBool = AtomicBool::new(false);
+static WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static FLUSHED_WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static COMPLETION_PENDING: AtomicBool = AtomicBool::new(false);
 static COMPLETION_INTERRUPT_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -2042,6 +2044,8 @@ pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
     let driver = VirtioBlock::initialize(transport)?;
     let info = driver.info;
     let modern = driver.transport.is_modern();
+    WRITE_GENERATION.store(0, Ordering::Release);
+    FLUSHED_WRITE_GENERATION.store(0, Ordering::Release);
     unsafe {
         *DEVICE.0.get() = Some(driver);
     }
@@ -2108,13 +2112,25 @@ pub fn read_sectors(first_sector: u64, output: &mut [u8]) -> Result<(), BlockErr
 pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
     let _guard = DeviceLockGuard::acquire();
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
+    // Mark the device dirty before submission: a failed multi-chunk write may
+    // have completed earlier chunks and still requires a durability flush.
+    WRITE_GENERATION.fetch_add(1, Ordering::AcqRel);
     device.write_sectors(first_sector, input)
 }
 
 pub fn flush() -> Result<(), BlockError> {
     let _guard = DeviceLockGuard::acquire();
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
-    device.flush()
+    device.flush()?;
+    FLUSHED_WRITE_GENERATION.store(WRITE_GENERATION.load(Ordering::Acquire), Ordering::Release);
+    Ok(())
+}
+
+/// Returns true when a successful or partially completed write has not yet
+/// been covered by a successful device flush.
+pub fn has_unflushed_writes() -> bool {
+    WRITE_GENERATION.load(Ordering::Acquire)
+        != FLUSHED_WRITE_GENERATION.load(Ordering::Acquire)
 }
 
 /// Returns the number of block requests submitted since device initialization.
