@@ -760,7 +760,7 @@ pub fn initialize(
         unsafe { core::slice::from_raw_parts(virtual_map.as_ptr().cast::<u8>(), bytes.len()) };
     let reset_system_physical =
         runtime_physical_address_for_virtual(virtual_map_bytes, descriptor_size, reset_system, 5)
-    .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
+            .ok_or(InitializationError::InvalidConvertedRuntimeServices)?;
     if paging::current_translation(reset_system).ok().flatten() != Some(reset_system_physical) {
         return Err(InitializationError::InvalidConvertedRuntimeServices);
     }
