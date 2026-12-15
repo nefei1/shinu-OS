@@ -428,10 +428,15 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "short-history", short_count + 2, args.timeout)
         long_draft = "echo draft-" + "x" * 180
-        draft_count = args.log.read_text(errors="replace").count(long_draft)
         short_prompt_count = args.log.read_text(errors="replace").count("echo short-history")
-        type_text(stream, long_draft)
-        wait_for_occurrences(args.log, long_draft, draft_count + 1, args.timeout)
+        # Echo-confirm each bounded chunk so QMP cannot enqueue the entire long
+        # input faster than the canonical TTY reader can consume and redraw it.
+        for offset in range(0, len(long_draft), 24):
+            end = min(offset + 24, len(long_draft))
+            echoed_prefix = long_draft[:end]
+            prefix_count = args.log.read_text(errors="replace").count(echoed_prefix)
+            type_text(stream, long_draft[offset:end])
+            wait_for_occurrences(args.log, echoed_prefix, prefix_count + 1, args.timeout)
 
         press_key(stream, "up")
         wait_for_occurrences(args.log, "echo short-history", short_prompt_count + 1, args.timeout)
