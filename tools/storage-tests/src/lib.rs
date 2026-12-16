@@ -14,6 +14,8 @@ mod jfs;
 mod partition;
 #[path = "../../../src/partition_provision.rs"]
 mod partition_provision;
+#[path = "../../../src/storage_sync_policy.rs"]
+mod storage_sync_policy;
 
 use std::collections::BTreeMap;
 
@@ -922,3 +924,20 @@ mod vfs_publication;
 #[cfg(test)]
 #[path = "../../../src/vfs_temporary.rs"]
 mod vfs_temporary;
+
+
+#[cfg(test)]
+#[test]
+fn writable_root_requires_flush_even_when_no_writes_are_dirty() {
+    assert!(storage_sync_policy::must_flush(true, false, false));
+    assert!(storage_sync_policy::must_flush(true, false, true));
+}
+
+#[cfg(test)]
+#[test]
+fn read_only_or_absent_root_skips_flush_only_when_no_writes_are_dirty() {
+    assert!(!storage_sync_policy::must_flush(true, true, false));
+    assert!(!storage_sync_policy::must_flush(false, false, false));
+    assert!(storage_sync_policy::must_flush(true, true, true));
+    assert!(storage_sync_policy::must_flush(false, false, true));
+}
