@@ -293,6 +293,72 @@ pub fn initialize_worker() -> Result<(), PowerError> {
     Ok(())
 }
 
+/// Starts AP-pinned kernel probes used only by the QEMU SMP safe-point tests.
+#[cfg(feature = "smp-test-hooks")]
+pub fn initialize_test_ap_tasks() -> Result<(), PowerError> {
+    if smp::summary().online_cpus < 4 {
+        return Ok(());
+    }
+    scheduler::spawn_test_task_on_cpu(ap_lock_safe_point_test_task, 0, 2)
+        .map_err(|_| PowerError::SchedulerUnavailable)?;
+    scheduler::spawn_test_task_on_cpu(ap_nested_interrupt_test_task, 0, 3)
+        .map_err(|_| PowerError::SchedulerUnavailable)?;
+    crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TEST_TASKS_READY=1\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "smp-test-hooks")]
+extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
+    loop {
+        if !AP_LOCK_TEST_ARMED.load(Ordering::Acquire) {
+            scheduler::sleep_ticks(10);
+            continue;
+        }
+        let guard = match crate::kernel_lock::acquire_bounded(AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
+            Ok(guard) => guard,
+            Err(_) => {
+                AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
+                AP_LOCK_TEST_READY.store(true, Ordering::Release);
+                AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
+                continue;
+            }
+        };
+        AP_LOCK_TEST_READY.store(true, Ordering::Release);
+        let deadline = clock::ticks().saturating_add(AP_SAFE_POINT_TEST_TIMEOUT_TICKS);
+        while !AP_LOCK_TEST_RELEASE.load(Ordering::Acquire) && clock::ticks() < deadline {
+            core::hint::spin_loop();
+        }
+        if !AP_LOCK_TEST_RELEASE.load(Ordering::Acquire) {
+            AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
+        }
+        drop(guard);
+        AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+extern "C" fn ap_nested_interrupt_test_task(_argument: usize) {
+    loop {
+        if !AP_NESTED_TEST_ARMED.load(Ordering::Acquire) {
+            scheduler::sleep_ticks(10);
+            continue;
+        }
+        let outer = crate::interrupts::InterruptContextGuard::new();
+        let inner = crate::interrupts::InterruptContextGuard::new();
+        AP_NESTED_TEST_READY.store(true, Ordering::Release);
+        let deadline = clock::ticks().saturating_add(AP_SAFE_POINT_TEST_TIMEOUT_TICKS);
+        while !AP_NESTED_TEST_RELEASE.load(Ordering::Acquire) && clock::ticks() < deadline {
+            core::hint::spin_loop();
+        }
+        if !AP_NESTED_TEST_RELEASE.load(Ordering::Acquire) {
+            AP_NESTED_TEST_FAILED.store(true, Ordering::Release);
+        }
+        drop(inner);
+        drop(outer);
+        AP_NESTED_TEST_ARMED.store(false, Ordering::Release);
+    }
+}
+
 /// User entry point. Authority is read from the exact running task's kernel metadata.
 pub fn request_user(reboot: bool) -> Result<(), PowerError> {
     if !scheduler::current_user_has_power_capability() {
