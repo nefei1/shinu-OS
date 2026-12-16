@@ -681,7 +681,11 @@ fn process_request() {
         }
         smp::finish_power_quiescence(generation);
         #[cfg(feature = "smp-test-hooks")]
-        clear_ap_ack_test();
+        if smp::verify_stale_power_ipi_for_test(release_mask, AP_RELEASE_TIMEOUT_TICKS) {
+            crate::serial_write(b"SHINU_POWER_STALE_AP_IPI_IGNORED=1\\r\\n");
+        } else {
+            crate::serial_write(b"SHINU_POWER_STALE_AP_IPI_TEST_FAILED=1\\r\\n");
+        }
         finish(generation, PowerError::ApQuiescenceTimeout);
         return;
     }
