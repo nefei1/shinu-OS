@@ -50,6 +50,7 @@ pub enum PowerTestFault {
     ApReleaseTimeout = 10,
     UnsupportedFirmware = 11,
     DuplicateRequest = 12,
+    ResetSystemReturns = 13,
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -540,9 +541,18 @@ fn process_request() {
         return;
     }
 
-    // No locks, scheduler waits, allocation, or shared logging are permitted beyond this point.
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::ResetSystemReturns) {
+        fatal_reset_system_returned();
+    }
+
+    // No locks, scheduler waits, allocation, or shared logging are permitted before firmware entry.
     crate::interrupts::disable();
     unsafe { crate::uefi_runtime::invoke_reset_system(action.reset_type()); }
+    fatal_reset_system_returned();
+}
+
+fn fatal_reset_system_returned() -> ! {
     crate::serial_write(b"SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED\r\n");
     crate::halt();
 }
