@@ -414,14 +414,32 @@ fn submit(
 }
 
 extern "C" fn firmware_worker(_argument: usize) {
+    if smp::current_cpu_index() != Some(0) {
+        crate::halt();
+    }
+    crate::serial_write(b"SHINU_POWER_WORKER_BSP=1\\r\\n");
+
     loop {
-        if scheduler::sleep_ticks(u64::MAX).is_err() {
-            crate::halt();
-        }
-        if STATE.compare_exchange(STATE_QUEUED, STATE_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if STATE.compare_exchange(
+            STATE_QUEUED,
+            STATE_RUNNING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+        {
             wake_requester(REQUEST_GENERATION.load(Ordering::Acquire));
             process_request();
+            continue;
         }
+
+        // Check the mailbox and block under the scheduler's serialization
+        // lock. A request racing with the transition into WaitingPower is
+        // either observed by the predicate or wakes this exact task.
+        let _ = scheduler::wait_for_power_transition(u64::MAX, || {
+            STATE.load(Ordering::Acquire) == STATE_QUEUED
+        })
+        .unwrap_or_else(|_| crate::halt());
     }
 }
 
