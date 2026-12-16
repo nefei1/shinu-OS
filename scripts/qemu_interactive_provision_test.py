@@ -103,9 +103,9 @@ def type_text(stream, value: str) -> None:
         time.sleep(0.025)
 
 
-def qemu_command(qemu: str, iso: Path, image: Path, qmp: Path, log: Path) -> list[str]:
+def qemu_command(qemu: str, iso: Path, image: Path, qmp: Path, log: Path, cpus: int) -> list[str]:
     return [
-        qemu, "-machine", "q35", "-m", "512M",
+        qemu, "-machine", "q35", "-smp", str(cpus), "-m", "512M",
         "-drive", f"id=shinu-disk,file={image},if=none,format=raw",
         "-device", "pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5,addr=0x5",
         "-device", "pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3",
@@ -121,13 +121,13 @@ def qemu_command(qemu: str, iso: Path, image: Path, qmp: Path, log: Path) -> lis
 
 def run_qemu(qemu: str, iso: Path, image: Path, directory: Path, name: str,
              steps: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...],
-             final_markers: tuple[str, ...], timeout: float) -> str:
+             final_markers: tuple[str, ...], timeout: float, cpus: int = 1) -> str:
     log = directory / f"{name}.serial.log"
     qmp = directory / f"{name}.qmp"
     debug = directory / f"{name}.debug.log"
     with debug.open("wb") as debug_file:
         process = subprocess.Popen(
-            qemu_command(qemu, iso, image, qmp, log),
+            qemu_command(qemu, iso, image, qmp, log, cpus),
             stdout=subprocess.DEVNULL,
             stderr=debug_file,
         )
