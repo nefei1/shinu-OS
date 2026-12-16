@@ -476,25 +476,32 @@ fn wait_for_test_flags(ready: &AtomicBool, failed: &AtomicBool, timeout_ticks: u
 
 #[cfg(feature = "smp-test-hooks")]
 fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
-    let (armed, ready, release, failed, task_slot, task_generation) = match test {
-        ApSafePointTest::LockHeld => (
-            &AP_LOCK_TEST_ARMED,
-            &AP_LOCK_TEST_READY,
-            &AP_LOCK_TEST_RELEASE,
-            &AP_LOCK_TEST_FAILED,
-            &AP_LOCK_TEST_TASK_SLOT,
-            &AP_LOCK_TEST_TASK_GENERATION,
-        ),
-        ApSafePointTest::NestedInterrupt => (
-            &AP_NESTED_TEST_ARMED,
-            &AP_NESTED_TEST_READY,
-            &AP_NESTED_TEST_RELEASE,
-            &AP_NESTED_TEST_FAILED,
-            &AP_NESTED_TEST_TASK_SLOT,
-            &AP_NESTED_TEST_TASK_GENERATION,
-        ),
-    };
+    let (armed, ready, ipi_seen, deferred, release, failed, task_slot, task_generation) =
+        match test {
+            ApSafePointTest::LockHeld => (
+                &AP_LOCK_TEST_ARMED,
+                &AP_LOCK_TEST_READY,
+                &AP_LOCK_TEST_IPI_SEEN,
+                &AP_LOCK_TEST_DEFERRED,
+                &AP_LOCK_TEST_RELEASE,
+                &AP_LOCK_TEST_FAILED,
+                &AP_LOCK_TEST_TASK_SLOT,
+                &AP_LOCK_TEST_TASK_GENERATION,
+            ),
+            ApSafePointTest::NestedInterrupt => (
+                &AP_NESTED_TEST_ARMED,
+                &AP_NESTED_TEST_READY,
+                &AP_NESTED_TEST_IPI_SEEN,
+                &AP_NESTED_TEST_DEFERRED,
+                &AP_NESTED_TEST_RELEASE,
+                &AP_NESTED_TEST_FAILED,
+                &AP_NESTED_TEST_TASK_SLOT,
+                &AP_NESTED_TEST_TASK_GENERATION,
+            ),
+        };
     ready.store(false, Ordering::Release);
+    ipi_seen.store(false, Ordering::Release);
+    deferred.store(false, Ordering::Release);
     release.store(false, Ordering::Release);
     failed.store(false, Ordering::Release);
     armed.store(true, Ordering::Release);
