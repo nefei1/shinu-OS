@@ -1,18 +1,77 @@
 #!/usr/bin/env python3
-"""Exercise hybrid-ISO and direct-disk UEFI boot under OVMF."""
+"""Verify guest-originated UEFI reset and shutdown under OVMF."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import select
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import qemu_disk
 import qemu_esp
 import qemu_interactive_provision_test as interactive
 import qemu_uefi
+
+
+PENDING_QMP_EVENTS: list[dict] = []
+
+
+def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
+    payload = {"execute": command}
+    if arguments is not None:
+        payload["arguments"] = arguments
+    stream.write((json.dumps(payload) + "\r\n").encode())
+    while True:
+        response = json.loads(stream.readline())
+        if "event" in response:
+            PENDING_QMP_EVENTS.append(response)
+            continue
+        if "return" in response:
+            return response["return"]
+        if "error" in response:
+            raise RuntimeError(f"QMP {command} failed: {response['error']}")
+
+
+def wait_for_qmp_event(connection, stream, event_name: str, timeout: float,
+                       guest: bool | None = None) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        for index, event in enumerate(PENDING_QMP_EVENTS):
+            if event.get("event") == event_name:
+                del PENDING_QMP_EVENTS[index]
+                data = event.get("data", {})
+                if guest is not None and data.get("guest") is not guest:
+                    raise AssertionError(
+                        f"QMP {event_name} was not guest-originated: {event!r}"
+                    )
+                return event
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"QMP event {event_name} was not observed before deadline")
+        readable, _, _ = select.select([connection], [], [], min(remaining, 0.5))
+        if not readable:
+            continue
+        line = stream.readline()
+        if not line:
+            raise RuntimeError(f"QMP disconnected while waiting for {event_name}")
+        response = json.loads(line)
+        if "event" in response:
+            if response.get("event") == event_name:
+                data = response.get("data", {})
+                if guest is not None and data.get("guest") is not guest:
+                    raise AssertionError(
+                        f"QMP {event_name} was not guest-originated: {response!r}"
+                    )
+                return response
+            PENDING_QMP_EVENTS.append(response)
+        elif "error" in response:
+            raise RuntimeError(f"unexpected QMP error while waiting for {event_name}: {response['error']}")
 
 
 def hash_esp(image: Path, offset: int, size: int) -> str:
@@ -41,6 +100,7 @@ def run_boot(
     timeout: float,
     cpus: int,
     iso: Path | None = None,
+    expected_events: dict[str, str] | None = None,
 ) -> str:
     log = directory / f"{name}.serial.log"
     qmp = directory / f"{name}.qmp"
@@ -48,6 +108,8 @@ def run_boot(
     command = qemu_uefi.build_command(
         qemu, image, code, vars_image, "512M", f"file:{log}", qmp, cpus=cpus, iso=iso
     )
+    if "-no-reboot" in command:
+        raise AssertionError("QMP power tests must allow guest-initiated resets")
     if iso is None and "-cdrom" in command:
         raise AssertionError("direct-disk QEMU command unexpectedly references an ISO")
     if iso is not None and "-cdrom" not in command:
@@ -57,20 +119,45 @@ def run_boot(
             command, stdout=subprocess.DEVNULL, stderr=debug_file
         )
     connection = None
+    PENDING_QMP_EVENTS.clear()
     try:
         connection, stream = interactive.connect_qmp(qmp, process, debug, min(timeout, 30))
+        qmp_command(stream, "qmp_capabilities")
         for wait_markers, input_text, expected_markers in steps:
             interactive.wait_for_log(log, wait_markers, timeout)
             before = log.read_text(errors="replace") if log.exists() else ""
             previous = {marker: before.count(marker) for marker in expected_markers}
+            event_name = (expected_events or {}).get(input_text)
+            if event_name is not None:
+                # Events from boot/setup are not evidence for the command about
+                # to be issued; only events observed after this point count.
+                PENDING_QMP_EVENTS.clear()
             interactive.type_text(stream, input_text)
             interactive.press_key(stream, "ret")
-            interactive.wait_for_log_occurrences(log, expected_markers, previous, timeout)
-        return interactive.wait_for_log(log, final_markers, timeout)
+
+            if event_name is not None:
+                wait_for_qmp_event(connection, stream, event_name, timeout, guest=True)
+                if event_name == "SHUTDOWN":
+                    wait_for_qmp_event(connection, stream, "STOP", timeout)
+                    status = qmp_command(stream, "query-status")
+                    if status.get("running") is not False:
+                        raise AssertionError(
+                            f"guest shutdown event did not leave QEMU stopped: {status!r}"
+                        )
+                    return log.read_text(errors="replace") if log.exists() else ""
+
+            if expected_markers:
+                interactive.wait_for_log_occurrences(log, expected_markers, previous, timeout)
+
+        if final_markers:
+            return interactive.wait_for_log(log, final_markers, timeout)
+        return log.read_text(errors="replace") if log.exists() else ""
     finally:
         if connection is not None:
             connection.close()
         if process.poll() is None:
+            # Host termination is cleanup only, after guest RESET/SHUTDOWN
+            # evidence has already been checked through QMP.
             process.terminate()
             try:
                 process.wait(timeout=10)
@@ -90,6 +177,79 @@ def assert_smp_markers(log: str, cpus: int, boot_name: str) -> None:
     for marker in expected:
         if marker not in log:
             raise AssertionError(f"{boot_name} did not emit expected SMP marker: {marker}")
+
+
+def assert_boot_markers(log: str, boot_name: str) -> None:
+    for marker in (
+        "SHINU_KERNEL_READY",
+        "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
+        "SHINU_UEFI_RUNTIME_MAPPING_READY",
+        "SHINU_UEFI_RESET_SYSTEM_READY",
+        "SHINU_VFS_JFS_READY",
+        "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+        "SHINU_USER_SHELL_STARTED",
+        "SHINU_USER_SHELL_READY",
+    ):
+        if marker not in log:
+            raise AssertionError(
+                f"{boot_name} did not emit {marker}; serial log tail:\n{log[-12000:]}"
+            )
+
+
+def run_user_power_scenario(
+    qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
+    name: str, cpus: int, timeout: float, iso: Path | None = None,
+) -> str:
+    steps = (
+        (("Enter size in whole GiB",), "1",
+         ("Type 'yes' to commit partition metadata and format",)),
+        (("Type 'yes' to commit partition metadata and format",), "yes",
+         ("SHINU_USER_SHELL_READY",)),
+        (("SHINU_USER_SHELL_READY",), f"write /var/lib/shinu/{name}-persistent durable",
+         ("shinu$ ",)),
+        (("shinu$ ",), "reboot",
+         ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY")),
+        (("SHINU_USER_SHELL_READY",), f"cat /var/lib/shinu/{name}-persistent",
+         ("durable",)),
+        (("durable",), "poweroff", ()),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, name, steps, (), timeout, cpus,
+        iso=iso, expected_events={"reboot": "RESET", "poweroff": "SHUTDOWN"},
+    )
+    assert_smp_markers(log, cpus, name)
+    assert_boot_markers(log, name)
+    if log.count("SHINU_KERNEL_READY") < 2 or log.count("SHINU_USER_SHELL_READY") < 2:
+        raise AssertionError(f"{name} did not reach a fresh user-shell boot after guest reset")
+    if "durable" not in log:
+        raise AssertionError(f"{name} did not preserve the user file across guest reset")
+    if log.count("SHINU_VFS_JFS_PROVISIONED") != 1:
+        raise AssertionError(f"{name} repeated first-run provisioning after guest reset")
+    return log
+
+
+def run_recovery_power_scenario(
+    qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
+    name: str, cpus: int, timeout: float, iso: Path | None = None,
+) -> str:
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "exit",
+         ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
+        (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
+         ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY")),
+        (("SHINU_USER_SHELL_READY",), "exit",
+         ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
+        (("SHINU_RECOVERY_CONSOLE_READY",), "poweroff", ()),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, name, steps, (), timeout, cpus,
+        iso=iso, expected_events={"reboot": "RESET", "poweroff": "SHUTDOWN"},
+    )
+    assert_smp_markers(log, cpus, name)
+    assert_boot_markers(log, name)
+    if log.count("SHINU_KERNEL_READY") < 2 or log.count("SHINU_RECOVERY_CONSOLE_READY") < 2:
+        raise AssertionError(f"{name} did not reboot through the recovery shell")
+    return log
 
 
 def main() -> int:
@@ -122,88 +282,29 @@ def main() -> int:
     except (OSError, qemu_disk.ImageError, qemu_esp.InstallError, qemu_uefi.FirmwareError) as error:
         parser.exit(2, f"UEFI disk test setup: {error}\n")
 
-    with tempfile.TemporaryDirectory(prefix="shinu-uefi-disk-test-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="shinu-uefi-power-test-") as temporary:
         directory = Path(temporary)
-        first = run_boot(
-            args.qemu, args.image, code, args.vars_image, directory, "first-boot",
-            (
-                (("Enter size in whole GiB",), "1",
-                 ("Type 'yes' to commit partition metadata and format",)),
-                (("Type 'yes' to commit partition metadata and format",), "yes",
-                 ("SHINU_USER_SHELL_READY",)),
-                (("SHINU_USER_SHELL_READY",), "reboot",
-                 ("sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker",)),
-                (("sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker",), "poweroff",
-                 ("sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker",)),
-                (("sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker",), "write /var/lib/shinu/direct-boot durable",
-                 ("shinu$ ",)),
-                (("shinu$ ",), "cat /var/lib/shinu/direct-boot", ("durable",)),
-                (("durable",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
-                (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
-                 ("Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker",)),
-                (("Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker",), "poweroff",
-                 ("Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker",)),
-            ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
-            args.timeout,
-            args.cpus,
-        )
-        assert_smp_markers(first, args.cpus, "first direct-disk boot")
-        for marker in (
-            "SHINU_KERNEL_READY",
-            "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
-            "SHINU_UEFI_RUNTIME_MAPPING_READY",
-            "SHINU_UEFI_RESET_SYSTEM_READY",
-            "SHINU_VFS_JFS_PROVISIONED",
-            "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
-            "SHINU_USER_SHELL_STARTED",
-            "SHINU_USER_SHELL_READY",
-        ):
-            if marker not in first:
-                raise AssertionError(
-                    f"first direct-disk boot did not emit {marker}; serial log tail:\n{first[-12000:]}"
-                )
 
+        direct_user = run_user_power_scenario(
+            args.qemu, args.image, code, args.vars_image, directory,
+            "direct-disk-user", args.cpus, args.timeout,
+        )
         qemu_disk.validate_existing_image(args.image)
         offset, esp_size, _ = qemu_esp._read_gpt(args.image)
         if hash_esp(args.image, offset, esp_size) != esp_before:
-            raise AssertionError("JFS first-run provisioning modified the EFI System Partition")
+            raise AssertionError("guest reset or shutdown modified the EFI System Partition")
 
-        second = run_boot(
-            args.qemu, args.image, code, args.vars_image, directory, "second-boot-after-host-relaunch",
-            (
-                (("SHINU_USER_SHELL_READY",), "cat /var/lib/shinu/direct-boot",
-                 ("durable",)),
-                (("durable",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
-            ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
-            args.timeout,
-            args.cpus,
+        direct_recovery_vars = directory / "direct-recovery-vars.fd"
+        qemu_uefi.prepare_vars(template, direct_recovery_vars)
+        direct_recovery = run_recovery_power_scenario(
+            args.qemu, args.image, code, direct_recovery_vars, directory,
+            "direct-disk-recovery", args.cpus, args.timeout,
         )
-        assert_smp_markers(second, args.cpus, "direct-disk reboot")
-        if "Enter size in whole GiB" in second or "SHINU_VFS_JFS_PROVISIONED" in second:
-            raise AssertionError("direct-disk reboot unexpectedly repeated JFS provisioning")
-        for marker in (
-            "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
-            "SHINU_UEFI_RUNTIME_MAPPING_READY",
-            "SHINU_UEFI_RESET_SYSTEM_READY",
-        ):
-            if marker not in second:
-                raise AssertionError(
-                    f"second OVMF boot did not emit {marker}; serial log tail:\n{second[-12000:]}"
-                )
-        if "SHINU_VFS_JFS_READY" not in second or "SHINU_USER_SHELL_STARTED" not in second:
-            raise AssertionError("direct-disk reboot did not mount JFS and start userland")
-        if "durable" not in second:
-            raise AssertionError("JFS user data did not survive a second QEMU launch")
-        if "SHINU_RECOVERY_CONSOLE_READY" not in second:
-            raise AssertionError("direct-disk boot did not return to the kernel recovery console")
-        offset, esp_size, _ = qemu_esp._read_gpt(args.image)
-        if hash_esp(args.image, offset, esp_size) != esp_before:
-            raise AssertionError("second boot changed the EFI System Partition")
+        if "SHINU_RECOVERY_REASON=USER_SHELL_EXITED" not in direct_recovery:
+            raise AssertionError("direct-disk recovery shell was not reached after user-shell exit")
 
-        # A separate clean disk proves that the hybrid ISO path is also bootable
-        # through OVMF while retaining a writable VirtIO data disk.
+        # A separate blank disk exercises the hybrid ISO boot path with the
+        # same real guest RESET/SHUTDOWN evidence and persistent JFS root.
         iso_image = directory / "hybrid-iso-disk.img"
         iso_vars = directory / "hybrid-iso-vars.fd"
         qemu_disk.ensure_disk_image(iso_image, 8, 512)
@@ -211,44 +312,28 @@ def main() -> int:
         qemu_uefi.prepare_vars(template, iso_vars)
         iso_offset, iso_esp_size, _ = qemu_esp._read_gpt(iso_image)
         iso_esp_before = hash_esp(iso_image, iso_offset, iso_esp_size)
-        iso_log = run_boot(
-            args.qemu, iso_image, code, iso_vars, directory, "hybrid-iso-ovmf",
-            (
-                (("Enter size in whole GiB",), "1",
-                 ("Type 'yes' to commit partition metadata and format",)),
-                (("Type 'yes' to commit partition metadata and format",), "yes",
-                 ("SHINU_USER_SHELL_READY",)),
-                (("SHINU_USER_SHELL_READY",), "exit",
-                 ("SHINU_USER_SHELL_EXIT_STATUS=0",)),
-            ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
-            args.timeout,
-            args.cpus,
-            iso=args.iso,
+
+        iso_user = run_user_power_scenario(
+            args.qemu, iso_image, code, iso_vars, directory,
+            "hybrid-iso-user", args.cpus, args.timeout, iso=args.iso,
         )
-        assert_smp_markers(iso_log, args.cpus, "hybrid ISO OVMF boot")
-        for marker in (
-            "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
-            "SHINU_UEFI_RUNTIME_MAPPING_READY",
-            "SHINU_UEFI_RESET_SYSTEM_READY",
-            "SHINU_VFS_JFS_PROVISIONED",
-            "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
-            "SHINU_USER_SHELL_STARTED",
-            "SHINU_RECOVERY_REASON=USER_SHELL_EXITED",
-            "SHINU_RECOVERY_CONSOLE_READY",
-        ):
-            if marker not in iso_log:
-                raise AssertionError(
-                    f"hybrid ISO OVMF boot did not emit {marker}; serial log tail:\n{iso_log[-12000:]}"
-                )
         qemu_disk.validate_existing_image(iso_image)
         if hash_esp(iso_image, iso_offset, iso_esp_size) != iso_esp_before:
-            raise AssertionError("hybrid ISO provisioning modified the EFI System Partition")
+            raise AssertionError("hybrid ISO guest reset or shutdown modified the EFI System Partition")
+
+        iso_recovery_vars = directory / "hybrid-recovery-vars.fd"
+        qemu_uefi.prepare_vars(template, iso_recovery_vars)
+        iso_recovery = run_recovery_power_scenario(
+            args.qemu, iso_image, code, iso_recovery_vars, directory,
+            "hybrid-iso-recovery", args.cpus, args.timeout, iso=args.iso,
+        )
+        if "SHINU_RECOVERY_REASON=USER_SHELL_EXITED" not in iso_recovery:
+            raise AssertionError("hybrid ISO recovery shell was not reached after user-shell exit")
 
     print(
-        f"Verified {args.cpus}-CPU UEFI disk-only boot, SMP online/IPI markers, "
-        "first-run JFS provisioning, ring-3 userland, persistence across a host-side QEMU relaunch, "
-        "hybrid ISO boot under OVMF, and ESP preservation. Guest-initiated reset is not yet implemented."
+        f"Verified {args.cpus}-CPU OVMF direct-disk and hybrid-ISO guest RESET/SHUTDOWN "
+        "from both the initial user shell and kernel recovery shell; QMP guest=true "
+        "events, fresh boots, persistent JFS files, and ESP preservation."
     )
     return 0
 
