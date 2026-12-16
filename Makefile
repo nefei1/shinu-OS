@@ -33,6 +33,10 @@ SMP_TIMEOUT_LATE_ISO_ROOT ?= build/smp-timeout-late-iso-root
 SMP_TIMEOUT_LATE_ISO_IMAGE ?= build/shinu-smp-timeout-late-test.iso
 SMP_TLB_TIMEOUT_ISO_ROOT ?= build/smp-tlb-timeout-iso-root
 SMP_TLB_TIMEOUT_ISO_IMAGE ?= build/shinu-smp-tlb-timeout-test.iso
+POWER_TEST_TARGET_DIR ?= target/uefi-power-test
+POWER_TEST_KERNEL := $(POWER_TEST_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
+POWER_TEST_ISO_ROOT ?= build/uefi-power-test-iso-root
+POWER_TEST_ISO_IMAGE ?= build/shinu-uefi-power-test.iso
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -43,7 +47,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image qemu-disk install-disk run run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image qemu-disk install-disk run run-disk clean
 
 all: image
 
@@ -92,6 +96,28 @@ image: kernel limine
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(ISO_ROOT) -o $(ISO_IMAGE)
 	$(LIMINE_DIR)/bin/limine bios-install $(ISO_IMAGE)
+
+# Builds an isolated UEFI power-transition test image with fault hooks enabled.
+# Normal kernel and ISO artifacts remain unchanged.
+power-test-image: userland limine
+	SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" \
+	CARGO_TARGET_DIR="$(abspath $(POWER_TEST_TARGET_DIR))" \
+	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
+	rm -rf $(POWER_TEST_ISO_ROOT)
+	mkdir -p $(POWER_TEST_ISO_ROOT)/boot/limine $(POWER_TEST_ISO_ROOT)/EFI/BOOT
+	cp $(POWER_TEST_KERNEL) $(POWER_TEST_ISO_ROOT)/boot/shinu-kernel
+	cp limine.conf $(POWER_TEST_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(POWER_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(POWER_TEST_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(POWER_TEST_ISO_ROOT) -o $(POWER_TEST_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(POWER_TEST_ISO_IMAGE)
 
 # This image uses a separate Cargo target directory and ISO root. The normal
 # kernel/image outputs are never overwritten by the fault-injection build.
