@@ -2431,18 +2431,18 @@ fn process_supervision_abi_selftest() -> bool {
 
     fn fail(stage: u8) -> bool {
         let marker = match stage {
-            1 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_01\n"[..],
-            2 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_02\n"[..],
-            3 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_03\n"[..],
-            4 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_04\n"[..],
-            5 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_05\n"[..],
-            6 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_06\n"[..],
-            7 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_07\n"[..],
-            8 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_08\n"[..],
-            9 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_09\n"[..],
-            10 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_10\n"[..],
-            11 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_11\n"[..],
-            _ => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_12\n"[..],
+            1 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_01\n"[..],
+            2 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_02\n"[..],
+            3 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_03\n"[..],
+            4 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_04\n"[..],
+            5 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_05\n"[..],
+            6 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_06\n"[..],
+            7 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_07\n"[..],
+            8 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_08\n"[..],
+            9 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_09\n"[..],
+            10 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_10\n"[..],
+            11 => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_11\n"[..],
+            _ => &b"SHINU_PROCESS_ABI_SELFTEST_STAGE_12\n"[..],
         };
         let _ = write_all(STDERR, marker);
         false
