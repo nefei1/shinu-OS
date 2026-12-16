@@ -400,6 +400,7 @@ fn power_test_fault_requested() -> Option<power::PowerTestFault> {
                     "vfs-lock-timeout" => power::PowerTestFault::VfsLockTimeout,
                     "block-lock-timeout" => power::PowerTestFault::BlockLockTimeout,
                     "flush-timeout" => power::PowerTestFault::FlushTimeout,
+                    "worker-result-timeout" => power::PowerTestFault::WorkerResultTimeout,
                     _ => return None,
                 })
             })
