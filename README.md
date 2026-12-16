@@ -68,7 +68,7 @@ The ESP contains firmware boot files only. Shinu's kernel provisions and mounts 
 
 ## UEFI guest reboot and shutdown
 
-The user shell exposes `reboot` and `poweroff`; the privileged recovery shell uses the same BSP worker through a separate kernel entry path. Requests are refused when another user process is active, storage durability cannot be proven, firmware is unavailable, or AP quiescence cannot be safely completed. A recoverable failure restores acknowledged APs and reopens admission; an AP restoration failure or an unexpected return from `ResetSystem` is fatal.
+The user shell exposes `reboot` and `poweroff`; the privileged recovery shell uses the same BSP worker through a separate kernel entry path. Requests are refused when another user process is active, storage durability cannot be proven, firmware is unavailable, or AP quiescence cannot be safely completed. Every preparation and result-handoff phase has a monotonic deadline. Once the worker publishes `FIRMWARE_ENTERED`, the guest applies no timeout to `ResetSystem`; an apparent firmware hang is bounded by the external QEMU test deadline. A recoverable failure restores acknowledged APs and reopens admission; an AP restoration failure, a pre-firmware result deadline expiry, or an unexpected return from `ResetSystem` is fatal.
 
 Build the isolated test image with fault-injection hooks (normal kernel and ISO artifacts are unchanged):
 
@@ -76,7 +76,7 @@ Build the isolated test image with fault-injection hooks (normal kernel and ISO 
 make power-test-image
 ```
 
-The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOWN` events, persistence across reset, and cancellation/fatal paths on 1, 2, and 4 vCPUs. A separate SeaBIOS boot verifies that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
+The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOWN` events, persistence across reset, child/background/pipeline authorization, recovery-shell error handling, storage and worker deadlines, stale-IPI cancellation, and AP cancellation/fatal paths on 1, 2, and 4 vCPUs. A separate SeaBIOS boot verifies that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
 
 ## Disk and firmware configuration
 
