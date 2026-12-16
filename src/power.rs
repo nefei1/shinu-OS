@@ -204,22 +204,40 @@ impl PowerError {
     pub fn message(self) -> &'static [u8] {
         match self {
             Self::UnsupportedFirmware => b"UEFI ResetSystem is unavailable on this boot path.",
-            Self::Unauthorized => b"Permission denied: only the initial interactive shell may request system power.",
+            Self::Unauthorized => {
+                b"Permission denied: only the initial interactive shell may request system power."
+            }
             Self::RequestAlreadyActive => b"Another power transition request is already active.",
-            Self::OtherUserProcessesActive => b"Power transition refused: other user processes are still active.",
+            Self::OtherUserProcessesActive => {
+                b"Power transition refused: other user processes are still active."
+            }
             Self::WorkerUnavailable => b"The BSP firmware worker is unavailable.",
-            Self::WorkerHandoffTimeout => b"The BSP firmware worker did not accept the request before its deadline.",
+            Self::WorkerHandoffTimeout => {
+                b"The BSP firmware worker did not accept the request before its deadline."
+            }
             Self::LockTimeout => b"Timed out acquiring the kernel serialization lock.",
             Self::VfsLockTimeout => b"Timed out acquiring the VFS synchronization lock.",
             Self::BlockLockTimeout => b"Timed out acquiring the block-device lock.",
             Self::StorageUnavailable => b"Storage synchronization is unavailable.",
-            Self::FlushUnsupported => b"The writable root device does not support a required durability flush.",
+            Self::FlushUnsupported => {
+                b"The writable root device does not support a required durability flush."
+            }
             Self::FlushFailed => b"The storage durability flush failed.",
-            Self::FlushTimeout => b"The storage device did not complete its durability flush before the deadline.",
-            Self::DirtyGenerationMismatch => b"Storage write generation changed or remains unflushed after synchronization.",
-            Self::ApQuiescenceTimeout => b"An online AP did not acknowledge the power-transition quiescence request.",
-            Self::ApReleaseFatal => b"Fatal: an AP did not confirm restoration after power-transition cancellation.",
-            Self::SchedulerUnavailable => b"The scheduler could not park the power-transition requester.",
+            Self::FlushTimeout => {
+                b"The storage device did not complete its durability flush before the deadline."
+            }
+            Self::DirtyGenerationMismatch => {
+                b"Storage write generation changed or remains unflushed after synchronization."
+            }
+            Self::ApQuiescenceTimeout => {
+                b"An online AP did not acknowledge the power-transition quiescence request."
+            }
+            Self::ApReleaseFatal => {
+                b"Fatal: an AP did not confirm restoration after power-transition cancellation."
+            }
+            Self::SchedulerUnavailable => {
+                b"The scheduler could not park the power-transition requester."
+            }
         }
     }
 
@@ -384,7 +402,11 @@ pub fn request_user(reboot: bool) -> Result<(), PowerError> {
     // Pending child cleanup is counted as active until a normal syscall reaps it.
     let requester = scheduler::current_user_task_id().ok_or(PowerError::Unauthorized)?;
     submit(
-        if reboot { Action::Reboot } else { Action::Poweroff },
+        if reboot {
+            Action::Reboot
+        } else {
+            Action::Poweroff
+        },
         Some(requester),
         Some(requester),
     )
@@ -399,7 +421,11 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
     crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\r\n");
     let waiter = scheduler::current_task_id().ok_or(PowerError::SchedulerUnavailable)?;
     submit(
-        if reboot { Action::Reboot } else { Action::Poweroff },
+        if reboot {
+            Action::Reboot
+        } else {
+            Action::Poweroff
+        },
         None,
         Some(waiter),
     )
@@ -499,9 +525,7 @@ fn wait_for_ap_safe_point_test_deferred(test: ApSafePointTest) -> bool {
 fn release_ap_safe_point_test(test: ApSafePointTest) {
     match test {
         ApSafePointTest::LockHeld => AP_LOCK_TEST_RELEASE.store(true, Ordering::Release),
-        ApSafePointTest::NestedInterrupt => {
-            AP_NESTED_TEST_RELEASE.store(true, Ordering::Release)
-        }
+        ApSafePointTest::NestedInterrupt => AP_NESTED_TEST_RELEASE.store(true, Ordering::Release),
     }
 }
 
@@ -585,7 +609,15 @@ fn submit(
                 .map_err(|_| PowerError::LockTimeout)?,
         )
     };
-    if STATE.compare_exchange(STATE_IDLE, STATE_RESERVED, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    if STATE
+        .compare_exchange(
+            STATE_IDLE,
+            STATE_RESERVED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
         drop(guard);
         return Err(PowerError::RequestAlreadyActive);
     }
@@ -601,11 +633,10 @@ fn submit(
     #[cfg(not(feature = "smp-test-hooks"))]
     let suppress_handoff = false;
 
-    let generation = match NEXT_GENERATION.fetch_update(
-        Ordering::AcqRel,
-        Ordering::Acquire,
-        |current| current.checked_add(1),
-    ) {
+    let generation =
+        match NEXT_GENERATION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current.checked_add(1)
+        }) {
         Ok(generation) => generation,
         Err(_) => {
             STATE.store(STATE_IDLE, Ordering::Release);
@@ -622,8 +653,14 @@ fn submit(
     REQUEST_ACTION.store(action.raw(), Ordering::Relaxed);
     REQUESTER_IS_USER.store(requester.is_some(), Ordering::Relaxed);
     REQUESTER_WAITABLE.store(waiter.is_some(), Ordering::Relaxed);
-    REQUESTER_SLOT.store(waiter.map_or(usize::MAX, scheduler::TaskId::slot), Ordering::Relaxed);
-    REQUESTER_GENERATION.store(waiter.map_or(0, scheduler::TaskId::generation), Ordering::Relaxed);
+    REQUESTER_SLOT.store(
+        waiter.map_or(usize::MAX, scheduler::TaskId::slot),
+        Ordering::Relaxed,
+    );
+    REQUESTER_GENERATION.store(
+        waiter.map_or(0, scheduler::TaskId::generation),
+        Ordering::Relaxed,
+    );
     RESULT_CODE.store(RESULT_PENDING, Ordering::Relaxed);
     RESULT_GENERATION.store(0, Ordering::Relaxed);
     #[cfg(feature = "smp-test-hooks")]
@@ -646,7 +683,15 @@ fn submit(
     }
 
     if !suppress_handoff && !wake_worker() {
-        if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if STATE
+            .compare_exchange(
+                STATE_QUEUED,
+                STATE_IDLE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
             REQUESTER_WAITABLE.store(false, Ordering::Release);
             return Err(PowerError::WorkerUnavailable);
         }
@@ -676,10 +721,9 @@ fn submit(
 
         match STATE.load(Ordering::Acquire) {
             STATE_QUEUED => {
-                let accepted = scheduler::wait_for_power_transition(
-                    WORKER_HANDOFF_TICKS,
-                    || STATE.load(Ordering::Acquire) != STATE_QUEUED,
-                )
+                let accepted = scheduler::wait_for_power_transition(WORKER_HANDOFF_TICKS, || {
+                    STATE.load(Ordering::Acquire) != STATE_QUEUED
+                })
                 .unwrap_or_else(|_| crate::halt());
                 if !accepted
                     && STATE.compare_exchange(
@@ -695,10 +739,9 @@ fn submit(
             }
             #[cfg(feature = "smp-test-hooks")]
             STATE_HANDOFF_SUPPRESSED => {
-                let accepted = scheduler::wait_for_power_transition(
-                    WORKER_HANDOFF_TICKS,
-                    || STATE.load(Ordering::Acquire) != STATE_HANDOFF_SUPPRESSED,
-                )
+                let accepted = scheduler::wait_for_power_transition(WORKER_HANDOFF_TICKS, || {
+                    STATE.load(Ordering::Acquire) != STATE_HANDOFF_SUPPRESSED
+                })
                 .unwrap_or_else(|_| crate::halt());
                 if !accepted
                     && STATE
@@ -734,22 +777,18 @@ fn submit(
                 // A finite poll is the fallback if a bounded scheduler wake
                 // cannot acquire the kernel lock. The total pre-firmware wait
                 // is capped by the request deadline.
-                scheduler::wait_for_power_transition(
-                    remaining.min(RESULT_POLL_TICKS),
-                    || {
-                        STATE.load(Ordering::Acquire) != STATE_RUNNING
-                            || RESULT_GENERATION.load(Ordering::Acquire) == generation
-                    },
-                )
+                scheduler::wait_for_power_transition(remaining.min(RESULT_POLL_TICKS), || {
+                    STATE.load(Ordering::Acquire) != STATE_RUNNING
+                        || RESULT_GENERATION.load(Ordering::Acquire) == generation
+                })
                 .unwrap_or_else(|_| crate::halt());
             }
             STATE_FIRMWARE_ENTERED => {
                 // ResetSystem is specified not to return. Do not apply a guest
                 // timeout after entering firmware; the QEMU harness owns it.
-                scheduler::wait_for_power_transition(
-                    RESULT_POLL_TICKS,
-                    || RESULT_GENERATION.load(Ordering::Acquire) == generation,
-                )
+                scheduler::wait_for_power_transition(RESULT_POLL_TICKS, || {
+                    RESULT_GENERATION.load(Ordering::Acquire) == generation
+                })
                 .unwrap_or_else(|_| crate::halt());
             }
             STATE_FATAL => crate::halt(),
@@ -763,10 +802,9 @@ fn submit(
                 return Err(PowerError::WorkerUnavailable);
             }
             _ => {
-                scheduler::wait_for_power_transition(
-                    RESULT_POLL_TICKS,
-                    || RESULT_GENERATION.load(Ordering::Acquire) == generation,
-                )
+                scheduler::wait_for_power_transition(RESULT_POLL_TICKS, || {
+                    RESULT_GENERATION.load(Ordering::Acquire) == generation
+                })
                 .unwrap_or_else(|_| crate::halt());
             }
         }
@@ -780,13 +818,14 @@ extern "C" fn firmware_worker(_argument: usize) {
     crate::serial_write(b"SHINU_POWER_WORKER_RUNNING_ON_BSP=1\r\n");
 
     loop {
-        if STATE.compare_exchange(
-            STATE_QUEUED,
-            STATE_RUNNING,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_ok()
+        if STATE
+            .compare_exchange(
+                STATE_QUEUED,
+                STATE_RUNNING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
         {
             wake_requester(REQUEST_GENERATION.load(Ordering::Acquire));
             process_request();
@@ -807,10 +846,7 @@ fn process_request() {
     let generation = REQUEST_GENERATION.load(Ordering::Acquire);
     #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::WorkerResultTimeout) {
-        REQUEST_DEADLINE_TICKS.store(
-            clock::ticks().saturating_add(50),
-            Ordering::Release,
-        );
+        REQUEST_DEADLINE_TICKS.store(clock::ticks().saturating_add(50), Ordering::Release);
         loop {
             if STATE.load(Ordering::Acquire) != STATE_RUNNING {
                 fatal_result_handoff_timeout(generation);
@@ -921,7 +957,10 @@ fn process_request() {
             finish(generation, PowerError::FlushUnsupported);
             return;
         }
-        Err(crate::vfs::VfsError::NotMounted | crate::vfs::VfsError::Block(crate::block::BlockError::NotReady)) => {
+        Err(
+            crate::vfs::VfsError::NotMounted
+            | crate::vfs::VfsError::Block(crate::block::BlockError::NotReady),
+        ) => {
             finish(generation, PowerError::StorageUnavailable);
             return;
         }
@@ -1038,7 +1077,9 @@ fn process_request() {
 
     // No locks, scheduler waits, allocation, or shared logging are permitted before firmware entry.
     crate::interrupts::disable();
-    unsafe { crate::uefi_runtime::invoke_reset_system(action.reset_type()); }
+    unsafe {
+        crate::uefi_runtime::invoke_reset_system(action.reset_type());
+    }
     fatal_reset_system_returned();
 }
 
