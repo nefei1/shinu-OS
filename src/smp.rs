@@ -574,6 +574,7 @@ const POWER_CPU_ENTERING: u8 = 2;
 const POWER_CPU_PARKED: u8 = 3;
 const POWER_CPU_RELEASED: u8 = 4;
 const POWER_CPU_FAILED: u8 = 5;
+const POWER_CPU_RESTORE_FAILED: u8 = 6;
 
 static POWER_PHASE: AtomicU8 = AtomicU8::new(POWER_PHASE_IDLE);
 static POWER_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -758,7 +759,9 @@ pub(crate) fn power_safe_point() {
         || POWER_GENERATION.load(Ordering::Acquire) != generation
     {
         if apic::restore_local_apic(saved).is_err() {
-            POWER_CPU_STATE[index].store(POWER_CPU_FAILED, Ordering::Release);
+            // This CPU had already changed local interrupt state. It must not
+            // be counted as released; the BSP will enter the fatal release path.
+            POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
             loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
         }
         unsafe { (&mut *POWER_APIC_STATES.0.get())[index] = None; };
@@ -784,7 +787,7 @@ pub(crate) fn power_safe_point() {
     }
 
     if apic::restore_local_apic(saved).is_err() {
-        POWER_CPU_STATE[index].store(POWER_CPU_FAILED, Ordering::Release);
+        POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
         loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
     }
     unsafe { (&mut *POWER_APIC_STATES.0.get())[index] = None; };
