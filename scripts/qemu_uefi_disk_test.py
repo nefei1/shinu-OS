@@ -453,6 +453,8 @@ def run_recoverable_fault_scenario(
         )
         if diagnostic is None or int(diagnostic.partition("missing_mask=0x")[2], 16) == 0:
             raise AssertionError("AP quiescence timeout did not identify missing CPUs and generation")
+        if "SHINU_POWER_STALE_AP_IPI_IGNORED=1" not in log:
+            raise AssertionError("a delayed IPI from the cancelled generation re-quiesced an AP")
     assert_smp_markers(log, cpus, f"power-fault-{fault}")
     assert_boot_markers(log, f"power-fault-{fault}")
     if log.count("SHINU_KERNEL_READY") < 2:
