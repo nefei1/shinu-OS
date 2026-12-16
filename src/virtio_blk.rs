@@ -2124,7 +2124,7 @@ pub fn read_sectors(first_sector: u64, output: &mut [u8]) -> Result<(), BlockErr
 }
 
 pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
-    if !crate::vfs::storage_mutations_allowed() {
+    if !crate::power::storage_mutations_allowed() {
         return Err(BlockError::NotReady);
     }
     let _guard = DeviceLockGuard::acquire();
