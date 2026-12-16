@@ -2883,8 +2883,10 @@ pub fn active_user_processes_except(except: Option<TaskId>) -> usize {
     unsafe { asm!("cli", options(nostack)); }
     let state = unsafe { &*SCHEDULER.0.get() };
     let count = state.tasks.iter().take(state.task_count).enumerate().filter(|(slot, task)| {
+        // A terminated process whose cleanup is still pending retains its
+        // PID and user-owned resources; it must not be ignored by the
+        // storage-durability gate.
         task.user_mode && task.process_id != 0
-            && !matches!(task.state, TaskState::Empty | TaskState::Terminated)
             && !except.is_some_and(|id| id.slot == *slot && id.generation == task.generation)
     }).count();
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
