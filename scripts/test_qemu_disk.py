@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,7 +49,7 @@ class QemuDiskTests(unittest.TestCase):
                 entries = qemu_disk._read_sector(image, 2)
                 root_entry = entries[qemu_disk.GPT_ENTRY_SIZE:2 * qemu_disk.GPT_ENTRY_SIZE]
                 self.assertEqual(root_entry[:16], qemu_disk.BASIC_DATA_TYPE)
-                root_start, root_end = __import__("struct").unpack_from("<QQ", root_entry, 32)
+                root_start, root_end = struct.unpack_from("<QQ", root_entry, 32)
                 self.assertGreater(root_end, root_start)
                 boot = qemu_disk._read_sector(image, root_start)
                 self.assertEqual(boot[71:82], b"SHINU ROOT ")
