@@ -517,14 +517,15 @@ def main() -> int:
                 code, template, directory, args.cpus, args.timeout,
             )
         elif args.cpus == 2:
+            run_ap_release_fatal_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
+            )
+        elif args.cpus == 4:
             run_recoverable_fault_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, "ap-quiescence-timeout", -110001,
                 args.cpus, args.timeout,
-            )
-            run_ap_release_fatal_scenario(
-                args.qemu, args.image, args.loader, args.kernel, args.config,
-                code, template, directory, args.cpus, args.timeout,
             )
 
         # A separate blank disk exercises the hybrid ISO boot path with the
