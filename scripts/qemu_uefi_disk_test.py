@@ -369,6 +369,8 @@ def run_flush_completion_timeout_scenario(
         raise AssertionError("bounded result handoff unexpectedly became fatal")
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
         raise AssertionError("flush completion failure did not restore process/storage admission")
+    if "SHINU_POWER_FLUSH_TIMEOUT_BEFORE_AP_QUIESCENCE=1" not in log:
+        raise AssertionError("flush timeout occurred after AP quiescence began")
     assert_smp_markers(log, cpus, name)
     assert_boot_markers(log, name)
     return log
@@ -679,10 +681,6 @@ def main() -> int:
                 "Power transition failed: The writable root device does not support a required durability flush.",
                 args.cpus, args.timeout,
             )
-            run_flush_completion_timeout_scenario(
-                args.qemu, args.image, args.loader, args.kernel, args.config,
-                code, template, directory, args.cpus, args.timeout,
-            )
             run_duplicate_request_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
@@ -701,6 +699,10 @@ def main() -> int:
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, "ap-quiescence-timeout", -110001,
                 args.cpus, args.timeout,
+            )
+            run_flush_completion_timeout_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
             )
 
         # A separate blank disk exercises the hybrid ISO boot path with the
