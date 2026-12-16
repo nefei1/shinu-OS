@@ -350,6 +350,7 @@ fn submit(
     crate::interrupts::enable();
     loop {
         if RESULT_GENERATION.load(Ordering::Acquire) == generation {
+            let result = PowerError::from_code(RESULT_CODE.load(Ordering::Relaxed));
             REQUESTER_WAITABLE.store(false, Ordering::Release);
             if STATE
                 .compare_exchange(
@@ -362,7 +363,7 @@ fn submit(
             {
                 crate::halt();
             }
-            return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
+            return Err(result);
         }
 
         match STATE.load(Ordering::Acquire) {
@@ -396,8 +397,9 @@ fn submit(
             }
             STATE_IDLE => {
                 if RESULT_GENERATION.load(Ordering::Acquire) == generation {
+                    let result = PowerError::from_code(RESULT_CODE.load(Ordering::Relaxed));
                     REQUESTER_WAITABLE.store(false, Ordering::Release);
-                    return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
+                    return Err(result);
                 }
                 REQUESTER_WAITABLE.store(false, Ordering::Release);
                 return Err(PowerError::WorkerUnavailable);
