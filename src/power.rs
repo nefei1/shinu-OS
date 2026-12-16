@@ -62,6 +62,8 @@ pub enum PowerTestFault {
     BlockLockTimeout = 15,
     FlushTimeout = 16,
     WorkerResultTimeout = 17,
+    ApLockSafePoint = 18,
+    ApNestedInterruptSafePoint = 19,
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -76,6 +78,30 @@ static AP_ACK_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
 static AP_ACK_SUPPRESSED_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 #[cfg(feature = "smp-test-hooks")]
 static AP_RELEASE_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_IPI_SEEN: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_DEFERRED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_RELEASE: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_IPI_SEEN: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_DEFERRED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_RELEASE: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_FAILED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn set_test_fault(fault: PowerTestFault) {
@@ -85,6 +111,18 @@ pub fn set_test_fault(fault: PowerTestFault) {
     AP_ACK_TIMEOUT_ARMED.store(false, Ordering::Release);
     AP_ACK_SUPPRESSED_CPU.store(usize::MAX, Ordering::Release);
     AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
+    AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
+    AP_LOCK_TEST_READY.store(false, Ordering::Release);
+    AP_LOCK_TEST_IPI_SEEN.store(false, Ordering::Release);
+    AP_LOCK_TEST_DEFERRED.store(false, Ordering::Release);
+    AP_LOCK_TEST_RELEASE.store(false, Ordering::Release);
+    AP_LOCK_TEST_FAILED.store(false, Ordering::Release);
+    AP_NESTED_TEST_ARMED.store(false, Ordering::Release);
+    AP_NESTED_TEST_READY.store(false, Ordering::Release);
+    AP_NESTED_TEST_IPI_SEEN.store(false, Ordering::Release);
+    AP_NESTED_TEST_DEFERRED.store(false, Ordering::Release);
+    AP_NESTED_TEST_RELEASE.store(false, Ordering::Release);
+    AP_NESTED_TEST_FAILED.store(false, Ordering::Release);
 }
 
 #[cfg(feature = "smp-test-hooks")]
