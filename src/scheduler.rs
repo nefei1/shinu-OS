@@ -1403,7 +1403,6 @@ where
             // the scheduler and process-context invariants.
             crate::halt();
         }
-        lock_suspended = false;
         unsafe { asm!("cli", options(nostack)); }
 
         let (is_running, is_ready, timed_out) = {
