@@ -47,7 +47,7 @@ The interactive user shell can execute on an AP. A user request therefore cannot
 
 ## Error behavior
 
-Recoverable failures return a stable negative status to the requesting shell and leave the machine usable after all acknowledged APs have been restored. These include unsupported firmware, unauthorized caller, an already active request, active user processes, worker unavailable/handoff timeout, lock timeout, unavailable storage, unsupported flush, flush failure/timeout, dirty-generation mismatch, and AP-quiescence timeout.
+Recoverable failures return a stable negative status to the requesting shell and leave the machine usable after all acknowledged APs have been restored. These include unsupported firmware, unauthorized caller, an already active request, active user processes, worker unavailable/handoff timeout, kernel-lock timeout, distinct VFS and block-device lock timeouts, unavailable storage, unsupported flush, flush failure, device-completion timeout, dirty-generation mismatch, and AP-quiescence timeout.
 
 An AP restoration failure or an unexpected return from `ResetSystem` is not recoverable. The kernel emits a serial fatal marker and halts with admission closed.
 
