@@ -574,7 +574,6 @@ fn force_ap_timer_failure(index: usize) -> bool {
     }
 }
 
-
 const POWER_PHASE_IDLE: u8 = 0;
 const POWER_PHASE_REQUESTED: u8 = 1;
 const POWER_PHASE_RELEASING: u8 = 2;
@@ -591,8 +590,7 @@ static POWER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static POWER_TARGET_MASK: AtomicU64 = AtomicU64::new(0);
 static POWER_CPU_REQUEST_GENERATION: [AtomicU64; MAX_CPUS] =
     [const { AtomicU64::new(0) }; MAX_CPUS];
-static POWER_CPU_STATE: [AtomicU8; MAX_CPUS] =
-    [const { AtomicU8::new(POWER_CPU_IDLE) }; MAX_CPUS];
+static POWER_CPU_STATE: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(POWER_CPU_IDLE) }; MAX_CPUS];
 static POWER_CPU_QUIESCENT_GENERATION: [AtomicU64; MAX_CPUS] =
     [const { AtomicU64::new(0) }; MAX_CPUS];
 static POWER_CPU_RELEASED_GENERATION: [AtomicU64; MAX_CPUS] =
@@ -637,7 +635,9 @@ pub fn begin_power_quiescence(generation: u64) -> u64 {
 
 /// Returns the AP mask that has saved local interrupt state and entered its park loop.
 pub fn power_quiescent_mask(generation: u64) -> u64 {
-    if POWER_GENERATION.load(Ordering::Acquire) != generation { return 0; }
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return 0;
+    }
     let mut mask = 0u64;
     for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
         if POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) == generation {
@@ -649,7 +649,9 @@ pub fn power_quiescent_mask(generation: u64) -> u64 {
 
 /// Cancels a rendezvous and notifies every targeted AP, including late entrants.
 pub fn begin_power_release(generation: u64) -> u64 {
-    if POWER_GENERATION.load(Ordering::Acquire) != generation { return 0; }
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return 0;
+    }
     let mask = POWER_TARGET_MASK.load(Ordering::Acquire);
     POWER_PHASE.store(POWER_PHASE_RELEASING, Ordering::Release);
     for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
@@ -664,7 +666,9 @@ pub fn begin_power_release(generation: u64) -> u64 {
 
 /// Returns APs that restored their local APIC state or never entered the park state.
 pub fn power_released_mask(generation: u64) -> u64 {
-    if POWER_GENERATION.load(Ordering::Acquire) != generation { return 0; }
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return 0;
+    }
     let mut mask = 0u64;
     for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
         if POWER_CPU_RELEASED_GENERATION[index].load(Ordering::Acquire) == generation
@@ -679,7 +683,9 @@ pub fn power_released_mask(generation: u64) -> u64 {
 
 /// Ends a fully acknowledged cancellation generation.
 pub fn finish_power_quiescence(generation: u64) {
-    if POWER_GENERATION.load(Ordering::Acquire) != generation { return; }
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return;
+    }
     POWER_PHASE.store(POWER_PHASE_IDLE, Ordering::Release);
     #[cfg(feature = "smp-test-hooks")]
     crate::power::clear_ap_ack_test();
@@ -706,25 +712,39 @@ pub(crate) fn power_safe_point() {
     }
     let restore_interrupts = flags & (1 << 9) != 0;
     let Some(local) = current_cpu() else {
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     };
     let index = local.logical_id as usize;
-    if index == 0 || index >= MAX_CPUS
+    if index == 0
+        || index >= MAX_CPUS
         || local.in_interrupt_context()
         || crate::kernel_lock::is_owned_by_current_cpu()
         || crate::kernel_lock::current_is_waiting()
         || crate::scheduler::preemption_disabled_current()
     {
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
 
     let generation = POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire);
-    if generation == 0 || POWER_GENERATION.load(Ordering::Acquire) != generation
+    if generation == 0
+        || POWER_GENERATION.load(Ordering::Acquire) != generation
         || POWER_TARGET_MASK.load(Ordering::Acquire) & (1u64 << index) == 0
     {
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
 
@@ -732,7 +752,11 @@ pub(crate) fn power_safe_point() {
     let phase = POWER_PHASE.load(Ordering::Acquire);
     if phase == POWER_PHASE_RELEASING {
         if state == POWER_CPU_PARKED || state == POWER_CPU_ENTERING {
-            if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+            if restore_interrupts {
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack));
+                }
+            }
             return;
         }
         if state == POWER_CPU_REQUESTED || state == POWER_CPU_FAILED {
@@ -741,25 +765,46 @@ pub(crate) fn power_safe_point() {
             POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
             POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
         }
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
     if phase != POWER_PHASE_REQUESTED || state != POWER_CPU_REQUESTED {
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
     #[cfg(feature = "smp-test-hooks")]
     if crate::power::suppress_ap_ack_for_test(index) {
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
     if POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire) != generation
         || POWER_PHASE.load(Ordering::Acquire) != POWER_PHASE_REQUESTED
-        || POWER_CPU_STATE[index].compare_exchange(
-            POWER_CPU_REQUESTED, POWER_CPU_ENTERING, Ordering::AcqRel, Ordering::Acquire,
-        ).is_err()
+        || POWER_CPU_STATE[index]
+            .compare_exchange(
+                POWER_CPU_REQUESTED,
+                POWER_CPU_ENTERING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
     {
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
 
@@ -767,11 +812,17 @@ pub(crate) fn power_safe_point() {
         Ok(saved) => saved,
         Err(_) => {
             POWER_CPU_STATE[index].store(POWER_CPU_FAILED, Ordering::Release);
-            if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+            if restore_interrupts {
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack));
+                }
+            }
             return;
         }
     };
-    unsafe { (&mut *POWER_APIC_STATES.0.get())[index] = Some(saved); };
+    unsafe {
+        (&mut *POWER_APIC_STATES.0.get())[index] = Some(saved);
+    };
 
     if POWER_PHASE.load(Ordering::Acquire) != POWER_PHASE_REQUESTED
         || POWER_GENERATION.load(Ordering::Acquire) != generation
@@ -780,12 +831,22 @@ pub(crate) fn power_safe_point() {
             // This CPU had already changed local interrupt state. It must not
             // be counted as released; the BSP will enter the fatal release path.
             POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
-            loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
+            loop {
+                unsafe {
+                    core::arch::asm!("cli", "hlt", options(nomem, nostack));
+                }
+            }
         }
-        unsafe { (&mut *POWER_APIC_STATES.0.get())[index] = None; };
+        unsafe {
+            (&mut *POWER_APIC_STATES.0.get())[index] = None;
+        };
         POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
         POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
-        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
         return;
     }
 
@@ -800,23 +861,41 @@ pub(crate) fn power_safe_point() {
             break;
         }
         // STI; HLT is atomic with respect to the release IPI's wakeup.
-        unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)); }
-        unsafe { core::arch::asm!("cli", options(nomem, nostack)); }
+        unsafe {
+            core::arch::asm!("sti", "hlt", options(nomem, nostack));
+        }
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
     }
 
     if apic::restore_local_apic(saved).is_err() {
         POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
-        loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
+        loop {
+            unsafe {
+                core::arch::asm!("cli", "hlt", options(nomem, nostack));
+            }
+        }
     }
     #[cfg(feature = "smp-test-hooks")]
     if crate::power::suppress_ap_release_ack_for_test() {
         POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
-        loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
+        loop {
+            unsafe {
+                core::arch::asm!("cli", "hlt", options(nomem, nostack));
+            }
+        }
     }
-    unsafe { (&mut *POWER_APIC_STATES.0.get())[index] = None; };
+    unsafe {
+        (&mut *POWER_APIC_STATES.0.get())[index] = None;
+    };
     POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
     POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
-    if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+    if restore_interrupts {
+        unsafe {
+            core::arch::asm!("sti", options(nomem, nostack));
+        }
+    }
 }
 
 const AP_SCHEDULER_CALIBRATE: u8 = 1;
