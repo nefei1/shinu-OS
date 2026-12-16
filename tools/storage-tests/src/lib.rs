@@ -14,6 +14,7 @@ mod jfs;
 mod partition;
 #[path = "../../../src/partition_provision.rs"]
 mod partition_provision;
+#[cfg(test)]
 #[path = "../../../src/storage_sync_policy.rs"]
 mod storage_sync_policy;
 
