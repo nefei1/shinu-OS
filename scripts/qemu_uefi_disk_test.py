@@ -195,8 +195,23 @@ def run_boot(
             return interactive.wait_for_log(log, final_markers, timeout)
         return log.read_text(errors="replace") if log.exists() else ""
     finally:
-        if connection is not None:
-            connection.close()
+        try:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                process.wait()
+        finally:
+            if connection is not None:
+                connection.close()
         if process.poll() is None:
             # Host termination is cleanup only, after guest RESET/SHUTDOWN
             # evidence has already been checked through QMP.
