@@ -3754,7 +3754,7 @@ jobs:
           grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-shell.log
-          grep -Fq "Kernel tasks: 3 active, 1 terminated, 8 slots" build/qemu-shell.log
+          grep -Fq "Kernel tasks: 4 active, 1 terminated, 9 slots" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TASKS_OK" build/qemu-shell.log
           grep -Fq "PCIe devices: " build/qemu-shell.log
           grep -Fq ", bridges: 3, buses scanned: 4" build/qemu-shell.log
