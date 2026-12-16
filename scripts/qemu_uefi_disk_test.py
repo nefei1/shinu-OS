@@ -525,6 +525,47 @@ def run_duplicate_request_scenario(
     return log
 
 
+def run_worker_result_timeout_fatal_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, cpus: int, timeout: float,
+) -> str:
+    config = write_fault_config(
+        base_config, directory / "power-worker-result-timeout.conf", "worker-result-timeout"
+    )
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / "power-worker-result-timeout-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "reboot",
+         ("SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT",)),
+    )
+    name = "power-worker-result-timeout"
+    log = run_boot(
+        qemu, image, code, vars_image, directory, name,
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError("worker result-timeout test did not arm its fault injection")
+    if log.count("SHINU_KERNEL_READY") != 1:
+        raise AssertionError("worker result timeout unexpectedly entered firmware")
+    diagnostic = next(
+        (line for line in log.splitlines()
+         if line.startswith("SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT generation=")),
+        None,
+    )
+    if diagnostic is None:
+        raise AssertionError("worker result timeout omitted its fatal diagnostic")
+    fields = dict(
+        item.split("=", 1) for item in diagnostic.split()
+        if "=" in item
+    )
+    if int(fields.get("generation", "0")) == 0 or int(fields.get("cpu", "-1")) != 0:
+        raise AssertionError("worker result timeout did not identify its request generation and BSP")
+    assert_smp_markers(log, cpus, name)
+    assert_boot_markers(log, name)
+    return log
+
+
 def run_reset_return_fatal_scenario(
     qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
     code: Path, template: Path, directory: Path, cpus: int, timeout: float,
@@ -680,6 +721,10 @@ def main() -> int:
                 code, template, directory, "flush-unsupported",
                 "Power transition failed: The writable root device does not support a required durability flush.",
                 args.cpus, args.timeout,
+            )
+            run_worker_result_timeout_fatal_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
             )
             run_duplicate_request_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
