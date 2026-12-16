@@ -555,21 +555,17 @@ fn process_request() {
             Ordering::Release,
         );
         loop {
-            if STATE.load(Ordering::Acquire) == STATE_FATAL {
+            if STATE.load(Ordering::Acquire) != STATE_RUNNING {
                 fatal_result_handoff_timeout(generation);
             }
             if clock::ticks() >= REQUEST_DEADLINE_TICKS.load(Ordering::Acquire) {
-                if STATE
-                    .compare_exchange(
-                        STATE_RUNNING,
-                        STATE_FATAL,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
-                    fatal_result_handoff_timeout(generation);
-                }
+                let _ = STATE.compare_exchange(
+                    STATE_RUNNING,
+                    STATE_FATAL,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                fatal_result_handoff_timeout(generation);
             }
             scheduler::sleep_ticks(1);
         }
