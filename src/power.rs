@@ -509,7 +509,7 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
     let slot = task_slot.load(Ordering::Relaxed);
     let generation = task_generation.load(Ordering::Acquire);
     let task = scheduler::TaskId::from_parts(slot, generation);
-    if slot == usize::MAX || generation == 0 || !scheduler::wake_task_bounded(task) {
+    if slot == usize::MAX || generation == 0 || !scheduler::wake_task_bounded(task, AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
         release.store(true, Ordering::Release);
         armed.store(false, Ordering::Release);
         crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_WAKE_FAILED=1\r\n");
