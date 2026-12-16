@@ -381,7 +381,7 @@ fn submit(
                     RESULT_POLL_TICKS,
                     || RESULT_GENERATION.load(Ordering::Acquire) == generation,
                 )
-                .map_err(|_| PowerError::SchedulerUnavailable)?;
+                .unwrap_or_else(|_| crate::halt());
             }
         }
     }
