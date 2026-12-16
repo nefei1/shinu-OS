@@ -205,6 +205,8 @@ def assert_smp_markers(log: str, cpus: int, boot_name: str) -> None:
     for marker in expected:
         if marker not in log:
             raise AssertionError(f"{boot_name} did not emit expected SMP marker: {marker}")
+    if cpus > 1 and "SHINU_SMP_USER_SHELL_AP=1" not in log:
+        raise AssertionError(f"{boot_name} did not run the initial user shell on an AP")
 
 
 def assert_boot_markers(log: str, boot_name: str) -> None:
@@ -217,6 +219,7 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
         "SHINU_USER_SHELL_STARTED",
         "SHINU_USER_SHELL_READY",
+        "SHINU_POWER_WORKER_BSP=1",
     ):
         if marker not in log:
             raise AssertionError(
