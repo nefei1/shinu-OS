@@ -6,6 +6,7 @@ const STATE_IDLE: u8 = 0;
 const STATE_RESERVED: u8 = 1;
 const STATE_QUEUED: u8 = 2;
 const STATE_RUNNING: u8 = 3;
+const STATE_COMPLETING: u8 = 4;
 
 const ACTION_REBOOT: u8 = 1;
 const ACTION_POWEROFF: u8 = 2;
@@ -307,12 +308,18 @@ fn submit(
         return Err(PowerError::RequestAlreadyActive);
     }
 
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::AcqRel);
-    if generation == 0 || generation == u64::MAX {
-        STATE.store(STATE_IDLE, Ordering::Release);
-        drop(guard);
-        return Err(PowerError::WorkerUnavailable);
-    }
+    let generation = match NEXT_GENERATION.fetch_update(
+        Ordering::AcqRel,
+        Ordering::Acquire,
+        |current| current.checked_add(1),
+    ) {
+        Ok(generation) => generation,
+        Err(_) => {
+            STATE.store(STATE_IDLE, Ordering::Release);
+            drop(guard);
+            return Err(PowerError::WorkerUnavailable);
+        }
+    };
 
     REQUEST_GENERATION.store(generation, Ordering::Relaxed);
     REQUEST_ACTION.store(action.raw(), Ordering::Relaxed);
@@ -344,6 +351,17 @@ fn submit(
     loop {
         if RESULT_GENERATION.load(Ordering::Acquire) == generation {
             REQUESTER_WAITABLE.store(false, Ordering::Release);
+            if STATE
+                .compare_exchange(
+                    STATE_COMPLETING,
+                    STATE_IDLE,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                crate::halt();
+            }
             return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
         }
 
@@ -625,12 +643,15 @@ fn finish(generation: u64, error: PowerError) {
     ADMISSION_CLOSED.store(false, Ordering::Release);
     RESULT_CODE.store(error as i64, Ordering::Relaxed);
     RESULT_GENERATION.store(generation, Ordering::Release);
+    // Keep the mailbox reserved until the exact requester consumes this result.
+    // This prevents a fast retry from overwriting the single result slot before
+    // the old waiter observes it.
+    STATE.store(STATE_COMPLETING, Ordering::Release);
 
     // Wake only the exact requester generation after publishing its result.
     // The bounded wake may fail under lock contention; the waiter's finite
     // fallback deadline will observe the already-published result.
     wake_requester(generation);
-    STATE.store(STATE_IDLE, Ordering::Release);
 }
 
 fn wake_requester(generation: u64) {
