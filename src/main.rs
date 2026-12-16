@@ -393,6 +393,7 @@ fn power_test_fault_requested() -> Option<power::PowerTestFault> {
                     "ap-release-timeout" => power::PowerTestFault::ApReleaseTimeout,
                     "unsupported-firmware" => power::PowerTestFault::UnsupportedFirmware,
                     "duplicate-request" => power::PowerTestFault::DuplicateRequest,
+                    "reset-system-returns" => power::PowerTestFault::ResetSystemReturns,
                     _ => return None,
                 })
             })
