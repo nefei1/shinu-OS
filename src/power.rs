@@ -9,6 +9,8 @@ const STATE_RUNNING: u8 = 3;
 const STATE_COMPLETING: u8 = 4;
 #[cfg(feature = "smp-test-hooks")]
 const STATE_HANDOFF_SUPPRESSED: u8 = 5;
+const STATE_FIRMWARE_ENTERED: u8 = 6;
+const STATE_FATAL: u8 = 7;
 
 const ACTION_REBOOT: u8 = 1;
 const ACTION_POWEROFF: u8 = 2;
@@ -19,6 +21,7 @@ const STORAGE_TIMEOUT_TICKS: u64 = 500;
 const AP_QUIESCENCE_TIMEOUT_TICKS: u64 = 300;
 const AP_RELEASE_TIMEOUT_TICKS: u64 = 300;
 const RESULT_POLL_TICKS: u64 = 10;
+const RESULT_HANDOFF_TIMEOUT_TICKS: u64 = 10_000;
 const RESULT_PENDING: i64 = i64::MIN;
 
 static STATE: AtomicU8 = AtomicU8::new(STATE_IDLE);
@@ -29,6 +32,7 @@ static REQUESTER_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static REQUESTER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static REQUESTER_IS_USER: AtomicBool = AtomicBool::new(false);
 static REQUESTER_WAITABLE: AtomicBool = AtomicBool::new(false);
+static REQUEST_DEADLINE_TICKS: AtomicU64 = AtomicU64::new(0);
 static RESULT_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RESULT_CODE: AtomicI64 = AtomicI64::new(RESULT_PENDING);
 static ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
@@ -345,6 +349,10 @@ fn submit(
     };
 
     REQUEST_GENERATION.store(generation, Ordering::Relaxed);
+    REQUEST_DEADLINE_TICKS.store(
+        clock::ticks().saturating_add(RESULT_HANDOFF_TIMEOUT_TICKS),
+        Ordering::Relaxed,
+    );
     REQUEST_ACTION.store(action.raw(), Ordering::Relaxed);
     REQUESTER_IS_USER.store(requester.is_some(), Ordering::Relaxed);
     REQUESTER_WAITABLE.store(waiter.is_some(), Ordering::Relaxed);
@@ -380,6 +388,9 @@ fn submit(
 
     crate::interrupts::enable();
     loop {
+        if STATE.load(Ordering::Acquire) == STATE_FATAL {
+            crate::halt();
+        }
         if RESULT_GENERATION.load(Ordering::Acquire) == generation {
             let result = PowerError::from_code(RESULT_CODE.load(Ordering::Relaxed));
             REQUESTER_WAITABLE.store(false, Ordering::Release);
@@ -438,15 +449,44 @@ fn submit(
                 }
             }
             STATE_RUNNING => {
-                // A finite sleep deadline is a fallback if a bounded scheduler
-                // wake cannot acquire the kernel lock. Normal completion wakes
-                // the exact requester generation immediately.
+                let deadline = REQUEST_DEADLINE_TICKS.load(Ordering::Acquire);
+                let remaining = deadline.saturating_sub(clock::ticks());
+                if remaining == 0 {
+                    if STATE
+                        .compare_exchange(
+                            STATE_RUNNING,
+                            STATE_FATAL,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        fatal_result_handoff_timeout(generation);
+                    }
+                    continue;
+                }
+                // A finite poll is the fallback if a bounded scheduler wake
+                // cannot acquire the kernel lock. The total pre-firmware wait
+                // is capped by the request deadline.
+                scheduler::wait_for_power_transition(
+                    remaining.min(RESULT_POLL_TICKS),
+                    || {
+                        STATE.load(Ordering::Acquire) != STATE_RUNNING
+                            || RESULT_GENERATION.load(Ordering::Acquire) == generation
+                    },
+                )
+                .unwrap_or_else(|_| crate::halt());
+            }
+            STATE_FIRMWARE_ENTERED => {
+                // ResetSystem is specified not to return. Do not apply a guest
+                // timeout after entering firmware; the QEMU harness owns it.
                 scheduler::wait_for_power_transition(
                     RESULT_POLL_TICKS,
                     || RESULT_GENERATION.load(Ordering::Acquire) == generation,
                 )
                 .unwrap_or_else(|_| crate::halt());
             }
+            STATE_FATAL => crate::halt(),
             STATE_IDLE => {
                 if RESULT_GENERATION.load(Ordering::Acquire) == generation {
                     let result = PowerError::from_code(RESULT_CODE.load(Ordering::Relaxed));
@@ -669,6 +709,8 @@ fn process_request() {
         return;
     }
 
+    enter_firmware(generation);
+
     #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::ResetSystemReturns) {
         fatal_reset_system_returned();
@@ -735,18 +777,53 @@ fn finish(generation: u64, error: PowerError) {
     FLUSH_FAILED_ARMED.store(false, Ordering::Release);
     #[cfg(feature = "smp-test-hooks")]
     AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
+    if clock::ticks() >= REQUEST_DEADLINE_TICKS.load(Ordering::Acquire)
+        || STATE
+            .compare_exchange(
+                STATE_RUNNING,
+                STATE_COMPLETING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+    {
+        STATE.store(STATE_FATAL, Ordering::Release);
+        fatal_result_handoff_timeout(generation);
+    }
     ADMISSION_CLOSED.store(false, Ordering::Release);
     RESULT_CODE.store(error as i64, Ordering::Relaxed);
     RESULT_GENERATION.store(generation, Ordering::Release);
-    // Keep the mailbox reserved until the exact requester consumes this result.
-    // This prevents a fast retry from overwriting the single result slot before
-    // the old waiter observes it.
-    STATE.store(STATE_COMPLETING, Ordering::Release);
-
-    // Wake only the exact requester generation after publishing its result.
-    // The bounded wake may fail under lock contention; the waiter's finite
-    // fallback deadline will observe the already-published result.
+    // The result is published before the bounded requester wake. If the wake
+    // cannot acquire the lock, the requester observes it on its next finite poll.
     wake_requester(generation);
+}
+
+fn enter_firmware(generation: u64) {
+    if clock::ticks() >= REQUEST_DEADLINE_TICKS.load(Ordering::Acquire)
+        || STATE
+            .compare_exchange(
+                STATE_RUNNING,
+                STATE_FIRMWARE_ENTERED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+    {
+        STATE.store(STATE_FATAL, Ordering::Release);
+        fatal_result_handoff_timeout(generation);
+    }
+}
+
+fn fatal_result_handoff_timeout(generation: u64) -> ! {
+    crate::serial_write(b"SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT generation=");
+    crate::serial_write_u64(generation);
+    crate::serial_write(b" cpu=");
+    crate::serial_write_u64(smp::current_cpu_index().unwrap_or(usize::MAX) as u64);
+    crate::serial_write(b" state=0x");
+    crate::serial_write_hex(STATE.load(Ordering::Acquire) as u64);
+    crate::serial_write(b"\\r\\n");
+    crate::interrupts::disable();
+    crate::halt();
 }
 
 fn wake_requester(generation: u64) {
