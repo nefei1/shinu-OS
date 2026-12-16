@@ -75,7 +75,7 @@ pub fn set_test_fault(fault: PowerTestFault) {
 }
 
 #[cfg(feature = "smp-test-hooks")]
-fn take_test_fault(fault: PowerTestFault) -> bool {
+pub(crate) fn take_test_fault(fault: PowerTestFault) -> bool {
     POWER_TEST_FAULT
         .compare_exchange(fault as u8, 0, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
@@ -493,18 +493,6 @@ fn process_request() {
         return;
     }
     #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::VfsLockTimeout)
-        || take_test_fault(PowerTestFault::BlockLockTimeout)
-    {
-        finish(generation, PowerError::LockTimeout);
-        return;
-    }
-    #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::FlushUnsupported) {
-        finish(generation, PowerError::FlushUnsupported);
-        return;
-    }
-    #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::FlushFailed) {
         let vfs_write_rejected = matches!(
             crate::vfs::create(b"/var/lib/shinu/power-gate-probe.tmp"),
@@ -519,16 +507,6 @@ fn process_request() {
         }
         crate::serial_write(b"SHINU_POWER_ADMISSION_GATES_CLOSED=1\r\n");
         finish(generation, PowerError::FlushFailed);
-        return;
-    }
-    #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::FlushTimeout) {
-        finish(generation, PowerError::FlushFailed);
-        return;
-    }
-    #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::DirtyGenerationMismatch) {
-        finish(generation, PowerError::DirtyGenerationMismatch);
         return;
     }
     let write_generation = crate::virtio_blk::write_generation();
