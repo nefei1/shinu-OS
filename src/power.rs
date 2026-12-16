@@ -649,6 +649,8 @@ fn process_request() {
             return;
         }
         Err(crate::vfs::VfsError::Block(crate::block::BlockError::Timeout)) => {
+            #[cfg(feature = "smp-test-hooks")]
+            crate::serial_write(b"SHINU_POWER_FLUSH_TIMEOUT_BEFORE_AP_QUIESCENCE=1\\r\\n");
             finish(generation, PowerError::FlushTimeout);
             return;
         }
