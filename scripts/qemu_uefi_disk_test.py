@@ -448,6 +448,8 @@ def run_recoverable_fault_scenario(
     )
     if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
         raise AssertionError(f"{fault} test boot did not arm its fault injection")
+    if fault == "unsupported-firmware" and "SHINU_POWER_ADMISSION_GATES_CLOSED=1" in log:
+        raise AssertionError("unsupported firmware changed admission state before rejecting the request")
     if fault == "flush-failed":
         if "SHINU_POWER_ADMISSION_GATES_CLOSED=1" not in log:
             raise AssertionError("process/storage admission gates were not closed before flush")
@@ -641,6 +643,8 @@ def run_bios_unsupported_scenario(
             raise AssertionError(f"BIOS power test did not emit {marker}")
     if "SHINU_UEFI_RESET_SYSTEM_READY" in log:
         raise AssertionError("BIOS boot unexpectedly published a UEFI ResetSystem entry point")
+    if "SHINU_POWER_ADMISSION_GATES_CLOSED=1" in log:
+        raise AssertionError("BIOS power request changed admission state before rejection")
     if log.count("sh: reboot failed: -95") != 1 or log.count("sh: poweroff failed: -95") != 1:
         raise AssertionError("BIOS user shell did not reject both power commands")
     if log.count(unsupported) != 2:
