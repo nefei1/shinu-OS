@@ -327,6 +327,8 @@ def run_recovery_fault_scenario(
         raise AssertionError("recovery-shell fault test did not reach the privileged console")
     if error_message not in log:
         raise AssertionError("recovery shell did not return the same typed power error")
+    if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
+        raise AssertionError("recovery-shell failure did not restore process/storage admission")
     assert_smp_markers(log, cpus, name)
     assert_boot_markers(log, name)
     if log.count("SHINU_KERNEL_READY") < 2:
@@ -365,6 +367,8 @@ def run_flush_completion_timeout_scenario(
         raise AssertionError("flush completion timeout unexpectedly entered firmware")
     if "SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT" in log:
         raise AssertionError("bounded result handoff unexpectedly became fatal")
+    if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
+        raise AssertionError("flush completion failure did not restore process/storage admission")
     assert_smp_markers(log, cpus, name)
     assert_boot_markers(log, name)
     return log
@@ -395,6 +399,8 @@ def run_active_process_scenario(
         raise AssertionError("pipeline/background child did not finish before the parent retried")
     if "SHINU_POWER_CHILD_AUTHORIZATION_FAILED" in log:
         raise AssertionError("a child process unexpectedly received power-transition authority")
+    if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
+        raise AssertionError("active-process refusal did not leave admission open")
     assert_smp_markers(log, cpus, "direct-disk-active-child")
     assert_boot_markers(log, "direct-disk-active-child")
     if log.count("SHINU_KERNEL_READY") < 2:
@@ -436,6 +442,9 @@ def run_recoverable_fault_scenario(
             raise AssertionError("process/storage admission gates were not closed before flush")
         if "SHINU_POWER_ADMISSION_GATE_FAILURE" in log:
             raise AssertionError("an admission gate remained open during the flush stage")
+    if fault not in ("worker-unavailable", "worker-handoff-timeout", "unsupported-firmware"):
+        if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
+            raise AssertionError(f"{fault} did not restore process/storage admission")
     if fault == "ap-quiescence-timeout":
         diagnostic = next(
             (line for line in log.splitlines()
