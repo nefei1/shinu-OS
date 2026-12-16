@@ -105,26 +105,44 @@ pub fn acquire() -> Result<KernelLockGuard, LockError> {
 /// Acquires the process-context lock with a finite timer-tick deadline.
 /// Interrupts remain enabled while contended so remote progress can continue.
 pub fn acquire_bounded(timeout_ticks: u64) -> Result<KernelLockGuard, LockError> {
-    if interrupts::in_interrupt_context() { return Err(LockError::InterruptContext); }
+    if interrupts::in_interrupt_context() {
+        return Err(LockError::InterruptContext);
+    }
     let owner = current_owner();
     let restore_interrupts = interrupts_enabled();
     let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
     WAITING[owner].store(true, Ordering::Release);
-    if !restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
+    if !restore_interrupts {
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
+    }
     loop {
         match OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => {
-                if !restore_interrupts { unsafe { asm!("cli", options(nomem, nostack)); } }
+                if !restore_interrupts {
+                    unsafe {
+                        asm!("cli", options(nomem, nostack));
+                    }
+                }
                 WAITING[owner].store(false, Ordering::Release);
                 return Ok(KernelLockGuard { owner });
             }
             Err(actual) if actual == owner => {
-                if !restore_interrupts { unsafe { asm!("cli", options(nomem, nostack)); } }
+                if !restore_interrupts {
+                    unsafe {
+                        asm!("cli", options(nomem, nostack));
+                    }
+                }
                 WAITING[owner].store(false, Ordering::Release);
                 return Err(LockError::RecursiveAcquisition);
             }
             Err(_) if crate::clock::ticks() >= deadline => {
-                if !restore_interrupts { unsafe { asm!("cli", options(nomem, nostack)); } }
+                if !restore_interrupts {
+                    unsafe {
+                        asm!("cli", options(nomem, nostack));
+                    }
+                }
                 WAITING[owner].store(false, Ordering::Release);
                 return Err(LockError::Timeout);
             }
@@ -133,9 +151,15 @@ pub fn acquire_bounded(timeout_ticks: u64) -> Result<KernelLockGuard, LockError>
     }
 }
 
-pub fn is_locked() -> bool { OWNER.load(Ordering::Acquire) != UNLOCKED }
-pub fn is_owned_by_current_cpu() -> bool { OWNER.load(Ordering::Acquire) == current_owner() }
-pub fn current_is_waiting() -> bool { WAITING[current_owner()].load(Ordering::Acquire) }
+pub fn is_locked() -> bool {
+    OWNER.load(Ordering::Acquire) != UNLOCKED
+}
+pub fn is_owned_by_current_cpu() -> bool {
+    OWNER.load(Ordering::Acquire) == current_owner()
+}
+pub fn current_is_waiting() -> bool {
+    WAITING[current_owner()].load(Ordering::Acquire)
+}
 
 /// Acquires the lock only when the current task does not already own it.
 /// This lets blocking scheduler APIs also be called by privileged kernel threads.
@@ -193,10 +217,7 @@ pub fn resume_current(suspended: bool) -> Result<(), LockError> {
 /// Reacquires a suspended process-context lock with a finite timer deadline.
 /// The returned guard is intentionally forgotten because the original caller
 /// retains the matching guard whose Drop will release this ownership.
-pub fn resume_current_bounded(
-    suspended: bool,
-    timeout_ticks: u64,
-) -> Result<(), LockError> {
+pub fn resume_current_bounded(suspended: bool, timeout_ticks: u64) -> Result<(), LockError> {
     if suspended {
         let guard = acquire_bounded(timeout_ticks)?;
         core::mem::forget(guard);
