@@ -327,9 +327,8 @@ def run_recoverable_fault_scenario(
     qemu_uefi.prepare_vars(template, vars_image)
     error_marker = f"sh: reboot failed: {error_code}"
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot", (error_marker,)),
-        ((error_marker,), "help", ("shinu$ ",)),
-        (("shinu$ ",), "reboot",
+        (("SHINU_USER_SHELL_READY",), "reboot", (error_marker, "shinu$ ")),
+        ((error_marker, "shinu$ "), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
     )
     log = run_boot(
