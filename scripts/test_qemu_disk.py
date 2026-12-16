@@ -67,7 +67,6 @@ class QemuDiskTests(unittest.TestCase):
                     b"fat32-root-preserved",
                 )
 
-
     def test_existing_image_is_never_recreated_or_resized(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "disk.img"
