@@ -210,6 +210,11 @@ def assert_smp_markers(log: str, cpus: int, boot_name: str) -> None:
 
 
 def assert_boot_markers(log: str, boot_name: str) -> None:
+    if (
+        "SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT" in log
+        and "worker-result-timeout" not in boot_name
+    ):
+        raise AssertionError("a normal power scenario exceeded the pre-firmware result deadline")
     for marker in (
         "SHINU_KERNEL_READY",
         "SHINU_UEFI_RUNTIME_DISCOVERY_READY",
@@ -594,6 +599,8 @@ def run_reset_return_fatal_scenario(
         raise AssertionError("ResetSystem-return test did not arm its fault injection")
     if log.count("SHINU_KERNEL_READY") != 1:
         raise AssertionError("unexpected ResetSystem return was not terminal")
+    if "SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT" in log:
+        raise AssertionError("the guest applied a timeout after entering ResetSystem")
     assert_boot_markers(log, "power-reset-system-returns")
     return log
 
