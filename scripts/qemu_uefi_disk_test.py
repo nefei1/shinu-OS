@@ -299,6 +299,77 @@ def run_recovery_power_scenario(
     return log
 
 
+def run_recovery_fault_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, fault: str,
+    error_message: str, cpus: int, timeout: float,
+) -> str:
+    config = write_fault_config(base_config, directory / f"recovery-power-{fault}.conf", fault)
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / f"recovery-power-{fault}-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "exit",
+         ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
+        (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
+         (error_message, "shinu$ ")),
+        (("shinu$ ",), "reboot",
+         ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
+    )
+    name = f"power-recovery-fault-{fault}"
+    log = run_boot(
+        qemu, image, code, vars_image, directory, name,
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError(f"{fault} recovery-shell test did not arm its fault injection")
+    if "SHINU_RECOVERY_REASON=USER_SHELL_EXITED" not in log:
+        raise AssertionError("recovery-shell fault test did not reach the privileged console")
+    if error_message not in log:
+        raise AssertionError("recovery shell did not return the same typed power error")
+    assert_smp_markers(log, cpus, name)
+    assert_boot_markers(log, name)
+    if log.count("SHINU_KERNEL_READY") < 2:
+        raise AssertionError("recovery shell did not recover and complete the subsequent guest reset")
+    return log
+
+
+def run_flush_completion_timeout_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, cpus: int, timeout: float,
+) -> str:
+    fault = "flush-timeout"
+    config = write_fault_config(base_config, directory / "power-flush-completion-timeout.conf", fault)
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / "power-flush-completion-timeout-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    error_marker = "sh: reboot failed: -110003"
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "reboot",
+         (error_marker, "shinu$ ")),
+        ((error_marker, "shinu$ "), "echo power-shell-still-usable",
+         ("power-shell-still-usable", "shinu$ ")),
+    )
+    name = "power-flush-completion-timeout"
+    log = run_boot(
+        qemu, image, code, vars_image, directory, name,
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError("flush completion-timeout test did not arm its fault injection")
+    if "SHINU_POWER_ADMISSION_GATES_CLOSED=1" not in log:
+        raise AssertionError("storage admission was not closed before the flush request")
+    if "SHINU_POWER_ADMISSION_GATE_FAILURE" in log:
+        raise AssertionError("an admission gate remained open during the flush request")
+    if log.count("SHINU_KERNEL_READY") != 1:
+        raise AssertionError("flush completion timeout unexpectedly entered firmware")
+    if "SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT" in log:
+        raise AssertionError("bounded result handoff unexpectedly became fatal")
+    assert_smp_markers(log, cpus, name)
+    assert_boot_markers(log, name)
+    return log
+
+
 def run_active_process_scenario(
     qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
     cpus: int, timeout: float,
@@ -582,7 +653,6 @@ def main() -> int:
                 ("storage-unavailable", -19001),
                 ("flush-unsupported", -95001),
                 ("flush-failed", -5),
-                ("flush-timeout", -110003),
                 ("dirty-generation-mismatch", -5001),
                 ("other-user-processes-active", -17),
                 ("unsupported-firmware", -95),
@@ -592,6 +662,16 @@ def main() -> int:
                     args.qemu, args.image, args.loader, args.kernel, args.config,
                     code, template, directory, fault, error_code, args.cpus, args.timeout,
                 )
+            run_recovery_fault_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, "flush-unsupported",
+                "Power transition failed: The writable root device does not support a required durability flush.",
+                args.cpus, args.timeout,
+            )
+            run_flush_completion_timeout_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
+            )
             run_duplicate_request_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
