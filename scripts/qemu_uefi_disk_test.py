@@ -145,8 +145,8 @@ def run_boot(
     connection = None
     PENDING_QMP_EVENTS.clear()
     try:
+        # connect_qmp performs QMP capability negotiation before returning.
         connection, stream = interactive.connect_qmp(qmp, process, debug, min(timeout, 30))
-        qmp_command(stream, "qmp_capabilities")
         for wait_markers, input_text, expected_markers in steps:
             interactive.wait_for_log(log, wait_markers, timeout)
             before = log.read_text(errors="replace") if log.exists() else ""
