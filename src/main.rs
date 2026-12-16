@@ -378,28 +378,35 @@ fn power_test_fault_requested() -> Option<power::PowerTestFault> {
     EXECUTABLE_CMDLINE
         .response()
         .and_then(|response| {
-            response.cmdline().split_ascii_whitespace().find_map(|argument| {
-                let fault = argument.strip_prefix("shinu.power-test=")?;
-                Some(match fault {
-                    "worker-unavailable" => power::PowerTestFault::WorkerUnavailable,
-                    "worker-handoff-timeout" => power::PowerTestFault::WorkerHandoffTimeout,
-                    "lock-timeout" => power::PowerTestFault::LockTimeout,
-                    "storage-unavailable" => power::PowerTestFault::StorageUnavailable,
-                    "flush-unsupported" => power::PowerTestFault::FlushUnsupported,
-                    "flush-failed" => power::PowerTestFault::FlushFailed,
-                    "dirty-generation-mismatch" => power::PowerTestFault::DirtyGenerationMismatch,
-                    "other-user-processes-active" => power::PowerTestFault::OtherUserProcessesActive,
-                    "ap-quiescence-timeout" => power::PowerTestFault::ApQuiescenceTimeout,
-                    "ap-release-timeout" => power::PowerTestFault::ApReleaseTimeout,
-                    "unsupported-firmware" => power::PowerTestFault::UnsupportedFirmware,
-                    "duplicate-request" => power::PowerTestFault::DuplicateRequest,
-                    "reset-system-returns" => power::PowerTestFault::ResetSystemReturns,
-                    "vfs-lock-timeout" => power::PowerTestFault::VfsLockTimeout,
-                    "block-lock-timeout" => power::PowerTestFault::BlockLockTimeout,
-                    "flush-timeout" => power::PowerTestFault::FlushTimeout,
-                    _ => return None,
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .find_map(|argument| {
+                    let fault = argument.strip_prefix("shinu.power-test=")?;
+                    Some(match fault {
+                        "worker-unavailable" => power::PowerTestFault::WorkerUnavailable,
+                        "worker-handoff-timeout" => power::PowerTestFault::WorkerHandoffTimeout,
+                        "lock-timeout" => power::PowerTestFault::LockTimeout,
+                        "storage-unavailable" => power::PowerTestFault::StorageUnavailable,
+                        "flush-unsupported" => power::PowerTestFault::FlushUnsupported,
+                        "flush-failed" => power::PowerTestFault::FlushFailed,
+                        "dirty-generation-mismatch" => {
+                            power::PowerTestFault::DirtyGenerationMismatch
+                        }
+                        "other-user-processes-active" => {
+                            power::PowerTestFault::OtherUserProcessesActive
+                        }
+                        "ap-quiescence-timeout" => power::PowerTestFault::ApQuiescenceTimeout,
+                        "ap-release-timeout" => power::PowerTestFault::ApReleaseTimeout,
+                        "unsupported-firmware" => power::PowerTestFault::UnsupportedFirmware,
+                        "duplicate-request" => power::PowerTestFault::DuplicateRequest,
+                        "reset-system-returns" => power::PowerTestFault::ResetSystemReturns,
+                        "vfs-lock-timeout" => power::PowerTestFault::VfsLockTimeout,
+                        "block-lock-timeout" => power::PowerTestFault::BlockLockTimeout,
+                        "flush-timeout" => power::PowerTestFault::FlushTimeout,
+                        _ => return None,
+                    })
                 })
-            })
         })
 }
 
