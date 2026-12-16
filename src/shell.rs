@@ -134,8 +134,8 @@ fn print_help() {
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show kernel tasks and supervised user processes\r\n");
     serial_write(b"  kill     Request termination of a user process: kill <PID>\r\n");
-    serial_write(b"  reboot   Request a guest reboot (currently unavailable)\r\n");
-    serial_write(b"  poweroff Request guest shutdown (currently unavailable)\r\n");
+    serial_write(b"  reboot   Request a guest reboot\r\n");
+    serial_write(b"  poweroff Request guest shutdown\r\n");
     serial_write(b"  version  Show Shinu build information\r\n");
 }
 
