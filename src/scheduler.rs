@@ -324,6 +324,7 @@ impl SchedulerState {
                 Task::new(),
                 Task::new(),
                 Task::new(),
+                Task::new(),
             ],
         }
     }
