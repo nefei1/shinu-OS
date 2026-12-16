@@ -2424,38 +2424,60 @@ fn process_supervision_notify_parent(parent_pid: u64, marker: &[u8]) -> bool {
 }
 
 fn process_supervision_abi_selftest() -> bool {
-    use shinu_userland::{ProcessSnapshot, SpawnOptions, PROCESS_ABI_VERSION, SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF};
+    use shinu_userland::{
+        ProcessSnapshot, SpawnOptions, PROCESS_ABI_VERSION, SPAWN_OPTIONS_VERSION,
+        SPAWN_STDIN_AT_EOF,
+    };
+
+    fn fail(stage: u8) -> bool {
+        let marker = match stage {
+            1 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_01\\n".as_slice(),
+            2 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_02\\n".as_slice(),
+            3 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_03\\n".as_slice(),
+            4 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_04\\n".as_slice(),
+            5 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_05\\n".as_slice(),
+            6 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_06\\n".as_slice(),
+            7 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_07\\n".as_slice(),
+            8 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_08\\n".as_slice(),
+            9 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_09\\n".as_slice(),
+            10 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_10\\n".as_slice(),
+            11 => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_11\\n".as_slice(),
+            _ => b"SHINU_PROCESS_ABI_SELFTEST_STAGE_12\\n".as_slice(),
+        };
+        let _ = write_all(STDERR, marker);
+        false
+    }
 
     let size = core::mem::size_of::<ProcessSnapshot>();
     if raw_syscall4(36, 0, size as u64, 0, 0) != -14 {
-        return false;
+        return fail(1);
     }
     let readonly = b"not writable";
     if raw_syscall4(36, readonly.as_ptr() as u64, size as u64, 0, 0) != -14 {
-        return false;
+        return fail(2);
     }
     let mut misaligned = [0u8; 281];
     if raw_syscall4(36, misaligned.as_mut_ptr() as u64 + 1, size as u64, 0, 0) != -14 {
-        return false;
+        return fail(3);
     }
     let mut bad_version = ProcessSnapshot::empty();
     bad_version.version = PROCESS_ABI_VERSION + 1;
     if raw_syscall4(36, &mut bad_version as *mut _ as u64, size as u64, 0, 0) != -22 {
-        return false;
+        return fail(4);
     }
     let mut bad_size = ProcessSnapshot::empty();
     bad_size.size -= 8;
     if raw_syscall4(36, &mut bad_size as *mut _ as u64, size as u64, 0, 0) != -22 {
-        return false;
+        return fail(5);
     }
     let mut bad_record_size = ProcessSnapshot::empty();
     bad_record_size.record_size = 24;
     if raw_syscall4(36, &mut bad_record_size as *mut _ as u64, size as u64, 0, 0) != -22 {
-        return false;
+        return fail(6);
     }
 
     if raw_syscall4(38, 0, 0, 0, 0) != -14 {
-        return false;
+        return fail(7);
     }
 
     let path = b"/bin/test.elf";
@@ -2474,7 +2496,7 @@ fn process_supervision_abi_selftest() -> bool {
         stdout_write_fd: u64::MAX,
     };
     if raw_syscall4(38, &valid as *const _ as u64, 0, 0, 0) != -22 {
-        return false;
+        return fail(8);
     }
     let invalid_stdin = SpawnOptions {
         flags: SPAWN_STDIN_AT_EOF,
@@ -2482,7 +2504,7 @@ fn process_supervision_abi_selftest() -> bool {
         ..valid
     };
     if raw_syscall4(38, &invalid_stdin as *const _ as u64, 0, 0, 0) != -22 {
-        return false;
+        return fail(9);
     }
     let invalid_pipe = SpawnOptions {
         flags: 0,
@@ -2490,15 +2512,19 @@ fn process_supervision_abi_selftest() -> bool {
         ..valid
     };
     if raw_syscall4(38, &invalid_pipe as *const _ as u64, 0, 0, 0) >= 0 {
-        return false;
+        return fail(10);
     }
     let mut after_invalid_spawn = ProcessSnapshot::empty();
     if shinu_userland::process_snapshot(&mut after_invalid_spawn) != 0
         || after_invalid_spawn.count != 0
     {
-        return false;
+        return fail(11);
     }
-    shinu_userland::terminate_child(shinu_userland::getpid() as u64) == -10
+    if shinu_userland::terminate_child(shinu_userland::getpid() as u64) == -10 {
+        true
+    } else {
+        fail(12)
+    }
 }
 
 fn process_supervision_cancellation_selftest() -> bool {
