@@ -468,7 +468,14 @@ fn process_request() {
     }
     #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::FlushFailed) {
-        if scheduler::process_launch_allowed() || crate::vfs::storage_mutations_allowed() {
+        let vfs_write_rejected = matches!(
+            crate::vfs::create(b"/var/lib/shinu/power-gate-probe.tmp"),
+            Err(crate::vfs::VfsError::PowerTransitionInProgress),
+        );
+        if scheduler::process_launch_allowed()
+            || crate::vfs::storage_mutations_allowed()
+            || !vfs_write_rejected
+        {
             crate::serial_write(b"SHINU_POWER_ADMISSION_GATE_FAILURE\r\n");
             crate::halt();
         }
