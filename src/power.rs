@@ -100,6 +100,10 @@ static AP_LOCK_TEST_RELEASE: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_FAILED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_TASK_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
+static AP_LOCK_TEST_TASK_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
 static AP_NESTED_TEST_ARMED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_NESTED_TEST_READY: AtomicBool = AtomicBool::new(false);
@@ -111,6 +115,10 @@ static AP_NESTED_TEST_DEFERRED: AtomicBool = AtomicBool::new(false);
 static AP_NESTED_TEST_RELEASE: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_NESTED_TEST_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_TASK_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
+static AP_NESTED_TEST_TASK_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn set_test_fault(fault: PowerTestFault) {
@@ -126,12 +134,16 @@ pub fn set_test_fault(fault: PowerTestFault) {
     AP_LOCK_TEST_DEFERRED.store(false, Ordering::Release);
     AP_LOCK_TEST_RELEASE.store(false, Ordering::Release);
     AP_LOCK_TEST_FAILED.store(false, Ordering::Release);
+    AP_LOCK_TEST_TASK_SLOT.store(usize::MAX, Ordering::Release);
+    AP_LOCK_TEST_TASK_GENERATION.store(0, Ordering::Release);
     AP_NESTED_TEST_ARMED.store(false, Ordering::Release);
     AP_NESTED_TEST_READY.store(false, Ordering::Release);
     AP_NESTED_TEST_IPI_SEEN.store(false, Ordering::Release);
     AP_NESTED_TEST_DEFERRED.store(false, Ordering::Release);
     AP_NESTED_TEST_RELEASE.store(false, Ordering::Release);
     AP_NESTED_TEST_FAILED.store(false, Ordering::Release);
+    AP_NESTED_TEST_TASK_SLOT.store(usize::MAX, Ordering::Release);
+    AP_NESTED_TEST_TASK_GENERATION.store(0, Ordering::Release);
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -328,15 +340,19 @@ pub fn initialize_test_ap_tasks() -> Result<(), PowerError> {
             if !smp::scheduler_online(2) {
                 return Err(PowerError::SchedulerUnavailable);
             }
-            scheduler::spawn_test_task_on_cpu(ap_lock_safe_point_test_task, 0, 2)
+            let task = scheduler::spawn_test_task_on_cpu(ap_lock_safe_point_test_task, 0, 2)
                 .map_err(|_| PowerError::SchedulerUnavailable)?;
+            AP_LOCK_TEST_TASK_SLOT.store(task.slot(), Ordering::Relaxed);
+            AP_LOCK_TEST_TASK_GENERATION.store(task.generation(), Ordering::Release);
         }
         fault if fault == PowerTestFault::ApNestedInterruptSafePoint as u8 => {
             if !smp::scheduler_online(3) {
                 return Err(PowerError::SchedulerUnavailable);
             }
-            scheduler::spawn_test_task_on_cpu(ap_nested_interrupt_test_task, 0, 3)
+            let task = scheduler::spawn_test_task_on_cpu(ap_nested_interrupt_test_task, 0, 3)
                 .map_err(|_| PowerError::SchedulerUnavailable)?;
+            AP_NESTED_TEST_TASK_SLOT.store(task.slot(), Ordering::Relaxed);
+            AP_NESTED_TEST_TASK_GENERATION.store(task.generation(), Ordering::Release);
         }
         _ => return Ok(()),
     }
@@ -460,45 +476,50 @@ fn wait_for_test_flags(ready: &AtomicBool, failed: &AtomicBool, timeout_ticks: u
 
 #[cfg(feature = "smp-test-hooks")]
 fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
-    match test {
-        ApSafePointTest::LockHeld => {
-            AP_LOCK_TEST_READY.store(false, Ordering::Release);
-            AP_LOCK_TEST_IPI_SEEN.store(false, Ordering::Release);
-            AP_LOCK_TEST_DEFERRED.store(false, Ordering::Release);
-            AP_LOCK_TEST_RELEASE.store(false, Ordering::Release);
-            AP_LOCK_TEST_FAILED.store(false, Ordering::Release);
-            AP_LOCK_TEST_ARMED.store(true, Ordering::Release);
-            if wait_for_test_flags(
-                &AP_LOCK_TEST_READY,
-                &AP_LOCK_TEST_FAILED,
-                AP_QUIESCENCE_TIMEOUT_TICKS,
-            ) {
-                true
-            } else {
-                AP_LOCK_TEST_RELEASE.store(true, Ordering::Release);
-                AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
-                false
-            }
+    let (armed, ready, release, failed, task_slot, task_generation) = match test {
+        ApSafePointTest::LockHeld => (
+            &AP_LOCK_TEST_ARMED,
+            &AP_LOCK_TEST_READY,
+            &AP_LOCK_TEST_RELEASE,
+            &AP_LOCK_TEST_FAILED,
+            &AP_LOCK_TEST_TASK_SLOT,
+            &AP_LOCK_TEST_TASK_GENERATION,
+        ),
+        ApSafePointTest::NestedInterrupt => (
+            &AP_NESTED_TEST_ARMED,
+            &AP_NESTED_TEST_READY,
+            &AP_NESTED_TEST_RELEASE,
+            &AP_NESTED_TEST_FAILED,
+            &AP_NESTED_TEST_TASK_SLOT,
+            &AP_NESTED_TEST_TASK_GENERATION,
+        ),
+    };
+    ready.store(false, Ordering::Release);
+    release.store(false, Ordering::Release);
+    failed.store(false, Ordering::Release);
+    armed.store(true, Ordering::Release);
+
+    let slot = task_slot.load(Ordering::Relaxed);
+    let generation = task_generation.load(Ordering::Acquire);
+    let task = scheduler::TaskId::from_parts(slot, generation);
+    if slot == usize::MAX || generation == 0 || !scheduler::wake_task_bounded(task) {
+        release.store(true, Ordering::Release);
+        armed.store(false, Ordering::Release);
+        crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_WAKE_FAILED=1\r\n");
+        return false;
+    }
+
+    if wait_for_test_flags(ready, failed, AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
+        true
+    } else {
+        if failed.load(Ordering::Acquire) {
+            crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_LOCK_FAILED=1\r\n");
+        } else {
+            crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_NOT_READY=1\r\n");
         }
-        ApSafePointTest::NestedInterrupt => {
-            AP_NESTED_TEST_READY.store(false, Ordering::Release);
-            AP_NESTED_TEST_IPI_SEEN.store(false, Ordering::Release);
-            AP_NESTED_TEST_DEFERRED.store(false, Ordering::Release);
-            AP_NESTED_TEST_RELEASE.store(false, Ordering::Release);
-            AP_NESTED_TEST_FAILED.store(false, Ordering::Release);
-            AP_NESTED_TEST_ARMED.store(true, Ordering::Release);
-            if wait_for_test_flags(
-                &AP_NESTED_TEST_READY,
-                &AP_NESTED_TEST_FAILED,
-                AP_QUIESCENCE_TIMEOUT_TICKS,
-            ) {
-                true
-            } else {
-                AP_NESTED_TEST_RELEASE.store(true, Ordering::Release);
-                AP_NESTED_TEST_ARMED.store(false, Ordering::Release);
-                false
-            }
-        }
+        release.store(true, Ordering::Release);
+        armed.store(false, Ordering::Release);
+        false
     }
 }
 
@@ -1034,6 +1055,23 @@ fn process_request() {
         let deferred = wait_for_ap_safe_point_test_deferred(test);
         release_ap_safe_point_test(test);
         if !deferred {
+            match test {
+                ApSafePointTest::LockHeld => {
+                    if AP_LOCK_TEST_IPI_SEEN.load(Ordering::Acquire) {
+                        crate::serial_write(b"SHINU_POWER_AP_LOCK_TEST_IPI_SEEN_NO_DEFER=1\r\n");
+                    } else {
+                        crate::serial_write(b"SHINU_POWER_AP_LOCK_TEST_IPI_NOT_SEEN=1\r\n");
+                    }
+                }
+                ApSafePointTest::NestedInterrupt => {
+                    if AP_NESTED_TEST_IPI_SEEN.load(Ordering::Acquire) {
+                        crate::serial_write(b"SHINU_POWER_AP_NESTED_TEST_IPI_SEEN_NO_DEFER=1\r\n");
+                    } else {
+                        crate::serial_write(b"SHINU_POWER_AP_NESTED_TEST_IPI_NOT_SEEN=1\r\n");
+                    }
+                }
+            }
+            crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_DEFERRED_FAILED=1\r\n");
             crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TEST_FAILED=1\r\n");
             let release_mask = smp::begin_power_release(generation);
             if !wait_for_ap_release(generation, release_mask) {

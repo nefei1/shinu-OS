@@ -113,7 +113,7 @@ pub struct TaskId {
 
 impl TaskId {
     /// Reconstructs an internal task identity from a slot and generation
-    /// already published by the kernel-owned power-transition mailbox.
+    /// already published by kernel-owned state.
     pub const fn from_parts(slot: usize, generation: u64) -> Self {
         Self { slot, generation }
     }
