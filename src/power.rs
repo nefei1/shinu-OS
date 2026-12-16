@@ -34,6 +34,75 @@ static WORKER_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static WORKER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static FIRMWARE_RUNTIME_GATE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "smp-test-hooks")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum PowerTestFault {
+    WorkerUnavailable = 1,
+    WorkerHandoffTimeout = 2,
+    LockTimeout = 3,
+    StorageUnavailable = 4,
+    FlushUnsupported = 5,
+    FlushFailed = 6,
+    DirtyGenerationMismatch = 7,
+    OtherUserProcessesActive = 8,
+    ApQuiescenceTimeout = 9,
+    ApReleaseTimeout = 10,
+    UnsupportedFirmware = 11,
+    DuplicateRequest = 12,
+}
+
+#[cfg(feature = "smp-test-hooks")]
+static POWER_TEST_FAULT: AtomicU8 = AtomicU8::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static AP_ACK_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static AP_ACK_SUPPRESSED_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
+static AP_RELEASE_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn set_test_fault(fault: PowerTestFault) {
+    POWER_TEST_FAULT.store(fault as u8, Ordering::Release);
+    AP_ACK_TIMEOUT_ARMED.store(false, Ordering::Release);
+    AP_ACK_SUPPRESSED_CPU.store(usize::MAX, Ordering::Release);
+    AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn take_test_fault(fault: PowerTestFault) -> bool {
+    POWER_TEST_FAULT
+        .compare_exchange(fault as u8, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn suppress_ap_ack_for_test(cpu_index: usize) -> bool {
+    if !AP_ACK_TIMEOUT_ARMED.load(Ordering::Acquire) {
+        return false;
+    }
+    match AP_ACK_SUPPRESSED_CPU.compare_exchange(
+        usize::MAX,
+        cpu_index,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => true,
+        Err(suppressed_cpu) => suppressed_cpu == cpu_index,
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn suppress_ap_release_ack_for_test() -> bool {
+    AP_RELEASE_TIMEOUT_ARMED.swap(false, Ordering::AcqRel)
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn clear_ap_ack_test() {
+    AP_ACK_TIMEOUT_ARMED.store(false, Ordering::Release);
+    AP_ACK_SUPPRESSED_CPU.store(usize::MAX, Ordering::Release);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i64)]
 pub enum PowerError {
@@ -178,6 +247,14 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
 }
 
 fn wake_worker() -> bool {
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::WorkerUnavailable) {
+        return false;
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::WorkerHandoffTimeout) {
+        return true;
+    }
     if !WORKER_READY.load(Ordering::Acquire) {
         return false;
     }
@@ -198,6 +275,10 @@ fn submit(
     waiter: Option<scheduler::TaskId>,
 ) -> Result<(), PowerError> {
     // Reject unsupported firmware before reserving the mailbox or changing any admission state.
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::UnsupportedFirmware) {
+        return Err(PowerError::UnsupportedFirmware);
+    }
     if !crate::uefi_runtime::reset_system_available() {
         return Err(PowerError::UnsupportedFirmware);
     }
@@ -209,6 +290,10 @@ fn submit(
     // command dispatcher owns the global lock. Reuse that ownership for the
     // short mailbox reservation, then let the dedicated wait state suspend it.
     // Ring-3 callers acquire the lock here with a finite deadline.
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::DuplicateRequest) {
+        return Err(PowerError::RequestAlreadyActive);
+    }
     let guard = if crate::kernel_lock::is_owned_by_current_cpu() {
         None
     } else {
@@ -329,6 +414,11 @@ fn process_request() {
         None
     };
 
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::LockTimeout) {
+        finish(generation, PowerError::LockTimeout);
+        return;
+    }
     let guard = match crate::kernel_lock::acquire_bounded(LOCK_TIMEOUT_TICKS) {
         Ok(guard) => guard,
         Err(_) => {
@@ -336,6 +426,12 @@ fn process_request() {
             return;
         }
     };
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::OtherUserProcessesActive) {
+        drop(guard);
+        finish(generation, PowerError::OtherUserProcessesActive);
+        return;
+    }
     if scheduler::active_user_processes_except(requester) != 0 {
         drop(guard);
         finish(generation, PowerError::OtherUserProcessesActive);
@@ -345,6 +441,26 @@ fn process_request() {
     ADMISSION_CLOSED.store(true, Ordering::Release);
     drop(guard);
 
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::StorageUnavailable) {
+        finish(generation, PowerError::StorageUnavailable);
+        return;
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::FlushUnsupported) {
+        finish(generation, PowerError::FlushUnsupported);
+        return;
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::FlushFailed) {
+        finish(generation, PowerError::FlushFailed);
+        return;
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::DirtyGenerationMismatch) {
+        finish(generation, PowerError::DirtyGenerationMismatch);
+        return;
+    }
     let write_generation = crate::virtio_blk::write_generation();
     match crate::vfs::sync_bounded(STORAGE_TIMEOUT_TICKS) {
         Ok(()) => {}
@@ -382,6 +498,11 @@ fn process_request() {
         return;
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::ApQuiescenceTimeout) {
+        AP_ACK_TIMEOUT_ARMED.store(true, Ordering::Release);
+        AP_ACK_SUPPRESSED_CPU.store(usize::MAX, Ordering::Release);
+    }
     let target_mask = smp::begin_power_quiescence(generation);
     if !wait_for_ap_quiescence(generation, target_mask) {
         let release_mask = smp::begin_power_release(generation);
@@ -389,7 +510,21 @@ fn process_request() {
             fatal_ap_release(generation);
         }
         smp::finish_power_quiescence(generation);
+        #[cfg(feature = "smp-test-hooks")]
+        clear_ap_ack_test();
         finish(generation, PowerError::ApQuiescenceTimeout);
+        return;
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::ApReleaseTimeout) {
+        AP_RELEASE_TIMEOUT_ARMED.store(true, Ordering::Release);
+        let release_mask = smp::begin_power_release(generation);
+        if !wait_for_ap_release(generation, release_mask) {
+            fatal_ap_release(generation);
+        }
+        smp::finish_power_quiescence(generation);
+        finish(generation, PowerError::ApReleaseFatal);
         return;
     }
 
