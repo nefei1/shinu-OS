@@ -821,7 +821,7 @@ fn fatal_result_handoff_timeout(generation: u64) -> ! {
     crate::serial_write_u64(smp::current_cpu_index().unwrap_or(usize::MAX) as u64);
     crate::serial_write(b" state=0x");
     crate::serial_write_hex(STATE.load(Ordering::Acquire) as u64);
-    crate::serial_write(b"\\r\\n");
+    crate::serial_write(b"\r\n");
     crate::interrupts::disable();
     crate::halt();
 }
