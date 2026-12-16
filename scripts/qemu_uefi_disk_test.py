@@ -529,6 +529,7 @@ def run_ap_release_fatal_scenario(
         raise AssertionError("AP release timeout did not identify missing CPUs and generation")
     assert_boot_markers(log, "power-ap-release-fatal")
     assert_smp_markers(log, cpus, "power-ap-release-fatal")
+    assert_user_requester_cpu(log, cpus, "power-ap-release-fatal")
     return log
 
 
@@ -554,6 +555,8 @@ def run_duplicate_request_scenario(
     if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
         raise AssertionError("duplicate-request test did not arm its fault injection")
     assert_boot_markers(log, "power-duplicate-request")
+    assert_smp_markers(log, cpus, "power-duplicate-request")
+    assert_user_requester_cpu(log, cpus, "power-duplicate-request")
     if log.count("SHINU_KERNEL_READY") < 2:
         raise AssertionError("outer request did not complete after rejecting the duplicate")
     return log
@@ -598,6 +601,7 @@ def run_worker_result_timeout_fatal_scenario(
             "worker result timeout did not identify its request generation and BSP"
         )
     assert_smp_markers(log, cpus, name)
+    assert_user_requester_cpu(log, cpus, name)
     assert_boot_markers(log, name)
     return log
 
@@ -626,6 +630,8 @@ def run_reset_return_fatal_scenario(
         raise AssertionError("unexpected ResetSystem return was not terminal")
     if "SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT" in log:
         raise AssertionError("the guest applied a timeout after entering ResetSystem")
+    assert_smp_markers(log, cpus, "power-reset-system-returns")
+    assert_user_requester_cpu(log, cpus, "power-reset-system-returns")
     assert_boot_markers(log, "power-reset-system-returns")
     return log
 
