@@ -60,6 +60,8 @@ pub enum PowerTestFault {
 #[cfg(feature = "smp-test-hooks")]
 static POWER_TEST_FAULT: AtomicU8 = AtomicU8::new(0);
 #[cfg(feature = "smp-test-hooks")]
+static FLUSH_FAILED_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
 static AP_ACK_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_ACK_SUPPRESSED_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -69,6 +71,7 @@ static AP_RELEASE_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 pub fn set_test_fault(fault: PowerTestFault) {
     POWER_TEST_FAULT.store(fault as u8, Ordering::Release);
+    FLUSH_FAILED_ARMED.store(false, Ordering::Release);
     AP_ACK_TIMEOUT_ARMED.store(false, Ordering::Release);
     AP_ACK_SUPPRESSED_CPU.store(usize::MAX, Ordering::Release);
     AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
@@ -79,6 +82,11 @@ pub(crate) fn take_test_fault(fault: PowerTestFault) -> bool {
     POWER_TEST_FAULT
         .compare_exchange(fault as u8, 0, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn fail_flush_for_test() -> bool {
+    FLUSH_FAILED_ARMED.swap(false, Ordering::AcqRel)
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -515,8 +523,7 @@ fn process_request() {
             crate::halt();
         }
         crate::serial_write(b"SHINU_POWER_ADMISSION_GATES_CLOSED=1\r\n");
-        finish(generation, PowerError::FlushFailed);
-        return;
+        FLUSH_FAILED_ARMED.store(true, Ordering::Release);
     }
     let write_generation = crate::virtio_blk::write_generation();
     match crate::vfs::sync_bounded(STORAGE_TIMEOUT_TICKS) {
