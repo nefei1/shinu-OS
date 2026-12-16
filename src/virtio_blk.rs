@@ -2124,7 +2124,14 @@ pub fn read_sectors(first_sector: u64, output: &mut [u8]) -> Result<(), BlockErr
 }
 
 pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
+    if !crate::vfs::storage_mutations_allowed() {
+        return Err(BlockError::NotReady);
+    }
     let _guard = DeviceLockGuard::acquire();
+    // Recheck under the device lock to close the admission-check/write race.
+    if !crate::vfs::storage_mutations_allowed() {
+        return Err(BlockError::NotReady);
+    }
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
     // Mark the device dirty before submission: a failed multi-chunk write may
     // have completed earlier chunks and still requires a durability flush.
