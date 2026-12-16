@@ -812,6 +812,9 @@ fn finish(generation: u64, error: PowerError) {
     FLUSH_TIMEOUT_ARMED.store(false, Ordering::Release);
     #[cfg(feature = "smp-test-hooks")]
     AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
+    // Keep result publication and the bounded wake in one non-preemptible
+    // completion section; the requester polls if the wake cannot acquire the lock.
+    let _preemption_guard = scheduler::PreemptionGuard::new();
     if clock::ticks() >= REQUEST_DEADLINE_TICKS.load(Ordering::Acquire)
         || STATE
             .compare_exchange(
