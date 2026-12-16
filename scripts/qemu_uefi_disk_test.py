@@ -774,20 +774,20 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="shinu-uefi-power-test-") as temporary:
         directory = Path(temporary)
 
-        if args.cpus == 1:
-            run_bios_unsupported_scenario(args.qemu, args.iso, directory, args.timeout)
+        run_bios_unsupported_scenario(
+            args.qemu, args.iso, directory, args.timeout, args.cpus,
+        )
 
         direct_user = run_user_power_scenario(
             args.qemu, args.image, code, args.vars_image, directory,
             "direct-disk-user", args.cpus, args.timeout,
         )
-        if args.cpus == 1:
-            active_vars = directory / "direct-active-child-vars.fd"
-            qemu_uefi.prepare_vars(template, active_vars)
-            run_active_process_scenario(
-                args.qemu, args.image, code, active_vars, directory,
-                args.cpus, args.timeout,
-            )
+        active_vars = directory / "direct-active-child-vars.fd"
+        qemu_uefi.prepare_vars(template, active_vars)
+        run_active_process_scenario(
+            args.qemu, args.image, code, active_vars, directory,
+            args.cpus, args.timeout,
+        )
         qemu_disk.validate_existing_image(args.image)
         offset, esp_size, _ = qemu_esp._read_gpt(args.image)
         if hash_esp(args.image, offset, esp_size) != esp_before:
@@ -810,31 +810,15 @@ def main() -> int:
                 ("vfs-lock-timeout", -117),
                 ("block-lock-timeout", -118),
                 ("storage-unavailable", -19001),
-                ("flush-unsupported", -95001),
-                ("flush-failed", -5),
                 ("dirty-generation-mismatch", -5001),
                 ("other-user-processes-active", -17),
-                ("unsupported-firmware", -95),
             )
             for fault, error_code in recoverable_faults:
                 run_recoverable_fault_scenario(
                     args.qemu, args.image, args.loader, args.kernel, args.config,
                     code, template, directory, fault, error_code, args.cpus, args.timeout,
                 )
-            run_recovery_fault_scenario(
-                args.qemu, args.image, args.loader, args.kernel, args.config,
-                code, template, directory, "flush-unsupported",
-                (
-                    "Power transition failed: The writable root device does not support a required "
-                    "durability flush."
-                ),
-                args.cpus, args.timeout,
-            )
             run_worker_result_timeout_fatal_scenario(
-                args.qemu, args.image, args.loader, args.kernel, args.config,
-                code, template, directory, args.cpus, args.timeout,
-            )
-            run_duplicate_request_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
             )
@@ -842,21 +826,48 @@ def main() -> int:
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
             )
-        elif args.cpus == 2:
-            run_ap_release_fatal_scenario(
+
+        # These failures are part of the shared shell contract and run with
+        # the initial user shell on the BSP (1 CPU) and on an AP (2/4 CPUs).
+        for fault, error_code in (
+            ("flush-unsupported", -95001),
+            ("flush-failed", -5),
+            ("unsupported-firmware", -95),
+        ):
+            run_recoverable_fault_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
-                code, template, directory, args.cpus, args.timeout,
+                code, template, directory, fault, error_code, args.cpus, args.timeout,
             )
-        elif args.cpus == 4:
+        run_recovery_fault_scenario(
+            args.qemu, args.image, args.loader, args.kernel, args.config,
+            code, template, directory, "flush-unsupported",
+            (
+                "Power transition failed: The writable root device does not support a required "
+                "durability flush."
+            ),
+            args.cpus, args.timeout,
+        )
+        run_flush_completion_timeout_scenario(
+            args.qemu, args.image, args.loader, args.kernel, args.config,
+            code, template, directory, args.cpus, args.timeout,
+        )
+
+        if args.cpus >= 2:
             run_recoverable_fault_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, "ap-quiescence-timeout", -110001,
                 args.cpus, args.timeout,
             )
-            run_flush_completion_timeout_scenario(
+            run_ap_release_fatal_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
             )
+            run_duplicate_request_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
+            )
+
+        if args.cpus == 4:
             run_ap_safe_point_scenario(
                 args.qemu, args.loader, args.kernel, args.config,
                 code, template, directory, "ap-lock-safe-point",
