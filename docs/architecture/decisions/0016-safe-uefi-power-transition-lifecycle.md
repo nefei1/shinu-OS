@@ -71,3 +71,9 @@ The QEMU/OVMF test suite must prove guest behavior, not host process behavior:
 - The AP release protocol is deliberately fail-closed. A missing release acknowledgement is a fatal system condition, not permission to continue.
 - The QEMU tests provide direct evidence of guest reset and shutdown through QMP. Host-side QEMU termination/relaunch remains only a persistence test.
 - This ADR completes the safety gate from ADR 0014 only after all verification items pass in CI.
+
+## References
+
+- [UEFI Specification 2.11 — Runtime Services rules and ResetSystem](https://uefi.org/specs/UEFI/2.11/08_Services_Runtime_Services.html): Runtime Services re-entry restrictions; `ResetSystem` is a system-wide reset/shutdown service and is specified not to return.
+- [Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 3A — Local APIC](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf): local interrupt sources and Local Vector Table state.
+- [QEMU QMP Reference Manual](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html): guest-originated `RESET`/`SHUTDOWN` event flags and `-no-shutdown` behavior followed by `STOP`.
