@@ -54,7 +54,7 @@ The scheduler is fixed-capacity, per-CPU, round-robin, and preemptive. Ring-3 pr
 
 ### UEFI power-transition lifecycle
 
-Guest `reboot` and `poweroff` requests are coordinated by one kernel-owned firmware worker pinned to the BSP. The initial interactive user shell receives a one-time, non-inheritable capability; child, pipeline, and background processes cannot request system power. The privileged recovery shell uses the same coordinator through a BSP-only entry path.
+Guest `reboot` and `poweroff` requests are coordinated by one kernel-owned firmware worker created before scheduler start and pinned to the BSP. The initial interactive user shell receives a one-time, non-inheritable capability; child, pipeline, and background processes cannot request system power. The privileged recovery shell uses the same coordinator through a BSP-only entry path.
 
 The request mailbox carries a generation-tagged requester and action. The requester blocks through the scheduler's power-wait state, releasing the global kernel lock so the BSP worker can run. Before AP rendezvous, the worker closes process-launch and storage-mutation admission, synchronizes the mounted writable root, and verifies the block-device write generation. Writable JFS and FAT32 roots require a successful durability flush; a read-only or absent root may skip the device flush only when no unflushed writes remain.
 
