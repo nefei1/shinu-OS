@@ -345,7 +345,7 @@ def run_fat32_root_power_scenario(
 
     steps = (
         (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "),
-         "write /power-test-marker FAT32_POWER_PERSISTED",
+         "write /PWRTEST.TXT FAT32_POWER_PERSISTED",
          ("SHINU_SHELL_WRITE_OK", "shinu> ")),
         (("shinu> ",), "reboot",
          (
@@ -355,7 +355,7 @@ def run_fat32_root_power_scenario(
          )),
         (("shinu> ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "RESET"),
-        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "cat /power-test-marker",
+        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "cat /PWRTEST.TXT",
          ("FAT32_POWER_PERSISTED", "shinu> ")),
     )
     name = "fat32-root-power-durability"
