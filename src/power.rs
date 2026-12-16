@@ -417,7 +417,7 @@ extern "C" fn firmware_worker(_argument: usize) {
     if smp::current_cpu_index() != Some(0) {
         crate::halt();
     }
-    crate::serial_write(b"SHINU_POWER_WORKER_BSP=1\\r\\n");
+    crate::serial_write(b"SHINU_POWER_WORKER_BSP=1\r\n");
 
     loop {
         if STATE.compare_exchange(
