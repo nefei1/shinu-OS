@@ -2456,8 +2456,10 @@ fn process_supervision_abi_selftest() -> bool {
     if raw_syscall4(36, readonly.as_ptr() as u64, size as u64, 0, 0) != -14 {
         return fail(2);
     }
-    let mut misaligned = [0u8; 281];
-    if raw_syscall4(36, misaligned.as_mut_ptr() as u64 + 1, size as u64, 0, 0) != -14 {
+    #[repr(align(8))]
+    struct AlignedBuffer([u8; 281]);
+    let mut misaligned = AlignedBuffer([0u8; 281]);
+    if raw_syscall4(36, misaligned.0.as_mut_ptr() as u64 + 1, size as u64, 0, 0) != -14 {
         return fail(3);
     }
     let mut bad_version = ProcessSnapshot::empty();
