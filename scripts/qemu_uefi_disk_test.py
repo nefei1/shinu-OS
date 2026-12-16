@@ -454,6 +454,49 @@ def run_reset_return_fatal_scenario(
     return log
 
 
+def run_bios_unsupported_scenario(
+    qemu: str, iso: Path, directory: Path, timeout: float,
+) -> str:
+    image = directory / "bios-unsupported-disk.img"
+    qemu_disk.ensure_disk_image(image, 8, 512)
+    qemu_disk.validate_existing_image(image)
+    unsupported = "Power transition failed: UEFI ResetSystem is unavailable on this boot path."
+    steps = (
+        (("Enter size in whole GiB",), "1",
+         ("Type 'yes' to commit partition metadata and format",)),
+        (("Type 'yes' to commit partition metadata and format",), "yes",
+         ("SHINU_USER_SHELL_READY",)),
+        (("SHINU_USER_SHELL_READY",), "reboot",
+         ("sh: reboot failed: -95", "shinu$ ")),
+        (("shinu$ ",), "poweroff",
+         ("sh: poweroff failed: -95", "shinu$ ")),
+        (("shinu$ ",), "exit",
+         ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
+        (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
+         (unsupported, "shinu$ ")),
+        (("shinu$ ",), "poweroff", (unsupported, "shinu$ ")),
+    )
+    log = interactive.run_qemu(
+        qemu, iso, image, directory, "bios-unsupported-power",
+        steps, ("shinu$ ",), timeout,
+    )
+    for marker in (
+        "SHINU_KERNEL_READY",
+        "SHINU_VFS_JFS_READY",
+        "SHINU_USER_SHELL_READY",
+        "SHINU_RECOVERY_CONSOLE_READY",
+    ):
+        if marker not in log:
+            raise AssertionError(f"BIOS power test did not emit {marker}")
+    if "SHINU_UEFI_RESET_SYSTEM_READY" in log:
+        raise AssertionError("BIOS boot unexpectedly published a UEFI ResetSystem entry point")
+    if log.count("sh: reboot failed: -95") != 1 or log.count("sh: poweroff failed: -95") != 1:
+        raise AssertionError("BIOS user shell did not reject both power commands")
+    if log.count(unsupported) != 2:
+        raise AssertionError("BIOS recovery shell did not reject both power commands")
+    return log
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True)
@@ -486,6 +529,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="shinu-uefi-power-test-") as temporary:
         directory = Path(temporary)
+
+        if args.cpus == 1:
+            run_bios_unsupported_scenario(args.qemu, args.iso, directory, args.timeout)
 
         direct_user = run_user_power_scenario(
             args.qemu, args.image, code, args.vars_image, directory,
