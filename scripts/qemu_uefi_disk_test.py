@@ -295,7 +295,9 @@ def run_active_process_scenario(
     cpus: int, timeout: float,
 ) -> str:
     steps = (
-        (("SHINU_USER_SHELL_READY",), "test power-probe-child &",
+        (("SHINU_USER_SHELL_READY",), "test power-probe-child | cat",
+         ("SHINU_POWER_CHILD_UNAUTHORIZED=1", "SHINU_POWER_CHILD_DONE=1", "shinu$ ")),
+        (("shinu$ ",), "test power-probe-child &",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
         (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
          ("sh: reboot failed: -17",), None),
@@ -307,8 +309,10 @@ def run_active_process_scenario(
         qemu, image, code, vars_image, directory, "direct-disk-active-child",
         steps, (), timeout, cpus,
     )
-    if "SHINU_POWER_CHILD_DONE=1" not in log:
-        raise AssertionError("power probe child did not finish before the parent retried")
+    if log.count("SHINU_POWER_CHILD_UNAUTHORIZED=1") < 2:
+        raise AssertionError("pipeline/background child unexpectedly received power-transition authority")
+    if log.count("SHINU_POWER_CHILD_DONE=1") < 2:
+        raise AssertionError("pipeline/background child did not finish before the parent retried")
     if "SHINU_POWER_CHILD_AUTHORIZATION_FAILED" in log:
         raise AssertionError("a child process unexpectedly received power-transition authority")
     assert_smp_markers(log, cpus, "direct-disk-active-child")
