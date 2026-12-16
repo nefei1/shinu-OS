@@ -238,6 +238,7 @@ pub fn initialize_worker() -> Result<(), PowerError> {
     WORKER_SLOT.store(task.slot(), Ordering::Relaxed);
     WORKER_GENERATION.store(task.generation(), Ordering::Release);
     WORKER_READY.store(true, Ordering::Release);
+    crate::serial_write(b"SHINU_POWER_WORKER_BSP_PINNED=1\r\n");
     Ok(())
 }
 
@@ -470,7 +471,7 @@ extern "C" fn firmware_worker(_argument: usize) {
     if smp::current_cpu_index() != Some(0) {
         crate::halt();
     }
-    crate::serial_write(b"SHINU_POWER_WORKER_BSP=1\r\n");
+    crate::serial_write(b"SHINU_POWER_WORKER_RUNNING_ON_BSP=1\r\n");
 
     loop {
         if STATE.compare_exchange(
