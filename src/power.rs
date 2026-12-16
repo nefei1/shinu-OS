@@ -61,6 +61,7 @@ pub enum PowerTestFault {
     VfsLockTimeout = 14,
     BlockLockTimeout = 15,
     FlushTimeout = 16,
+    WorkerResultTimeout = 17,
 }
 
 #[cfg(feature = "smp-test-hooks")]
