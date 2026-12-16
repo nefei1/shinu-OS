@@ -376,6 +376,12 @@ fn run_block_self_test() {
         Err(BlockError::NotReady) => {
             fail_storage_self_test(b"block device is no longer ready");
         }
+        Err(BlockError::LockTimeout) => {
+            fail_storage_self_test(b"unexpected block-device lock timeout");
+        }
+        Err(BlockError::DirtyGenerationMismatch) => {
+            fail_storage_self_test(b"unexpected block write-generation mismatch");
+        }
     }
 
     if virtio_blk::submitted_requests().wrapping_sub(requests_before_read) != 1 {
