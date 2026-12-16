@@ -227,7 +227,7 @@ pub(crate) fn serial_write_u64(mut value: u64) {
     serial_write(&buffer[cursor..]);
 }
 
-fn serial_write_hex(mut value: u64) {
+pub(crate) fn serial_write_hex(mut value: u64) {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut buffer = [b'0'; 16];
 
