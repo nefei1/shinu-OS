@@ -354,6 +354,7 @@ def run_recovery_fault_scenario(
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
         raise AssertionError("recovery-shell failure did not restore process/storage admission")
     assert_smp_markers(log, cpus, name)
+    assert_kernel_requester_bsp(log, name)
     assert_boot_markers(log, name)
     if log.count("SHINU_KERNEL_READY") < 2:
         raise AssertionError(
@@ -400,6 +401,7 @@ def run_flush_completion_timeout_scenario(
     if "SHINU_POWER_FLUSH_TIMEOUT_BEFORE_AP_QUIESCENCE=1" not in log:
         raise AssertionError("flush timeout occurred after AP quiescence began")
     assert_smp_markers(log, cpus, name)
+    assert_user_requester_cpu(log, cpus, name)
     assert_boot_markers(log, name)
     return log
 
@@ -432,6 +434,7 @@ def run_active_process_scenario(
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
         raise AssertionError("active-process refusal did not leave admission open")
     assert_smp_markers(log, cpus, "direct-disk-active-child")
+    assert_user_requester_cpu(log, cpus, "direct-disk-active-child")
     assert_boot_markers(log, "direct-disk-active-child")
     if log.count("SHINU_KERNEL_READY") < 2:
         raise AssertionError("parent shell did not recover and complete the subsequent guest reset")
@@ -488,6 +491,7 @@ def run_recoverable_fault_scenario(
         if "SHINU_POWER_STALE_AP_IPI_IGNORED=1" not in log:
             raise AssertionError("a delayed IPI from the cancelled generation re-quiesced an AP")
     assert_smp_markers(log, cpus, f"power-fault-{fault}")
+    assert_user_requester_cpu(log, cpus, f"power-fault-{fault}")
     assert_boot_markers(log, f"power-fault-{fault}")
     if log.count("SHINU_KERNEL_READY") < 2:
         raise AssertionError(f"{fault} did not recover and complete a subsequent guest reset")
