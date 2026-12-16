@@ -118,9 +118,12 @@ pub enum PowerError {
     WorkerUnavailable = -19,
     WorkerHandoffTimeout = -110,
     LockTimeout = -116,
+    VfsLockTimeout = -117,
+    BlockLockTimeout = -118,
     StorageUnavailable = -19_001,
     FlushUnsupported = -95_001,
     FlushFailed = -5,
+    FlushTimeout = -110_003,
     DirtyGenerationMismatch = -5_001,
     ApQuiescenceTimeout = -110_001,
     ApReleaseFatal = -110_002,
@@ -137,9 +140,12 @@ impl PowerError {
             Self::WorkerUnavailable => b"The BSP firmware worker is unavailable.",
             Self::WorkerHandoffTimeout => b"The BSP firmware worker did not accept the request before its deadline.",
             Self::LockTimeout => b"Timed out acquiring the kernel serialization lock.",
+            Self::VfsLockTimeout => b"Timed out acquiring the VFS synchronization lock.",
+            Self::BlockLockTimeout => b"Timed out acquiring the block-device lock.",
             Self::StorageUnavailable => b"Storage synchronization is unavailable.",
             Self::FlushUnsupported => b"The writable root device does not support a required durability flush.",
-            Self::FlushFailed => b"The storage durability flush failed or timed out.",
+            Self::FlushFailed => b"The storage durability flush failed.",
+            Self::FlushTimeout => b"The storage device did not complete its durability flush before the deadline.",
             Self::DirtyGenerationMismatch => b"Storage write generation changed or remains unflushed after synchronization.",
             Self::ApQuiescenceTimeout => b"An online AP did not acknowledge the power-transition quiescence request.",
             Self::ApReleaseFatal => b"Fatal: an AP did not confirm restoration after power-transition cancellation.",
@@ -156,9 +162,12 @@ impl PowerError {
             -19 => Self::WorkerUnavailable,
             -110 => Self::WorkerHandoffTimeout,
             -116 => Self::LockTimeout,
+            -117 => Self::VfsLockTimeout,
+            -118 => Self::BlockLockTimeout,
             -19_001 => Self::StorageUnavailable,
             -95_001 => Self::FlushUnsupported,
             -5 => Self::FlushFailed,
+            -110_003 => Self::FlushTimeout,
             -5_001 => Self::DirtyGenerationMismatch,
             -110_001 => Self::ApQuiescenceTimeout,
             -110_002 => Self::ApReleaseFatal,
@@ -520,9 +529,16 @@ fn process_request() {
             finish(generation, PowerError::StorageUnavailable);
             return;
         }
-        Err(crate::vfs::VfsError::LockTimeout
-            | crate::vfs::VfsError::Block(crate::block::BlockError::LockTimeout)) => {
-            finish(generation, PowerError::LockTimeout);
+        Err(crate::vfs::VfsError::LockTimeout) => {
+            finish(generation, PowerError::VfsLockTimeout);
+            return;
+        }
+        Err(crate::vfs::VfsError::Block(crate::block::BlockError::LockTimeout)) => {
+            finish(generation, PowerError::BlockLockTimeout);
+            return;
+        }
+        Err(crate::vfs::VfsError::Block(crate::block::BlockError::Timeout)) => {
+            finish(generation, PowerError::FlushTimeout);
             return;
         }
         Err(crate::vfs::VfsError::Block(crate::block::BlockError::DirtyGenerationMismatch)) => {
