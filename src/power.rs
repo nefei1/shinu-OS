@@ -20,6 +20,8 @@ const WORKER_HANDOFF_TICKS: u64 = 500;
 const STORAGE_TIMEOUT_TICKS: u64 = 500;
 const AP_QUIESCENCE_TIMEOUT_TICKS: u64 = 300;
 const AP_RELEASE_TIMEOUT_TICKS: u64 = 300;
+#[cfg(feature = "smp-test-hooks")]
+const AP_SAFE_POINT_TEST_TIMEOUT_TICKS: u64 = 1_000;
 const RESULT_POLL_TICKS: u64 = 10;
 const RESULT_HANDOFF_TIMEOUT_TICKS: u64 = 10_000;
 const RESULT_PENDING: i64 = i64::MIN;
@@ -64,6 +66,13 @@ pub enum PowerTestFault {
     WorkerResultTimeout = 17,
     ApLockSafePoint = 18,
     ApNestedInterruptSafePoint = 19,
+}
+
+#[cfg(feature = "smp-test-hooks")]
+#[derive(Clone, Copy)]
+enum ApSafePointTest {
+    LockHeld,
+    NestedInterrupt,
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -394,6 +403,142 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
         None,
         Some(waiter),
     )
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn wait_for_test_flags(ready: &AtomicBool, failed: &AtomicBool, timeout_ticks: u64) -> bool {
+    let deadline = clock::ticks().saturating_add(timeout_ticks);
+    loop {
+        if failed.load(Ordering::Acquire) {
+            return false;
+        }
+        if ready.load(Ordering::Acquire) {
+            return true;
+        }
+        if clock::ticks() >= deadline {
+            return false;
+        }
+        scheduler::sleep_ticks(1);
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
+    match test {
+        ApSafePointTest::LockHeld => {
+            AP_LOCK_TEST_READY.store(false, Ordering::Release);
+            AP_LOCK_TEST_IPI_SEEN.store(false, Ordering::Release);
+            AP_LOCK_TEST_DEFERRED.store(false, Ordering::Release);
+            AP_LOCK_TEST_RELEASE.store(false, Ordering::Release);
+            AP_LOCK_TEST_FAILED.store(false, Ordering::Release);
+            AP_LOCK_TEST_ARMED.store(true, Ordering::Release);
+            if wait_for_test_flags(
+                &AP_LOCK_TEST_READY,
+                &AP_LOCK_TEST_FAILED,
+                AP_QUIESCENCE_TIMEOUT_TICKS,
+            ) {
+                true
+            } else {
+                AP_LOCK_TEST_RELEASE.store(true, Ordering::Release);
+                AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
+                false
+            }
+        }
+        ApSafePointTest::NestedInterrupt => {
+            AP_NESTED_TEST_READY.store(false, Ordering::Release);
+            AP_NESTED_TEST_IPI_SEEN.store(false, Ordering::Release);
+            AP_NESTED_TEST_DEFERRED.store(false, Ordering::Release);
+            AP_NESTED_TEST_RELEASE.store(false, Ordering::Release);
+            AP_NESTED_TEST_FAILED.store(false, Ordering::Release);
+            AP_NESTED_TEST_ARMED.store(true, Ordering::Release);
+            if wait_for_test_flags(
+                &AP_NESTED_TEST_READY,
+                &AP_NESTED_TEST_FAILED,
+                AP_QUIESCENCE_TIMEOUT_TICKS,
+            ) {
+                true
+            } else {
+                AP_NESTED_TEST_RELEASE.store(true, Ordering::Release);
+                AP_NESTED_TEST_ARMED.store(false, Ordering::Release);
+                false
+            }
+        }
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn wait_for_ap_safe_point_test_deferred(test: ApSafePointTest) -> bool {
+    let deadline = clock::ticks().saturating_add(AP_QUIESCENCE_TIMEOUT_TICKS);
+    loop {
+        let (ipi_seen, deferred, failed) = match test {
+            ApSafePointTest::LockHeld => (
+                AP_LOCK_TEST_IPI_SEEN.load(Ordering::Acquire),
+                AP_LOCK_TEST_DEFERRED.load(Ordering::Acquire),
+                AP_LOCK_TEST_FAILED.load(Ordering::Acquire),
+            ),
+            ApSafePointTest::NestedInterrupt => (
+                AP_NESTED_TEST_IPI_SEEN.load(Ordering::Acquire),
+                AP_NESTED_TEST_DEFERRED.load(Ordering::Acquire),
+                AP_NESTED_TEST_FAILED.load(Ordering::Acquire),
+            ),
+        };
+        if failed {
+            return false;
+        }
+        if ipi_seen && deferred {
+            return true;
+        }
+        if clock::ticks() >= deadline {
+            return false;
+        }
+        scheduler::sleep_ticks(1);
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn release_ap_safe_point_test(test: ApSafePointTest) {
+    match test {
+        ApSafePointTest::LockHeld => AP_LOCK_TEST_RELEASE.store(true, Ordering::Release),
+        ApSafePointTest::NestedInterrupt => {
+            AP_NESTED_TEST_RELEASE.store(true, Ordering::Release)
+        }
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn record_ap_test_ipi(cpu: usize) {
+    if STATE.load(Ordering::Acquire) != STATE_RUNNING {
+        return;
+    }
+    match cpu {
+        2 if AP_LOCK_TEST_ARMED.load(Ordering::Acquire) => {
+            AP_LOCK_TEST_IPI_SEEN.store(true, Ordering::Release);
+        }
+        3 if AP_NESTED_TEST_ARMED.load(Ordering::Acquire) => {
+            AP_NESTED_TEST_IPI_SEEN.store(true, Ordering::Release);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn record_ap_lock_safe_point_deferred(cpu: usize) {
+    if cpu == 2
+        && AP_LOCK_TEST_ARMED.load(Ordering::Acquire)
+        && AP_LOCK_TEST_IPI_SEEN.load(Ordering::Acquire)
+    {
+        AP_LOCK_TEST_DEFERRED.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn record_ap_nested_safe_point_deferred(cpu: usize) {
+    if cpu == 3
+        && AP_NESTED_TEST_ARMED.load(Ordering::Acquire)
+        && AP_NESTED_TEST_IPI_SEEN.load(Ordering::Acquire)
+    {
+        AP_NESTED_TEST_DEFERRED.store(true, Ordering::Release);
+    }
 }
 
 fn wake_worker() -> bool {
