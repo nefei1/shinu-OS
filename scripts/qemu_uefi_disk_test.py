@@ -372,6 +372,7 @@ def run_ap_release_fatal_scenario(
         raise AssertionError("AP release fatal test did not arm its fault injection")
     if log.count("SHINU_KERNEL_READY") != 1:
         raise AssertionError("AP release failure unexpectedly returned to firmware or rebooted")
+    assert_boot_markers(log, "power-ap-release-fatal")
     assert_smp_markers(log, cpus, "power-ap-release-fatal")
     return log
 
