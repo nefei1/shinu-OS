@@ -125,14 +125,17 @@ def build_command(
         "-serial", serial,
         "-monitor", "none",
         "-display", "none",
-        "-no-reboot",
     ]
     if iso is None:
         command.extend(["-boot", "order=c,strict=on"])
     else:
         command.extend(["-cdrom", str(iso), "-boot", "order=d,strict=on"])
     if qmp is not None:
+        # QMP power-transition tests must allow genuine guest resets and keep
+        # QEMU alive after guest shutdown so the harness can inspect both events.
         command.extend(["-qmp", f"unix:{qmp},server=on,wait=off", "-no-shutdown"])
+    else:
+        command.append("-no-reboot")
     return command
 
 
