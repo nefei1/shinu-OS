@@ -37,6 +37,30 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
+def press_key(stream, key: str) -> None:
+    qmp_command(
+        stream, "send-key",
+        {"keys": [{"type": "qcode", "data": key}], "hold-time": 80},
+    )
+
+
+def type_text(stream, text: str) -> None:
+    mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
+    shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
+    for character in text:
+        shifted_key = shifted_keys.get(character)
+        if shifted_key is not None:
+            qmp_command(
+                stream, "send-key",
+                {"keys": [
+                    {"type": "qcode", "data": "shift"},
+                    {"type": "qcode", "data": shifted_key},
+                ], "hold-time": 80},
+            )
+            continue
+        press_key(stream, mapping.get(character, character))
+
+
 def wait_for_qmp_event(connection, stream, event_name: str, timeout: float,
                        guest: bool | None = None) -> dict:
     deadline = time.monotonic() + timeout
