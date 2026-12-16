@@ -548,6 +548,32 @@ extern "C" fn firmware_worker(_argument: usize) {
 
 fn process_request() {
     let generation = REQUEST_GENERATION.load(Ordering::Acquire);
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::WorkerResultTimeout) {
+        REQUEST_DEADLINE_TICKS.store(
+            clock::ticks().saturating_add(50),
+            Ordering::Release,
+        );
+        loop {
+            if STATE.load(Ordering::Acquire) == STATE_FATAL {
+                fatal_result_handoff_timeout(generation);
+            }
+            if clock::ticks() >= REQUEST_DEADLINE_TICKS.load(Ordering::Acquire) {
+                if STATE
+                    .compare_exchange(
+                        STATE_RUNNING,
+                        STATE_FATAL,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    fatal_result_handoff_timeout(generation);
+                }
+            }
+            scheduler::sleep_ticks(1);
+        }
+    }
     let Some(action) = Action::from_raw(REQUEST_ACTION.load(Ordering::Acquire)) else {
         finish(generation, PowerError::WorkerUnavailable);
         return;
