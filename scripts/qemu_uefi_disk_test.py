@@ -358,7 +358,7 @@ def run_fat32_root_power_scenario(
         (("shinu> ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "RESET"),
         (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "cat /pwrtest.txt",
-         ("FAT32_POWER_PERSISTED", "shinu> ")),
+         ("fat32persisted", "shinu> ")),
     )
     name = "fat32-root-power-durability"
     log = run_boot(
