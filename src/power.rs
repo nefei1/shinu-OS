@@ -184,8 +184,18 @@ fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), Po
         return Err(PowerError::WorkerUnavailable);
     }
 
-    let guard = crate::kernel_lock::acquire_bounded(LOCK_TIMEOUT_TICKS)
-        .map_err(|_| PowerError::LockTimeout)?;
+    // The privileged recovery shell enters this coordinator while its
+    // command dispatcher owns the global lock. Reuse that ownership for the
+    // short mailbox reservation, then let sleep_ticks suspend it before
+    // waiting. Ring-3 callers acquire the lock here with a finite deadline.
+    let guard = if crate::kernel_lock::is_owned_by_current_cpu() {
+        None
+    } else {
+        Some(
+            crate::kernel_lock::acquire_bounded(LOCK_TIMEOUT_TICKS)
+                .map_err(|_| PowerError::LockTimeout)?,
+        )
+    };
     if STATE.compare_exchange(STATE_IDLE, STATE_RESERVED, Ordering::AcqRel, Ordering::Acquire).is_err() {
         drop(guard);
         return Err(PowerError::RequestAlreadyActive);
