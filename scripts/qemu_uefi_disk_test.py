@@ -280,6 +280,69 @@ def run_recovery_power_scenario(
     return log
 
 
+def write_fault_config(source: Path, destination: Path, fault: str) -> Path:
+    text = source.read_text()
+    if "cmdline:" in text:
+        raise RuntimeError("power fault test requires a base Limine config without cmdline")
+    destination.write_text(text.rstrip() + f"\\ncmdline: shinu.power-test={fault}\\n")
+    return destination
+
+
+def run_recoverable_fault_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, fault: str, error_code: int,
+    cpus: int, timeout: float,
+) -> str:
+    config = write_fault_config(base_config, directory / f"power-{fault}.conf", fault)
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / f"power-{fault}-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    error_marker = f"sh: reboot failed: {error_code}"
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "reboot", (error_marker,)),
+        ((error_marker,), "help", ("shinu$ ",)),
+        (("shinu$ ",), "reboot",
+         ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, f"power-fault-{fault}",
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError(f"{fault} test boot did not arm its fault injection")
+    assert_smp_markers(log, cpus, f"power-fault-{fault}")
+    assert_boot_markers(log, f"power-fault-{fault}")
+    if log.count("SHINU_KERNEL_READY") < 2:
+        raise AssertionError(f"{fault} did not recover and complete a subsequent guest reset")
+    return log
+
+
+def run_ap_release_fatal_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, cpus: int, timeout: float,
+) -> str:
+    config = write_fault_config(
+        base_config, directory / "power-ap-release-timeout.conf", "ap-release-timeout"
+    )
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / "power-ap-release-timeout-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "reboot",
+         ("SHINU_POWER_FATAL_AP_RELEASE generation=",)),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, "power-ap-release-fatal",
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError("AP release fatal test did not arm its fault injection")
+    if log.count("SHINU_KERNEL_READY") != 1:
+        raise AssertionError("AP release failure unexpectedly returned to firmware or rebooted")
+    assert_smp_markers(log, cpus, "power-ap-release-fatal")
+    return log
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True)
@@ -330,6 +393,35 @@ def main() -> int:
         )
         if "SHINU_RECOVERY_REASON=USER_SHELL_EXITED" not in direct_recovery:
             raise AssertionError("direct-disk recovery shell was not reached after user-shell exit")
+
+        if args.cpus == 1:
+            recoverable_faults = (
+                ("worker-unavailable", -19),
+                ("worker-handoff-timeout", -110),
+                ("lock-timeout", -116),
+                ("storage-unavailable", -19001),
+                ("flush-unsupported", -95001),
+                ("flush-failed", -5),
+                ("dirty-generation-mismatch", -5001),
+                ("other-user-processes-active", -17),
+                ("unsupported-firmware", -95),
+                ("duplicate-request", -16),
+            )
+            for fault, error_code in recoverable_faults:
+                run_recoverable_fault_scenario(
+                    args.qemu, args.image, args.loader, args.kernel, args.config,
+                    code, template, directory, fault, error_code, args.cpus, args.timeout,
+                )
+        elif args.cpus == 2:
+            run_recoverable_fault_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, "ap-quiescence-timeout", -110001,
+                args.cpus, args.timeout,
+            )
+            run_ap_release_fatal_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
+            )
 
         # A separate blank disk exercises the hybrid ISO boot path with the
         # same real guest RESET/SHUTDOWN evidence and persistent JFS root.
