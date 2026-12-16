@@ -614,11 +614,6 @@ static STALE_POWER_IPI_PENDING_MASK: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "smp-test-hooks")]
 static STALE_POWER_IPI_ACK_MASK: AtomicU64 = AtomicU64::new(0);
 
-struct PowerApicStateStorage(UnsafeCell<[Option<apic::LocalApicPowerState>; MAX_CPUS]>);
-unsafe impl Sync for PowerApicStateStorage {}
-static POWER_APIC_STATES: PowerApicStateStorage =
-    PowerApicStateStorage(UnsafeCell::new([None; MAX_CPUS]));
-
 /// Starts a generation-tagged rendezvous with every online AP, including
 /// processors that are online but not eligible for scheduler task placement.
 /// The BSP is deliberately excluded from the target mask.
@@ -760,8 +755,6 @@ pub fn finish_power_quiescence(generation: u64) {
         POWER_CPU_STATE[index].store(POWER_CPU_IDLE, Ordering::Relaxed);
         POWER_CPU_QUIESCENT_GENERATION[index].store(0, Ordering::Relaxed);
         POWER_CPU_RELEASED_GENERATION[index].store(0, Ordering::Relaxed);
-        let state = unsafe { &mut *POWER_APIC_STATES.0.get() };
-        state[index] = None;
     }
     POWER_TARGET_MASK.store(0, Ordering::Relaxed);
     POWER_GENERATION.store(0, Ordering::Release);
@@ -908,9 +901,6 @@ pub(crate) fn power_safe_point() {
             return;
         }
     };
-    unsafe {
-        (&mut *POWER_APIC_STATES.0.get())[index] = Some(saved);
-    };
 
     if POWER_PHASE.load(Ordering::Acquire) != POWER_PHASE_REQUESTED
         || POWER_GENERATION.load(Ordering::Acquire) != generation
@@ -925,9 +915,6 @@ pub(crate) fn power_safe_point() {
                 }
             }
         }
-        unsafe {
-            (&mut *POWER_APIC_STATES.0.get())[index] = None;
-        };
         POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
         POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
         if restore_interrupts {
@@ -974,9 +961,6 @@ pub(crate) fn power_safe_point() {
             }
         }
     }
-    unsafe {
-        (&mut *POWER_APIC_STATES.0.get())[index] = None;
-    };
     // Stop suppressing ordinary IPI work only after the APIC state is restored.
     // The release acknowledgement is published afterwards, so the BSP cannot
     // consider this CPU released while it can still discard a TLB/reschedule IPI.
