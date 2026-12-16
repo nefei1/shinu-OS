@@ -467,9 +467,17 @@ fn process_request() {
         return;
     }
     #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::FlushFailed)
-        || take_test_fault(PowerTestFault::FlushTimeout)
-    {
+    if take_test_fault(PowerTestFault::FlushFailed) {
+        if scheduler::process_launch_allowed() || crate::vfs::storage_mutations_allowed() {
+            crate::serial_write(b"SHINU_POWER_ADMISSION_GATE_FAILURE\\r\\n");
+            crate::halt();
+        }
+        crate::serial_write(b"SHINU_POWER_ADMISSION_GATES_CLOSED=1\\r\\n");
+        finish(generation, PowerError::FlushFailed);
+        return;
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::FlushTimeout) {
         finish(generation, PowerError::FlushFailed);
         return;
     }
