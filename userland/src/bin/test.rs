@@ -3300,6 +3300,22 @@ fn permanent_file_probe_process() -> i64 {
     0
 }
 
+fn power_probe_child() -> i64 {
+    let result = shinu_userland::power_transition(true);
+    if result == -13 {
+        let _ = write_all(STDOUT, b"SHINU_POWER_CHILD_UNAUTHORIZED=1\\n");
+    } else {
+        let _ = write_all(STDERR, b"SHINU_POWER_CHILD_AUTHORIZATION_FAILED\\n");
+        return 270;
+    }
+    if shinu_userland::sleep_millis(5_000) != 0 {
+        let _ = write_all(STDERR, b"SHINU_POWER_CHILD_SLEEP_FAILED\\n");
+        return 271;
+    }
+    let _ = write_all(STDOUT, b"SHINU_POWER_CHILD_DONE=1\\n");
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -3312,6 +3328,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"power-probe-child") {
+            return power_probe_child();
+        }
         if argument_equals(arguments[1], b"process-abi-selftest") {
             if process_supervision_abi_selftest() {
                 let _ = write_all(STDOUT, b"SHINU_PROCESS_ABI_SELFTEST_OK\n");
