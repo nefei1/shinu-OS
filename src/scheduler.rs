@@ -1357,8 +1357,13 @@ pub fn wait_for_power_transition<F>(
 where
     F: Fn() -> bool,
 {
-    let _kernel_lock =
-        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let _kernel_lock = if crate::kernel_lock::is_owned_by_current_cpu() {
+        None
+    } else {
+        Some(
+            crate::kernel_lock::acquire_bounded(200).unwrap_or_else(|_| crate::halt()),
+        )
+    };
     if interrupts_are_disabled() {
         return Err(SleepError::InterruptsDisabled);
     }
