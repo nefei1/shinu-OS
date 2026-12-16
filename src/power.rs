@@ -634,7 +634,7 @@ fn wait_for_ap_quiescence(generation: u64, target_mask: u64) -> bool {
             crate::serial_write_u64(generation);
             crate::serial_write(b" missing_mask=0x");
             crate::serial_write_hex(missing);
-            crate::serial_write(b"\\r\\n");
+            crate::serial_write(b"\r\n");
             return false;
         }
         if scheduler::sleep_ticks(1).is_err() {
@@ -656,7 +656,7 @@ fn wait_for_ap_release(generation: u64, release_mask: u64) -> bool {
             crate::serial_write_u64(generation);
             crate::serial_write(b" missing_mask=0x");
             crate::serial_write_hex(missing);
-            crate::serial_write(b"\\r\\n");
+            crate::serial_write(b"\r\n");
             return false;
         }
         if scheduler::sleep_ticks(1).is_err() {
