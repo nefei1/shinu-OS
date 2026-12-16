@@ -2141,7 +2141,12 @@ pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> 
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
     // Mark the device dirty before submission: a failed multi-chunk write may
     // have completed earlier chunks and still requires a durability flush.
-    WRITE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if WRITE_GENERATION
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| current.checked_add(1))
+        .is_err()
+    {
+        return Err(BlockError::DirtyGenerationMismatch);
+    }
     device.write_sectors(first_sector, input)
 }
 
@@ -2179,7 +2184,14 @@ pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
     if !crate::power::storage_mutations_allowed()
         && crate::power::take_test_fault(crate::power::PowerTestFault::DirtyGenerationMismatch)
     {
-        WRITE_GENERATION.fetch_add(1, Ordering::AcqRel);
+        if WRITE_GENERATION
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current.checked_add(1)
+            })
+            .is_err()
+        {
+            return Err(BlockError::DirtyGenerationMismatch);
+        }
     }
     FLUSHED_WRITE_GENERATION.store(generation, Ordering::Release);
     if WRITE_GENERATION.load(Ordering::Acquire) != generation {
