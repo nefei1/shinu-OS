@@ -160,8 +160,8 @@ def run_boot(
                 # Events from boot/setup are not evidence for the command about
                 # to be issued; only events observed after this point count.
                 PENDING_QMP_EVENTS.clear()
-            interactive.type_text(stream, input_text)
-            interactive.press_key(stream, "ret")
+            type_text(stream, input_text)
+            press_key(stream, "ret")
 
             if event_name is not None:
                 wait_for_qmp_event(connection, stream, event_name, timeout, guest=True)
