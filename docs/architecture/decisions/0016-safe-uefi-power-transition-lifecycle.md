@@ -60,12 +60,14 @@ The QEMU test suite must prove guest behavior, not host process behavior:
 - `RESET` QMP event with `guest=true`, followed by fresh kernel and user-shell boot markers.
 - `SHUTDOWN` QMP event with `guest=true`, followed by QEMU's stopped state; host termination is cleanup only.
 - User-shell requests from an AP and privileged recovery-shell requests from the BSP.
-- A separate SeaBIOS boot verifies that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
+- Separate SeaBIOS boots at 1, 2, and 4 vCPUs verify that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
 - A persistent JFS file survives a guest reset; first-run provisioning is not repeated; the EFI System Partition remains unchanged.
+- A writable FAT32 Basic Data root is mounted independently of the EFI System Partition. A file written before an injected unsupported-flush failure remains available, then survives a successful retry and guest reset.
 - Pipeline and background child processes cannot request power control. A live child causes the parent request to be rejected; after the child exits, a later request succeeds.
 - Both user and privileged recovery shells receive the same typed recoverable storage errors through the shared coordinator.
 - Admission probes prove that process creation, VFS mutation, and direct block writes are rejected while the gate is closed and that recoverable failures reopen admission.
 - A virtio flush request-completion timeout is injected after queue submission; it prevents firmware entry, leaves online APs unquiesced, restores admission, and leaves the shell responsive.
+- AP safe-point probes hold the global kernel lock on one AP and maintain nested interrupt context on another. Each probe observes the matching IPI, defers acknowledgement at the unsafe point, and enters the rendezvous only after the lock/context is released.
 - A fixed IPI delivered after cancellation is acknowledged without re-quiescing an AP from the cancelled generation.
 - Fault injection covers worker-unavailable, worker-handoff timeout, worker result-handoff deadline expiry, kernel/VFS/block lock timeouts, storage unavailable, unsupported/failed/timed-out flush, dirty-generation mismatch, active-process refusal, unsupported firmware, duplicate request, AP-quiescence timeout with successful release, and AP-release timeout entering the fatal path.
 - AP timeout diagnostics identify the request generation and missing CPU mask.
