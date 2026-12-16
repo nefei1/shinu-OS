@@ -375,9 +375,7 @@ fn smp_tlb_timeout_test_requested() -> bool {
 
 #[cfg(feature = "smp-test-hooks")]
 fn power_test_fault_requested() -> Option<power::PowerTestFault> {
-    EXECUTABLE_CMDLINE
-        .response()
-        .and_then(|response| {
+    EXECUTABLE_CMDLINE.response().and_then(|response| {
             response
                 .cmdline()
                 .split_ascii_whitespace()
