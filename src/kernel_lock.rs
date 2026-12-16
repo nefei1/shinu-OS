@@ -190,6 +190,20 @@ pub fn resume_current(suspended: bool) -> Result<(), LockError> {
     Ok(())
 }
 
+/// Reacquires a suspended process-context lock with a finite timer deadline.
+/// The returned guard is intentionally forgotten because the original caller
+/// retains the matching guard whose Drop will release this ownership.
+pub fn resume_current_bounded(
+    suspended: bool,
+    timeout_ticks: u64,
+) -> Result<(), LockError> {
+    if suspended {
+        let guard = acquire_bounded(timeout_ticks)?;
+        core::mem::forget(guard);
+    }
+    Ok(())
+}
+
 /// Explicitly releases ownership before a non-returning task exit.
 pub fn release_current() -> bool {
     release_raw(current_owner())
