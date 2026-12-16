@@ -216,7 +216,6 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         "SHINU_UEFI_RUNTIME_MAPPING_READY",
         "SHINU_UEFI_RESET_SYSTEM_READY",
         "SHINU_VFS_JFS_READY",
-        "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
         "SHINU_USER_SHELL_STARTED",
         "SHINU_USER_SHELL_READY",
         "SHINU_POWER_WORKER_BSP=1",
@@ -225,6 +224,14 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
             raise AssertionError(
                 f"{boot_name} did not emit {marker}; serial log tail:\n{log[-12000:]}"
             )
+    if not any(
+        marker in log
+        for marker in (
+            "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+            "SHINU_USERLAND_BOOTSTRAP_ALREADY_INSTALLED",
+        )
+    ):
+        raise AssertionError(f"{boot_name} did not complete userland bootstrap")
 
 
 def run_user_power_scenario(
