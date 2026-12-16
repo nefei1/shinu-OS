@@ -227,6 +227,10 @@ def _add_fat32_root_partition(path: Path) -> None:
 
 
 def validate_fat32_root_image(path: Path) -> None:
+    if path.is_symlink():
+        raise ImageError("refusing to use a symlink as a FAT32-root disk image")
+    if not path.is_file():
+        raise ImageError(f"FAT32-root disk image is not a regular file: {path}")
     size = path.stat().st_size
     if size % SECTOR_SIZE or size < 2 * 1024**3:
         raise ImageError("FAT32-root disk must be sector-aligned and at least 2 GiB")
@@ -296,6 +300,8 @@ def validate_fat32_root_image(path: Path) -> None:
 def ensure_fat32_root_image(path: Path, size_gib: int, esp_size_mib: int) -> bool:
     """Create an ESP plus writable Basic Data FAT32 root; preserve existing images."""
     path = path.expanduser()
+    if path.is_symlink():
+        raise ImageError("refusing to use a symlink as a FAT32-root disk image")
     if path.exists():
         validate_fat32_root_image(path)
         print(f"Reusing existing FAT32-root QEMU disk without modifying it: {path}")
