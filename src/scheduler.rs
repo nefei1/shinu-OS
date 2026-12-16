@@ -111,6 +111,12 @@ pub struct TaskId {
 }
 
 impl TaskId {
+    /// Reconstructs an internal task identity from a slot and generation
+    /// already published by the kernel-owned power-transition mailbox.
+    pub const fn from_parts(slot: usize, generation: u64) -> Self {
+        Self { slot, generation }
+    }
+
     pub const fn slot(self) -> usize {
         self.slot
     }
@@ -220,6 +226,7 @@ struct Task {
     ipc_senders: SenderPermissions<{ MAX_TASKS - 1 }>,
     shared_handles: [Option<SharedHandle>; MAX_SHARED_HANDLES],
     user_mode: bool,
+    power_capability: bool,
     exit_code: Option<i64>,
     state: TaskState,
     owner_cpu: usize,
@@ -259,6 +266,7 @@ impl Task {
             ipc_senders: SenderPermissions::new(),
             shared_handles: [None; MAX_SHARED_HANDLES],
             user_mode: false,
+            power_capability: false,
             exit_code: None,
             state: TaskState::Empty,
             owner_cpu: 0,
@@ -614,6 +622,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = false;
+    task.power_capability = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     task.state = TaskState::Ready;
@@ -1757,6 +1766,7 @@ fn enqueue_user_task(
     user_stack_pointer: u64,
     parent: Option<TaskId>,
     expose_process_identity: bool,
+    power_capability: bool,
     stdio: StdioBindings,
 ) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
     let mut address_space = Some(address_space);
@@ -1769,7 +1779,7 @@ fn enqueue_user_task(
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if !state.initialized {
             Err(SchedulerError::NotInitialized)
-        } else if !state.active {
+        } else if !state.active || !crate::power::process_launch_allowed() {
             Err(SchedulerError::SchedulerInactive)
         } else if parent.is_some_and(|parent_id| {
             parent_id.slot >= state.task_count
@@ -1819,6 +1829,9 @@ fn enqueue_user_task(
                                     task.address_space = address_space.take();
                                     task.user_pages = user_pages;
                                     task.user_mode = true;
+                                    // Power authority is explicit and non-inheritable.
+                                    // Child/background launch paths always pass false.
+                                    task.power_capability = power_capability;
                                     task.cwd = inherited_cwd;
                                     task.cwd_length = inherited_cwd_length;
                                     task.exit_code = None;
@@ -1953,7 +1966,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     let mut user_pages = core::array::from_fn(|_| None);
     user_pages[0] = Some(code_page);
     user_pages[1] = Some(stack_page);
-    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None, false, StdioBindings::empty())
+    enqueue_user_task(address_space, user_pages, USER_CODE_BASE, USER_STACK_TOP, None, false, false, StdioBindings::empty())
         .map(|(task_id, _)| task_id)
 }
 
@@ -1964,7 +1977,30 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
-    spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty()).map(|(task_id, _)| task_id)
+    spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty(), false)
+        .map(|(task_id, _)| task_id)
+}
+
+/// Starts the one initial interactive shell and grants it the sole system-power
+/// capability. A later replacement shell must not inherit this authority.
+pub fn spawn_initial_shell_elf(
+    bytes: &[u8],
+    argv: &[&[u8]],
+) -> Result<TaskId, SchedulerError> {
+    static INITIAL_POWER_CAPABILITY_GRANTED: AtomicBool = AtomicBool::new(false);
+    if INITIAL_POWER_CAPABILITY_GRANTED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(SchedulerError::NotUserTask);
+    }
+    match spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty(), true) {
+        Ok((task_id, _)) => Ok(task_id),
+        Err(error) => {
+            INITIAL_POWER_CAPABILITY_GRANTED.store(false, Ordering::Release);
+            Err(error)
+        }
+    }
 }
 
 /// Starts a child while retaining validated pipe endpoints as its stdin/stdout.
@@ -2019,7 +2055,7 @@ pub fn spawn_child_elf_with_options(
     })();
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
     let bindings = bindings_result?;
-    spawn_elf_with_parent(bytes, argv, Some(parent), bindings)
+    spawn_elf_with_parent(bytes, argv, Some(parent), bindings, false)
         .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
 }
 
@@ -2028,6 +2064,7 @@ fn spawn_elf_with_parent(
     argv: &[&[u8]],
     parent: Option<TaskId>,
     stdio: StdioBindings,
+    power_capability: bool,
 ) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
     let image = elf::parse(bytes).map_err(SchedulerError::Elf)?;
     let mut address_space =
@@ -2112,6 +2149,7 @@ fn spawn_elf_with_parent(
         user_stack_pointer,
         parent,
         true,
+        power_capability,
         stdio,
     )
 }
