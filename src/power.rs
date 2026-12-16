@@ -553,6 +553,7 @@ fn process_request() {
 }
 
 fn fatal_reset_system_returned() -> ! {
+    crate::interrupts::disable();
     crate::serial_write(b"SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED\r\n");
     crate::halt();
 }
