@@ -14,10 +14,10 @@ The interactive user shell can execute on an AP. A user request therefore cannot
 
 ### BSP firmware worker and caller handoff
 
-1. Create one permanent kernel worker before scheduler start. Its scheduler affinity is BSP CPU 0. Only this worker may invoke UEFI Runtime Services after initialization.
+1. Create one permanent kernel worker before scheduler start. Its scheduler affinity is BSP CPU 0. Only this worker may invoke UEFI Runtime Services after initialization. The idle worker checks the request mailbox and enters its scheduler wait state under the same serialization lock, so a request racing with sleep cannot be lost.
 2. Keep the converted `ResetSystem` pointer private to the kernel. Neither shell receives a firmware pointer.
 3. Give the initial interactive user shell a kernel-owned power capability exactly once. The capability is not inherited by children, background jobs, or later user processes. The privileged recovery shell has a separate kernel entry path and must execute on BSP.
-4. Use a generation-tagged single-request mailbox with `IDLE → RESERVED → QUEUED → RUNNING → IDLE` transitions. Publish the action and exact requester task identity before waking the worker. Reject duplicate/re-entrant requests and stale task generations.
+4. Use a generation-tagged single-request mailbox with `IDLE → RESERVED → QUEUED → RUNNING → COMPLETING → IDLE` transitions. Publish the action and exact requester task identity before waking the worker. Reject duplicate/re-entrant requests and stale task generations. Keep the mailbox in `COMPLETING` until the exact requester consumes its published result; this prevents an immediate retry from overwriting the single result slot before the previous waiter observes it.
 5. The requester enters a dedicated `WaitingPower` scheduler state and releases the global kernel lock before blocking. The worker wakes the exact requester generation after accepting the request and after publishing its result. The handoff deadline and fallback wait intervals are finite; lock reacquisition is bounded and fails closed.
 6. If the worker cannot accept a queued request before its deadline, cancel only while the mailbox remains `QUEUED`. Once the worker claims it, the requester must wait for the worker's bounded result or a fatal kernel state; it must not return to user code while a transition is still active.
 
