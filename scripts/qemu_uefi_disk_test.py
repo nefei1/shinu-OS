@@ -119,7 +119,7 @@ def run_boot(
     vars_image: Path,
     directory: Path,
     name: str,
-    steps: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...],
+    steps: tuple[tuple, ...],
     final_markers: tuple[str, ...],
     timeout: float,
     cpus: int,
@@ -147,11 +147,15 @@ def run_boot(
     try:
         # connect_qmp performs QMP capability negotiation before returning.
         connection, stream = interactive.connect_qmp(qmp, process, debug, min(timeout, 30))
-        for wait_markers, input_text, expected_markers in steps:
+        for step in steps:
+            if len(step) == 4:
+                wait_markers, input_text, expected_markers, event_name = step
+            else:
+                wait_markers, input_text, expected_markers = step
+                event_name = (expected_events or {}).get(input_text)
             interactive.wait_for_log(log, wait_markers, timeout)
             before = log.read_text(errors="replace") if log.exists() else ""
             previous = {marker: before.count(marker) for marker in expected_markers}
-            event_name = (expected_events or {}).get(input_text)
             if event_name is not None:
                 # Events from boot/setup are not evidence for the command about
                 # to be issued; only events observed after this point count.
