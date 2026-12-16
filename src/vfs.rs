@@ -1002,7 +1002,7 @@ pub fn sync_bounded(timeout_ticks: u64) -> Result<(), VfsError> {
         crate::virtio_blk::flush_bounded(timeout_ticks).map_err(VfsError::Block)?;
     }
     if crate::virtio_blk::has_unflushed_writes() {
-        return Err(VfsError::Block(BlockError::Timeout));
+        return Err(VfsError::Block(BlockError::DirtyGenerationMismatch));
     }
     Ok(())
 }
