@@ -7,6 +7,8 @@ LIMINE_VERSION ?= 12.11.3
 LIMINE_URL ?= https://github.com/Limine-Bootloader/Limine/releases/download/v$(LIMINE_VERSION)/limine-$(LIMINE_VERSION).tar.gz
 LIMINE_SHA256 ?= cd64a0987cb6ee91a9f66bc0d3ebd207d08e53e5cf1c6bf9e72bcfbb0033ab97
 LIMINE_DIR ?= tools/limine-$(LIMINE_VERSION)
+LIMINE_CC_FOR_TARGET ?= $(shell if command -v clang >/dev/null 2>&1; then printf clang; else printf gcc; fi)
+LIMINE_OBJCOPY_FOR_TARGET ?= $(shell if command -v llvm-objcopy >/dev/null 2>&1; then printf llvm-objcopy; else printf objcopy; fi)
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
@@ -76,7 +78,7 @@ limine:
 		cp -a "$$source_dir"/. "$(LIMINE_DIR)"/; \
 	fi
 	@if [ ! -f "$(LIMINE_DIR)/config.status" ]; then \
-		cd "$(LIMINE_DIR)" && CC_FOR_TARGET=clang OBJCOPY_FOR_TARGET=llvm-objcopy ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
+		cd "$(LIMINE_DIR)" && CC_FOR_TARGET="$(LIMINE_CC_FOR_TARGET)" OBJCOPY_FOR_TARGET="$(LIMINE_OBJCOPY_FOR_TARGET)" ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
 	fi
 	$(MAKE) -C $(LIMINE_DIR)
 
