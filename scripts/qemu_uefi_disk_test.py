@@ -678,6 +678,8 @@ def run_bios_unsupported_scenario(
         raise AssertionError("BIOS user shell did not reject both power commands")
     if log.count(unsupported) != 2:
         raise AssertionError("BIOS recovery shell did not reject both power commands")
+    if log.count("SHINU_POWER_REQUESTER_ON_BSP=1") < 4:
+        raise AssertionError("BIOS user and recovery shells did not issue requests from the BSP")
     qemu_disk.validate_existing_image(image)
     return log
 
