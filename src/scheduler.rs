@@ -2975,6 +2975,47 @@ pub fn preemption_disabled_current() -> bool {
     PREEMPTION_DISABLE_DEPTH[current_cpu_index()].load(Ordering::Acquire) != 0
 }
 
+/// Bounded counterpart used by power-transition completion paths. A failed
+/// lock acquisition leaves the waiter blocked; its finite wait deadline is the
+/// fallback notification and prevents an unbounded wakeup spin.
+pub fn wake_task_bounded(task_id: TaskId, timeout_ticks: u64) -> bool {
+    let guard = if crate::kernel_lock::is_owned_by_current_cpu() {
+        None
+    } else {
+        match crate::kernel_lock::acquire_bounded(timeout_ticks) {
+            Ok(guard) => Some(guard),
+            Err(_) => return false,
+        }
+    };
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let mut target_cpu = None;
+    let valid = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if task_id.slot >= state.task_count
+            || state.tasks[task_id.slot].generation != task_id.generation
+            || matches!(state.tasks[task_id.slot].state, TaskState::Empty | TaskState::Terminated)
+        {
+            false
+        } else {
+            let task = &mut state.tasks[task_id.slot];
+            if task.state != TaskState::Ready && task.state != TaskState::Running {
+                task.state = TaskState::Ready;
+                target_cpu = Some(task.owner_cpu);
+            }
+            true
+        }
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    drop(guard);
+    if let Some(cpu) = target_cpu {
+        if cpu != current_cpu_index() {
+            let _ = crate::smp::send_reschedule_ipi(cpu);
+        }
+    }
+    valid
+}
+
 /// Makes a task runnable without changing its CPU affinity. A stale generation
 /// cannot wake a task slot that has since been reused.
 pub fn wake_task(task_id: TaskId) -> bool {
