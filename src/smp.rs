@@ -295,6 +295,16 @@ pub fn handle_ipi() {
     if let Some(local) = current_cpu() {
         if local.state() == CpuState::Online {
             let index = local.logical_id as usize;
+            #[cfg(feature = "smp-test-hooks")]
+            if index > 0
+                && index < MAX_CPUS
+                && POWER_GENERATION.load(Ordering::Acquire) == 0
+            {
+                let bit = 1u64 << index;
+                if STALE_POWER_IPI_PENDING_MASK.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+                    STALE_POWER_IPI_ACK_MASK.fetch_or(bit, Ordering::Release);
+                }
+            }
             if index > 0
                 && index < MAX_CPUS
                 && POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0
@@ -595,6 +605,10 @@ static POWER_CPU_QUIESCENT_GENERATION: [AtomicU64; MAX_CPUS] =
     [const { AtomicU64::new(0) }; MAX_CPUS];
 static POWER_CPU_RELEASED_GENERATION: [AtomicU64; MAX_CPUS] =
     [const { AtomicU64::new(0) }; MAX_CPUS];
+#[cfg(feature = "smp-test-hooks")]
+static STALE_POWER_IPI_PENDING_MASK: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static STALE_POWER_IPI_ACK_MASK: AtomicU64 = AtomicU64::new(0);
 
 struct PowerApicStateStorage(UnsafeCell<[Option<apic::LocalApicPowerState>; MAX_CPUS]>);
 unsafe impl Sync for PowerApicStateStorage {}
@@ -679,6 +693,54 @@ pub fn power_released_mask(generation: u64) -> u64 {
         }
     }
     mask
+}
+
+/// Sends a post-cancellation IPI and verifies that every targeted AP
+/// handles it with no active power generation and remains scheduler-eligible.
+#[cfg(feature = "smp-test-hooks")]
+pub fn verify_stale_power_ipi_for_test(target_mask: u64, timeout_ticks: u64) -> bool {
+    if POWER_GENERATION.load(Ordering::Acquire) != 0 {
+        return false;
+    }
+    let mask = target_mask & !1;
+    if mask == 0 {
+        return true;
+    }
+    STALE_POWER_IPI_ACK_MASK.fetch_and(!mask, Ordering::AcqRel);
+    STALE_POWER_IPI_PENDING_MASK.store(mask, Ordering::Release);
+    for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if mask & (1u64 << index) == 0 {
+            continue;
+        }
+        let Some(local) = local_at(index) else {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            return false;
+        };
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            return false;
+        }
+    }
+    let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
+    loop {
+        if STALE_POWER_IPI_ACK_MASK.load(Ordering::Acquire) & mask == mask {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+                if mask & (1u64 << index) != 0
+                    && (POWER_CPU_STATE[index].load(Ordering::Acquire) != POWER_CPU_IDLE
+                        || POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if crate::clock::ticks() >= deadline {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            return false;
+        }
+        crate::scheduler::sleep_ticks(1);
+    }
 }
 
 /// Ends a fully acknowledged cancellation generation.
