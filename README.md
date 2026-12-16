@@ -7,7 +7,7 @@ The project is under active kernel and userland development. It can boot through
 ## What works today
 
 - A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive per-CPU scheduling for pinned ring-3 processes. Process-context kernel entry is serialized by an IRQ-aware global lock.
-- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing and the privileged recovery shell remain BSP-owned.
+- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing, the privileged recovery shell, and UEFI power transitions remain BSP-owned.
 - Isolated ring-3 ELF64 processes, a TTY, a user shell, and a small freestanding Rust userland.
 - Bounded background process supervision: command &, jobs, wait [PID], and direct-child kill PID; the privileged recovery shell can inspect and terminate detached user processes.
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
@@ -17,6 +17,7 @@ The project is under active kernel and userland development. It can boot through
 - A small interactive shell with clear and sysinfo commands, plus a bounded line-oriented /bin/edit.elf editor.
 - Process-owned temporary files with exit cleanup and a kernel-managed publication/rollback operation used by the editor.
 - ISO-first boot and direct UEFI boot from the configured QEMU disk image, with persistent JFS data.
+- Guest `reboot` and `poweroff` through a BSP-pinned UEFI Runtime Services worker, non-inheritable shell capability, bounded storage flush, and generation-tagged AP quiescence/release. The complete QEMU/OVMF acceptance matrix is pending CI verification on this feature branch.
 
 The [architecture overview](docs/architecture/overview.md) describes the current implementation and its limitations. Long-lived design decisions are recorded in the [ADRs](docs/architecture/decisions/).
 
@@ -64,6 +65,18 @@ make run-disk
 make install-disk builds the normal userland and kernel, validates the configured regular-file disk image and its FAT32 ESP, then installs the Limine EFI application, kernel, and configuration into the ESP. make run-disk starts OVMF with that disk as the only boot medium; it does not attach an ISO.
 
 The ESP contains firmware boot files only. Shinu's kernel provisions and mounts the separate JFS root partition; the installer does not format or modify JFS. This workflow is currently verified with QEMU/OVMF and a regular-file disk image. It is **not** a physical-disk installer.
+
+## UEFI guest reboot and shutdown
+
+The user shell exposes `reboot` and `poweroff`; the privileged recovery shell uses the same BSP worker through a separate kernel entry path. Requests are refused when another user process is active, storage durability cannot be proven, firmware is unavailable, or AP quiescence cannot be safely completed. A recoverable failure restores acknowledged APs and reopens admission; an AP restoration failure or an unexpected return from `ResetSystem` is fatal.
+
+Build the isolated test image with fault-injection hooks (normal kernel and ISO artifacts are unchanged):
+
+```bash
+make power-test-image
+```
+
+The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOWN` events, persistence across reset, and cancellation/fatal paths on 1, 2, and 4 vCPUs.
 
 ## Disk and firmware configuration
 
