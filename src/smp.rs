@@ -296,15 +296,15 @@ pub fn handle_ipi() {
         if local.state() == CpuState::Online {
             let index = local.logical_id as usize;
             #[cfg(feature = "smp-test-hooks")]
-            if index > 0
+            let stale_power_ipi_test_ack = if index > 0
                 && index < MAX_CPUS
                 && POWER_GENERATION.load(Ordering::Acquire) == 0
             {
                 let bit = 1u64 << index;
-                if STALE_POWER_IPI_PENDING_MASK.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
-                    STALE_POWER_IPI_ACK_MASK.fetch_or(bit, Ordering::Release);
-                }
-            }
+                STALE_POWER_IPI_PENDING_MASK.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+            } else {
+                false
+            };
             if index > 0
                 && index < MAX_CPUS
                 && POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0
@@ -338,6 +338,10 @@ pub fn handle_ipi() {
                 }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
+            #[cfg(feature = "smp-test-hooks")]
+            if stale_power_ipi_test_ack {
+                STALE_POWER_IPI_ACK_MASK.fetch_or(1u64 << index, Ordering::Release);
+            }
         }
     }
 }
