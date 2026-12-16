@@ -889,6 +889,10 @@ pub(crate) fn power_safe_point() {
     unsafe {
         (&mut *POWER_APIC_STATES.0.get())[index] = None;
     };
+    // Stop suppressing ordinary IPI work only after the APIC state is restored.
+    // The release acknowledgement is published afterwards, so the BSP cannot
+    // consider this CPU released while it can still discard a TLB/reschedule IPI.
+    POWER_CPU_QUIESCENT_GENERATION[index].store(0, Ordering::Release);
     POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
     POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
     if restore_interrupts {
