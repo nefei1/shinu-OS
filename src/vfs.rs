@@ -700,6 +700,12 @@ impl VfsLockGuard {
 
     fn acquire_bounded(timeout_ticks: u64) -> Result<Self, VfsError> {
         let preemption = crate::scheduler::PreemptionGuard::new();
+        #[cfg(feature = "smp-test-hooks")]
+        if !crate::power::storage_mutations_allowed()
+            && crate::power::take_test_fault(crate::power::PowerTestFault::VfsLockTimeout)
+        {
+            return Err(VfsError::LockTimeout);
+        }
         let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
         loop {
             if VFS_LOCK
