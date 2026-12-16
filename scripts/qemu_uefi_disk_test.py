@@ -494,6 +494,7 @@ def run_bios_unsupported_scenario(
         raise AssertionError("BIOS user shell did not reject both power commands")
     if log.count(unsupported) != 2:
         raise AssertionError("BIOS recovery shell did not reject both power commands")
+    qemu_disk.validate_existing_image(image)
     return log
 
 
