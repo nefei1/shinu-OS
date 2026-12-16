@@ -472,7 +472,7 @@ fn process_request() {
             crate::vfs::create(b"/var/lib/shinu/power-gate-probe.tmp"),
             Err(crate::vfs::VfsError::PowerTransitionInProgress),
         );
-        if scheduler::process_launch_allowed()
+        if process_launch_allowed()
             || crate::vfs::storage_mutations_allowed()
             || !vfs_write_rejected
         {
