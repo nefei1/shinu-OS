@@ -697,7 +697,6 @@ impl VfsLockGuard {
             _preemption: preemption,
         }
     }
-}
 
     fn acquire_bounded(timeout_ticks: u64) -> Result<Self, VfsError> {
         let preemption = crate::scheduler::PreemptionGuard::new();
@@ -1182,6 +1181,9 @@ pub fn cleanup_temporary_files_for_process(owner_pid: u64) -> bool {
     }
     let _guard = VfsLockGuard::acquire();
     if !MOUNTED.load(Ordering::Acquire) {
+        return false;
+    }
+    if !crate::power::storage_mutations_allowed() {
         return false;
     }
     let volume = unsafe { &mut *MOUNT.0.get() }
