@@ -470,7 +470,7 @@ fn process_request() {
     if take_test_fault(PowerTestFault::FlushFailed) {
         let vfs_write_rejected = matches!(
             crate::vfs::create(b"/var/lib/shinu/power-gate-probe.tmp"),
-            Err(crate::vfs::VfsError::PowerTransitionInProgress),
+            Err(crate::vfs::VfsError::TransitionInProgress),
         );
         if process_launch_allowed()
             || crate::vfs::storage_mutations_allowed()
