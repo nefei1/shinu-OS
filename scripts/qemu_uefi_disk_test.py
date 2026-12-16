@@ -373,7 +373,7 @@ def run_fat32_root_power_scenario(
         raise AssertionError("kernel did not mount the FAT32 root on both boots")
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
         raise AssertionError("failed FAT32-root flush did not reopen admission")
-    if "FAT32_POWER_PERSISTED\\r\\nSHINU_SHELL_CAT_OK\\r\\n" not in log:
+    if "FAT32_POWER_PERSISTED\r\nSHINU_SHELL_CAT_OK\r\n" not in log:
         raise AssertionError("FAT32 root file bytes changed across the successful guest reset")
     qemu_disk.validate_fat32_root_image(image)
     offset, esp_size, _ = qemu_esp._read_gpt(image)
