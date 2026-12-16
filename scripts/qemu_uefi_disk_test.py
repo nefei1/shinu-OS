@@ -371,6 +371,32 @@ def run_ap_release_fatal_scenario(
     return log
 
 
+def run_reset_return_fatal_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, cpus: int, timeout: float,
+) -> str:
+    config = write_fault_config(
+        base_config, directory / "power-reset-system-returns.conf", "reset-system-returns"
+    )
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / "power-reset-system-returns-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "reboot",
+         ("SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED",)),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, "power-reset-system-returns",
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError("ResetSystem-return test did not arm its fault injection")
+    if log.count("SHINU_KERNEL_READY") != 1:
+        raise AssertionError("unexpected ResetSystem return was not terminal")
+    assert_boot_markers(log, "power-reset-system-returns")
+    return log
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True)
@@ -447,6 +473,10 @@ def main() -> int:
                     args.qemu, args.image, args.loader, args.kernel, args.config,
                     code, template, directory, fault, error_code, args.cpus, args.timeout,
                 )
+            run_reset_return_fatal_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
+            )
         elif args.cpus == 2:
             run_recoverable_fault_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
