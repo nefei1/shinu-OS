@@ -473,7 +473,7 @@ fn process_request() {
             Err(crate::vfs::VfsError::TransitionInProgress),
         );
         if process_launch_allowed()
-            || crate::vfs::storage_mutations_allowed()
+            || storage_mutations_allowed()
             || !vfs_write_rejected
         {
             crate::serial_write(b"SHINU_POWER_ADMISSION_GATE_FAILURE\r\n");
