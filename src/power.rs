@@ -628,6 +628,13 @@ fn wait_for_ap_quiescence(generation: u64, target_mask: u64) -> bool {
             return true;
         }
         if clock::ticks() >= deadline {
+            let acknowledged = smp::power_quiescent_mask(generation);
+            let missing = target_mask & !acknowledged;
+            crate::serial_write(b"SHINU_POWER_AP_QUIESCENCE_TIMEOUT generation=");
+            crate::serial_write_u64(generation);
+            crate::serial_write(b" missing_mask=0x");
+            crate::serial_write_hex(missing);
+            crate::serial_write(b"\\r\\n");
             return false;
         }
         if scheduler::sleep_ticks(1).is_err() {
@@ -639,10 +646,17 @@ fn wait_for_ap_quiescence(generation: u64, target_mask: u64) -> bool {
 fn wait_for_ap_release(generation: u64, release_mask: u64) -> bool {
     let deadline = clock::ticks().saturating_add(AP_RELEASE_TIMEOUT_TICKS);
     loop {
-        if smp::power_released_mask(generation) & release_mask == release_mask {
+        let released = smp::power_released_mask(generation);
+        if released & release_mask == release_mask {
             return true;
         }
         if clock::ticks() >= deadline {
+            let missing = release_mask & !released;
+            crate::serial_write(b"SHINU_POWER_AP_RELEASE_TIMEOUT generation=");
+            crate::serial_write_u64(generation);
+            crate::serial_write(b" missing_mask=0x");
+            crate::serial_write_hex(missing);
+            crate::serial_write(b"\\r\\n");
             return false;
         }
         if scheduler::sleep_ticks(1).is_err() {
