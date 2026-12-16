@@ -294,10 +294,6 @@ fn submit(
     // command dispatcher owns the global lock. Reuse that ownership for the
     // short mailbox reservation, then let the dedicated wait state suspend it.
     // Ring-3 callers acquire the lock here with a finite deadline.
-    #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::DuplicateRequest) {
-        return Err(PowerError::RequestAlreadyActive);
-    }
     let guard = if crate::kernel_lock::is_owned_by_current_cpu() {
         None
     } else {
@@ -328,6 +324,14 @@ fn submit(
     RESULT_GENERATION.store(0, Ordering::Relaxed);
     STATE.store(STATE_QUEUED, Ordering::Release);
     drop(guard);
+
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::DuplicateRequest) {
+        if submit(action, requester, waiter) != Err(PowerError::RequestAlreadyActive) {
+            crate::halt();
+        }
+        crate::serial_write(b"SHINU_POWER_DUPLICATE_REQUEST_REJECTED=1\\r\\n");
+    }
 
     if !wake_worker() {
         if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
