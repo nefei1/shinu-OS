@@ -285,10 +285,14 @@ def validate_fat32_root_image(path: Path) -> None:
         clusters = data_sectors // spc
         if not 65_525 <= clusters <= 0x0FFF_FFEE:
             raise ImageError("FAT32 root cluster count is outside the FAT32 range")
-        fsinfo = _read_sector(image, root_start + 1)
+        fsinfo_sector = struct.unpack_from("<H", boot, 48)[0]
+        if fsinfo_sector >= reserved:
+            raise ImageError("FAT32 root FSInfo sector is outside the reserved area")
+        fsinfo = _read_sector(image, root_start + fsinfo_sector)
         if (
             struct.unpack_from("<I", fsinfo, 0)[0] != 0x41615252
             or struct.unpack_from("<I", fsinfo, 484)[0] != 0x61417272
+            or struct.unpack_from("<I", fsinfo, 508)[0] != 0xAA550000
         ):
             raise ImageError("FAT32 root FSInfo signatures are invalid")
         root_lba = root_start + reserved + fats * fat_size
