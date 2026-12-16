@@ -1635,7 +1635,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
-    if active_tasks != 3 || terminated_tasks != 1 || task_capacity != 8 {
+    if active_tasks != 4 || terminated_tasks != 1 || task_capacity != 8 {
         fail(b"kernel task accounting self-test failed");
     }
 
