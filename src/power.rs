@@ -647,13 +647,13 @@ fn submit(
         match NEXT_GENERATION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             current.checked_add(1)
         }) {
-        Ok(generation) => generation,
-        Err(_) => {
-            STATE.store(STATE_IDLE, Ordering::Release);
-            drop(guard);
-            return Err(PowerError::WorkerUnavailable);
-        }
-    };
+            Ok(generation) => generation,
+            Err(_) => {
+                STATE.store(STATE_IDLE, Ordering::Release);
+                drop(guard);
+                return Err(PowerError::WorkerUnavailable);
+            }
+        };
 
     REQUEST_GENERATION.store(generation, Ordering::Relaxed);
     REQUEST_DEADLINE_TICKS.store(
@@ -736,12 +736,14 @@ fn submit(
                 })
                 .unwrap_or_else(|_| crate::halt());
                 if !accepted
-                    && STATE.compare_exchange(
-                        STATE_QUEUED,
-                        STATE_IDLE,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ).is_ok()
+                    && STATE
+                        .compare_exchange(
+                            STATE_QUEUED,
+                            STATE_IDLE,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
                 {
                     REQUESTER_WAITABLE.store(false, Ordering::Release);
                     return Err(PowerError::WorkerHandoffTimeout);
