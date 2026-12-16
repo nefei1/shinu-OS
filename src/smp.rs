@@ -296,6 +296,8 @@ pub fn handle_ipi() {
         if local.state() == CpuState::Online {
             let index = local.logical_id as usize;
             #[cfg(feature = "smp-test-hooks")]
+            crate::power::record_ap_test_ipi(index);
+            #[cfg(feature = "smp-test-hooks")]
             let stale_power_ipi_test_ack =
                 if index > 0 && index < MAX_CPUS && POWER_GENERATION.load(Ordering::Acquire) == 0 {
                     let bit = 1u64 << index;
@@ -784,13 +786,37 @@ pub(crate) fn power_safe_point() {
         return;
     };
     let index = local.logical_id as usize;
-    if index == 0
-        || index >= MAX_CPUS
-        || local.in_interrupt_context()
-        || crate::kernel_lock::is_owned_by_current_cpu()
+    if index == 0 || index >= MAX_CPUS {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if local.in_interrupt_context() {
+        #[cfg(feature = "smp-test-hooks")]
+        crate::power::record_ap_nested_safe_point_deferred(index);
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if crate::kernel_lock::is_owned_by_current_cpu()
         || crate::kernel_lock::current_is_waiting()
-        || crate::scheduler::preemption_disabled_current()
     {
+        #[cfg(feature = "smp-test-hooks")]
+        crate::power::record_ap_lock_safe_point_deferred(index);
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if crate::scheduler::preemption_disabled_current() {
         if restore_interrupts {
             unsafe {
                 core::arch::asm!("sti", options(nomem, nostack));
