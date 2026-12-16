@@ -323,13 +323,23 @@ pub fn initialize_worker() -> Result<(), PowerError> {
 /// Starts AP-pinned kernel probes used only by the QEMU SMP safe-point tests.
 #[cfg(feature = "smp-test-hooks")]
 pub fn initialize_test_ap_tasks() -> Result<(), PowerError> {
-    if smp::summary().online_cpus < 4 {
-        return Ok(());
+    match POWER_TEST_FAULT.load(Ordering::Acquire) {
+        fault if fault == PowerTestFault::ApLockSafePoint as u8 => {
+            if !smp::scheduler_online(2) {
+                return Err(PowerError::SchedulerUnavailable);
+            }
+            scheduler::spawn_test_task_on_cpu(ap_lock_safe_point_test_task, 0, 2)
+                .map_err(|_| PowerError::SchedulerUnavailable)?;
+        }
+        fault if fault == PowerTestFault::ApNestedInterruptSafePoint as u8 => {
+            if !smp::scheduler_online(3) {
+                return Err(PowerError::SchedulerUnavailable);
+            }
+            scheduler::spawn_test_task_on_cpu(ap_nested_interrupt_test_task, 0, 3)
+                .map_err(|_| PowerError::SchedulerUnavailable)?;
+        }
+        _ => return Ok(()),
     }
-    scheduler::spawn_test_task_on_cpu(ap_lock_safe_point_test_task, 0, 2)
-        .map_err(|_| PowerError::SchedulerUnavailable)?;
-    scheduler::spawn_test_task_on_cpu(ap_nested_interrupt_test_task, 0, 3)
-        .map_err(|_| PowerError::SchedulerUnavailable)?;
     crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TEST_TASKS_READY=1\r\n");
     Ok(())
 }
@@ -444,7 +454,7 @@ fn wait_for_test_flags(ready: &AtomicBool, failed: &AtomicBool, timeout_ticks: u
         if clock::ticks() >= deadline {
             return false;
         }
-        scheduler::sleep_ticks(1);
+        core::hint::spin_loop();
     }
 }
 
@@ -517,7 +527,7 @@ fn wait_for_ap_safe_point_test_deferred(test: ApSafePointTest) -> bool {
         if clock::ticks() >= deadline {
             return false;
         }
-        scheduler::sleep_ticks(1);
+        core::hint::spin_loop();
     }
 }
 
@@ -999,7 +1009,47 @@ fn process_request() {
         AP_ACK_TIMEOUT_ARMED.store(true, Ordering::Release);
         AP_ACK_SUPPRESSED_CPU.store(usize::MAX, Ordering::Release);
     }
+    #[cfg(feature = "smp-test-hooks")]
+    let ap_safe_point_test = if take_test_fault(PowerTestFault::ApLockSafePoint) {
+        Some(ApSafePointTest::LockHeld)
+    } else if take_test_fault(PowerTestFault::ApNestedInterruptSafePoint) {
+        Some(ApSafePointTest::NestedInterrupt)
+    } else {
+        None
+    };
+    #[cfg(feature = "smp-test-hooks")]
+    if let Some(test) = ap_safe_point_test {
+        if !arm_ap_safe_point_test(test) {
+            crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TEST_FAILED=1\r\n");
+            finish(generation, PowerError::ApQuiescenceTimeout);
+            return;
+        }
+    }
+
     let target_mask = smp::begin_power_quiescence(generation);
+    #[cfg(feature = "smp-test-hooks")]
+    if let Some(test) = ap_safe_point_test {
+        let deferred = wait_for_ap_safe_point_test_deferred(test);
+        release_ap_safe_point_test(test);
+        if !deferred {
+            crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TEST_FAILED=1\r\n");
+            let release_mask = smp::begin_power_release(generation);
+            if !wait_for_ap_release(generation, release_mask) {
+                fatal_ap_release(generation);
+            }
+            smp::finish_power_quiescence(generation);
+            finish(generation, PowerError::ApQuiescenceTimeout);
+            return;
+        }
+        match test {
+            ApSafePointTest::LockHeld => {
+                crate::serial_write(b"SHINU_POWER_AP_LOCK_SAFE_POINT_DEFERRED=1\r\n");
+            }
+            ApSafePointTest::NestedInterrupt => {
+                crate::serial_write(b"SHINU_POWER_AP_NESTED_SAFE_POINT_DEFERRED=1\r\n");
+            }
+        }
+    }
     if !wait_for_ap_quiescence(generation, target_mask) {
         let release_mask = smp::begin_power_release(generation);
         if !wait_for_ap_release(generation, release_mask) {
