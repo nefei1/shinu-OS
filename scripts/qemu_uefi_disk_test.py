@@ -653,14 +653,14 @@ def run_bios_unsupported_scenario(
         (("shinu$ ",), "poweroff",
          ("sh: poweroff failed: -95", "shinu$ ")),
         (("shinu$ ",), "exit",
-         ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
-        (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
-         (unsupported, "shinu$ ")),
-        (("shinu$ ",), "poweroff", (unsupported, "shinu$ ")),
+         ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY", "shinu> ")),
+        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "reboot",
+         (unsupported, "shinu> ")),
+        (("shinu> ",), "poweroff", (unsupported, "shinu> ")),
     )
     log = interactive.run_qemu(
         qemu, iso, image, directory, "bios-unsupported-power",
-        steps, ("shinu$ ",), timeout,
+        steps, ("shinu> ",), timeout,
     )
     for marker in (
         "SHINU_KERNEL_READY",
