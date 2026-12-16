@@ -476,29 +476,29 @@ fn wait_for_test_flags(ready: &AtomicBool, failed: &AtomicBool, timeout_ticks: u
 
 #[cfg(feature = "smp-test-hooks")]
 fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
-    let (armed, ready, ipi_seen, deferred, release, failed, task_slot, task_generation) =
-        match test {
-            ApSafePointTest::LockHeld => (
-                &AP_LOCK_TEST_ARMED,
-                &AP_LOCK_TEST_READY,
-                &AP_LOCK_TEST_IPI_SEEN,
-                &AP_LOCK_TEST_DEFERRED,
-                &AP_LOCK_TEST_RELEASE,
-                &AP_LOCK_TEST_FAILED,
-                &AP_LOCK_TEST_TASK_SLOT,
-                &AP_LOCK_TEST_TASK_GENERATION,
-            ),
-            ApSafePointTest::NestedInterrupt => (
-                &AP_NESTED_TEST_ARMED,
-                &AP_NESTED_TEST_READY,
-                &AP_NESTED_TEST_IPI_SEEN,
-                &AP_NESTED_TEST_DEFERRED,
-                &AP_NESTED_TEST_RELEASE,
-                &AP_NESTED_TEST_FAILED,
-                &AP_NESTED_TEST_TASK_SLOT,
-                &AP_NESTED_TEST_TASK_GENERATION,
-            ),
-        };
+    let (armed, ready, ipi_seen, deferred, release, failed, task_slot, task_generation) = match test
+    {
+        ApSafePointTest::LockHeld => (
+            &AP_LOCK_TEST_ARMED,
+            &AP_LOCK_TEST_READY,
+            &AP_LOCK_TEST_IPI_SEEN,
+            &AP_LOCK_TEST_DEFERRED,
+            &AP_LOCK_TEST_RELEASE,
+            &AP_LOCK_TEST_FAILED,
+            &AP_LOCK_TEST_TASK_SLOT,
+            &AP_LOCK_TEST_TASK_GENERATION,
+        ),
+        ApSafePointTest::NestedInterrupt => (
+            &AP_NESTED_TEST_ARMED,
+            &AP_NESTED_TEST_READY,
+            &AP_NESTED_TEST_IPI_SEEN,
+            &AP_NESTED_TEST_DEFERRED,
+            &AP_NESTED_TEST_RELEASE,
+            &AP_NESTED_TEST_FAILED,
+            &AP_NESTED_TEST_TASK_SLOT,
+            &AP_NESTED_TEST_TASK_GENERATION,
+        ),
+    };
     ready.store(false, Ordering::Release);
     ipi_seen.store(false, Ordering::Release);
     deferred.store(false, Ordering::Release);
@@ -509,7 +509,10 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
     let slot = task_slot.load(Ordering::Relaxed);
     let generation = task_generation.load(Ordering::Acquire);
     let task = scheduler::TaskId::from_parts(slot, generation);
-    if slot == usize::MAX || generation == 0 || !scheduler::wake_task_bounded(task, AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
+    if slot == usize::MAX
+        || generation == 0
+        || !scheduler::wake_task_bounded(task, AP_SAFE_POINT_TEST_TIMEOUT_TICKS)
+    {
         release.store(true, Ordering::Release);
         armed.store(false, Ordering::Release);
         crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_WAKE_FAILED=1\r\n");
