@@ -634,8 +634,31 @@ fn process_request() {
         || crate::vfs::is_locked()
         || crate::virtio_blk::is_locked()
         || scheduler::preemption_disabled_current()
-        || FIRMWARE_RUNTIME_GATE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err()
     {
+        let release_mask = smp::begin_power_release(generation);
+        if !wait_for_ap_release(generation, release_mask) {
+            fatal_ap_release(generation);
+        }
+        smp::finish_power_quiescence(generation);
+        finish(generation, PowerError::WorkerUnavailable);
+        return;
+    }
+
+    // Prevent another BSP task from acquiring a storage lock after the final
+    // lock checks but before the firmware call. Interrupts remain enabled until
+    // all validation and the exclusive Runtime Services gate are complete.
+    let _preemption_guard = scheduler::PreemptionGuard::new();
+    if smp::current_cpu_index() != Some(0)
+        || crate::interrupts::in_interrupt_context()
+        || crate::kernel_lock::is_locked()
+        || crate::vfs::is_locked()
+        || crate::virtio_blk::is_locked()
+        || !scheduler::preemption_disabled_current()
+        || FIRMWARE_RUNTIME_GATE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        drop(_preemption_guard);
         let release_mask = smp::begin_power_release(generation);
         if !wait_for_ap_release(generation, release_mask) {
             fatal_ap_release(generation);
