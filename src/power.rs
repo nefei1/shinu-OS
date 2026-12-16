@@ -204,8 +204,8 @@ fn submit(
 
     // The privileged recovery shell enters this coordinator while its
     // command dispatcher owns the global lock. Reuse that ownership for the
-    // short mailbox reservation, then let sleep_ticks suspend it before
-    // waiting. Ring-3 callers acquire the lock here with a finite deadline.
+    // short mailbox reservation, then let the dedicated wait state suspend it.
+    // Ring-3 callers acquire the lock here with a finite deadline.
     let guard = if crate::kernel_lock::is_owned_by_current_cpu() {
         None
     } else {
@@ -239,6 +239,7 @@ fn submit(
 
     if !wake_worker() {
         if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            REQUESTER_WAITABLE.store(false, Ordering::Release);
             return Err(PowerError::WorkerUnavailable);
         }
     }
@@ -246,6 +247,7 @@ fn submit(
     crate::interrupts::enable();
     loop {
         if RESULT_GENERATION.load(Ordering::Acquire) == generation {
+            REQUESTER_WAITABLE.store(false, Ordering::Release);
             return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
         }
 
@@ -280,8 +282,10 @@ fn submit(
             }
             STATE_IDLE => {
                 if RESULT_GENERATION.load(Ordering::Acquire) == generation {
+                    REQUESTER_WAITABLE.store(false, Ordering::Release);
                     return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
                 }
+                REQUESTER_WAITABLE.store(false, Ordering::Release);
                 return Err(PowerError::WorkerUnavailable);
             }
             _ => {
