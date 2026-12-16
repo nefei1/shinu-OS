@@ -67,7 +67,7 @@ The QEMU test suite must prove guest behavior, not host process behavior:
 - Both user and privileged recovery shells receive the same typed recoverable storage errors through the shared coordinator.
 - Admission probes prove that process creation, VFS mutation, and direct block writes are rejected while the gate is closed and that recoverable failures reopen admission.
 - A virtio flush request-completion timeout is injected after queue submission; it prevents firmware entry, leaves online APs unquiesced, restores admission, and leaves the shell responsive.
-- AP safe-point probes hold the global kernel lock on one AP and maintain nested interrupt context on another. Each probe observes the matching IPI, defers acknowledgement at the unsafe point, and enters the rendezvous only after the lock/context is released.
+- Separate AP safe-point probes hold the global kernel lock and maintain nested interrupt context. Each probe observes the matching IPI, defers acknowledgement at the unsafe point, and enters the rendezvous only after the lock/context is released.
 - A fixed IPI delivered after cancellation is acknowledged without re-quiescing an AP from the cancelled generation.
 - Fault injection covers worker-unavailable, worker-handoff timeout, worker result-handoff deadline expiry, kernel/VFS/block lock timeouts, storage unavailable, unsupported/failed/timed-out flush, dirty-generation mismatch, active-process refusal, unsupported firmware, duplicate request, AP-quiescence timeout with successful release, and AP-release timeout entering the fatal path.
 - AP timeout diagnostics identify the request generation and missing CPU mask.
