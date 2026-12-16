@@ -787,6 +787,12 @@ impl DeviceLockGuard {
 
     fn acquire_bounded(timeout_ticks: u64) -> Result<Self, BlockError> {
         let preemption = crate::scheduler::PreemptionGuard::new();
+        #[cfg(feature = "smp-test-hooks")]
+        if !crate::power::storage_mutations_allowed()
+            && crate::power::take_test_fault(crate::power::PowerTestFault::BlockLockTimeout)
+        {
+            return Err(BlockError::LockTimeout);
+        }
         let deadline = clock::ticks().saturating_add(timeout_ticks);
         loop {
             if DEVICE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
@@ -2148,11 +2154,29 @@ pub fn flush() -> Result<(), BlockError> {
 pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
     let _guard = DeviceLockGuard::acquire_bounded(timeout_ticks)?;
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
+    #[cfg(feature = "smp-test-hooks")]
+    if !crate::power::storage_mutations_allowed()
+        && crate::power::take_test_fault(crate::power::PowerTestFault::FlushUnsupported)
+    {
+        return Err(BlockError::UnsupportedOperation);
+    }
     if !device.info.flush_supported {
         return Err(BlockError::UnsupportedOperation);
     }
+    #[cfg(feature = "smp-test-hooks")]
+    if !crate::power::storage_mutations_allowed()
+        && crate::power::take_test_fault(crate::power::PowerTestFault::FlushTimeout)
+    {
+        return Err(BlockError::Timeout);
+    }
     let generation = WRITE_GENERATION.load(Ordering::Acquire);
     device.flush()?;
+    #[cfg(feature = "smp-test-hooks")]
+    if !crate::power::storage_mutations_allowed()
+        && crate::power::take_test_fault(crate::power::PowerTestFault::DirtyGenerationMismatch)
+    {
+        WRITE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
     FLUSHED_WRITE_GENERATION.store(generation, Ordering::Release);
     if WRITE_GENERATION.load(Ordering::Acquire) != generation {
         return Err(BlockError::DirtyGenerationMismatch);
