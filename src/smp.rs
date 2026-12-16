@@ -603,13 +603,14 @@ unsafe impl Sync for PowerApicStateStorage {}
 static POWER_APIC_STATES: PowerApicStateStorage =
     PowerApicStateStorage(UnsafeCell::new([None; MAX_CPUS]));
 
-/// Starts a generation-tagged rendezvous with every scheduler-online AP.
+/// Starts a generation-tagged rendezvous with every online AP, including
+/// processors that are online but not eligible for scheduler task placement.
 /// The BSP is deliberately excluded from the target mask.
 pub fn begin_power_quiescence(generation: u64) -> u64 {
     let mut target_mask = 0u64;
     let count = CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS);
     for index in 1..count {
-        if scheduler_online(index) {
+        if local_at(index).is_some_and(|local| local.state() == CpuState::Online) {
             target_mask |= 1u64 << index;
         }
     }
