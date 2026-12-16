@@ -1390,13 +1390,16 @@ where
     }
 
     loop {
-        unsafe { asm!("cli", options(nostack)); }
+        // The bounded lock acquisition uses the timer deadline, so interrupts
+        // must remain enabled while it waits for another process context.
+        unsafe { asm!("sti", options(nostack)); }
         if crate::kernel_lock::resume_current_bounded(lock_suspended, 200).is_err() {
             // Continuing without the global serialization lock would violate
             // the scheduler and process-context invariants.
             crate::halt();
         }
         lock_suspended = false;
+        unsafe { asm!("cli", options(nostack)); }
 
         let (is_running, is_ready, timed_out) = {
             let state = unsafe { &mut *SCHEDULER.0.get() };
