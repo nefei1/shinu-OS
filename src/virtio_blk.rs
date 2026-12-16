@@ -793,7 +793,7 @@ impl DeviceLockGuard {
                 return Ok(Self { _preemption: preemption });
             }
             if clock::ticks() >= deadline {
-                return Err(BlockError::Timeout);
+                return Err(BlockError::LockTimeout);
             }
             spin_loop();
         }
@@ -2148,7 +2148,7 @@ pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
     device.flush()?;
     FLUSHED_WRITE_GENERATION.store(generation, Ordering::Release);
     if WRITE_GENERATION.load(Ordering::Acquire) != generation {
-        return Err(BlockError::Timeout);
+        return Err(BlockError::DirtyGenerationMismatch);
     }
     Ok(())
 }
