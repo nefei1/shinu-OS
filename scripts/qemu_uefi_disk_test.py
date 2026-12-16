@@ -344,7 +344,7 @@ def run_fat32_root_power_scenario(
     esp_before = hash_esp(image, offset, esp_size)
 
     steps = (
-        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), 
+        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "),
          "write /power-test-marker FAT32_POWER_PERSISTED",
          ("SHINU_SHELL_WRITE_OK", "shinu> ")),
         (("shinu> ",), "reboot",
@@ -369,7 +369,7 @@ def run_fat32_root_power_scenario(
         raise AssertionError("FAT32 root power test did not reboot successfully")
     if log.count("SHINU_VFS_FAT32_READY") < 2:
         raise AssertionError("kernel did not mount the FAT32 root on both boots")
-    if "FAT32_POWER_PERSISTED" not in log:
+    if log.count("FAT32_POWER_PERSISTED") < 2:
         raise AssertionError("FAT32 root data did not persist across the successful reboot")
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
         raise AssertionError("failed FAT32-root flush did not reopen admission")
