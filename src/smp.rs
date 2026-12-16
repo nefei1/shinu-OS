@@ -804,9 +804,7 @@ pub(crate) fn power_safe_point() {
         }
         return;
     }
-    if crate::kernel_lock::is_owned_by_current_cpu()
-        || crate::kernel_lock::current_is_waiting()
-    {
+    if crate::kernel_lock::is_owned_by_current_cpu() || crate::kernel_lock::current_is_waiting() {
         #[cfg(feature = "smp-test-hooks")]
         crate::power::record_ap_lock_safe_point_deferred(index);
         if restore_interrupts {
