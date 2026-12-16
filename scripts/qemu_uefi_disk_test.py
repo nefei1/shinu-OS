@@ -352,6 +352,14 @@ def run_recoverable_fault_scenario(
             raise AssertionError("process/storage admission gates were not closed before flush")
         if "SHINU_POWER_ADMISSION_GATE_FAILURE" in log:
             raise AssertionError("an admission gate remained open during the flush stage")
+    if fault == "ap-quiescence-timeout":
+        diagnostic = next(
+            (line for line in log.splitlines()
+             if line.startswith("SHINU_POWER_AP_QUIESCENCE_TIMEOUT generation=")),
+            None,
+        )
+        if diagnostic is None or int(diagnostic.partition("missing_mask=0x")[2], 16) == 0:
+            raise AssertionError("AP quiescence timeout did not identify missing CPUs and generation")
     assert_smp_markers(log, cpus, f"power-fault-{fault}")
     assert_boot_markers(log, f"power-fault-{fault}")
     if log.count("SHINU_KERNEL_READY") < 2:
