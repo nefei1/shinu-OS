@@ -2164,6 +2164,10 @@ pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
         return Err(BlockError::UnsupportedOperation);
     }
     #[cfg(feature = "smp-test-hooks")]
+    if crate::power::fail_flush_for_test() {
+        return Err(BlockError::DeviceError);
+    }
+    #[cfg(feature = "smp-test-hooks")]
     if !crate::power::storage_mutations_allowed()
         && crate::power::take_test_fault(crate::power::PowerTestFault::FlushTimeout)
     {
