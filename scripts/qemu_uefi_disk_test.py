@@ -298,6 +298,36 @@ def run_user_power_scenario(
     return log
 
 
+def run_ap_safe_point_scenario(
+    qemu: str, loader: Path, kernel: Path, base_config: Path,
+    code: Path, vars_template: Path, directory: Path, fault: str,
+    expected_marker: str, timeout: float,
+) -> str:
+    config = write_fault_config(base_config, directory / f"{fault}.conf", fault)
+    image = directory / f"{fault}.img"
+    qemu_disk.ensure_disk_image(image, 8, 512)
+    qemu_disk.validate_existing_image(image)
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / f"{fault}-vars.fd"
+    qemu_uefi.prepare_vars(vars_template, vars_image)
+    offset, esp_size, _ = qemu_esp._read_gpt(image)
+    esp_before = hash_esp(image, offset, esp_size)
+
+    name = f"power-{fault}"
+    log = run_user_power_scenario(
+        qemu, image, code, vars_image, directory, name, 4, timeout,
+    )
+    if log.count("SHINU_POWER_AP_SAFE_POINT_TEST_TASKS_READY=1") < 2:
+        raise AssertionError(f"{fault} did not initialize its AP test task on both boots")
+    if log.count(expected_marker) < 2:
+        raise AssertionError(f"{fault} did not defer AP quiescence at the expected safe point")
+    qemu_disk.validate_existing_image(image)
+    offset, esp_size, _ = qemu_esp._read_gpt(image)
+    if hash_esp(image, offset, esp_size) != esp_before:
+        raise AssertionError(f"{fault} modified the EFI System Partition")
+    return log
+
+
 def run_recovery_power_scenario(
     qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
     name: str, cpus: int, timeout: float, iso: Path | None = None,
@@ -799,6 +829,16 @@ def main() -> int:
             run_flush_completion_timeout_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
+            )
+            run_ap_safe_point_scenario(
+                args.qemu, args.loader, args.kernel, args.config,
+                code, template, directory, "ap-lock-safe-point",
+                "SHINU_POWER_AP_LOCK_SAFE_POINT_DEFERRED=1", args.timeout,
+            )
+            run_ap_safe_point_scenario(
+                args.qemu, args.loader, args.kernel, args.config,
+                code, template, directory, "ap-nested-interrupt-safe-point",
+                "SHINU_POWER_AP_NESTED_SAFE_POINT_DEFERRED=1", args.timeout,
             )
 
         # A separate blank disk exercises the hybrid ISO boot path with the
