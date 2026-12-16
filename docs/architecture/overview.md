@@ -52,6 +52,18 @@ The scheduler is fixed-capacity, per-CPU, round-robin, and preemptive. Ring-3 pr
 
 [ADR 0007](decisions/0007-smp-user-process-execution.md) records the implemented SMP user-process architecture, its coarse-lock performance trade-off, and the verification requirements. QEMU coverage exercises 1/2/4-CPU scheduling, cross-CPU IPC/pipes/shared-memory revocation, AP startup/timer failures, and isolated AP/TLB fault-injection scenarios.
 
+### UEFI power-transition lifecycle
+
+Guest `reboot` and `poweroff` requests are coordinated by one kernel-owned firmware worker pinned to the BSP. The initial interactive user shell receives a one-time, non-inheritable capability; child, pipeline, and background processes cannot request system power. The privileged recovery shell uses the same coordinator through a BSP-only entry path.
+
+The request mailbox carries a generation-tagged requester and action. The requester blocks through the scheduler's power-wait state, releasing the global kernel lock so the BSP worker can run. Before AP rendezvous, the worker closes process-launch and storage-mutation admission, synchronizes the mounted writable root, and verifies the block-device write generation. Writable JFS and FAT32 roots require a successful durability flush; a read-only or absent root may skip the device flush only when no unflushed writes remain.
+
+The worker sends a generation-tagged quiescence request to every online AP. An AP acknowledges only at a safe point: nested interrupt context, ownership or wait on the global kernel lock, and local preemption disable defer acknowledgement. Cancellation uses a separate AP release acknowledgement; an AP that cannot be restored is fatal rather than silently left parked.
+
+Immediately before firmware entry, the worker revalidates BSP identity, interrupt/preemption state, lock release, and exclusive Runtime Services ownership. It then invokes UEFI `ResetSystem`. Once the firmware call is entered, no guest-side timeout is applied; an apparent firmware hang is bounded only by an external emulator/test deadline. An unexpected return is fatal.
+
+The isolated `make power-test-image` build enables fault injection without changing normal kernel/ISO artifacts. QEMU/OVMF coverage exercises direct-disk and hybrid-ISO boots, real QMP guest reset/shutdown events, persistent JFS and FAT32 data, BIOS unsupported-firmware behavior, process authorization, storage failures, AP safe-point deferral, cancellation, and fatal release paths. The complete feature-branch CI matrix remains the acceptance gate. See [ADR 0016](decisions/0016-safe-uefi-power-transition-lifecycle.md) and [TD-006](technical-debt.md#td-006--uefi-power-transition-lifecycle-verification).
+
 ### Physical memory, heap, and paging
 
 Limine memory-map and HHDM discovery provide the kernel's physical-memory view. The physical allocator manages zero-filled 4 KiB pages over usable regions, supports atomic fresh-page allocation, an address-ordered reclaimed-frame list, contiguous multi-page allocation, validated page release, double-free detection, and allocation/free/reuse verification under QEMU.
