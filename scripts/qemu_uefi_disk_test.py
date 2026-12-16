@@ -332,7 +332,9 @@ def run_recovery_fault_scenario(
     assert_smp_markers(log, cpus, name)
     assert_boot_markers(log, name)
     if log.count("SHINU_KERNEL_READY") < 2:
-        raise AssertionError("recovery shell did not recover and complete the subsequent guest reset")
+        raise AssertionError(
+            "recovery shell did not recover and complete the subsequent guest reset"
+        )
     return log
 
 
@@ -341,7 +343,9 @@ def run_flush_completion_timeout_scenario(
     code: Path, template: Path, directory: Path, cpus: int, timeout: float,
 ) -> str:
     fault = "flush-timeout"
-    config = write_fault_config(base_config, directory / "power-flush-completion-timeout.conf", fault)
+    config = write_fault_config(
+        base_config, directory / "power-flush-completion-timeout.conf", fault
+    )
     qemu_esp.install(image, loader, kernel, config)
     vars_image = directory / "power-flush-completion-timeout-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
@@ -560,7 +564,9 @@ def run_worker_result_timeout_fatal_scenario(
         if "=" in item
     )
     if int(fields.get("generation", "0")) == 0 or int(fields.get("cpu", "-1")) != 0:
-        raise AssertionError("worker result timeout did not identify its request generation and BSP")
+        raise AssertionError(
+            "worker result timeout did not identify its request generation and BSP"
+        )
     assert_smp_markers(log, cpus, name)
     assert_boot_markers(log, name)
     return log
@@ -719,7 +725,10 @@ def main() -> int:
             run_recovery_fault_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, "flush-unsupported",
-                "Power transition failed: The writable root device does not support a required durability flush.",
+                (
+                    "Power transition failed: The writable root device does not support a required "
+                    "durability flush."
+                ),
                 args.cpus, args.timeout,
             )
             run_worker_result_timeout_fatal_scenario(
