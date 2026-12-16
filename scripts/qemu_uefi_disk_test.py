@@ -285,7 +285,7 @@ def run_active_process_scenario(
     cpus: int, timeout: float,
 ) -> str:
     steps = (
-        (("SHINU_USER_SHELL_READY",), "/bin/test.elf power-probe-child &",
+        (("SHINU_USER_SHELL_READY",), "test power-probe-child &",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
         (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
          ("sh: reboot failed: -17",), None),
