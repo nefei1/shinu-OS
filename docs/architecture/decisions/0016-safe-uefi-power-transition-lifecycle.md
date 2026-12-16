@@ -63,6 +63,7 @@ The QEMU test suite must prove guest behavior, not host process behavior:
 - Separate SeaBIOS boots at 1, 2, and 4 vCPUs verify that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
 - A persistent JFS file survives a guest reset; first-run provisioning is not repeated; the EFI System Partition remains unchanged.
 - A writable FAT32 Basic Data root is mounted independently of the EFI System Partition. A file written before an injected unsupported-flush failure remains available, then survives a successful retry and guest reset.
+- Host-side storage-policy tests prove that writable roots always require a flush, while read-only or absent roots skip it only when no unflushed writes remain.
 - Pipeline and background child processes cannot request power control. A live child causes the parent request to be rejected; after the child exits, a later request succeeds.
 - Both user and privileged recovery shells receive the same typed recoverable storage errors through the shared coordinator.
 - Admission probes prove that process creation, VFS mutation, and direct block writes are rejected while the gate is closed and that recoverable failures reopen admission.
