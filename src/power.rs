@@ -674,6 +674,8 @@ fn wait_for_ap_release(generation: u64, release_mask: u64) -> bool {
 
 fn finish(generation: u64, error: PowerError) {
     #[cfg(feature = "smp-test-hooks")]
+    FLUSH_FAILED_ARMED.store(false, Ordering::Release);
+    #[cfg(feature = "smp-test-hooks")]
     AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
     ADMISSION_CLOSED.store(false, Ordering::Release);
     RESULT_CODE.store(error as i64, Ordering::Relaxed);
