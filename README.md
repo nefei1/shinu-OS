@@ -92,7 +92,7 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 The primary backup is the raw disk image `.local/shinu-qemu-disk.img`; it contains both the EFI System Partition and JFS data. The writable OVMF variable store `.local/shinu-ovmf-vars.fd` is a separate, optional companion. If the Makefile paths are overridden, use the configured paths instead.
 
-Stop the QEMU process before copying either file. Guest-initiated poweroff is currently disabled, so host termination is an abrupt stop and JFS journal replay may be needed on the next boot. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes. `make clean` preserving `.local/` is not a backup, restore, or integrity check:
+Use the guest `poweroff` command and wait for QEMU's guest `SHUTDOWN`/stopped state before copying either file; then terminate the stopped QEMU host process as cleanup. If the guest reports an unsupported transition or a fatal AP-release condition, do not treat host termination as a clean shutdown. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes. `make clean` preserving `.local/` is not a backup, restore, or integrity check:
 
 ```bash
 set -eu
@@ -143,7 +143,7 @@ Restore the OVMF VARS companion separately using the same preserve/copy/verify/r
 
 ## Reboot and shutdown availability
 
-The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel now maps supported EFI runtime descriptors through ADR 0015's physical-mode `SetVirtualAddressMap` transition and validates the converted Runtime Services table and `ResetSystem` entry point during early BSP initialization. The commands remain disabled because there is no BSP-pinned firmware worker, lock-safe request/result handoff, acknowledged AP-quiescence/release protocol, or power-transition storage-flush gate. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
+The `reboot` and `poweroff` built-ins use a BSP-pinned firmware worker and the validated UEFI `ResetSystem` entry point. User requests are capability-checked, serialized against process creation and VFS mutation, gated on bounded storage flush, and followed by a generation-tagged AP quiescence rendezvous. A recoverable failure restores acknowledged APs and reopens admission; an AP restoration failure or an unexpected return from firmware is fatal. QEMU/OVMF tests observe guest `RESET` and `SHUTDOWN` QMP events on direct-disk and hybrid-ISO boots at 1/2/4 vCPUs. Fault injection is built separately with `make power-test-image`; it does not alter the normal kernel/ISO artifacts. See [ADR 0016](docs/architecture/decisions/0016-safe-uefi-power-transition-lifecycle.md).
 
 ## Shell process supervision
 
@@ -193,6 +193,7 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 - [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
 - [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [ADR 0014: Gated guest reset and shutdown](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md)
+- [ADR 0016: Safe UEFI power-transition lifecycle](docs/architecture/decisions/0016-safe-uefi-power-transition-lifecycle.md)
 - [QEMU disk backup and restore](docs/qemu-disk-recovery.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
 
