@@ -15,6 +15,7 @@ const WORKER_HANDOFF_TICKS: u64 = 500;
 const STORAGE_TIMEOUT_TICKS: u64 = 500;
 const AP_QUIESCENCE_TIMEOUT_TICKS: u64 = 300;
 const AP_RELEASE_TIMEOUT_TICKS: u64 = 300;
+const RESULT_POLL_TICKS: u64 = 10;
 const RESULT_PENDING: i64 = i64::MIN;
 
 static STATE: AtomicU8 = AtomicU8::new(STATE_IDLE);
@@ -24,6 +25,7 @@ static REQUEST_ACTION: AtomicU8 = AtomicU8::new(0);
 static REQUESTER_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
 static REQUESTER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static REQUESTER_IS_USER: AtomicBool = AtomicBool::new(false);
+static REQUESTER_WAITABLE: AtomicBool = AtomicBool::new(false);
 static RESULT_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RESULT_CODE: AtomicI64 = AtomicI64::new(RESULT_PENDING);
 static ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
@@ -152,7 +154,11 @@ pub fn request_user(reboot: bool) -> Result<(), PowerError> {
         return Err(PowerError::Unauthorized);
     }
     let requester = scheduler::current_user_task_id().ok_or(PowerError::Unauthorized)?;
-    submit(if reboot { Action::Reboot } else { Action::Poweroff }, Some(requester))
+    submit(
+        if reboot { Action::Reboot } else { Action::Poweroff },
+        Some(requester),
+        Some(requester),
+    )
 }
 
 /// Privileged kernel recovery-shell entry point.
@@ -160,7 +166,12 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
     if smp::current_cpu_index() != Some(0) || crate::interrupts::in_interrupt_context() {
         return Err(PowerError::Unauthorized);
     }
-    submit(if reboot { Action::Reboot } else { Action::Poweroff }, None)
+    let waiter = scheduler::current_task_id().ok_or(PowerError::SchedulerUnavailable)?;
+    submit(
+        if reboot { Action::Reboot } else { Action::Poweroff },
+        None,
+        Some(waiter),
+    )
 }
 
 fn wake_worker() -> bool {
@@ -172,10 +183,17 @@ fn wake_worker() -> bool {
     if generation == 0 || slot == usize::MAX {
         return false;
     }
-    scheduler::wake_task(scheduler::TaskId::from_parts(slot, generation))
+    scheduler::wake_task_bounded(
+        scheduler::TaskId::from_parts(slot, generation),
+        LOCK_TIMEOUT_TICKS,
+    )
 }
 
-fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), PowerError> {
+fn submit(
+    action: Action,
+    requester: Option<scheduler::TaskId>,
+    waiter: Option<scheduler::TaskId>,
+) -> Result<(), PowerError> {
     // Reject unsupported firmware before reserving the mailbox or changing any admission state.
     if !crate::uefi_runtime::reset_system_available() {
         return Err(PowerError::UnsupportedFirmware);
@@ -211,8 +229,9 @@ fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), Po
     REQUEST_GENERATION.store(generation, Ordering::Relaxed);
     REQUEST_ACTION.store(action.raw(), Ordering::Relaxed);
     REQUESTER_IS_USER.store(requester.is_some(), Ordering::Relaxed);
-    REQUESTER_SLOT.store(requester.map_or(usize::MAX, scheduler::TaskId::slot), Ordering::Relaxed);
-    REQUESTER_GENERATION.store(requester.map_or(0, scheduler::TaskId::generation), Ordering::Relaxed);
+    REQUESTER_WAITABLE.store(waiter.is_some(), Ordering::Relaxed);
+    REQUESTER_SLOT.store(waiter.map_or(usize::MAX, scheduler::TaskId::slot), Ordering::Relaxed);
+    REQUESTER_GENERATION.store(waiter.map_or(0, scheduler::TaskId::generation), Ordering::Relaxed);
     RESULT_CODE.store(RESULT_PENDING, Ordering::Relaxed);
     RESULT_GENERATION.store(0, Ordering::Relaxed);
     STATE.store(STATE_QUEUED, Ordering::Release);
@@ -225,26 +244,53 @@ fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), Po
     }
 
     crate::interrupts::enable();
-    let handoff_deadline = clock::ticks().saturating_add(WORKER_HANDOFF_TICKS);
     loop {
         if RESULT_GENERATION.load(Ordering::Acquire) == generation {
             return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
         }
 
-        // Cancellation is permitted only while the worker has not claimed the request.
-        if STATE.load(Ordering::Acquire) == STATE_QUEUED && clock::ticks() >= handoff_deadline {
-            if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                return Err(PowerError::WorkerHandoffTimeout);
+        match STATE.load(Ordering::Acquire) {
+            STATE_QUEUED => {
+                let accepted = scheduler::wait_for_power_transition(
+                    WORKER_HANDOFF_TICKS,
+                    || STATE.load(Ordering::Acquire) != STATE_QUEUED,
+                )
+                .map_err(|_| PowerError::SchedulerUnavailable)?;
+                if !accepted
+                    && STATE.compare_exchange(
+                        STATE_QUEUED,
+                        STATE_IDLE,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ).is_ok()
+                {
+                    REQUESTER_WAITABLE.store(false, Ordering::Release);
+                    return Err(PowerError::WorkerHandoffTimeout);
+                }
             }
-        }
-
-        if scheduler::sleep_ticks(1).is_err() {
-            if requester.is_some() {
-                return Err(PowerError::SchedulerUnavailable);
+            STATE_RUNNING => {
+                // A finite sleep deadline is a fallback if a bounded scheduler
+                // wake cannot acquire the kernel lock. Normal completion wakes
+                // the exact requester generation immediately.
+                scheduler::wait_for_power_transition(
+                    RESULT_POLL_TICKS,
+                    || RESULT_GENERATION.load(Ordering::Acquire) == generation,
+                )
+                .map_err(|_| PowerError::SchedulerUnavailable)?;
             }
-            // The recovery shell normally runs as bootstrap task 0. Retain a
-            // safe fallback for a kernel context not registered with scheduler.
-            unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)); }
+            STATE_IDLE => {
+                if RESULT_GENERATION.load(Ordering::Acquire) == generation {
+                    return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
+                }
+                return Err(PowerError::WorkerUnavailable);
+            }
+            _ => {
+                scheduler::wait_for_power_transition(
+                    RESULT_POLL_TICKS,
+                    || RESULT_GENERATION.load(Ordering::Acquire) == generation,
+                )
+                .map_err(|_| PowerError::SchedulerUnavailable)?;
+            }
         }
     }
 }
@@ -255,6 +301,7 @@ extern "C" fn firmware_worker(_argument: usize) {
             crate::halt();
         }
         if STATE.compare_exchange(STATE_QUEUED, STATE_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            wake_requester(REQUEST_GENERATION.load(Ordering::Acquire));
             process_request();
         }
     }
@@ -394,18 +441,22 @@ fn finish(generation: u64, error: PowerError) {
     RESULT_GENERATION.store(generation, Ordering::Release);
 
     // Wake only the exact requester generation after publishing its result.
-    // Keep the mailbox claimed until the wakeup is published so a subsequent
-    // request cannot overwrite the result before the original caller resumes.
-    if REQUESTER_IS_USER.load(Ordering::Acquire)
+    // The bounded wake may fail under lock contention; the waiter's finite
+    // fallback deadline will observe the already-published result.
+    wake_requester(generation);
+    STATE.store(STATE_IDLE, Ordering::Release);
+}
+
+fn wake_requester(generation: u64) {
+    if REQUESTER_WAITABLE.load(Ordering::Acquire)
         && REQUEST_GENERATION.load(Ordering::Acquire) == generation
     {
-        let requester = scheduler::TaskId::from_parts(
+        let waiter = scheduler::TaskId::from_parts(
             REQUESTER_SLOT.load(Ordering::Acquire),
             REQUESTER_GENERATION.load(Ordering::Acquire),
         );
-        let _ = scheduler::wake_task(requester);
+        let _ = scheduler::wake_task_bounded(waiter, LOCK_TIMEOUT_TICKS);
     }
-    STATE.store(STATE_IDLE, Ordering::Release);
 }
 
 fn fatal_ap_release(generation: u64) -> ! {
