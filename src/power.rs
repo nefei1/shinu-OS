@@ -642,9 +642,14 @@ fn process_request() {
             crate::vfs::create(b"/var/lib/shinu/power-gate-probe.tmp"),
             Err(crate::vfs::VfsError::TransitionInProgress),
         );
+        let block_write_rejected = matches!(
+            crate::virtio_blk::write_sectors(u64::MAX, &[0u8; 512]),
+            Err(crate::block::BlockError::NotReady),
+        );
         if process_launch_allowed()
             || storage_mutations_allowed()
             || !vfs_write_rejected
+            || !block_write_rejected
         {
             crate::serial_write(b"SHINU_POWER_ADMISSION_GATE_FAILURE\r\n");
             crate::halt();
