@@ -382,6 +382,19 @@ fn finish(generation: u64, error: PowerError) {
     ADMISSION_CLOSED.store(false, Ordering::Release);
     RESULT_CODE.store(error as i64, Ordering::Relaxed);
     RESULT_GENERATION.store(generation, Ordering::Release);
+
+    // Wake only the exact requester generation after publishing its result.
+    // Keep the mailbox claimed until the wakeup is published so a subsequent
+    // request cannot overwrite the result before the original caller resumes.
+    if REQUESTER_IS_USER.load(Ordering::Acquire)
+        && REQUEST_GENERATION.load(Ordering::Acquire) == generation
+    {
+        let requester = scheduler::TaskId::from_parts(
+            REQUESTER_SLOT.load(Ordering::Acquire),
+            REQUESTER_GENERATION.load(Ordering::Acquire),
+        );
+        let _ = scheduler::wake_task(requester);
+    }
     STATE.store(STATE_IDLE, Ordering::Release);
 }
 
