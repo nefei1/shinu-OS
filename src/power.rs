@@ -493,11 +493,6 @@ fn process_request() {
         return;
     }
 
-    if !crate::uefi_runtime::reset_system_available() {
-        finish(generation, PowerError::UnsupportedFirmware);
-        return;
-    }
-
     #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::ApQuiescenceTimeout) {
         AP_ACK_TIMEOUT_ARMED.store(true, Ordering::Release);
@@ -583,6 +578,8 @@ fn wait_for_ap_release(generation: u64, release_mask: u64) -> bool {
 }
 
 fn finish(generation: u64, error: PowerError) {
+    #[cfg(feature = "smp-test-hooks")]
+    AP_RELEASE_TIMEOUT_ARMED.store(false, Ordering::Release);
     ADMISSION_CLOSED.store(false, Ordering::Release);
     RESULT_CODE.store(error as i64, Ordering::Relaxed);
     RESULT_GENERATION.store(generation, Ordering::Release);
