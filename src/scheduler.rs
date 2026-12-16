@@ -434,6 +434,9 @@ impl Drop for PreemptionGuard {
                 asm!("sti", options(nomem, nostack));
             }
         }
+        if previous == 1 {
+            crate::smp::power_safe_point();
+        }
     }
 }
 
@@ -2823,6 +2826,64 @@ pub fn current_stdout_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
 }
 
 /// Returns the current user task's generation-safe internal identity.
+/// Checks the non-inheritable capability on the exact currently running task.
+pub fn current_user_has_power_capability() -> bool {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let allowed = current < state.task_count && state.tasks[current].user_mode
+        && state.tasks[current].process_id != 0 && state.tasks[current].state == TaskState::Running
+        && state.tasks[current].power_capability;
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    allowed
+}
+
+/// Counts live ring-3 processes except the exact requester task generation.
+pub fn active_user_processes_except(except: Option<TaskId>) -> usize {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let count = state.tasks.iter().take(state.task_count).enumerate().filter(|(slot, task)| {
+        task.user_mode && task.process_id != 0
+            && !matches!(task.state, TaskState::Empty | TaskState::Terminated)
+            && !except.is_some_and(|id| id.slot == *slot && id.generation == task.generation)
+    }).count();
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    count
+}
+
+pub fn preemption_disabled_current() -> bool {
+    PREEMPTION_DISABLE_DEPTH[current_cpu_index()].load(Ordering::Acquire) != 0
+}
+
+/// Makes a task runnable without changing its CPU affinity. A stale generation
+/// cannot wake a task slot that has since been reused.
+pub fn wake_task(task_id: TaskId) -> bool {
+    let guard = match crate::kernel_lock::acquire_if_needed() { Ok(guard) => guard, Err(_) => return false };
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let mut target_cpu = None;
+    let valid = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if task_id.slot >= state.task_count || state.tasks[task_id.slot].generation != task_id.generation
+            || matches!(state.tasks[task_id.slot].state, TaskState::Empty | TaskState::Terminated) {
+            false
+        } else {
+            let task = &mut state.tasks[task_id.slot];
+            if task.state != TaskState::Ready && task.state != TaskState::Running {
+                task.state = TaskState::Ready;
+                target_cpu = Some(task.owner_cpu);
+            }
+            true
+        }
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    drop(guard);
+    if let Some(cpu) = target_cpu { if cpu != current_cpu_index() { let _ = crate::smp::send_reschedule_ipi(cpu); } }
+    valid
+}
+
 pub fn current_user_task_id() -> Option<TaskId> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {

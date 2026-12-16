@@ -622,6 +622,12 @@ pub fn spawn(path: &[u8], argv: &[*const u8]) -> i64 {
     )
 }
 
+/// Requests a guest reboot or shutdown through the kernel power coordinator.
+/// Returns a negative errno-style result only when preparation fails.
+pub fn power_transition(reboot: bool) -> i64 {
+    syscall4(43, if reboot { 1 } else { 2 }, 0, 0, 0)
+}
+
 /// Waits for one direct child and stores its signed exit status on success.
 pub fn wait(process_id: u64, status: &mut i64) -> i64 {
     syscall4(7, process_id, status as *mut i64 as u64, 0, 0)

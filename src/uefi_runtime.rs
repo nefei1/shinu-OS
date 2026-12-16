@@ -1215,6 +1215,18 @@ pub fn reset_system_available() -> bool {
     RESET_SYSTEM_POINTER.load(Ordering::Acquire) != 0
 }
 
+/// Invokes the validated UEFI ResetSystem entry point. The caller must be the
+/// BSP firmware worker after storage durability and AP quiescence are proven.
+pub(crate) unsafe fn invoke_reset_system(reset_type: u32) {
+    type ResetSystem = unsafe extern "efiapi" fn(u32, u64, usize, *const u16);
+    let pointer = RESET_SYSTEM_POINTER.load(Ordering::Acquire);
+    if pointer == 0 {
+        return;
+    }
+    let reset: ResetSystem = unsafe { core::mem::transmute(pointer as usize) };
+    unsafe { reset(reset_type, 0, 0, core::ptr::null()) };
+}
+
 /// Exercises descriptor bounds, runtime-region accounting, and overflow checks
 /// without relying on firmware-provided data.
 pub fn self_test() -> bool {

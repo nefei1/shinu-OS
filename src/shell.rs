@@ -2751,14 +2751,22 @@ fn execute_command(command: &[u8]) {
         b"kill" => execute_kill(argument),
         b"reboot" => {
             if argument.is_empty() {
-                serial_write(b"Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed.\r\n");
+                if let Err(error) = crate::power::request_kernel(true) {
+                    serial_write(b"Power transition failed: ");
+                    serial_write(error.message());
+                    serial_write(b"\r\n");
+                }
             } else {
                 serial_write(b"Usage: reboot\r\n");
             }
         }
         b"poweroff" => {
             if argument.is_empty() {
-                serial_write(b"Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed.\r\n");
+                if let Err(error) = crate::power::request_kernel(false) {
+                    serial_write(b"Power transition failed: ");
+                    serial_write(error.message());
+                    serial_write(b"\r\n");
+                }
             } else {
                 serial_write(b"Usage: poweroff\r\n");
             }
@@ -2833,7 +2841,7 @@ fn run_user_shell_if_available() -> UserShellOutcome {
     scheduler::reset_input_wait_verification();
     scheduler::reset_ipc_wait_verification();
     let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
-    let task = match scheduler::spawn_elf(&image, &arguments) {
+    let task = match scheduler::spawn_initial_shell_elf(&image, &arguments) {
         Ok(task) => task,
         Err(_) => {
             serial_write(b"User shell ELF validation or startup failed; using kernel shell.\r\n");

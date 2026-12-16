@@ -25,6 +25,7 @@ impl Drop for InterruptContextGuard {
     fn drop(&mut self) {
         if let Some(local) = self.cpu {
             local.interrupt_exit();
+            crate::smp::power_safe_point();
         }
     }
 }

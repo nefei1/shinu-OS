@@ -1577,16 +1577,24 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"Usage: reboot\n");
                 command_status = -22;
             } else {
-                write_error(b"sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed\n");
-                command_status = -38;
+                command_status = runtime::power_transition(true);
+                if command_status < 0 {
+                    write_error(b"sh: reboot failed: ");
+                    write_signed_to(STDERR, command_status);
+                    write_error(b"\n");
+                }
             }
         } else if argument_equals(arguments[0], b"poweroff") {
             if count != 1 {
                 write_error(b"Usage: poweroff\n");
                 command_status = -22;
             } else {
-                write_error(b"sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed\n");
-                command_status = -38;
+                command_status = runtime::power_transition(false);
+                if command_status < 0 {
+                    write_error(b"sh: poweroff failed: ");
+                    write_signed_to(STDERR, command_status);
+                    write_error(b"\n");
+                }
             }
         } else if argument_equals(arguments[0], b"echo") {
             execute_echo(arguments, count);

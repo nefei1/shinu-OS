@@ -13,6 +13,7 @@ static WAITING: [AtomicBool; smp::MAX_CPUS] = [const { AtomicBool::new(false) };
 pub enum LockError {
     InterruptContext,
     RecursiveAcquisition,
+    Timeout,
 }
 
 pub struct KernelLockGuard {
@@ -90,6 +91,9 @@ fn release_raw(owner: usize) -> bool {
             asm!("sti", options(nomem, nostack));
         }
     }
+    if released {
+        crate::smp::power_safe_point();
+    }
     released
 }
 
@@ -97,6 +101,41 @@ fn release_raw(owner: usize) -> bool {
 pub fn acquire() -> Result<KernelLockGuard, LockError> {
     acquire_raw().map(|owner| KernelLockGuard { owner })
 }
+
+/// Acquires the process-context lock with a finite timer-tick deadline.
+/// Interrupts remain enabled while contended so remote progress can continue.
+pub fn acquire_bounded(timeout_ticks: u64) -> Result<KernelLockGuard, LockError> {
+    if interrupts::in_interrupt_context() { return Err(LockError::InterruptContext); }
+    let owner = current_owner();
+    let restore_interrupts = interrupts_enabled();
+    let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
+    WAITING[owner].store(true, Ordering::Release);
+    if !restore_interrupts { unsafe { asm!("sti", options(nomem, nostack)); } }
+    loop {
+        match OWNER.compare_exchange(UNLOCKED, owner, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => {
+                if !restore_interrupts { unsafe { asm!("cli", options(nomem, nostack)); } }
+                WAITING[owner].store(false, Ordering::Release);
+                return Ok(KernelLockGuard { owner });
+            }
+            Err(actual) if actual == owner => {
+                if !restore_interrupts { unsafe { asm!("cli", options(nomem, nostack)); } }
+                WAITING[owner].store(false, Ordering::Release);
+                return Err(LockError::RecursiveAcquisition);
+            }
+            Err(_) if crate::clock::ticks() >= deadline => {
+                if !restore_interrupts { unsafe { asm!("cli", options(nomem, nostack)); } }
+                WAITING[owner].store(false, Ordering::Release);
+                return Err(LockError::Timeout);
+            }
+            Err(_) => core::hint::spin_loop(),
+        }
+    }
+}
+
+pub fn is_locked() -> bool { OWNER.load(Ordering::Acquire) != UNLOCKED }
+pub fn is_owned_by_current_cpu() -> bool { OWNER.load(Ordering::Acquire) == current_owner() }
+pub fn current_is_waiting() -> bool { WAITING[current_owner()].load(Ordering::Acquire) }
 
 /// Acquires the lock only when the current task does not already own it.
 /// This lets blocking scheduler APIs also be called by privileged kernel threads.
@@ -136,6 +175,9 @@ pub fn suspend_current() -> bool {
         unsafe {
             asm!("sti", options(nomem, nostack));
         }
+    }
+    if suspended {
+        crate::smp::power_safe_point();
     }
     suspended
 }

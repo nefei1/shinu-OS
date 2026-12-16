@@ -786,6 +786,21 @@ impl DeviceLockGuard {
     }
 }
 
+    fn acquire_bounded(timeout_ticks: u64) -> Result<Self, BlockError> {
+        let preemption = crate::scheduler::PreemptionGuard::new();
+        let deadline = clock::ticks().saturating_add(timeout_ticks);
+        loop {
+            if DEVICE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return Ok(Self { _preemption: preemption });
+            }
+            if clock::ticks() >= deadline {
+                return Err(BlockError::Timeout);
+            }
+            spin_loop();
+        }
+    }
+}
+
 impl Drop for DeviceLockGuard {
     fn drop(&mut self) {
         DEVICE_LOCK.store(false, Ordering::Release);
@@ -2119,11 +2134,34 @@ pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> 
 }
 
 pub fn flush() -> Result<(), BlockError> {
-    let _guard = DeviceLockGuard::acquire();
+    flush_bounded(IO_TIMEOUT_TICKS)
+}
+
+/// Acquires the device lock and completes a durability flush under a finite
+/// lock deadline. The write generation is sampled while the device lock is held.
+pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
+    let _guard = DeviceLockGuard::acquire_bounded(timeout_ticks)?;
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
+    if !device.info.flush_supported {
+        return Err(BlockError::UnsupportedOperation);
+    }
+    let generation = WRITE_GENERATION.load(Ordering::Acquire);
     device.flush()?;
-    FLUSHED_WRITE_GENERATION.store(WRITE_GENERATION.load(Ordering::Acquire), Ordering::Release);
+    FLUSHED_WRITE_GENERATION.store(generation, Ordering::Release);
+    if WRITE_GENERATION.load(Ordering::Acquire) != generation {
+        return Err(BlockError::Timeout);
+    }
     Ok(())
+}
+
+/// Monotonic generation of all submitted or partially completed writes.
+pub fn write_generation() -> u64 {
+    WRITE_GENERATION.load(Ordering::Acquire)
+}
+
+/// Reports whether a device transaction currently owns the block lock.
+pub fn is_locked() -> bool {
+    DEVICE_LOCK.load(Ordering::Acquire)
 }
 
 /// Returns true when a successful or partially completed write has not yet

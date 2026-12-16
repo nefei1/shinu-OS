@@ -41,6 +41,7 @@ const LOCAL_APIC_LVT_LINT1: usize = 0x360;
 const LOCAL_APIC_LVT_THERMAL: usize = 0x330;
 const LOCAL_APIC_LVT_PERFORMANCE: usize = 0x340;
 const LOCAL_APIC_LVT_ERROR: usize = 0x370;
+const LOCAL_APIC_LVT_CMCI: usize = 0x2F0;
 const LOCAL_APIC_LVT_MASKED: u32 = 1 << 16;
 const LOCAL_APIC_LVT_DELIVERY_MODE_MASK: u32 = 7 << 8;
 const LOCAL_APIC_LVT_DELIVERY_EXTINT: u32 = 7 << 8;
@@ -65,6 +66,19 @@ static APIC_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LEGACY_PIC_VIRTUAL_WIRE: AtomicBool = AtomicBool::new(false);
 static BSP_LOCAL_TIMER_INITIAL_COUNT: AtomicU32 = AtomicU32::new(0);
 static LOCAL_APIC_MMIO: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy)]
+pub struct LocalApicPowerState {
+    timer_lvt: u32,
+    timer_divide: u32,
+    timer_initial_count: u32,
+    lint0: u32,
+    lint1: u32,
+    thermal: u32,
+    performance: u32,
+    error: u32,
+    cmci: Option<u32>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApicError {
@@ -979,6 +993,59 @@ pub fn try_send_fixed_ipi(destination: u8, vector: u8) -> bool {
     true
 }
 
+fn mask_non_nmi_lvt(value: u32) -> u32 {
+    if value & LOCAL_APIC_LVT_DELIVERY_MODE_MASK == LOCAL_APIC_LVT_DELIVERY_NMI { value }
+    else { value | LOCAL_APIC_LVT_MASKED }
+}
+
+/// Saves and quiesces nonessential local interrupt sources on the current AP.
+/// NMI delivery and the fixed IPI path remain available for release.
+pub fn quiesce_local_apic() -> Result<LocalApicPowerState, ApicError> {
+    if !APIC_ACTIVE.load(Ordering::Acquire) { return Err(ApicError::LocalApicDisabled); }
+    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
+    if base.is_null() { return Err(ApicError::PagingUnavailable); }
+    let version = read_local_register(base, LOCAL_APIC_VERSION);
+    let max_lvt = ((version >> 16) & 0xFF) as u8;
+    let state = LocalApicPowerState {
+        timer_lvt: read_local_register(base, LOCAL_APIC_LVT_TIMER),
+        timer_divide: read_local_register(base, LOCAL_APIC_TIMER_DIVIDE_CONFIG),
+        timer_initial_count: read_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT),
+        lint0: read_local_register(base, LOCAL_APIC_LVT_LINT0),
+        lint1: read_local_register(base, LOCAL_APIC_LVT_LINT1),
+        thermal: if max_lvt >= 1 { read_local_register(base, LOCAL_APIC_LVT_THERMAL) } else { 0 },
+        performance: if max_lvt >= 2 { read_local_register(base, LOCAL_APIC_LVT_PERFORMANCE) } else { 0 },
+        error: if max_lvt >= 5 { read_local_register(base, LOCAL_APIC_LVT_ERROR) } else { 0 },
+        cmci: if max_lvt >= 6 { Some(read_local_register(base, LOCAL_APIC_LVT_CMCI)) } else { None },
+    };
+    write_local_register(base, LOCAL_APIC_LVT_TIMER, state.timer_lvt | LOCAL_APIC_LVT_MASKED);
+    write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, 0);
+    write_local_register(base, LOCAL_APIC_LVT_LINT0, mask_non_nmi_lvt(state.lint0));
+    write_local_register(base, LOCAL_APIC_LVT_LINT1, mask_non_nmi_lvt(state.lint1));
+    if max_lvt >= 1 { write_local_register(base, LOCAL_APIC_LVT_THERMAL, mask_non_nmi_lvt(state.thermal)); }
+    if max_lvt >= 2 { write_local_register(base, LOCAL_APIC_LVT_PERFORMANCE, mask_non_nmi_lvt(state.performance)); }
+    if max_lvt >= 5 { write_local_register(base, LOCAL_APIC_LVT_ERROR, mask_non_nmi_lvt(state.error)); }
+    if let Some(cmci) = state.cmci { write_local_register(base, LOCAL_APIC_LVT_CMCI, mask_non_nmi_lvt(cmci)); }
+    Ok(state)
+}
+
+/// Restores the AP's saved local interrupt configuration after cancellation.
+pub fn restore_local_apic(state: LocalApicPowerState) -> Result<(), ApicError> {
+    if !APIC_ACTIVE.load(Ordering::Acquire) { return Err(ApicError::LocalApicDisabled); }
+    let base = LOCAL_APIC_MMIO.load(Ordering::Acquire) as *mut u8;
+    if base.is_null() { return Err(ApicError::PagingUnavailable); }
+    let version = read_local_register(base, LOCAL_APIC_VERSION);
+    let max_lvt = ((version >> 16) & 0xFF) as u8;
+    write_local_register(base, LOCAL_APIC_TIMER_DIVIDE_CONFIG, state.timer_divide);
+    write_local_register(base, LOCAL_APIC_LVT_LINT0, state.lint0);
+    write_local_register(base, LOCAL_APIC_LVT_LINT1, state.lint1);
+    if max_lvt >= 1 { write_local_register(base, LOCAL_APIC_LVT_THERMAL, state.thermal); }
+    if max_lvt >= 2 { write_local_register(base, LOCAL_APIC_LVT_PERFORMANCE, state.performance); }
+    if max_lvt >= 5 { write_local_register(base, LOCAL_APIC_LVT_ERROR, state.error); }
+    if let Some(cmci) = state.cmci { write_local_register(base, LOCAL_APIC_LVT_CMCI, cmci); }
+    write_local_register(base, LOCAL_APIC_TIMER_INITIAL_COUNT, state.timer_initial_count);
+    write_local_register(base, LOCAL_APIC_LVT_TIMER, state.timer_lvt);
+    Ok(())
+}
 /// Calibrates this AP's masked Local APIC timer against BSP-owned 100 Hz ticks.
 /// It never touches PIT channel 2, which is reserved for BSP clock calibration.
 pub fn calibrate_ap_scheduler_timer() -> Result<u32, ApicError> {

@@ -62,6 +62,7 @@ mod path;
 mod pci;
 mod pic;
 mod pipes;
+mod power;
 mod process;
 mod scheduler;
 mod shell;
@@ -1548,6 +1549,9 @@ pub extern "C" fn kernel_main() -> ! {
 
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");
+    }
+    if power::initialize_worker().is_err() {
+        fail(b"BSP firmware worker initialization failed");
     }
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");

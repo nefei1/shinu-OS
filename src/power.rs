@@ -28,6 +28,8 @@ static RESULT_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RESULT_CODE: AtomicI64 = AtomicI64::new(RESULT_PENDING);
 static ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
 static WORKER_READY: AtomicBool = AtomicBool::new(false);
+static WORKER_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static WORKER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static FIRMWARE_RUNTIME_GATE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,17 +134,19 @@ pub fn admission_closed() -> bool {
     ADMISSION_CLOSED.load(Ordering::Acquire)
 }
 
-/// Creates the permanent firmware worker. Scheduler kernel tasks are pinned to BSP CPU 0.
+/// Creates the permanent firmware worker. Kernel threads are explicitly pinned to BSP CPU 0.
 pub fn initialize_worker() -> Result<(), PowerError> {
     if WORKER_READY.load(Ordering::Acquire) {
         return Err(PowerError::WorkerUnavailable);
     }
-    scheduler::spawn(firmware_worker, 0).map_err(|_| PowerError::WorkerUnavailable)?;
+    let task = scheduler::spawn(firmware_worker, 0).map_err(|_| PowerError::WorkerUnavailable)?;
+    WORKER_SLOT.store(task.slot(), Ordering::Relaxed);
+    WORKER_GENERATION.store(task.generation(), Ordering::Release);
     WORKER_READY.store(true, Ordering::Release);
     Ok(())
 }
 
-/// User entry point. The kernel checks the task-owned capability, not a user-supplied identity.
+/// User entry point. Authority is read from the exact running task's kernel metadata.
 pub fn request_user(reboot: bool) -> Result<(), PowerError> {
     if !scheduler::current_user_has_power_capability() {
         return Err(PowerError::Unauthorized);
@@ -153,10 +157,26 @@ pub fn request_user(reboot: bool) -> Result<(), PowerError> {
 
 /// Privileged kernel recovery-shell entry point.
 pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
+    if smp::current_cpu_index() != Some(0) || crate::interrupts::in_interrupt_context() {
+        return Err(PowerError::Unauthorized);
+    }
     submit(if reboot { Action::Reboot } else { Action::Poweroff }, None)
 }
 
+fn wake_worker() -> bool {
+    if !WORKER_READY.load(Ordering::Acquire) {
+        return false;
+    }
+    let generation = WORKER_GENERATION.load(Ordering::Acquire);
+    let slot = WORKER_SLOT.load(Ordering::Acquire);
+    if generation == 0 || slot == usize::MAX {
+        return false;
+    }
+    scheduler::wake_task(scheduler::TaskId::from_parts(slot, generation))
+}
+
 fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), PowerError> {
+    // Reject unsupported firmware before reserving the mailbox or changing any admission state.
     if !crate::uefi_runtime::reset_system_available() {
         return Err(PowerError::UnsupportedFirmware);
     }
@@ -166,13 +186,7 @@ fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), Po
 
     let guard = crate::kernel_lock::acquire_bounded(LOCK_TIMEOUT_TICKS)
         .map_err(|_| PowerError::LockTimeout)?;
-    let reservation = STATE.compare_exchange(
-        STATE_IDLE,
-        STATE_RESERVED,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
-    if reservation.is_err() {
+    if STATE.compare_exchange(STATE_IDLE, STATE_RESERVED, Ordering::AcqRel, Ordering::Acquire).is_err() {
         drop(guard);
         return Err(PowerError::RequestAlreadyActive);
     }
@@ -194,6 +208,12 @@ fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), Po
     STATE.store(STATE_QUEUED, Ordering::Release);
     drop(guard);
 
+    if !wake_worker() {
+        if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return Err(PowerError::WorkerUnavailable);
+        }
+    }
+
     crate::interrupts::enable();
     let handoff_deadline = clock::ticks().saturating_add(WORKER_HANDOFF_TICKS);
     loop {
@@ -201,34 +221,30 @@ fn submit(action: Action, requester: Option<scheduler::TaskId>) -> Result<(), Po
             return Err(PowerError::from_code(RESULT_CODE.load(Ordering::Acquire)));
         }
 
+        // Cancellation is permitted only while the worker has not claimed the request.
         if STATE.load(Ordering::Acquire) == STATE_QUEUED && clock::ticks() >= handoff_deadline {
-            if STATE.compare_exchange(
-                STATE_QUEUED,
-                STATE_IDLE,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ).is_ok() {
+            if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 return Err(PowerError::WorkerHandoffTimeout);
             }
         }
 
         if scheduler::sleep_ticks(1).is_err() {
-            return Err(PowerError::SchedulerUnavailable);
+            if requester.is_some() {
+                return Err(PowerError::SchedulerUnavailable);
+            }
+            // The recovery shell normally runs as bootstrap task 0. Retain a
+            // safe fallback for a kernel context not registered with scheduler.
+            unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)); }
         }
     }
 }
 
 extern "C" fn firmware_worker(_argument: usize) {
     loop {
-        if scheduler::sleep_ticks(1).is_err() {
+        if scheduler::sleep_ticks(u64::MAX).is_err() {
             crate::halt();
         }
-        if STATE.compare_exchange(
-            STATE_QUEUED,
-            STATE_RUNNING,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ).is_ok() {
+        if STATE.compare_exchange(STATE_QUEUED, STATE_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             process_request();
         }
     }
@@ -261,6 +277,7 @@ fn process_request() {
         finish(generation, PowerError::OtherUserProcessesActive);
         return;
     }
+    // This write is serialized against process launch and userland VFS operations.
     ADMISSION_CLOSED.store(true, Ordering::Release);
     drop(guard);
 
@@ -273,6 +290,10 @@ fn process_request() {
         }
         Err(crate::vfs::VfsError::NotMounted | crate::vfs::VfsError::Block(crate::block::BlockError::NotReady)) => {
             finish(generation, PowerError::StorageUnavailable);
+            return;
+        }
+        Err(crate::vfs::VfsError::LockTimeout | crate::vfs::VfsError::Block(crate::block::BlockError::Timeout)) => {
+            finish(generation, PowerError::LockTimeout);
             return;
         }
         Err(_) => {
@@ -303,17 +324,13 @@ fn process_request() {
         return;
     }
 
-    if crate::smp::current_cpu_index() != Some(0)
+    if smp::current_cpu_index() != Some(0)
+        || crate::interrupts::in_interrupt_context()
         || crate::kernel_lock::is_locked()
         || crate::vfs::is_locked()
         || crate::virtio_blk::is_locked()
         || scheduler::preemption_disabled_current()
-        || FIRMWARE_RUNTIME_GATE.compare_exchange(
-            false,
-            true,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ).is_err()
+        || FIRMWARE_RUNTIME_GATE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err()
     {
         let release_mask = smp::begin_power_release(generation);
         if !wait_for_ap_release(generation, release_mask) {
@@ -324,7 +341,7 @@ fn process_request() {
         return;
     }
 
-    // No locks, scheduler waits, allocation, or logging are permitted beyond this point.
+    // No locks, scheduler waits, allocation, or shared logging are permitted beyond this point.
     crate::interrupts::disable();
     unsafe { crate::uefi_runtime::invoke_reset_system(action.reset_type()); }
     crate::serial_write(b"SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED\r\n");

@@ -39,6 +39,7 @@ unsafe impl Sync for MountCell {}
 
 static MOUNT: MountCell = MountCell(UnsafeCell::new(None));
 static MOUNTED: AtomicBool = AtomicBool::new(false);
+static MOUNT_READ_ONLY: AtomicBool = AtomicBool::new(false);
 static VFS_LOCK: AtomicBool = AtomicBool::new(false);
 
 const OPEN_FILE_CAPACITY: usize = 64;
@@ -698,10 +699,41 @@ impl VfsLockGuard {
     }
 }
 
+    fn acquire_bounded(timeout_ticks: u64) -> Result<Self, VfsError> {
+        let preemption = crate::scheduler::PreemptionGuard::new();
+        let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
+        loop {
+            if VFS_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return Ok(Self { _preemption: preemption });
+            }
+            if crate::clock::ticks() >= deadline {
+                return Err(VfsError::LockTimeout);
+            }
+            spin_loop();
+        }
+    }
+}
+
 impl Drop for VfsLockGuard {
     fn drop(&mut self) {
         VFS_LOCK.store(false, Ordering::Release);
     }
+}
+
+
+/// Acquires the VFS serialization lock for an operation that can change storage.
+/// The gate is checked after taking the same lock used by the transition worker.
+fn acquire_mutation() -> Result<VfsLockGuard, VfsError> {
+    let guard = VfsLockGuard::acquire();
+    if !crate::power::storage_mutations_allowed() {
+        return Err(VfsError::TransitionInProgress);
+    }
+    Ok(guard)
+}
+
+/// Reports whether a VFS operation currently owns the volume lock.
+pub fn is_locked() -> bool {
+    VFS_LOCK.load(Ordering::Acquire)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -731,6 +763,8 @@ pub enum VfsError {
     Provisioning(ProvisionError),
     ProvisioningIncompleteJfs(jfs::Error),
     NotMounted,
+    TransitionInProgress,
+    LockTimeout,
     PermissionDenied,
     Busy,
     TooManyOpenFiles,
@@ -820,7 +854,7 @@ impl File {
 
     /// Changes the file length using the mounted filesystem's allocation rules.
     pub fn set_len(&mut self, new_size: u64) -> Result<(), VfsError> {
-        let _guard = VfsLockGuard::acquire();
+        let _guard = acquire_mutation()?;
         if !MOUNTED.load(Ordering::Acquire) {
             return Err(VfsError::NotMounted);
         }
@@ -887,6 +921,7 @@ fn generate_jfs_uuid(partition_start_lba: u64, partition_sectors: u64) -> [u8; 1
 fn publish_volume(volume: MountedVolume) -> Result<MountInfo, VfsError> {
     let mut device = VirtioBlockDevice;
     let info = volume.mount_info(&mut device)?;
+    MOUNT_READ_ONLY.store(info.read_only, Ordering::Release);
     unsafe {
         *MOUNT.0.get() = Some(volume);
     }
@@ -949,22 +984,26 @@ pub fn mounted_info() -> Option<MountInfo> {
 /// flush whenever the root is writable or the block layer still has writes
 /// that have not been flushed. No VFS lock is held while a caller waits elsewhere.
 pub fn sync() -> Result<(), VfsError> {
-    let _guard = VfsLockGuard::acquire();
-    let mut must_flush = crate::virtio_blk::has_unflushed_writes();
+    sync_bounded(500)
+}
 
-    if MOUNTED.load(Ordering::Acquire) {
-        let volume = unsafe { &*MOUNT.0.get() }
-            .as_ref()
-            .ok_or(VfsError::NotMounted)?;
-        let mut device = VirtioBlockDevice;
-        let info = volume.mount_info(&mut device)?;
-        if !info.read_only {
-            must_flush = true;
-        }
+/// Closes the VFS side of storage admission, snapshots the mount policy, then
+/// drops VFS_LOCK before waiting for the block-device lock or completion IRQ.
+pub fn sync_bounded(timeout_ticks: u64) -> Result<(), VfsError> {
+    let guard = VfsLockGuard::acquire_bounded(timeout_ticks)?;
+    let mounted = MOUNTED.load(Ordering::Acquire);
+    if mounted && unsafe { (&*MOUNT.0.get()).is_none() } {
+        return Err(VfsError::NotMounted);
     }
+    let must_flush = crate::virtio_blk::has_unflushed_writes()
+        || (mounted && !MOUNT_READ_ONLY.load(Ordering::Acquire));
+    drop(guard);
 
     if must_flush {
-        crate::virtio_blk::flush().map_err(VfsError::Block)?;
+        crate::virtio_blk::flush_bounded(timeout_ticks).map_err(VfsError::Block)?;
+    }
+    if crate::virtio_blk::has_unflushed_writes() {
+        return Err(VfsError::Block(BlockError::Timeout));
     }
     Ok(())
 }
@@ -1057,7 +1096,7 @@ pub fn create_temporary_for_process(
     {
         return Err(VfsError::PermissionDenied);
     }
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1091,7 +1130,7 @@ pub fn discard_temporary_file_for_process(owner_pid: u64, path: &[u8]) -> Result
     if owner_pid == 0 {
         return Err(VfsError::PermissionDenied);
     }
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1409,7 +1448,7 @@ pub fn publish_temporary_file_for_process(
     {
         return Err(VfsError::PermissionDenied);
     }
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1604,7 +1643,7 @@ pub fn create(path: &[u8]) -> Result<File, VfsError> {
 
 /// Creates a regular file and registers its returned handle with the owner.
 pub fn create_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<File, VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1624,7 +1663,7 @@ pub fn create_for_process(path: &[u8], owner_pid: u64, access: u8) -> Result<Fil
 /// Copies a file to a new path while holding the VFS operation lock.
 /// The destination is removed if any read or write fails.
 pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1701,7 +1740,7 @@ pub fn copy(source_path: &[u8], destination_path: &[u8]) -> Result<u64, VfsError
 
 /// Appends bytes at the current EOF while holding the VFS operation lock.
 pub fn append(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1714,7 +1753,7 @@ pub fn append(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
 
 /// Writes bytes at the file handle's current position and updates filesystem metadata.
 pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1727,7 +1766,7 @@ pub fn write(file: &mut File, input: &[u8]) -> Result<usize, VfsError> {
 
 /// Creates a new directory in the mounted filesystem.
 pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1743,7 +1782,7 @@ pub fn create_directory(path: &[u8]) -> Result<(), VfsError> {
 
 /// Renames a file or directory within its current parent directory.
 pub fn rename(source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1787,7 +1826,7 @@ pub fn rename(source: &[u8], destination: &[u8]) -> Result<(), VfsError> {
 
 /// Removes a regular file. Directories are rejected.
 pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
@@ -1812,7 +1851,7 @@ pub fn remove_file(path: &[u8]) -> Result<(), VfsError> {
 /// Removes an empty directory. Non-empty directories are never recursively
 /// deleted by this primitive.
 pub fn remove_directory(path: &[u8]) -> Result<(), VfsError> {
-    let _guard = VfsLockGuard::acquire();
+    let _guard = acquire_mutation()?;
     if !MOUNTED.load(Ordering::Acquire) {
         return Err(VfsError::NotMounted);
     }
