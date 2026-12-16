@@ -353,8 +353,13 @@ fn process_request() {
             finish(generation, PowerError::StorageUnavailable);
             return;
         }
-        Err(crate::vfs::VfsError::LockTimeout | crate::vfs::VfsError::Block(crate::block::BlockError::Timeout)) => {
+        Err(crate::vfs::VfsError::LockTimeout
+            | crate::vfs::VfsError::Block(crate::block::BlockError::LockTimeout)) => {
             finish(generation, PowerError::LockTimeout);
+            return;
+        }
+        Err(crate::vfs::VfsError::Block(crate::block::BlockError::DirtyGenerationMismatch)) => {
+            finish(generation, PowerError::DirtyGenerationMismatch);
             return;
         }
         Err(_) => {
