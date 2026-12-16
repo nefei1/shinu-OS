@@ -655,7 +655,10 @@ pub fn power_released_mask(generation: u64) -> u64 {
     if POWER_GENERATION.load(Ordering::Acquire) != generation { return 0; }
     let mut mask = 0u64;
     for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
-        if POWER_CPU_RELEASED_GENERATION[index].load(Ordering::Acquire) == generation {
+        if POWER_CPU_RELEASED_GENERATION[index].load(Ordering::Acquire) == generation
+            || (POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire) == generation
+                && POWER_CPU_STATE[index].load(Ordering::Acquire) == POWER_CPU_FAILED)
+        {
             mask |= 1u64 << index;
         }
     }
@@ -718,7 +721,9 @@ pub(crate) fn power_safe_point() {
             if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
             return;
         }
-        if state == POWER_CPU_REQUESTED {
+        if state == POWER_CPU_REQUESTED || state == POWER_CPU_FAILED {
+            // A CPU that failed before publishing PARKED never entered the
+            // quiescent state, so it needs no APIC restoration rendezvous.
             POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
             POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
         }
