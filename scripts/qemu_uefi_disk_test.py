@@ -338,6 +338,11 @@ def run_recoverable_fault_scenario(
     )
     if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
         raise AssertionError(f"{fault} test boot did not arm its fault injection")
+    if fault == "flush-failed":
+        if "SHINU_POWER_ADMISSION_GATES_CLOSED=1" not in log:
+            raise AssertionError("process/storage admission gates were not closed before flush")
+        if "SHINU_POWER_ADMISSION_GATE_FAILURE" in log:
+            raise AssertionError("an admission gate remained open during the flush stage")
     assert_smp_markers(log, cpus, f"power-fault-{fault}")
     assert_boot_markers(log, f"power-fault-{fault}")
     if log.count("SHINU_KERNEL_READY") < 2:
