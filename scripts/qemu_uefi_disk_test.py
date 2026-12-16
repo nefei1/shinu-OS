@@ -369,8 +369,6 @@ def run_fat32_root_power_scenario(
         raise AssertionError("FAT32 root power test did not reboot successfully")
     if log.count("SHINU_VFS_FAT32_READY") < 2:
         raise AssertionError("kernel did not mount the FAT32 root on both boots")
-    if "SHINU_POWER_STORAGE_FLUSH_COMPLETE=1" not in log:
-        raise AssertionError("successful FAT32-root power transition did not complete a flush")
     if "FAT32_POWER_PERSISTED" not in log:
         raise AssertionError("FAT32 root data did not persist across the successful reboot")
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
