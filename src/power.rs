@@ -345,7 +345,7 @@ fn submit(
                     WORKER_HANDOFF_TICKS,
                     || STATE.load(Ordering::Acquire) != STATE_QUEUED,
                 )
-                .map_err(|_| PowerError::SchedulerUnavailable)?;
+                .unwrap_or_else(|_| crate::halt());
                 if !accepted
                     && STATE.compare_exchange(
                         STATE_QUEUED,
@@ -366,7 +366,7 @@ fn submit(
                     RESULT_POLL_TICKS,
                     || RESULT_GENERATION.load(Ordering::Acquire) == generation,
                 )
-                .map_err(|_| PowerError::SchedulerUnavailable)?;
+                .unwrap_or_else(|_| crate::halt());
             }
             STATE_IDLE => {
                 if RESULT_GENERATION.load(Ordering::Acquire) == generation {
