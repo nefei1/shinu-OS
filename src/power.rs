@@ -260,6 +260,13 @@ pub fn request_user(reboot: bool) -> Result<(), PowerError> {
     if !scheduler::current_user_has_power_capability() {
         return Err(PowerError::Unauthorized);
     }
+    #[cfg(feature = "smp-test-hooks")]
+    if smp::current_cpu_index().is_some_and(|cpu| cpu > 0) {
+        crate::serial_write(b"SHINU_POWER_REQUESTER_ON_AP=1\\r\\n");
+    } else {
+        #[cfg(feature = "smp-test-hooks")]
+        crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\\r\\n");
+    }
     // The power syscall deliberately bypasses ordinary syscall dispatch and
     // must not enter an unbounded reaper/lock path before publishing its request.
     // Pending child cleanup is counted as active until a normal syscall reaps it.
@@ -276,6 +283,8 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
     if smp::current_cpu_index() != Some(0) || crate::interrupts::in_interrupt_context() {
         return Err(PowerError::Unauthorized);
     }
+    #[cfg(feature = "smp-test-hooks")]
+    crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\\r\\n");
     let waiter = scheduler::current_task_id().ok_or(PowerError::SchedulerUnavailable)?;
     submit(
         if reboot { Action::Reboot } else { Action::Poweroff },
