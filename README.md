@@ -76,7 +76,7 @@ Build the isolated test image with fault-injection hooks (normal kernel and ISO 
 make power-test-image
 ```
 
-The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOWN` events, persistence across reset, and cancellation/fatal paths on 1, 2, and 4 vCPUs.
+The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOWN` events, persistence across reset, and cancellation/fatal paths on 1, 2, and 4 vCPUs. A separate SeaBIOS boot verifies that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
 
 ## Disk and firmware configuration
 
