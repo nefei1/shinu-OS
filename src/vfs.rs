@@ -702,8 +702,13 @@ impl VfsLockGuard {
         let preemption = crate::scheduler::PreemptionGuard::new();
         let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
         loop {
-            if VFS_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                return Ok(Self { _preemption: preemption });
+            if VFS_LOCK
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(Self {
+                    _preemption: preemption,
+                });
             }
             if crate::clock::ticks() >= deadline {
                 return Err(VfsError::LockTimeout);
@@ -718,7 +723,6 @@ impl Drop for VfsLockGuard {
         VFS_LOCK.store(false, Ordering::Release);
     }
 }
-
 
 /// Acquires the VFS serialization lock for an operation that can change storage.
 /// The gate is checked after taking the same lock used by the transition worker.
