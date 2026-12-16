@@ -1623,7 +1623,11 @@ impl VirtioBlock {
 
         Ok(device)
     }
-    fn wait_for_request_completion(&mut self, start_tick: u64) -> Result<(), BlockError> {
+    fn wait_for_request_completion(
+        &mut self,
+        start_tick: u64,
+        force_timeout: bool,
+    ) -> Result<(), BlockError> {
         let saved_flags: u64;
         unsafe {
             asm!("pushfq", "pop {}", out(reg) saved_flags, options(preserves_flags));
@@ -1636,6 +1640,14 @@ impl VirtioBlock {
                 asm!("cli", options(nomem, nostack));
             }
         };
+
+        // This fault is injected after the request is submitted and notified,
+        // so it exercises the same fail-closed path as a missing completion.
+        if force_timeout {
+            self.failed = true;
+            restore_interrupt_state();
+            return Err(BlockError::Timeout);
+        }
 
         if self.transport.msix_enabled() {
             loop {
@@ -1714,7 +1726,7 @@ impl VirtioBlock {
         u16::from_le(unsafe { pointer.read_volatile() })
     }
 
-    fn submit_request(&mut self) -> Result<(), BlockError> {
+    fn submit_request(&mut self, force_timeout: bool) -> Result<(), BlockError> {
         self.ensure_operational()?;
         let available_ring = unsafe {
             self.queue_dma()
@@ -1742,7 +1754,7 @@ impl VirtioBlock {
             COMPLETION_PENDING.store(false, Ordering::Release);
         }
         let start_tick = clock::ticks();
-        self.wait_for_request_completion(start_tick)?;
+        self.wait_for_request_completion(start_tick, force_timeout)?;
 
         fence(Ordering::Acquire);
         let used_elements = unsafe {
@@ -1812,7 +1824,11 @@ impl VirtioBlock {
             });
         }
 
-        self.submit_request()?;
+        #[cfg(feature = "smp-test-hooks")]
+        let force_timeout = crate::power::force_flush_completion_timeout_for_test();
+        #[cfg(not(feature = "smp-test-hooks"))]
+        let force_timeout = false;
+        self.submit_request(force_timeout)?;
         let status = unsafe {
             request_virtual
                 .add(size_of::<BlockRequestHeader>())
@@ -1900,7 +1916,7 @@ impl VirtioBlock {
             });
         }
 
-        self.submit_request()?;
+        self.submit_request(false)?;
 
         let status = unsafe { status_virtual.read_volatile() };
         if status != 0 {
@@ -2171,12 +2187,6 @@ pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
     #[cfg(feature = "smp-test-hooks")]
     if crate::power::fail_flush_for_test() {
         return Err(BlockError::DeviceError);
-    }
-    #[cfg(feature = "smp-test-hooks")]
-    if !crate::power::storage_mutations_allowed()
-        && crate::power::take_test_fault(crate::power::PowerTestFault::FlushTimeout)
-    {
-        return Err(BlockError::Timeout);
     }
     let generation = WRITE_GENERATION.load(Ordering::Acquire);
     device.flush()?;
