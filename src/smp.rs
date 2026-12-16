@@ -294,6 +294,16 @@ pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
 pub fn handle_ipi() {
     if let Some(local) = current_cpu() {
         if local.state() == CpuState::Online {
+            let index = local.logical_id as usize;
+            if index > 0
+                && index < MAX_CPUS
+                && POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0
+            {
+                // A parked AP accepts the release notification through the
+                // common interrupt epilogue, but must not run TLB or scheduler
+                // work while the BSP owns the firmware transition.
+                return;
+            }
             let request = local.tlb_request_generation.load(Ordering::Acquire);
             let acknowledged = local.tlb_ack_generation.load(Ordering::Acquire);
             if request != acknowledged {
