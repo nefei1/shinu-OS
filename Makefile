@@ -7,8 +7,13 @@ LIMINE_VERSION ?= 12.11.3
 LIMINE_URL ?= https://github.com/Limine-Bootloader/Limine/releases/download/v$(LIMINE_VERSION)/limine-$(LIMINE_VERSION).tar.gz
 LIMINE_SHA256 ?= cd64a0987cb6ee91a9f66bc0d3ebd207d08e53e5cf1c6bf9e72bcfbb0033ab97
 LIMINE_DIR ?= tools/limine-$(LIMINE_VERSION)
-LIMINE_CC_FOR_TARGET ?= $(shell if command -v clang >/dev/null 2>&1; then printf clang; else printf gcc; fi)
-LIMINE_OBJCOPY_FOR_TARGET ?= $(shell if command -v llvm-objcopy >/dev/null 2>&1; then printf llvm-objcopy; else printf objcopy; fi)
+# Select a complete host toolchain: some CI images expose LLVM tools only
+# under versioned names, while minimal environments provide GNU binutils.
+LIMINE_CC_FOR_TARGET ?= $(shell if command -v clang >/dev/null 2>&1; then printf clang; elif command -v clang-18 >/dev/null 2>&1; then printf clang-18; else printf gcc; fi)
+LIMINE_LD_FOR_TARGET ?= $(shell if command -v ld.lld >/dev/null 2>&1; then printf ld.lld; elif command -v ld.lld-18 >/dev/null 2>&1; then printf ld.lld-18; else printf ld; fi)
+LIMINE_OBJCOPY_FOR_TARGET ?= $(shell if command -v llvm-objcopy >/dev/null 2>&1; then printf llvm-objcopy; elif command -v llvm-objcopy-18 >/dev/null 2>&1; then printf llvm-objcopy-18; else printf objcopy; fi)
+LIMINE_OBJDUMP_FOR_TARGET ?= $(shell if command -v llvm-objdump >/dev/null 2>&1; then printf llvm-objdump; elif command -v llvm-objdump-18 >/dev/null 2>&1; then printf llvm-objdump-18; else printf objdump; fi)
+LIMINE_READELF_FOR_TARGET ?= $(shell if command -v llvm-readelf >/dev/null 2>&1; then printf llvm-readelf; elif command -v llvm-readelf-18 >/dev/null 2>&1; then printf llvm-readelf-18; else printf readelf; fi)
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
@@ -78,7 +83,13 @@ limine:
 		cp -a "$$source_dir"/. "$(LIMINE_DIR)"/; \
 	fi
 	@if [ ! -f "$(LIMINE_DIR)/config.status" ]; then \
-		cd "$(LIMINE_DIR)" && CC_FOR_TARGET="$(LIMINE_CC_FOR_TARGET)" OBJCOPY_FOR_TARGET="$(LIMINE_OBJCOPY_FOR_TARGET)" ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
+		cd "$(LIMINE_DIR)" && \
+			CC_FOR_TARGET="$(LIMINE_CC_FOR_TARGET)" \
+			LD_FOR_TARGET="$(LIMINE_LD_FOR_TARGET)" \
+			OBJCOPY_FOR_TARGET="$(LIMINE_OBJCOPY_FOR_TARGET)" \
+			OBJDUMP_FOR_TARGET="$(LIMINE_OBJDUMP_FOR_TARGET)" \
+			READELF_FOR_TARGET="$(LIMINE_READELF_FOR_TARGET)" \
+			./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
 	fi
 	$(MAKE) -C $(LIMINE_DIR)
 
