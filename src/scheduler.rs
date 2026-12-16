@@ -1907,15 +1907,6 @@ fn enqueue_user_task(
                                     })
                                     .unwrap_or((root_cwd(), 1));
                                 let _ = release_user_resources(state, slot);
-                                #[cfg(feature = "smp-test-hooks")]
-                                if power_capability
-                                    && state.next_cpu_assignment == 0
-                                    && crate::smp::scheduler_online(1)
-                                {
-                                    // Keep the BSP available for its firmware worker while
-                                    // exercising the user-request path from an AP in QEMU.
-                                    state.next_cpu_assignment = 1;
-                                }
                                 let owner_cpu = choose_owner_cpu(state);
                                 let task = &mut state.tasks[slot];
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
