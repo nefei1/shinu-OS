@@ -18,8 +18,9 @@ The interactive user shell can execute on an AP. A user request therefore cannot
 2. Keep the converted `ResetSystem` pointer private to the kernel. Neither shell receives a firmware pointer.
 3. Give the initial interactive user shell a kernel-owned power capability exactly once. The capability is not inherited by children, background jobs, or later user processes. The privileged recovery shell has a separate kernel entry path and must execute on BSP.
 4. Use a generation-tagged single-request mailbox with `IDLE → RESERVED → QUEUED → RUNNING → COMPLETING → IDLE` transitions. Publish the action and exact requester task identity before waking the worker. Reject duplicate/re-entrant requests and stale task generations. Keep the mailbox in `COMPLETING` until the exact requester consumes its published result; this prevents an immediate retry from overwriting the single result slot before the previous waiter observes it.
-5. The requester enters a dedicated `WaitingPower` scheduler state and releases the global kernel lock before blocking. The worker wakes the exact requester generation after accepting the request and after publishing its result. The handoff deadline and fallback wait intervals are finite; lock reacquisition is bounded and fails closed.
+5. The requester enters a dedicated `WaitingPower` scheduler state and releases the global kernel lock before blocking. The worker wakes the exact requester generation after accepting the request and after publishing its result. The handoff deadline, total pre-firmware result deadline, and fallback wait intervals are finite; lock reacquisition is bounded and fails closed.
 6. If the worker cannot accept a queued request before its deadline, cancel only while the mailbox remains `QUEUED`. Once the worker claims it, the requester must wait for the worker's bounded result or a fatal kernel state; it must not return to user code while a transition is still active.
+7. If the worker remains in `RUNNING` beyond the total pre-firmware deadline, atomically enter a fatal state and keep admission closed. Publish `FIRMWARE_ENTERED` immediately before the ResetSystem call; from that point no guest-side timeout is applied. A firmware hang is detected by the external QEMU test deadline, not converted into an in-guest error.
 
 ### Admission and storage durability
 
@@ -49,7 +50,7 @@ The interactive user shell can execute on an AP. A user request therefore cannot
 
 Recoverable failures return a stable negative status to the requesting shell and leave the machine usable after all acknowledged APs have been restored. These include unsupported firmware, unauthorized caller, an already active request, active user processes, worker unavailable/handoff timeout, kernel-lock timeout, distinct VFS and block-device lock timeouts, unavailable storage, unsupported flush, flush failure, device-completion timeout, dirty-generation mismatch, and AP-quiescence timeout.
 
-An AP restoration failure or an unexpected return from `ResetSystem` is not recoverable. The kernel emits a serial fatal marker and halts with admission closed.
+An AP restoration failure, a worker result-handoff deadline expiry after the worker claims the request, or an unexpected return from `ResetSystem` is not recoverable. The kernel emits a serial fatal marker and halts with admission closed.
 
 ## Verification
 
@@ -62,6 +63,10 @@ The QEMU test suite must prove guest behavior, not host process behavior:
 - A separate SeaBIOS boot verifies that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
 - A persistent JFS file survives a guest reset; first-run provisioning is not repeated; the EFI System Partition remains unchanged.
 - Pipeline and background child processes cannot request power control. A live child causes the parent request to be rejected; after the child exits, a later request succeeds.
+- Both user and privileged recovery shells receive the same typed recoverable storage errors through the shared coordinator.
+- Admission probes prove that process creation, VFS mutation, and direct block writes are rejected while the gate is closed and that recoverable failures reopen admission.
+- A virtio flush request-completion timeout is injected after queue submission; it prevents firmware entry, leaves online APs unquiesced, restores admission, and leaves the shell responsive.
+- A fixed IPI delivered after cancellation is acknowledged without re-quiescing an AP from the cancelled generation.
 - Fault injection covers worker-unavailable and handoff timeout, kernel/VFS/block lock timeouts, storage unavailable, unsupported/failed/timed-out flush, dirty-generation mismatch, active-process refusal, unsupported firmware, duplicate request, AP-quiescence timeout with successful release, and AP-release timeout entering the fatal path.
 - AP timeout diagnostics identify the request generation and missing CPU mask.
 
