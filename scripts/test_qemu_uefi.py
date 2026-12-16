@@ -65,6 +65,8 @@ class QemuUefiTests(unittest.TestCase):
         self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
         self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
         self.assertEqual(command[command.index("-smp") + 1], "1")
+        self.assertIn("-no-reboot", command)
+        self.assertNotIn("-no-shutdown", command)
 
     def test_hybrid_iso_command_selects_cdrom_under_ovmf(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -79,6 +81,8 @@ class QemuUefiTests(unittest.TestCase):
         self.assertEqual(command[command.index("-boot") + 1], "order=d,strict=on")
         self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
         self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
+        self.assertNotIn("-no-reboot", command)
+        self.assertIn("-no-shutdown", command)
 
     def test_hybrid_iso_must_be_a_regular_file(self):
         with tempfile.TemporaryDirectory() as directory:
