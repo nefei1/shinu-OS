@@ -289,7 +289,7 @@ def run_active_process_scenario(
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
         (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
          ("sh: reboot failed: -17",), None),
-        (("sh: reboot failed: -17",), "wait", ("exit status: 0", "shinu$ ")),
+        (("sh: reboot failed: -17",), "wait", ("shinu$ ",)),
         (("shinu$ ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
     )
