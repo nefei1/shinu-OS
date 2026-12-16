@@ -5,7 +5,8 @@ on:
     branches:
       - main
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Full CI runs once when a completed PR is opened; use workflow_dispatch for later reruns.
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       rebuild_ci_image:
