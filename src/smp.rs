@@ -681,6 +681,8 @@ pub fn power_released_mask(generation: u64) -> u64 {
 pub fn finish_power_quiescence(generation: u64) {
     if POWER_GENERATION.load(Ordering::Acquire) != generation { return; }
     POWER_PHASE.store(POWER_PHASE_IDLE, Ordering::Release);
+    #[cfg(feature = "smp-test-hooks")]
+    crate::power::clear_ap_ack_test();
     for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
         POWER_CPU_REQUEST_GENERATION[index].store(0, Ordering::Relaxed);
         POWER_CPU_STATE[index].store(POWER_CPU_IDLE, Ordering::Relaxed);
@@ -746,6 +748,11 @@ pub(crate) fn power_safe_point() {
         if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
         return;
     }
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::suppress_ap_ack_for_test(index) {
+        if restore_interrupts { unsafe { core::arch::asm!("sti", options(nomem, nostack)); } }
+        return;
+    }
     if POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire) != generation
         || POWER_PHASE.load(Ordering::Acquire) != POWER_PHASE_REQUESTED
         || POWER_CPU_STATE[index].compare_exchange(
@@ -798,6 +805,11 @@ pub(crate) fn power_safe_point() {
     }
 
     if apic::restore_local_apic(saved).is_err() {
+        POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
+        loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::suppress_ap_release_ack_for_test() {
         POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
         loop { unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)); } }
     }
