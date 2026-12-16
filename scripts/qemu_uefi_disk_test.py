@@ -389,6 +389,13 @@ def run_ap_release_fatal_scenario(
         raise AssertionError("AP release fatal test did not arm its fault injection")
     if log.count("SHINU_KERNEL_READY") != 1:
         raise AssertionError("AP release failure unexpectedly returned to firmware or rebooted")
+    diagnostic = next(
+        (line for line in log.splitlines()
+         if line.startswith("SHINU_POWER_AP_RELEASE_TIMEOUT generation=")),
+        None,
+    )
+    if diagnostic is None or int(diagnostic.partition("missing_mask=0x")[2], 16) == 0:
+        raise AssertionError("AP release timeout did not identify missing CPUs and generation")
     assert_boot_markers(log, "power-ap-release-fatal")
     assert_smp_markers(log, cpus, "power-ap-release-fatal")
     return log
