@@ -2459,7 +2459,23 @@ fn process_supervision_abi_selftest() -> bool {
     #[repr(align(8))]
     struct AlignedBuffer([u8; 281]);
     let mut misaligned = AlignedBuffer([0u8; 281]);
-    if raw_syscall4(36, misaligned.0.as_mut_ptr() as u64 + 1, size as u64, 0, 0) != -14 {
+    let misaligned_address = misaligned.0.as_mut_ptr() as u64 + 1;
+    if misaligned_address & 7 == 0 {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_ABI_SELFTEST_POINTER_ALIGNED\\n");
+        return fail(3);
+    }
+    let misaligned_result = raw_syscall4(36, misaligned_address, size as u64, 0, 0);
+    if misaligned_result != -14 {
+        let _ = write_all(
+            STDERR,
+            if misaligned_result == -22 {
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_RETURNED_EINVAL\\n"
+            } else if misaligned_result == 0 {
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_ACCEPTED\\n"
+            } else {
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_OTHER_ERROR\\n"
+            },
+        );
         return fail(3);
     }
     let mut bad_version = ProcessSnapshot::empty();
