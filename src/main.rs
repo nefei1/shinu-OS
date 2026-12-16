@@ -373,6 +373,32 @@ fn smp_tlb_timeout_test_requested() -> bool {
     }
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn power_test_fault_requested() -> Option<power::PowerTestFault> {
+    EXECUTABLE_CMDLINE
+        .response()
+        .and_then(|response| {
+            response.cmdline().split_ascii_whitespace().find_map(|argument| {
+                let fault = argument.strip_prefix("shinu.power-test=")?;
+                Some(match fault {
+                    "worker-unavailable" => power::PowerTestFault::WorkerUnavailable,
+                    "worker-handoff-timeout" => power::PowerTestFault::WorkerHandoffTimeout,
+                    "lock-timeout" => power::PowerTestFault::LockTimeout,
+                    "storage-unavailable" => power::PowerTestFault::StorageUnavailable,
+                    "flush-unsupported" => power::PowerTestFault::FlushUnsupported,
+                    "flush-failed" => power::PowerTestFault::FlushFailed,
+                    "dirty-generation-mismatch" => power::PowerTestFault::DirtyGenerationMismatch,
+                    "other-user-processes-active" => power::PowerTestFault::OtherUserProcessesActive,
+                    "ap-quiescence-timeout" => power::PowerTestFault::ApQuiescenceTimeout,
+                    "ap-release-timeout" => power::PowerTestFault::ApReleaseTimeout,
+                    "unsupported-firmware" => power::PowerTestFault::UnsupportedFirmware,
+                    "duplicate-request" => power::PowerTestFault::DuplicateRequest,
+                    _ => return None,
+                })
+            })
+        })
+}
+
 fn smp_ap_timer_failure_test_requested() -> bool {
     #[cfg(feature = "smp-test-hooks")]
     {
@@ -1483,6 +1509,11 @@ pub extern "C" fn kernel_main() -> ! {
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
+    #[cfg(feature = "smp-test-hooks")]
+    if let Some(fault) = power_test_fault_requested() {
+        power::set_test_fault(fault);
+        serial_write(b"SHINU_POWER_FAULT_INJECTION_REQUESTED=1\r\n");
+    }
     let smp_timeout_test = smp_timeout_test_requested();
     let smp_timeout_late_entry_test = smp_timeout_late_entry_test_requested();
     let smp_tlb_timeout_test = smp_tlb_timeout_test_requested();
