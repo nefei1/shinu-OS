@@ -366,8 +366,8 @@ def run_recovery_fault_scenario(
         (("SHINU_USER_SHELL_READY",), "exit",
          ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
         (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
-         (error_message, "shinu$ ")),
-        (("shinu$ ",), "reboot",
+         (error_message, "shinu> ")),
+        (("shinu> ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
     )
     name = f"power-recovery-fault-{fault}"
@@ -404,7 +404,7 @@ def run_flush_completion_timeout_scenario(
     qemu_esp.install(image, loader, kernel, config)
     vars_image = directory / "power-flush-completion-timeout-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
-    error_marker = "sh: reboot failed: -110003"
+    error_marker = power_error_marker(-110003)
     steps = (
         (("SHINU_USER_SHELL_READY",), "reboot",
          (error_marker, "shinu$ ")),
@@ -440,14 +440,15 @@ def run_active_process_scenario(
     qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
     cpus: int, timeout: float,
 ) -> str:
+    active_error = power_error_marker(-17)
     steps = (
         (("SHINU_USER_SHELL_READY",), "test power-probe-child | test pipe-copy",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1", "SHINU_POWER_CHILD_DONE=1", "shinu$ ")),
         (("shinu$ ",), "test power-probe-child &",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
         (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
-         ("sh: reboot failed: -17",), None),
-        (("sh: reboot failed: -17",), "wait", ("shinu$ ",)),
+         (active_error,), None),
+        ((active_error,), "wait", ("shinu$ ",)),
         (("shinu$ ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
     )
@@ -479,6 +480,32 @@ def write_fault_config(source: Path, destination: Path, fault: str) -> Path:
     return destination
 
 
+POWER_ERROR_MESSAGES = {
+    -95: "UEFI ResetSystem is unavailable on this boot path.",
+    -13: "Permission denied: only the initial interactive shell may request system power.",
+    -16: "Another power transition request is already active.",
+    -17: "Power transition refused: other user processes are still active.",
+    -19: "The BSP firmware worker is unavailable.",
+    -110: "The BSP firmware worker did not accept the request before its deadline.",
+    -116: "Timed out acquiring the kernel serialization lock.",
+    -117: "Timed out acquiring the VFS synchronization lock.",
+    -118: "Timed out acquiring the block-device lock.",
+    -19001: "Storage synchronization is unavailable.",
+    -95001: "The writable root device does not support a required durability flush.",
+    -5: "The storage durability flush failed.",
+    -110003: "The storage device did not complete its durability flush before the deadline.",
+    -5001: "Storage write generation changed or remains unflushed after synchronization.",
+    -110001: "An online AP did not acknowledge the power-transition quiescence request.",
+    -110002: "Fatal: an AP did not confirm restoration after power-transition cancellation.",
+    -11001: "The scheduler could not park the power-transition requester.",
+}
+
+
+def power_error_marker(code: int) -> str:
+    message = POWER_ERROR_MESSAGES.get(code, "The scheduler could not park the power-transition requester.")
+    return f"Power transition failed: {message} ({code})"
+
+
 def run_recoverable_fault_scenario(
     qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
     code: Path, template: Path, directory: Path, fault: str, error_code: int,
@@ -488,7 +515,7 @@ def run_recoverable_fault_scenario(
     qemu_esp.install(image, loader, kernel, config)
     vars_image = directory / f"power-{fault}-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
-    error_marker = f"sh: reboot failed: {error_code}"
+    error_marker = power_error_marker(error_code)
     steps = (
         (("SHINU_USER_SHELL_READY",), "reboot", (error_marker, "shinu$ ")),
         ((error_marker, "shinu$ "), "reboot",
@@ -667,7 +694,7 @@ def run_reset_return_fatal_scenario(
 
 
 def run_bios_unsupported_scenario(
-    qemu: str, iso: Path, directory: Path, timeout: float,
+    qemu: str, iso: Path, directory: Path, timeout: float, cpus: int,
 ) -> str:
     image = directory / "bios-unsupported-disk.img"
     qemu_disk.ensure_disk_image(image, 8, 512)
@@ -679,9 +706,9 @@ def run_bios_unsupported_scenario(
         (("Type 'yes' to commit partition metadata and format",), "yes",
          ("SHINU_USER_SHELL_READY",)),
         (("SHINU_USER_SHELL_READY",), "reboot",
-         ("sh: reboot failed: -95", "shinu$ ")),
+         (power_error_marker(-95), "shinu$ ")),
         (("shinu$ ",), "poweroff",
-         ("sh: poweroff failed: -95", "shinu$ ")),
+         (power_error_marker(-95), "shinu$ ")),
         (("shinu$ ",), "exit",
          ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY", "shinu> ")),
         (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "reboot",
@@ -690,7 +717,7 @@ def run_bios_unsupported_scenario(
     )
     log = interactive.run_qemu(
         qemu, iso, image, directory, "bios-unsupported-power",
-        steps, ("shinu> ",), timeout,
+        steps, ("shinu> ",), timeout, cpus=cpus,
     )
     for marker in (
         "SHINU_KERNEL_READY",
@@ -704,8 +731,8 @@ def run_bios_unsupported_scenario(
         raise AssertionError("BIOS boot unexpectedly published a UEFI ResetSystem entry point")
     if "SHINU_POWER_ADMISSION_GATES_CLOSED=1" in log:
         raise AssertionError("BIOS power request changed admission state before rejection")
-    if log.count("sh: reboot failed: -95") != 1 or log.count("sh: poweroff failed: -95") != 1:
-        raise AssertionError("BIOS user shell did not reject both power commands")
+    if log.count(power_error_marker(-95)) != 2:
+        raise AssertionError("BIOS user shell did not return the descriptive unsupported-firmware error")
     if log.count(unsupported) != 2:
         raise AssertionError("BIOS recovery shell did not reject both power commands")
     if log.count("SHINU_POWER_REQUESTER_ON_BSP=1") < 4:
