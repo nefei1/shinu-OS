@@ -1006,11 +1006,8 @@ pub fn sync_bounded(timeout_ticks: u64) -> Result<(), VfsError> {
     }
     let read_only = MOUNT_READ_ONLY.load(Ordering::Acquire);
     let has_unflushed_writes = crate::virtio_blk::has_unflushed_writes();
-    let must_flush = crate::storage_sync_policy::must_flush(
-        mounted,
-        read_only,
-        has_unflushed_writes,
-    );
+    let must_flush =
+        crate::storage_sync_policy::must_flush(mounted, read_only, has_unflushed_writes);
     drop(guard);
 
     if must_flush {
