@@ -248,6 +248,23 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         raise AssertionError(f"{boot_name} did not execute the firmware worker on the BSP")
 
 
+def assert_user_requester_cpu(log: str, cpus: int, name: str) -> None:
+    marker = (
+        "SHINU_POWER_REQUESTER_ON_AP=1"
+        if cpus > 1
+        else "SHINU_POWER_REQUESTER_ON_BSP=1"
+    )
+    if marker not in log:
+        raise AssertionError(
+            f"{name} did not issue its user power request from the expected CPU"
+        )
+
+
+def assert_kernel_requester_bsp(log: str, name: str) -> None:
+    if "SHINU_POWER_REQUESTER_ON_BSP=1" not in log:
+        raise AssertionError(f"{name} did not issue its kernel power request from the BSP")
+
+
 def run_user_power_scenario(
     qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
     name: str, cpus: int, timeout: float, iso: Path | None = None,
@@ -270,6 +287,7 @@ def run_user_power_scenario(
         iso=iso, expected_events={"reboot": "RESET", "poweroff": "SHUTDOWN"},
     )
     assert_smp_markers(log, cpus, name)
+    assert_user_requester_cpu(log, cpus, name)
     assert_boot_markers(log, name)
     if log.count("SHINU_KERNEL_READY") < 2 or log.count("SHINU_USER_SHELL_READY") < 2:
         raise AssertionError(f"{name} did not reach a fresh user-shell boot after guest reset")
@@ -298,6 +316,7 @@ def run_recovery_power_scenario(
         iso=iso, expected_events={"reboot": "RESET", "poweroff": "SHUTDOWN"},
     )
     assert_smp_markers(log, cpus, name)
+    assert_kernel_requester_bsp(log, name)
     assert_boot_markers(log, name)
     if log.count("SHINU_KERNEL_READY") < 2 or log.count("SHINU_RECOVERY_CONSOLE_READY") < 2:
         raise AssertionError(f"{name} did not reboot through the recovery shell")
