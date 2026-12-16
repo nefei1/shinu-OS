@@ -784,7 +784,6 @@ impl DeviceLockGuard {
             _preemption: preemption,
         }
     }
-}
 
     fn acquire_bounded(timeout_ticks: u64) -> Result<Self, BlockError> {
         let preemption = crate::scheduler::PreemptionGuard::new();
