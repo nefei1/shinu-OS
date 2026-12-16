@@ -53,16 +53,17 @@ An AP restoration failure or an unexpected return from `ResetSystem` is not reco
 
 ## Verification
 
-The QEMU/OVMF test suite must prove guest behavior, not host process behavior:
+The QEMU test suite must prove guest behavior, not host process behavior:
 
-- Direct-disk and hybrid-ISO boots.
-- 1, 2, and 4 vCPUs.
+- OVMF direct-disk and hybrid-ISO boots at 1, 2, and 4 vCPUs.
 - `RESET` QMP event with `guest=true`, followed by fresh kernel and user-shell boot markers.
 - `SHUTDOWN` QMP event with `guest=true`, followed by QEMU's stopped state; host termination is cleanup only.
-- User-shell and privileged recovery-shell requests.
+- User-shell requests from an AP and privileged recovery-shell requests from the BSP.
+- A separate SeaBIOS boot verifies that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
 - A persistent JFS file survives a guest reset; first-run provisioning is not repeated; the EFI System Partition remains unchanged.
-- A child process cannot request power control. A live background child causes the parent request to be rejected; after the child exits, a later request succeeds.
-- Fault injection covers worker-unavailable and handoff timeout, lock timeout, storage unavailable, unsupported/failed flush, dirty-generation mismatch, active-process refusal, unsupported firmware, duplicate request, AP-quiescence timeout with successful release, and AP-release timeout entering the fatal path.
+- Pipeline and background child processes cannot request power control. A live child causes the parent request to be rejected; after the child exits, a later request succeeds.
+- Fault injection covers worker-unavailable and handoff timeout, kernel/VFS/block lock timeouts, storage unavailable, unsupported/failed/timed-out flush, dirty-generation mismatch, active-process refusal, unsupported firmware, duplicate request, AP-quiescence timeout with successful release, and AP-release timeout entering the fatal path.
+- AP timeout diagnostics identify the request generation and missing CPU mask.
 
 ## Consequences
 
