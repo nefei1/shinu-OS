@@ -51,6 +51,9 @@ pub enum PowerTestFault {
     UnsupportedFirmware = 11,
     DuplicateRequest = 12,
     ResetSystemReturns = 13,
+    VfsLockTimeout = 14,
+    BlockLockTimeout = 15,
+    FlushTimeout = 16,
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -448,12 +451,21 @@ fn process_request() {
         return;
     }
     #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::VfsLockTimeout)
+        || take_test_fault(PowerTestFault::BlockLockTimeout)
+    {
+        finish(generation, PowerError::LockTimeout);
+        return;
+    }
+    #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::FlushUnsupported) {
         finish(generation, PowerError::FlushUnsupported);
         return;
     }
     #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::FlushFailed) {
+    if take_test_fault(PowerTestFault::FlushFailed)
+        || take_test_fault(PowerTestFault::FlushTimeout)
+    {
         finish(generation, PowerError::FlushFailed);
         return;
     }
