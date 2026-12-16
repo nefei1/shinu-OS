@@ -926,7 +926,6 @@ mod vfs_publication;
 #[path = "../../../src/vfs_temporary.rs"]
 mod vfs_temporary;
 
-
 #[cfg(test)]
 #[test]
 fn writable_root_requires_flush_even_when_no_writes_are_dirty() {
