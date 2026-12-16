@@ -733,10 +733,16 @@ def run_bios_unsupported_scenario(
         raise AssertionError("BIOS power request changed admission state before rejection")
     if log.count(power_error_marker(-95)) != 2:
         raise AssertionError("BIOS user shell did not return the descriptive unsupported-firmware error")
-    if log.count(unsupported) != 2:
-        raise AssertionError("BIOS recovery shell did not reject both power commands")
-    if log.count("SHINU_POWER_REQUESTER_ON_BSP=1") < 4:
-        raise AssertionError("BIOS user and recovery shells did not issue requests from the BSP")
+    if log.count(unsupported) != 4:
+        raise AssertionError("BIOS user and recovery shells did not return the same unsupported diagnostic")
+    if cpus == 1:
+        if log.count("SHINU_POWER_REQUESTER_ON_BSP=1") < 4:
+            raise AssertionError("BSP-only BIOS boot did not issue all power requests from the BSP")
+    elif (
+        log.count("SHINU_POWER_REQUESTER_ON_AP=1") < 2
+        or log.count("SHINU_POWER_REQUESTER_ON_BSP=1") < 2
+    ):
+        raise AssertionError("BIOS user shell must request from an AP and recovery shell from the BSP")
     qemu_disk.validate_existing_image(image)
     return log
 
