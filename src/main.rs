@@ -394,6 +394,9 @@ fn power_test_fault_requested() -> Option<power::PowerTestFault> {
                     "unsupported-firmware" => power::PowerTestFault::UnsupportedFirmware,
                     "duplicate-request" => power::PowerTestFault::DuplicateRequest,
                     "reset-system-returns" => power::PowerTestFault::ResetSystemReturns,
+                    "vfs-lock-timeout" => power::PowerTestFault::VfsLockTimeout,
+                    "block-lock-timeout" => power::PowerTestFault::BlockLockTimeout,
+                    "flush-timeout" => power::PowerTestFault::FlushTimeout,
                     _ => return None,
                 })
             })
