@@ -1352,9 +1352,9 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         return false;
     }
 
-    // The three pre-created kernel task slots (including the privileged
-    // recovery-shell context) remain BSP-only. The user shell, test process,
-    // and up to three workers fit the fixed eight-slot task table.
+    // Four kernel task slots (the bootstrap/recovery context, two scheduler
+    // workers, and the BSP firmware worker) remain BSP-only. The user shell,
+    // test process, and up to three workers fit the fixed nine-slot task table.
     let worker_count = online_cpus.saturating_sub(1).max(2).min(MAX_SMP_WORKERS);
     let required_mask = (1u64 << worker_count) - 1;
     let parent_pid = shinu_userland::getpid();
