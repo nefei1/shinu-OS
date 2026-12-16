@@ -2987,6 +2987,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         serial_write(b"\r\n");
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::initialize_test_ap_tasks().is_err() {
+        fail_storage_self_test(b"could not initialize AP power safe-point test tasks");
+    }
+
     let user_shell_outcome = match storage_outcome {
         StorageStartupOutcome::ExistingRoot | StorageStartupOutcome::ProvisionedRoot
             if bootstrap_outcome != BootstrapStartupOutcome::Failed =>
