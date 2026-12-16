@@ -371,6 +371,33 @@ def run_ap_release_fatal_scenario(
     return log
 
 
+def run_duplicate_request_scenario(
+    qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
+    code: Path, template: Path, directory: Path, cpus: int, timeout: float,
+) -> str:
+    config = write_fault_config(
+        base_config, directory / "power-duplicate-request.conf", "duplicate-request"
+    )
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / "power-duplicate-request-vars.fd"
+    qemu_uefi.prepare_vars(template, vars_image)
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "reboot",
+         ("SHINU_POWER_DUPLICATE_REQUEST_REJECTED=1",
+          "SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, "power-duplicate-request",
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_FAULT_INJECTION_REQUESTED=1" not in log:
+        raise AssertionError("duplicate-request test did not arm its fault injection")
+    assert_boot_markers(log, "power-duplicate-request")
+    if log.count("SHINU_KERNEL_READY") < 2:
+        raise AssertionError("outer request did not complete after rejecting the duplicate")
+    return log
+
+
 def run_reset_return_fatal_scenario(
     qemu: str, image: Path, loader: Path, kernel: Path, base_config: Path,
     code: Path, template: Path, directory: Path, cpus: int, timeout: float,
@@ -469,13 +496,16 @@ def main() -> int:
                 ("dirty-generation-mismatch", -5001),
                 ("other-user-processes-active", -17),
                 ("unsupported-firmware", -95),
-                ("duplicate-request", -16),
             )
             for fault, error_code in recoverable_faults:
                 run_recoverable_fault_scenario(
                     args.qemu, args.image, args.loader, args.kernel, args.config,
                     code, template, directory, fault, error_code, args.cpus, args.timeout,
                 )
+            run_duplicate_request_scenario(
+                args.qemu, args.image, args.loader, args.kernel, args.config,
+                code, template, directory, args.cpus, args.timeout,
+            )
             run_reset_return_fatal_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
