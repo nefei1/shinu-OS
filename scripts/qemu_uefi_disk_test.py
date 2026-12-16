@@ -304,7 +304,7 @@ def run_active_process_scenario(
     cpus: int, timeout: float,
 ) -> str:
     steps = (
-        (("SHINU_USER_SHELL_READY",), "test power-probe-child | cat",
+        (("SHINU_USER_SHELL_READY",), "test power-probe-child | test pipe-copy",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1", "SHINU_POWER_CHILD_DONE=1", "shinu$ ")),
         (("shinu$ ",), "test power-probe-child &",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
