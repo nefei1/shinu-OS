@@ -330,7 +330,7 @@ fn submit(
         if submit(action, requester, waiter) != Err(PowerError::RequestAlreadyActive) {
             crate::halt();
         }
-        crate::serial_write(b"SHINU_POWER_DUPLICATE_REQUEST_REJECTED=1\\r\\n");
+        crate::serial_write(b"SHINU_POWER_DUPLICATE_REQUEST_REJECTED=1\r\n");
     }
 
     if !wake_worker() {
