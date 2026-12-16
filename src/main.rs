@@ -65,6 +65,7 @@ mod pipes;
 mod power;
 mod process;
 mod scheduler;
+mod storage_sync_policy;
 mod shell;
 mod smp;
 mod smp_validation;
