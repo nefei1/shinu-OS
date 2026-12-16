@@ -44,13 +44,13 @@ This register contains concrete liabilities that create a measurable maintenance
 
 ## TD-006 — UEFI power-transition lifecycle verification
 
-- **Location:** `src/power.rs`, `src/smp.rs`, `src/scheduler.rs`, `src/kernel_lock.rs`, `src/vfs.rs`, `src/virtio_blk.rs`, `src/uefi_runtime.rs`, and the QEMU/OVMF test harness.
-- **Cause:** The earlier implementation had a validated Runtime Services pointer but no safe process-context path to invoke it. The feature branch now adds a BSP-pinned worker, a generation-tagged request/result mailbox, a non-inheritable initial-shell capability, process/storage admission gates, bounded VFS/block flush, AP quiescence/release, and fail-closed firmware entry.
-- **Impact:** The implementation is designed to reject unsupported firmware, unauthorized children, concurrent requests, active sibling processes, storage failures, worker handoff failures, and AP timeouts before an unsafe firmware call. An AP restoration failure or unexpected `ResetSystem` return remains fatal by design.
+- **Location:** `src/power.rs`, `src/main.rs`, `src/smp.rs`, `src/apic.rs`, `src/interrupts.rs`, `src/scheduler.rs`, `src/kernel_lock.rs`, `src/vfs.rs`, `src/virtio_blk.rs`, `src/block.rs`, `src/syscall.rs`, `src/shell.rs`, `src/uefi_runtime.rs`, and the QEMU test harness.
+- **Cause:** The earlier implementation had a validated Runtime Services pointer but no safe process-context path to invoke it. The feature branch now adds a BSP-pinned worker with lost-wakeup-safe idle handoff, a generation-tagged request/result mailbox, a non-inheritable initial-shell capability, process/storage admission gates, bounded VFS/block flush, AP quiescence/release, and a preemption-pinned final BSP validation before firmware entry.
+- **Impact:** The implementation rejects unsupported firmware, unauthorized pipeline/background children, concurrent requests, active sibling processes, storage failures, phase-specific lock/flush timeouts, worker handoff failures, and AP timeouts before an unsafe firmware call. An AP restoration failure or unexpected `ResetSystem` return remains fatal by design.
 - **Priority:** high.
 - **Dependencies:** ADR 0009 runtime-services mapping, ADR 0015 physical-mode virtual-address transition, ADR 0016 lifecycle decision, and CON-03.
-- **Remediation direction:** Complete the QEMU/OVMF matrix for direct-disk and hybrid-ISO boots at 1/2/4 vCPUs. Verify QMP guest `RESET` and `SHUTDOWN` events, JFS persistence, ESP immutability, real active-child refusal and unauthorized-child rejection, and injected worker/storage/AP cancellation failures. Run the full required CI only after the entire brief is implemented.
-- **Status:** implementation present on `feature/uefi-power-transition`; open pending full CI and QEMU/OVMF verification. Do not close until all required checks pass.
+- **Remediation direction:** Complete the QEMU/OVMF matrix for direct-disk and hybrid-ISO boots at 1/2/4 vCPUs. Verify guest-originated QMP `RESET` and `SHUTDOWN` events, JFS persistence, ESP immutability, pipeline/background child authorization, active-child refusal, and injected worker/storage/AP cancellation failures. Verify SeaBIOS rejects both commands in both shells while remaining usable. Run the full required CI only after the entire brief is implemented.
+- **Status:** implementation present on `feature/uefi-power-transition`; open pending full CI and QEMU/OVMF/SeaBIOS verification. Do not close until all required checks pass.
 
 ## TD-005 — No persistent intent/recovery protocol for compound file publication
 
