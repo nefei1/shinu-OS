@@ -178,6 +178,7 @@ def _add_fat32_root_partition(path: Path) -> None:
     backup_entries = backup_header - GPT_ENTRY_SECTORS
     with path.open("r+b") as image:
         entries, first_usable, last_usable = _validate_gpt(image, total_sectors)
+        entries = bytearray(entries)
         header = _read_sector(image, 1)
         disk_guid = header[56:72]
         esp = entries[:GPT_ENTRY_SIZE]
@@ -260,7 +261,7 @@ def validate_fat32_root_image(path: Path) -> None:
         partition_sectors = root_end - root_start + 1
         boot = _read_sector(image, root_start)
         if (
-            boot[510:512] != b"\\x55\\xaa"
+            boot[510:512] != b"\x55\xaa"
             or boot[71:82] != b"SHINU ROOT "
             or boot[82:90] != b"FAT32   "
         ):
