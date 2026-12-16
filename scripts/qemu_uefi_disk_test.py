@@ -328,6 +328,60 @@ def run_ap_safe_point_scenario(
     return log
 
 
+def run_fat32_root_power_scenario(
+    qemu: str, loader: Path, kernel: Path, base_config: Path,
+    code: Path, vars_template: Path, directory: Path, timeout: float,
+) -> str:
+    fault = "flush-unsupported"
+    config = write_fault_config(base_config, directory / "fat32-root.conf", fault)
+    image = directory / "fat32-root-power.img"
+    qemu_disk.ensure_fat32_root_image(image, 8, 512)
+    qemu_disk.validate_fat32_root_image(image)
+    qemu_esp.install(image, loader, kernel, config)
+    vars_image = directory / "fat32-root-power-vars.fd"
+    qemu_uefi.prepare_vars(vars_template, vars_image)
+    offset, esp_size, _ = qemu_esp._read_gpt(image)
+    esp_before = hash_esp(image, offset, esp_size)
+
+    steps = (
+        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), 
+         "write /power-test-marker FAT32_POWER_PERSISTED",
+         ("SHINU_SHELL_WRITE_OK", "shinu> ")),
+        (("shinu> ",), "reboot",
+         (
+             "Power transition failed: " + POWER_ERROR_MESSAGES[-95001],
+             "SHINU_POWER_ADMISSION_OPEN=1",
+             "shinu> ",
+         )),
+        (("shinu> ",), "reboot",
+         ("SHINU_KERNEL_READY", "SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "RESET"),
+        (("SHINU_RECOVERY_CONSOLE_READY", "shinu> "), "cat /power-test-marker",
+         ("FAT32_POWER_PERSISTED", "shinu> ")),
+    )
+    name = "fat32-root-power-durability"
+    log = run_boot(
+        qemu, image, code, vars_image, directory, name,
+        steps, (), timeout, 1,
+    )
+    assert_smp_markers(log, 1, name)
+    assert_kernel_requester_bsp(log, name)
+    if log.count("SHINU_KERNEL_READY") < 2:
+        raise AssertionError("FAT32 root power test did not reboot successfully")
+    if log.count("SHINU_VFS_FAT32_READY") < 2:
+        raise AssertionError("kernel did not mount the FAT32 root on both boots")
+    if "SHINU_POWER_STORAGE_FLUSH_COMPLETE=1" not in log:
+        raise AssertionError("successful FAT32-root power transition did not complete a flush")
+    if "FAT32_POWER_PERSISTED" not in log:
+        raise AssertionError("FAT32 root data did not persist across the successful reboot")
+    if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
+        raise AssertionError("failed FAT32-root flush did not reopen admission")
+    qemu_disk.validate_fat32_root_image(image)
+    offset, esp_size, _ = qemu_esp._read_gpt(image)
+    if hash_esp(image, offset, esp_size) != esp_before:
+        raise AssertionError("FAT32-root power transition modified the EFI System Partition")
+    return log
+
+
 def run_recovery_power_scenario(
     qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
     name: str, cpus: int, timeout: float, iso: Path | None = None,
@@ -831,6 +885,10 @@ def main() -> int:
             run_reset_return_fatal_scenario(
                 args.qemu, args.image, args.loader, args.kernel, args.config,
                 code, template, directory, args.cpus, args.timeout,
+            )
+            run_fat32_root_power_scenario(
+                args.qemu, args.loader, args.kernel, args.config,
+                code, template, directory, args.timeout,
             )
 
         # These failures are part of the shared shell contract and run with
