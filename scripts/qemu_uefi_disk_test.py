@@ -291,8 +291,10 @@ def run_user_power_scenario(
     assert_boot_markers(log, name)
     if log.count("SHINU_KERNEL_READY") < 2 or log.count("SHINU_USER_SHELL_READY") < 2:
         raise AssertionError(f"{name} did not reach a fresh user-shell boot after guest reset")
-    if "durable" not in log:
-        raise AssertionError(f"{name} did not preserve the user file across guest reset")
+    if "durableshinu$ " not in log:
+        raise AssertionError(
+            f"{name} did not preserve the exact user-file bytes across guest reset"
+        )
     if log.count("SHINU_VFS_JFS_PROVISIONED") != 1:
         raise AssertionError(f"{name} repeated first-run provisioning after guest reset")
     return log
@@ -371,6 +373,8 @@ def run_fat32_root_power_scenario(
         raise AssertionError("kernel did not mount the FAT32 root on both boots")
     if "SHINU_POWER_ADMISSION_OPEN=1" not in log:
         raise AssertionError("failed FAT32-root flush did not reopen admission")
+    if "FAT32_POWER_PERSISTED\\r\\nSHINU_SHELL_CAT_OK\\r\\n" not in log:
+        raise AssertionError("FAT32 root file bytes changed across the successful guest reset")
     qemu_disk.validate_fat32_root_image(image)
     offset, esp_size, _ = qemu_esp._read_gpt(image)
     if hash_esp(image, offset, esp_size) != esp_before:
