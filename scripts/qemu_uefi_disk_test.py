@@ -218,7 +218,7 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         "SHINU_VFS_JFS_READY",
         "SHINU_USER_SHELL_STARTED",
         "SHINU_USER_SHELL_READY",
-        "SHINU_POWER_WORKER_BSP=1",
+        "SHINU_POWER_WORKER_BSP_PINNED=1",
     ):
         if marker not in log:
             raise AssertionError(
@@ -232,6 +232,15 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         )
     ):
         raise AssertionError(f"{boot_name} did not complete userland bootstrap")
+    if not any(
+        name in boot_name
+        for name in (
+            "worker-unavailable",
+            "worker-handoff-timeout",
+            "unsupported-firmware",
+        )
+    ) and "SHINU_POWER_WORKER_RUNNING_ON_BSP=1" not in log:
+        raise AssertionError(f"{boot_name} did not execute the firmware worker on the BSP")
 
 
 def run_user_power_scenario(
