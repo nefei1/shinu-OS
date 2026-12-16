@@ -296,15 +296,13 @@ pub fn handle_ipi() {
         if local.state() == CpuState::Online {
             let index = local.logical_id as usize;
             #[cfg(feature = "smp-test-hooks")]
-            let stale_power_ipi_test_ack = if index > 0
-                && index < MAX_CPUS
-                && POWER_GENERATION.load(Ordering::Acquire) == 0
-            {
-                let bit = 1u64 << index;
-                STALE_POWER_IPI_PENDING_MASK.fetch_and(!bit, Ordering::AcqRel) & bit != 0
-            } else {
-                false
-            };
+            let stale_power_ipi_test_ack =
+                if index > 0 && index < MAX_CPUS && POWER_GENERATION.load(Ordering::Acquire) == 0 {
+                    let bit = 1u64 << index;
+                    STALE_POWER_IPI_PENDING_MASK.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+                } else {
+                    false
+                };
             if index > 0
                 && index < MAX_CPUS
                 && POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0
