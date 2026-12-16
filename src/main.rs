@@ -401,6 +401,10 @@ fn power_test_fault_requested() -> Option<power::PowerTestFault> {
                     "block-lock-timeout" => power::PowerTestFault::BlockLockTimeout,
                     "flush-timeout" => power::PowerTestFault::FlushTimeout,
                     "worker-result-timeout" => power::PowerTestFault::WorkerResultTimeout,
+                    "ap-lock-safe-point" => power::PowerTestFault::ApLockSafePoint,
+                    "ap-nested-interrupt-safe-point" => {
+                        power::PowerTestFault::ApNestedInterruptSafePoint
+                    }
                     _ => return None,
                 })
             })
@@ -1643,7 +1647,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
-    if active_tasks != 4 || terminated_tasks != 1 || task_capacity != 8 {
+    if active_tasks != 4 || terminated_tasks != 1 || task_capacity != 9 {
         fail(b"kernel task accounting self-test failed");
     }
 
