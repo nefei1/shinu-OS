@@ -3308,7 +3308,7 @@ fn power_probe_child() -> i64 {
         let _ = write_all(STDERR, b"SHINU_POWER_CHILD_AUTHORIZATION_FAILED\n");
         return 270;
     }
-    if shinu_userland::sleep_millis(5_000) != 0 {
+    if shinu_userland::sleep_millis(8_000) != 0 {
         let _ = write_all(STDERR, b"SHINU_POWER_CHILD_SLEEP_FAILED\n");
         return 271;
     }
