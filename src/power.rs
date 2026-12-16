@@ -7,6 +7,8 @@ const STATE_RESERVED: u8 = 1;
 const STATE_QUEUED: u8 = 2;
 const STATE_RUNNING: u8 = 3;
 const STATE_COMPLETING: u8 = 4;
+#[cfg(feature = "smp-test-hooks")]
+const STATE_HANDOFF_SUPPRESSED: u8 = 5;
 
 const ACTION_REBOOT: u8 = 1;
 const ACTION_POWEROFF: u8 = 2;
@@ -269,14 +271,6 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
 }
 
 fn wake_worker() -> bool {
-    #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::WorkerUnavailable) {
-        return false;
-    }
-    #[cfg(feature = "smp-test-hooks")]
-    if take_test_fault(PowerTestFault::WorkerHandoffTimeout) {
-        return true;
-    }
     if !WORKER_READY.load(Ordering::Acquire) {
         return false;
     }
@@ -325,6 +319,17 @@ fn submit(
         return Err(PowerError::RequestAlreadyActive);
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if take_test_fault(PowerTestFault::WorkerUnavailable) {
+        STATE.store(STATE_IDLE, Ordering::Release);
+        drop(guard);
+        return Err(PowerError::WorkerUnavailable);
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    let suppress_handoff = take_test_fault(PowerTestFault::WorkerHandoffTimeout);
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let suppress_handoff = false;
+
     let generation = match NEXT_GENERATION.fetch_update(
         Ordering::AcqRel,
         Ordering::Acquire,
@@ -346,7 +351,15 @@ fn submit(
     REQUESTER_GENERATION.store(waiter.map_or(0, scheduler::TaskId::generation), Ordering::Relaxed);
     RESULT_CODE.store(RESULT_PENDING, Ordering::Relaxed);
     RESULT_GENERATION.store(0, Ordering::Relaxed);
-    STATE.store(STATE_QUEUED, Ordering::Release);
+    #[cfg(feature = "smp-test-hooks")]
+    let queued_state = if suppress_handoff {
+        STATE_HANDOFF_SUPPRESSED
+    } else {
+        STATE_QUEUED
+    };
+    #[cfg(not(feature = "smp-test-hooks"))]
+    let queued_state = STATE_QUEUED;
+    STATE.store(queued_state, Ordering::Release);
     drop(guard);
 
     #[cfg(feature = "smp-test-hooks")]
@@ -357,7 +370,7 @@ fn submit(
         crate::serial_write(b"SHINU_POWER_DUPLICATE_REQUEST_REJECTED=1\r\n");
     }
 
-    if !wake_worker() {
+    if !suppress_handoff && !wake_worker() {
         if STATE.compare_exchange(STATE_QUEUED, STATE_IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             REQUESTER_WAITABLE.store(false, Ordering::Release);
             return Err(PowerError::WorkerUnavailable);
@@ -397,6 +410,27 @@ fn submit(
                         Ordering::AcqRel,
                         Ordering::Acquire,
                     ).is_ok()
+                {
+                    REQUESTER_WAITABLE.store(false, Ordering::Release);
+                    return Err(PowerError::WorkerHandoffTimeout);
+                }
+            }
+            #[cfg(feature = "smp-test-hooks")]
+            STATE_HANDOFF_SUPPRESSED => {
+                let accepted = scheduler::wait_for_power_transition(
+                    WORKER_HANDOFF_TICKS,
+                    || STATE.load(Ordering::Acquire) != STATE_HANDOFF_SUPPRESSED,
+                )
+                .unwrap_or_else(|_| crate::halt());
+                if !accepted
+                    && STATE
+                        .compare_exchange(
+                            STATE_HANDOFF_SUPPRESSED,
+                            STATE_IDLE,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
                 {
                     REQUESTER_WAITABLE.store(false, Ordering::Release);
                     return Err(PowerError::WorkerHandoffTimeout);
