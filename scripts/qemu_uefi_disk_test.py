@@ -280,6 +280,34 @@ def run_recovery_power_scenario(
     return log
 
 
+def run_active_process_scenario(
+    qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
+    cpus: int, timeout: float,
+) -> str:
+    steps = (
+        (("SHINU_USER_SHELL_READY",), "/bin/test.elf power-probe-child &",
+         ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
+        (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
+         ("sh: reboot failed: -17",), None),
+        (("sh: reboot failed: -17",), "wait", ("exit status: 0", "shinu$ ")),
+        (("shinu$ ",), "reboot",
+         ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
+    )
+    log = run_boot(
+        qemu, image, code, vars_image, directory, "direct-disk-active-child",
+        steps, (), timeout, cpus,
+    )
+    if "SHINU_POWER_CHILD_DONE=1" not in log:
+        raise AssertionError("power probe child did not finish before the parent retried")
+    if "SHINU_POWER_CHILD_AUTHORIZATION_FAILED" in log:
+        raise AssertionError("a child process unexpectedly received power-transition authority")
+    assert_smp_markers(log, cpus, "direct-disk-active-child")
+    assert_boot_markers(log, "direct-disk-active-child")
+    if log.count("SHINU_KERNEL_READY") < 2:
+        raise AssertionError("parent shell did not recover and complete the subsequent guest reset")
+    return log
+
+
 def write_fault_config(source: Path, destination: Path, fault: str) -> Path:
     text = source.read_text()
     if "cmdline:" in text:
@@ -380,6 +408,13 @@ def main() -> int:
             args.qemu, args.image, code, args.vars_image, directory,
             "direct-disk-user", args.cpus, args.timeout,
         )
+        if args.cpus == 1:
+            active_vars = directory / "direct-active-child-vars.fd"
+            qemu_uefi.prepare_vars(template, active_vars)
+            run_active_process_scenario(
+                args.qemu, args.image, code, active_vars, directory,
+                args.cpus, args.timeout,
+            )
         qemu_disk.validate_existing_image(args.image)
         offset, esp_size, _ = qemu_esp._read_gpt(args.image)
         if hash_esp(args.image, offset, esp_size) != esp_before:
