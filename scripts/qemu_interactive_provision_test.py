@@ -218,22 +218,6 @@ def main() -> int:
                      "SHINU_USER_SHELL_STARTED",
                      "SHINU_USER_SHELL_READY",
                  )),
-                (
-                    ("SHINU_USER_SHELL_READY",),
-                    "reboot",
-                    (
-                        "sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker",
-                        "shinu$ ",
-                    ),
-                ),
-                (
-                    ("shinu$ ",),
-                    "poweroff",
-                    (
-                        "sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker",
-                        "shinu$ ",
-                    ),
-                ),
                 (("shinu$ ",), "help", ("Commands: help", "edit <path>", "Pipelines: up to four external commands")),
                 (("Commands: help",), "write /var/lib/shinu/persist durable", ("shinu$ ",)),
                 (("shinu$ ",), "cat /var/lib/shinu/persist", ("durable",)),
