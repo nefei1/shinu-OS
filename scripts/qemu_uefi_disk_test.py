@@ -164,7 +164,21 @@ def run_boot(
             press_key(stream, "ret")
 
             if event_name is not None:
-                wait_for_qmp_event(connection, stream, event_name, timeout, guest=True)
+                try:
+                    wait_for_qmp_event(connection, stream, event_name, timeout, guest=True)
+                except (TimeoutError, RuntimeError, AssertionError) as error:
+                    def diagnostic_tail(path: Path) -> str:
+                        if not path.exists():
+                            return "<log file was not created>"
+                        lines = path.read_text(errors="replace").splitlines()
+                        return "\\n".join(lines[-120:])
+
+                    raise RuntimeError(
+                        f"{name}: command {input_text!r} did not produce the expected "
+                        f"guest QMP event {event_name}: {error}\\n"
+                        f"--- serial log tail ({log}) ---\\n{diagnostic_tail(log)}\\n"
+                        f"--- QEMU debug log tail ({debug}) ---\\n{diagnostic_tail(debug)}"
+                    ) from error
                 if event_name == "SHUTDOWN":
                     wait_for_qmp_event(connection, stream, "STOP", timeout)
                     status = qmp_command(stream, "query-status")
