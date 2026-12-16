@@ -284,7 +284,7 @@ def write_fault_config(source: Path, destination: Path, fault: str) -> Path:
     text = source.read_text()
     if "cmdline:" in text:
         raise RuntimeError("power fault test requires a base Limine config without cmdline")
-    destination.write_text(text.rstrip() + f"\\ncmdline: shinu.power-test={fault}\\n")
+    destination.write_text(text.rstrip() + f"\ncmdline: shinu.power-test={fault}\n")
     return destination
 
 
