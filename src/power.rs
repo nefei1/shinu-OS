@@ -153,6 +153,9 @@ pub fn request_user(reboot: bool) -> Result<(), PowerError> {
     if !scheduler::current_user_has_power_capability() {
         return Err(PowerError::Unauthorized);
     }
+    // Reap exited children before the worker evaluates the active-process gate.
+    // Temporary-file cleanup remains an ordinary pre-transition mutation.
+    scheduler::reap_terminated_tasks();
     let requester = scheduler::current_user_task_id().ok_or(PowerError::Unauthorized)?;
     submit(
         if reboot { Action::Reboot } else { Action::Poweroff },
