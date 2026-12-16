@@ -1839,6 +1839,55 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
     result
 }
 
+/// Creates an isolated kernel test task pinned to a selected online CPU.
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn spawn_test_task_on_cpu(
+    entry: ThreadEntry,
+    argument: usize,
+    owner_cpu: usize,
+) -> Result<TaskId, SchedulerError> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        if !state.initialized || !crate::smp::scheduler_online(owner_cpu) {
+            Err(SchedulerError::NotInitialized)
+        } else {
+            match find_available_task_slot(state) {
+                None => Err(SchedulerError::TaskCapacityReached),
+                Some(slot) => {
+                    let task = &mut state.tasks[slot];
+                    match task.generation.checked_add(1) {
+                        None => Err(SchedulerError::TaskGenerationExhausted),
+                        Some(generation) => {
+                            let _ = release_user_resources(state, slot);
+                            let task = &mut state.tasks[slot];
+                            if prepare_task(task, entry, argument) {
+                                task.owner_cpu = owner_cpu;
+                                task.generation = generation;
+                                Ok(TaskId { slot, generation })
+                            } else {
+                                Err(SchedulerError::InvalidTaskStack)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+
+    result
+}
+
 /// Publishes a fully prepared user address space as a schedulable task.
 ///
 /// All page allocation and mapping is completed before the task becomes visible
