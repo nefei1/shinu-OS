@@ -261,11 +261,10 @@ pub fn request_user(reboot: bool) -> Result<(), PowerError> {
         return Err(PowerError::Unauthorized);
     }
     #[cfg(feature = "smp-test-hooks")]
-    if smp::current_cpu_index().is_some_and(|cpu| cpu > 0) {
-        crate::serial_write(b"SHINU_POWER_REQUESTER_ON_AP=1\\r\\n");
-    } else {
-        #[cfg(feature = "smp-test-hooks")]
-        crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\\r\\n");
+    match smp::current_cpu_index() {
+        Some(cpu) if cpu > 0 => crate::serial_write(b"SHINU_POWER_REQUESTER_ON_AP=1\r\n"),
+        Some(_) => crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\r\n"),
+        None => crate::serial_write(b"SHINU_POWER_REQUESTER_CPU_UNKNOWN=1\r\n"),
     }
     // The power syscall deliberately bypasses ordinary syscall dispatch and
     // must not enter an unbounded reaper/lock path before publishing its request.
@@ -284,7 +283,7 @@ pub fn request_kernel(reboot: bool) -> Result<(), PowerError> {
         return Err(PowerError::Unauthorized);
     }
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\\r\\n");
+    crate::serial_write(b"SHINU_POWER_REQUESTER_ON_BSP=1\r\n");
     let waiter = scheduler::current_task_id().ok_or(PowerError::SchedulerUnavailable)?;
     submit(
         if reboot { Action::Reboot } else { Action::Poweroff },
