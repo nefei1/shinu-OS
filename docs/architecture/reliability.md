@@ -23,7 +23,7 @@ This document records the failure guarantees exercised by the current QEMU/host 
 2. Reset completion is accepted only after the transport reads status zero within the finite reset poll limit. A timeout or inaccessible status register is an unconfirmed reset.
 3. An unconfirmed reset retains every DMA region the device could still access. Do not retry I/O or automatically reinitialize that device.
 4. A TLB timeout is not permission to free frames. Quarantine persists until the relevant remote access is proven impossible.
-5. Kernel fault injection is compiled only with smp-test-hooks; the TLB userland trigger is compiled only with qemu-self-test and embedded only in dedicated SMP fault-test images. Normal make image, kernel, userland bundle, and ISO exclude these fault entry points; CI scans the normal kernel, normal test.elf, and ISO.
+5. Kernel fault injection and the deliberate #UD exception trigger are compiled only with smp-test-hooks; the TLB userland trigger is compiled only with qemu-self-test and embedded only in dedicated SMP fault-test images. Normal make image, kernel, userland bundle, and ISO exclude these fault entry points; CI scans the normal kernel, normal test.elf, and ISO.
 6. ESP multi-file publication and process-owned file publication are not power-loss atomic. The current staging/recovery behavior must not be described as a durable multi-file transaction.
 
 ## Commands and CI evidence
