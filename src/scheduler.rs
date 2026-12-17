@@ -2111,6 +2111,25 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// frames are zero-filled first, which supplies the required zero-filled
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
+#[cfg(feature = "smp-test-hooks")]
+pub fn elf_allocation_failure_self_test(program: &[u8]) -> bool {
+    if elf::parse(program).is_err() {
+        return false;
+    }
+
+    let pages_before = memory::allocated_page_count();
+    let tasks_before = task_counts();
+    memory::set_allocation_failure_after_for_test(2);
+    let result = spawn_elf(program, &[]);
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+
+    matches!(
+        result,
+        Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
+    ) && memory::allocated_page_count() == pages_before
+        && task_counts() == tasks_before
+}
+
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
     spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty(), false)
         .map(|(task_id, _)| task_id)
