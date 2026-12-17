@@ -1310,6 +1310,30 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             // Wake the exact parent waiter at the point the child becomes
             // terminal. Do not rely solely on a later timer scan: the parent
             // may be the only runnable task on this CPU after a nested wait.
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested() {
+                crate::serial_write_raw(b"SHINU_TLB_TEST_PARENT current_slot=");
+                crate::serial_write_u64_raw(current as u64);
+                match state.tasks[current].parent {
+                    Some(parent_id) => {
+                        crate::serial_write_raw(b" parent_slot=");
+                        crate::serial_write_u64_raw(parent_id.slot as u64);
+                        crate::serial_write_raw(b" parent_valid=");
+                        crate::serial_write_u64_raw((parent_id.slot < state.task_count
+                            && state.tasks[parent_id.slot].generation == parent_id.generation) as u64);
+                        if parent_id.slot < state.task_count {
+                            crate::serial_write_raw(b" parent_waiting=");
+                            crate::serial_write_u64_raw((state.tasks[parent_id.slot].state == TaskState::Waiting) as u64);
+                            crate::serial_write_raw(b" wait_matches=");
+                            crate::serial_write_u64_raw((state.tasks[parent_id.slot].waiting_for == Some(exiting_id)) as u64);
+                            crate::serial_write_raw(b" parent_cpu=");
+                            crate::serial_write_u64_raw(state.tasks[parent_id.slot].owner_cpu as u64);
+                        }
+                    }
+                    None => crate::serial_write_raw(b" parent=none"),
+                }
+                crate::serial_write_raw(b"\\r\\n");
+            }
             if let Some(parent_id) = state.tasks[current].parent {
                 if parent_id.slot < state.task_count
                     && state.tasks[parent_id.slot].generation == parent_id.generation
