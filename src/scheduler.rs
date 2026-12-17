@@ -1354,6 +1354,29 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             // Wake the exact parent waiter at the point the child becomes
             // terminal. Do not rely solely on a later timer scan: the parent
             // may be the only runnable task on this CPU after a nested wait.
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested() {
+                let parent = state.tasks[current].parent;
+                crate::serial_write_raw(b"SHINU_TLB_EXIT_REL current=");
+                crate::serial_write_u64_raw(current as u64);
+                crate::serial_write_raw(b" parent=");
+                crate::serial_write_u64_raw(parent.map_or(usize::MAX, |id| id.slot) as u64);
+                crate::serial_write_raw(b" waiter=");
+                crate::serial_write_u64_raw(state.tasks[current].waiting_for.map_or(usize::MAX, |id| id.slot) as u64);
+                if let Some(parent_id) = parent {
+                    if parent_id.slot < state.task_count {
+                        crate::serial_write_raw(b" parent_state=");
+                        crate::serial_write_u64_raw(match state.tasks[parent_id.slot].state {
+                            TaskState::Empty => 0, TaskState::Ready => 1, TaskState::Running => 2,
+                            TaskState::Waiting => 3, TaskState::WaitingIpc => 4, TaskState::Sleeping => 5,
+                            TaskState::WaitingPower => 6, TaskState::Terminated => 7,
+                        });
+                        crate::serial_write_raw(b" parent_waiter=");
+                        crate::serial_write_u64_raw(state.tasks[parent_id.slot].waiting_for.map_or(usize::MAX, |id| id.slot) as u64);
+                    }
+                }
+                crate::serial_write_raw(b"\\r\\n");
+            }
             if let Some(parent_id) = state.tasks[current].parent {
                 if parent_id.slot < state.task_count
                     && state.tasks[parent_id.slot].generation == parent_id.generation
