@@ -2847,6 +2847,17 @@ fn run_user_shell_if_available() -> UserShellOutcome {
     scheduler::reset_input_wait_verification();
     scheduler::reset_ipc_wait_verification();
     let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
+    // The dedicated TLB-timeout fixture must keep the shell parent on the
+    // BSP and quarantine an AP. A failed BSP cannot provide the timer/reaper
+    // progress needed to resume the shell after its test command exits.
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::smp::tlb_ack_timeout_test_requested()
+        && !scheduler::arm_next_user_spawn_on_current_cpu()
+    {
+        serial_write(b"Unable to pin TLB-timeout test shell to BSP.\r\n");
+        return UserShellOutcome::StartFailed;
+    }
+
     let task = match scheduler::spawn_initial_shell_elf(&image, &arguments) {
         Ok(task) => task,
         Err(_) => {
