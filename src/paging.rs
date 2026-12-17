@@ -1487,6 +1487,9 @@ fn invalidate_page(virtual_address: u64) {
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn allocation_failure_self_test() -> bool {
+    use crate::user_mapping::{MapFailure, MapOperation, map_transaction};
+
+    const TEST_VIRTUAL_BASE: u64 = 0x0000_0000_4000_0000;
     let baseline = memory::allocated_page_count();
 
     memory::set_allocation_failure_after_for_test(0);
@@ -1502,27 +1505,97 @@ pub fn allocation_failure_self_test() -> bool {
         Ok(address_space) => address_space,
         Err(_) => return false,
     };
-    let backing = match memory::allocate_zeroed_page() {
-        Some(page) => page,
-        None => return false,
-    };
-    let backing_physical = (backing.as_ptr() as u64).checked_sub(memory::hhdm_offset());
-    let Some(backing_physical) = backing_physical else {
-        unsafe { let _ = memory::free_page(backing); }
+    let mut owners = [None, None];
+    // One backing page and the three intermediate tables for the first
+    // mapping succeed. The next backing-page allocation then fails.
+    memory::set_allocation_failure_after_for_test(4);
+    let mapping = map_transaction(
+        &mut owners,
+        0,
+        2,
+        || memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory),
+        |operation, offset, owner| {
+            let virtual_address = TEST_VIRTUAL_BASE + offset as u64 * PAGE_SIZE;
+            match operation {
+                MapOperation::Map => {
+                    let page = owner.ok_or(PagingError::VerificationFailed)?;
+                    let physical = (page.as_ptr() as u64)
+                        .checked_sub(memory::hhdm_offset())
+                        .ok_or(PagingError::AddressOverflow)?;
+                    address_space.map_user_page(virtual_address, physical)
+                }
+                MapOperation::Unmap => address_space.unmap_user_page(virtual_address),
+            }
+        },
+        |page| unsafe { memory::free_page(page) }.map_err(|_| page),
+    );
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+
+    let Ok(mapping) = mapping else {
         return false;
     };
-
-    // The first intermediate page-table allocation succeeds; the next one
-    // fails. Dropping the inactive address space must reclaim its root and
-    // every partially constructed table without touching the caller's frame.
-    memory::set_allocation_failure_after_for_test(1);
-    let mapping_result = address_space.map_user_page(0x0000_0000_4000_0000, backing_physical);
-    memory::set_allocation_failure_after_for_test(usize::MAX);
-    let expected_failure = matches!(mapping_result, Err(PagingError::OutOfMemory));
+    let rollback_passed = mapping.failure
+        == Some(MapFailure::Allocation(PagingError::OutOfMemory))
+        && mapping.allocated_pages == 1
+        && mapping.mapped_pages == 1
+        && mapping.released_pages == 1
+        && mapping.retained_pages == 0
+        && !mapping.quarantined
+        && owners.iter().all(Option::is_none);
     drop(address_space);
-    let backing_released = unsafe { memory::free_page(backing).is_ok() };
+    if !rollback_passed || memory::allocated_page_count() != baseline {
+        return false;
+    }
 
-    expected_failure && backing_released && memory::allocated_page_count() == baseline
+    let mut address_space = match AddressSpace::new() {
+        Ok(address_space) => address_space,
+        Err(_) => return false,
+    };
+    let mut owners = [None, None];
+    memory::set_allocation_failure_after_for_test(4);
+    let quarantine = map_transaction(
+        &mut owners,
+        0,
+        2,
+        || memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory),
+        |operation, offset, owner| {
+            let virtual_address = TEST_VIRTUAL_BASE + offset as u64 * PAGE_SIZE;
+            match operation {
+                MapOperation::Map => {
+                    let page = owner.ok_or(PagingError::VerificationFailed)?;
+                    let physical = (page.as_ptr() as u64)
+                        .checked_sub(memory::hhdm_offset())
+                        .ok_or(PagingError::AddressOverflow)?;
+                    address_space.map_user_page(virtual_address, physical)
+                }
+                // Deliberately withhold rollback confirmation. The owner must
+                // remain charged until the inactive address space is destroyed.
+                MapOperation::Unmap => Err(PagingError::VerificationFailed),
+            }
+        },
+        |page| unsafe { memory::free_page(page) }.map_err(|_| page),
+    );
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+
+    let Ok(quarantine) = quarantine else {
+        return false;
+    };
+    let quarantine_passed = quarantine.failure
+        == Some(MapFailure::Allocation(PagingError::OutOfMemory))
+        && quarantine.retained_pages == 1
+        && quarantine.released_pages == 0
+        && quarantine.quarantined
+        && owners[0].is_some();
+    drop(address_space);
+    if !quarantine_passed || memory::allocated_page_count() != baseline + 1 {
+        return false;
+    }
+
+    let Some(retained) = owners[0].take() else {
+        return false;
+    };
+    unsafe { memory::free_page(retained).is_ok() }
+        && memory::allocated_page_count() == baseline
 }
 
 /// Uses the active Limine-provided four-level page tables for the earliest
