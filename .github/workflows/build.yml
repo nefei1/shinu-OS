@@ -288,12 +288,15 @@ jobs:
               b"SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK",
               b"SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK",
               b"SHINU_SMP_TLB_ACK_TIMEOUT_TEST_REQUESTED=1",
+              b"SHINU_EXCEPTION_TEST_TRIGGERED",
+              b"shinu.exception-test=ud2",
               b"shinu.smp-tlb-timeout-test=1",
               b"shinu.virtio-request-timeout-test=1",
               b"shinu.smp-timeout-test=1",
               b"shinu.smp-ap-timer-timeout-test=1",
               b"shinu.smp-late-ap-entry-test=1",
               b"shinu.power-test=",
+              b"shinu.exception-test=ud2",
           )
           present = [marker.decode() for marker in kernel_markers if marker in kernel]
           if present:
@@ -444,7 +447,7 @@ jobs:
 
       - name: Build exception self-test image
         run: |
-          make image LIMINE_CONFIG=limine-exception-test.conf ISO_IMAGE=build/shinu-exception-test.iso
+          make exception-test-image
 
 
       - name: Build keyboard self-test image
