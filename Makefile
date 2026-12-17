@@ -26,7 +26,7 @@ OVMF_VARS_TEMPLATE ?=
 OVMF_VARS_IMAGE ?= .local/shinu-ovmf-vars.fd
 
 KERNEL := target/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
-SMP_TIMEOUT_TARGET_DIR ?= target/smp-timeout
+SMP_TIMEOUT_TARGET_DIR ?= target/smp-timeout-qemu-self-test
 SMP_TIMEOUT_KERNEL := $(SMP_TIMEOUT_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
 SMP_TIMEOUT_ISO_ROOT ?= build/smp-timeout-iso-root
 SMP_TIMEOUT_ISO_IMAGE ?= build/shinu-smp-timeout-test.iso
