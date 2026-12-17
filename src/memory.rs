@@ -29,6 +29,7 @@ struct FreePage {
 static FREE_PAGE_HEAD: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
 static FREE_PAGE_LOCK: AtomicBool = AtomicBool::new(false);
 static FREE_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "smp-test-hooks")]
 static ALLOCATED_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(feature = "smp-test-hooks")]
@@ -162,6 +163,7 @@ fn initialize_inner(
     HHDM_OFFSET.store(hhdm_offset, Ordering::Relaxed);
     FREE_PAGE_HEAD.store(null_mut(), Ordering::Relaxed);
     FREE_PAGE_COUNT.store(0, Ordering::Relaxed);
+    #[cfg(feature = "smp-test-hooks")]
     ALLOCATED_PAGE_COUNT.store(0, Ordering::Relaxed);
     USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
     REGION_COUNT.store(region_count, Ordering::Release);
@@ -283,6 +285,7 @@ fn take_reclaimed_pages_below(
 }
 
 #[cfg(feature = "smp-test-hooks")]
+#[inline(always)]
 fn should_fail_allocation_for_test() -> bool {
     let owner_cpu = ALLOCATION_FAILURE_CPU.load(Ordering::Acquire);
     let current_cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
@@ -313,6 +316,7 @@ fn should_fail_allocation_for_test() -> bool {
 }
 
 #[cfg(not(feature = "smp-test-hooks"))]
+#[inline(always)]
 fn should_fail_allocation_for_test() -> bool {
     false
 }
@@ -337,6 +341,7 @@ pub fn allocate_zeroed_pages_below(
     let byte_count_usize = usize::try_from(byte_count).ok()?;
 
     if let Some(pages) = take_reclaimed_pages_below(page_count, max_physical_exclusive) {
+        #[cfg(feature = "smp-test-hooks")]
         ALLOCATED_PAGE_COUNT.fetch_add(page_count, Ordering::AcqRel);
         return Some(pages);
     }
@@ -374,6 +379,7 @@ pub fn allocate_zeroed_pages_below(
                     unsafe {
                         pointer.as_ptr().write_bytes(0, byte_count_usize);
                     }
+                    #[cfg(feature = "smp-test-hooks")]
                     ALLOCATED_PAGE_COUNT.fetch_add(page_count, Ordering::AcqRel);
                     return Some(pointer);
                 }
@@ -470,6 +476,7 @@ pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
         }
     }
     FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "smp-test-hooks")]
     ALLOCATED_PAGE_COUNT.fetch_sub(1, Ordering::AcqRel);
 
     Ok(())
@@ -492,6 +499,7 @@ pub fn usable_bytes() -> u64 {
 
 
 /// Number of page frames currently owned by kernel subsystems.
+#[cfg(feature = "smp-test-hooks")]
 pub fn allocated_page_count() -> usize {
     ALLOCATED_PAGE_COUNT.load(Ordering::Acquire)
 }
