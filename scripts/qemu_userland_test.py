@@ -156,26 +156,32 @@ def main() -> int:
         type_text(stream, "x")
         press_key(stream, "ret")
 
-        wait_for_log(
-            args.log,
-            (
-                "SHINU_USERLAND_CHILD_ARGS_OK",
-                "SHINU_IPC_SELFTEST_OK",
-                "SHINU_IPC_SELFTEST_OK",
-                "SHINU_SHM_SELFTEST_OK",
-                "SHINU_USER_MAPPING_SELFTEST_OK",
-                "SHINU_USER_HEAP_SELFTEST_OK",
-                "SHINU_CWD_PROCESS_RELATIVE_OK",
-                "SHINU_CWD_PROCESS_RELATIVE_OK",
-                "SHINU_CWD_INVALID_USER_POINTERS_OK",
-                "SHINU_FILESYSTEM_INVALID_POINTERS_OK",
-                "SHINU_OPEN_HANDLE_SELFTEST_OK",
-                "SHINU_FILESYSTEM_MUTATION_SELFTEST_OK",
-                "SHINU_USERLAND_SELFTEST_OK",
-                "SHINU_USER_SHELL_READY",
-            ),
-            args.timeout,
+        # The single-vCPU variant repeats the local IPC/shared-memory lifecycle
+        # twice. Each IPC pass deliberately blocks on the TTY waiter, so release
+        # the second waiter as well instead of leaving shell startup blocked.
+        if args.cpus == 1:
+            wait_for_occurrences(args.log, "SHINU_IPC_SELFTEST_OK", 1, args.timeout)
+            wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 2, args.timeout)
+            type_text(stream, "x")
+            press_key(stream, "ret")
+
+        required_markers = (
+            "SHINU_USERLAND_CHILD_ARGS_OK",
+            "SHINU_IPC_SELFTEST_OK",
+            "SHINU_SHM_SELFTEST_OK",
+            "SHINU_USER_MAPPING_SELFTEST_OK",
+            "SHINU_USER_HEAP_SELFTEST_OK",
+            "SHINU_CWD_PROCESS_RELATIVE_OK",
+            "SHINU_CWD_INVALID_USER_POINTERS_OK",
+            "SHINU_FILESYSTEM_INVALID_POINTERS_OK",
+            "SHINU_OPEN_HANDLE_SELFTEST_OK",
+            "SHINU_FILESYSTEM_MUTATION_SELFTEST_OK",
+            "SHINU_USERLAND_SELFTEST_OK",
+            "SHINU_USER_SHELL_READY",
         )
+        if args.cpus == 1:
+            required_markers += ("SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK",)
+        wait_for_log(args.log, required_markers, args.timeout)
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
         # Let the shell park in TTY input wait before injecting the first key.
         time.sleep(0.1)
