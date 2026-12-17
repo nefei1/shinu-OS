@@ -2364,7 +2364,7 @@ pub fn info() -> Option<BlockDeviceInfo> {
     unsafe {
         (*DEVICE.0.get())
             .as_ref()
-            .filter(|device| !device.lifecycle.is_ready())
+            .filter(|device| device.lifecycle.is_ready())
             .map(|device| device.info)
     }
 }
