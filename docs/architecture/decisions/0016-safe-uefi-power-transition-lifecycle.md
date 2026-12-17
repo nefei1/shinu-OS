@@ -1,6 +1,6 @@
 # ADR 0016: Safe UEFI power-transition lifecycle
 
-- **Status:** proposed — implementation and QEMU/OVMF verification are in progress
+- **Status:** accepted — implementation merged in PR #44; PR CI run [#1316](https://github.com/nefei1/shinu-OS/actions/runs/49774425263) passed, and post-merge main run [#1318](https://github.com/nefei1/shinu-OS/actions/runs/49978375117) completed successfully. The integrated run passed all 23 applicable jobs; the unchanged shared CI-image job was skipped. Independent review was not recorded on the PR at acceptance time and remains a separate follow-up.
 - **Date:** 2026-12-16
 - **Supersedes:** ADR 0014's disabled-command gate after the acceptance criteria below pass
 
@@ -86,3 +86,11 @@ The QEMU test suite must prove guest behavior, not host process behavior:
 - [UEFI Specification 2.11 — Runtime Services rules and ResetSystem](https://uefi.org/specs/UEFI/2.11/08_Services_Runtime_Services.html): Runtime Services re-entry restrictions; `ResetSystem` is a system-wide reset/shutdown service and is specified not to return.
 - [Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 3A — Local APIC](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf): local interrupt sources and Local Vector Table state.
 - [QEMU QMP Reference Manual](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html): guest-originated `RESET`/`SHUTDOWN` event flags and `-no-shutdown` behavior followed by `STOP`.
+
+
+## Acceptance record
+
+- PR #44 merged at `b8d917e4de1d888c06cb672788a610477f089937`.
+- PR CI run #1316 passed its required QEMU/OVMF and SeaBIOS matrix.
+- Post-merge main run #1318 passed all applicable checks, including OVMF direct-disk/hybrid-ISO at 1/2/4 vCPUs and Ring-3 single/modern/transitional integration.
+- No PR review comments, review threads, or formal review records were present when the acceptance record was updated. Independent review remains pending; later findings must be tracked and reconciled, but do not invalidate the verified CI result.
