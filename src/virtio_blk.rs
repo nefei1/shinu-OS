@@ -784,6 +784,26 @@ impl DeviceLockGuard {
             _preemption: preemption,
         }
     }
+
+    fn acquire_bounded(timeout_ticks: u64) -> Result<Self, BlockError> {
+        let preemption = crate::scheduler::PreemptionGuard::new();
+        #[cfg(feature = "smp-test-hooks")]
+        if !crate::power::storage_mutations_allowed()
+            && crate::power::take_test_fault(crate::power::PowerTestFault::BlockLockTimeout)
+        {
+            return Err(BlockError::LockTimeout);
+        }
+        let deadline = clock::ticks().saturating_add(timeout_ticks);
+        loop {
+            if DEVICE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return Ok(Self { _preemption: preemption });
+            }
+            if clock::ticks() >= deadline {
+                return Err(BlockError::LockTimeout);
+            }
+            spin_loop();
+        }
+    }
 }
 
 impl Drop for DeviceLockGuard {
@@ -1603,7 +1623,11 @@ impl VirtioBlock {
 
         Ok(device)
     }
-    fn wait_for_request_completion(&mut self, start_tick: u64) -> Result<(), BlockError> {
+    fn wait_for_request_completion(
+        &mut self,
+        start_tick: u64,
+        force_timeout: bool,
+    ) -> Result<(), BlockError> {
         let saved_flags: u64;
         unsafe {
             asm!("pushfq", "pop {}", out(reg) saved_flags, options(preserves_flags));
@@ -1616,6 +1640,14 @@ impl VirtioBlock {
                 asm!("cli", options(nomem, nostack));
             }
         };
+
+        // This fault is injected after the request is submitted and notified,
+        // so it exercises the same fail-closed path as a missing completion.
+        if force_timeout {
+            self.failed = true;
+            restore_interrupt_state();
+            return Err(BlockError::Timeout);
+        }
 
         if self.transport.msix_enabled() {
             loop {
@@ -1694,7 +1726,7 @@ impl VirtioBlock {
         u16::from_le(unsafe { pointer.read_volatile() })
     }
 
-    fn submit_request(&mut self) -> Result<(), BlockError> {
+    fn submit_request(&mut self, force_timeout: bool) -> Result<(), BlockError> {
         self.ensure_operational()?;
         let available_ring = unsafe {
             self.queue_dma()
@@ -1722,7 +1754,7 @@ impl VirtioBlock {
             COMPLETION_PENDING.store(false, Ordering::Release);
         }
         let start_tick = clock::ticks();
-        self.wait_for_request_completion(start_tick)?;
+        self.wait_for_request_completion(start_tick, force_timeout)?;
 
         fence(Ordering::Acquire);
         let used_elements = unsafe {
@@ -1792,7 +1824,11 @@ impl VirtioBlock {
             });
         }
 
-        self.submit_request()?;
+        #[cfg(feature = "smp-test-hooks")]
+        let force_timeout = crate::power::force_flush_completion_timeout_for_test();
+        #[cfg(not(feature = "smp-test-hooks"))]
+        let force_timeout = false;
+        self.submit_request(force_timeout)?;
         let status = unsafe {
             request_virtual
                 .add(size_of::<BlockRequestHeader>())
@@ -1880,7 +1916,7 @@ impl VirtioBlock {
             });
         }
 
-        self.submit_request()?;
+        self.submit_request(false)?;
 
         let status = unsafe { status_virtual.read_volatile() };
         if status != 0 {
@@ -2110,20 +2146,78 @@ pub fn read_sectors(first_sector: u64, output: &mut [u8]) -> Result<(), BlockErr
 }
 
 pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
+    if !crate::power::storage_mutations_allowed() {
+        return Err(BlockError::NotReady);
+    }
     let _guard = DeviceLockGuard::acquire();
+    // Recheck under the device lock to close the admission-check/write race.
+    if !crate::power::storage_mutations_allowed() {
+        return Err(BlockError::NotReady);
+    }
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
     // Mark the device dirty before submission: a failed multi-chunk write may
     // have completed earlier chunks and still requires a durability flush.
-    WRITE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if WRITE_GENERATION
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| current.checked_add(1))
+        .is_err()
+    {
+        return Err(BlockError::DirtyGenerationMismatch);
+    }
     device.write_sectors(first_sector, input)
 }
 
 pub fn flush() -> Result<(), BlockError> {
-    let _guard = DeviceLockGuard::acquire();
+    flush_bounded(IO_TIMEOUT_TICKS)
+}
+
+/// Acquires the device lock and completes a durability flush under a finite
+/// lock deadline. The write generation is sampled while the device lock is held.
+pub fn flush_bounded(timeout_ticks: u64) -> Result<(), BlockError> {
+    let _guard = DeviceLockGuard::acquire_bounded(timeout_ticks)?;
     let device = unsafe { (*DEVICE.0.get()).as_mut() }.ok_or(BlockError::NotReady)?;
+    #[cfg(feature = "smp-test-hooks")]
+    if !crate::power::storage_mutations_allowed()
+        && crate::power::take_test_fault(crate::power::PowerTestFault::FlushUnsupported)
+    {
+        return Err(BlockError::UnsupportedOperation);
+    }
+    if !device.info.flush_supported {
+        return Err(BlockError::UnsupportedOperation);
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::fail_flush_for_test() {
+        return Err(BlockError::DeviceError);
+    }
+    let generation = WRITE_GENERATION.load(Ordering::Acquire);
     device.flush()?;
-    FLUSHED_WRITE_GENERATION.store(WRITE_GENERATION.load(Ordering::Acquire), Ordering::Release);
+    #[cfg(feature = "smp-test-hooks")]
+    if !crate::power::storage_mutations_allowed()
+        && crate::power::take_test_fault(crate::power::PowerTestFault::DirtyGenerationMismatch)
+    {
+        if WRITE_GENERATION
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current.checked_add(1)
+            })
+            .is_err()
+        {
+            return Err(BlockError::DirtyGenerationMismatch);
+        }
+    }
+    FLUSHED_WRITE_GENERATION.store(generation, Ordering::Release);
+    if WRITE_GENERATION.load(Ordering::Acquire) != generation {
+        return Err(BlockError::DirtyGenerationMismatch);
+    }
     Ok(())
+}
+
+/// Monotonic generation of all submitted or partially completed writes.
+pub fn write_generation() -> u64 {
+    WRITE_GENERATION.load(Ordering::Acquire)
+}
+
+/// Reports whether a device transaction currently owns the block lock.
+pub fn is_locked() -> bool {
+    DEVICE_LOCK.load(Ordering::Acquire)
 }
 
 /// Returns true when a successful or partially completed write has not yet

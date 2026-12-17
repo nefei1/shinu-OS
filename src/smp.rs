@@ -294,6 +294,26 @@ pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
 pub fn handle_ipi() {
     if let Some(local) = current_cpu() {
         if local.state() == CpuState::Online {
+            let index = local.logical_id as usize;
+            #[cfg(feature = "smp-test-hooks")]
+            crate::power::record_ap_test_ipi(index);
+            #[cfg(feature = "smp-test-hooks")]
+            let stale_power_ipi_test_ack =
+                if index > 0 && index < MAX_CPUS && POWER_GENERATION.load(Ordering::Acquire) == 0 {
+                    let bit = 1u64 << index;
+                    STALE_POWER_IPI_PENDING_MASK.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+                } else {
+                    false
+                };
+            if index > 0
+                && index < MAX_CPUS
+                && POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0
+            {
+                // A parked AP accepts the release notification through the
+                // common interrupt epilogue, but must not run TLB or scheduler
+                // work while the BSP owns the firmware transition.
+                return;
+            }
             let request = local.tlb_request_generation.load(Ordering::Acquire);
             let acknowledged = local.tlb_ack_generation.load(Ordering::Acquire);
             if request != acknowledged {
@@ -318,6 +338,10 @@ pub fn handle_ipi() {
                 }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
+            #[cfg(feature = "smp-test-hooks")]
+            if stale_power_ipi_test_ack {
+                STALE_POWER_IPI_ACK_MASK.fetch_or(1u64 << index, Ordering::Release);
+            }
         }
     }
 }
@@ -564,6 +588,392 @@ fn force_ap_timer_failure(index: usize) -> bool {
     }
 }
 
+const POWER_PHASE_IDLE: u8 = 0;
+const POWER_PHASE_REQUESTED: u8 = 1;
+const POWER_PHASE_RELEASING: u8 = 2;
+const POWER_CPU_IDLE: u8 = 0;
+const POWER_CPU_REQUESTED: u8 = 1;
+const POWER_CPU_ENTERING: u8 = 2;
+const POWER_CPU_PARKED: u8 = 3;
+const POWER_CPU_RELEASED: u8 = 4;
+const POWER_CPU_FAILED: u8 = 5;
+const POWER_CPU_RESTORE_FAILED: u8 = 6;
+
+static POWER_PHASE: AtomicU8 = AtomicU8::new(POWER_PHASE_IDLE);
+static POWER_GENERATION: AtomicU64 = AtomicU64::new(0);
+static POWER_TARGET_MASK: AtomicU64 = AtomicU64::new(0);
+static POWER_CPU_REQUEST_GENERATION: [AtomicU64; MAX_CPUS] =
+    [const { AtomicU64::new(0) }; MAX_CPUS];
+static POWER_CPU_STATE: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(POWER_CPU_IDLE) }; MAX_CPUS];
+static POWER_CPU_QUIESCENT_GENERATION: [AtomicU64; MAX_CPUS] =
+    [const { AtomicU64::new(0) }; MAX_CPUS];
+static POWER_CPU_RELEASED_GENERATION: [AtomicU64; MAX_CPUS] =
+    [const { AtomicU64::new(0) }; MAX_CPUS];
+#[cfg(feature = "smp-test-hooks")]
+static STALE_POWER_IPI_PENDING_MASK: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static STALE_POWER_IPI_ACK_MASK: AtomicU64 = AtomicU64::new(0);
+
+/// Starts a generation-tagged rendezvous with every online AP, including
+/// processors that are online but not eligible for scheduler task placement.
+/// The BSP is deliberately excluded from the target mask.
+pub fn begin_power_quiescence(generation: u64) -> u64 {
+    let mut target_mask = 0u64;
+    let count = CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS);
+    for index in 1..count {
+        if local_at(index).is_some_and(|local| local.state() == CpuState::Online) {
+            target_mask |= 1u64 << index;
+        }
+    }
+    POWER_GENERATION.store(generation, Ordering::Relaxed);
+    POWER_TARGET_MASK.store(target_mask, Ordering::Relaxed);
+    for index in 1..count {
+        if target_mask & (1u64 << index) != 0 {
+            POWER_CPU_QUIESCENT_GENERATION[index].store(0, Ordering::Relaxed);
+            POWER_CPU_RELEASED_GENERATION[index].store(0, Ordering::Relaxed);
+            POWER_CPU_REQUEST_GENERATION[index].store(generation, Ordering::Release);
+            POWER_CPU_STATE[index].store(POWER_CPU_REQUESTED, Ordering::Release);
+        }
+    }
+    POWER_PHASE.store(POWER_PHASE_REQUESTED, Ordering::Release);
+    for index in 1..count {
+        if target_mask & (1u64 << index) != 0 {
+            if let Some(local) = local_at(index) {
+                let _ = apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
+            }
+        }
+    }
+    target_mask
+}
+
+/// Returns the AP mask that has saved local interrupt state and entered its park loop.
+pub fn power_quiescent_mask(generation: u64) -> u64 {
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return 0;
+    }
+    let mut mask = 0u64;
+    for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) == generation {
+            mask |= 1u64 << index;
+        }
+    }
+    mask
+}
+
+/// Cancels a rendezvous and notifies every targeted AP, including late entrants.
+pub fn begin_power_release(generation: u64) -> u64 {
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return 0;
+    }
+    let mask = POWER_TARGET_MASK.load(Ordering::Acquire);
+    POWER_PHASE.store(POWER_PHASE_RELEASING, Ordering::Release);
+    for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if mask & (1u64 << index) != 0 {
+            if let Some(local) = local_at(index) {
+                let _ = apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
+            }
+        }
+    }
+    mask
+}
+
+/// Returns APs that restored their local APIC state or never entered the park state.
+pub fn power_released_mask(generation: u64) -> u64 {
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return 0;
+    }
+    let mut mask = 0u64;
+    for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if POWER_CPU_RELEASED_GENERATION[index].load(Ordering::Acquire) == generation
+            || (POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire) == generation
+                && POWER_CPU_STATE[index].load(Ordering::Acquire) == POWER_CPU_FAILED)
+        {
+            mask |= 1u64 << index;
+        }
+    }
+    mask
+}
+
+/// Sends a post-cancellation IPI and verifies that every targeted AP
+/// handles it with no active power generation and remains scheduler-eligible.
+#[cfg(feature = "smp-test-hooks")]
+pub fn verify_stale_power_ipi_for_test(target_mask: u64, timeout_ticks: u64) -> bool {
+    if POWER_GENERATION.load(Ordering::Acquire) != 0 {
+        return false;
+    }
+    let mask = target_mask & !1;
+    if mask == 0 {
+        return true;
+    }
+    STALE_POWER_IPI_ACK_MASK.fetch_and(!mask, Ordering::AcqRel);
+    STALE_POWER_IPI_PENDING_MASK.store(mask, Ordering::Release);
+    for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        if mask & (1u64 << index) == 0 {
+            continue;
+        }
+        let Some(local) = local_at(index) else {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            return false;
+        };
+        if apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR).is_err() {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            return false;
+        }
+    }
+    let deadline = crate::clock::ticks().saturating_add(timeout_ticks);
+    loop {
+        if STALE_POWER_IPI_ACK_MASK.load(Ordering::Acquire) & mask == mask {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+                if mask & (1u64 << index) != 0
+                    && (POWER_CPU_STATE[index].load(Ordering::Acquire) != POWER_CPU_IDLE
+                        || POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if crate::clock::ticks() >= deadline {
+            STALE_POWER_IPI_PENDING_MASK.fetch_and(!mask, Ordering::AcqRel);
+            return false;
+        }
+        crate::scheduler::sleep_ticks(1);
+    }
+}
+
+/// Ends a fully acknowledged cancellation generation.
+pub fn finish_power_quiescence(generation: u64) {
+    if POWER_GENERATION.load(Ordering::Acquire) != generation {
+        return;
+    }
+    POWER_PHASE.store(POWER_PHASE_IDLE, Ordering::Release);
+    #[cfg(feature = "smp-test-hooks")]
+    crate::power::clear_ap_ack_test();
+    for index in 1..CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS) {
+        POWER_CPU_REQUEST_GENERATION[index].store(0, Ordering::Relaxed);
+        POWER_CPU_STATE[index].store(POWER_CPU_IDLE, Ordering::Relaxed);
+        POWER_CPU_QUIESCENT_GENERATION[index].store(0, Ordering::Relaxed);
+        POWER_CPU_RELEASED_GENERATION[index].store(0, Ordering::Relaxed);
+    }
+    POWER_TARGET_MASK.store(0, Ordering::Relaxed);
+    POWER_GENERATION.store(0, Ordering::Release);
+}
+
+/// Called only at outermost interrupt, lock-release, or preemption safe points.
+/// The park loop never runs scheduler or filesystem work and only accepts a
+/// matching release generation.
+pub(crate) fn power_safe_point() {
+    let flags: u64;
+    unsafe {
+        core::arch::asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags));
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    let restore_interrupts = flags & (1 << 9) != 0;
+    let Some(local) = current_cpu() else {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    };
+    let index = local.logical_id as usize;
+    if index == 0 || index >= MAX_CPUS {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if local.in_interrupt_context() {
+        #[cfg(feature = "smp-test-hooks")]
+        crate::power::record_ap_nested_safe_point_deferred(index);
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if crate::kernel_lock::is_owned_by_current_cpu() || crate::kernel_lock::current_is_waiting() {
+        #[cfg(feature = "smp-test-hooks")]
+        crate::power::record_ap_lock_safe_point_deferred(index);
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if crate::scheduler::preemption_disabled_current() {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+
+    let generation = POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire);
+    if generation == 0
+        || POWER_GENERATION.load(Ordering::Acquire) != generation
+        || POWER_TARGET_MASK.load(Ordering::Acquire) & (1u64 << index) == 0
+    {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+
+    let state = POWER_CPU_STATE[index].load(Ordering::Acquire);
+    let phase = POWER_PHASE.load(Ordering::Acquire);
+    if phase == POWER_PHASE_RELEASING {
+        if state == POWER_CPU_PARKED || state == POWER_CPU_ENTERING {
+            if restore_interrupts {
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack));
+                }
+            }
+            return;
+        }
+        if state == POWER_CPU_REQUESTED || state == POWER_CPU_FAILED {
+            // A CPU that failed before publishing PARKED never entered the
+            // quiescent state, so it needs no APIC restoration rendezvous.
+            POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
+            POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
+        }
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if phase != POWER_PHASE_REQUESTED || state != POWER_CPU_REQUESTED {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::suppress_ap_ack_for_test(index) {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+    if POWER_CPU_REQUEST_GENERATION[index].load(Ordering::Acquire) != generation
+        || POWER_PHASE.load(Ordering::Acquire) != POWER_PHASE_REQUESTED
+        || POWER_CPU_STATE[index]
+            .compare_exchange(
+                POWER_CPU_REQUESTED,
+                POWER_CPU_ENTERING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+    {
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+
+    let saved = match apic::quiesce_local_apic() {
+        Ok(saved) => saved,
+        Err(_) => {
+            POWER_CPU_STATE[index].store(POWER_CPU_FAILED, Ordering::Release);
+            if restore_interrupts {
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack));
+                }
+            }
+            return;
+        }
+    };
+
+    if POWER_PHASE.load(Ordering::Acquire) != POWER_PHASE_REQUESTED
+        || POWER_GENERATION.load(Ordering::Acquire) != generation
+    {
+        if apic::restore_local_apic(saved).is_err() {
+            // This CPU had already changed local interrupt state. It must not
+            // be counted as released; the BSP will enter the fatal release path.
+            POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
+            loop {
+                unsafe {
+                    core::arch::asm!("cli", "hlt", options(nomem, nostack));
+                }
+            }
+        }
+        POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
+        POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
+        if restore_interrupts {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+        return;
+    }
+
+    // Publish PARKED before the acknowledgement. The BSP may proceed as soon
+    // as the generation becomes visible, so no work may remain before this point.
+    POWER_CPU_STATE[index].store(POWER_CPU_PARKED, Ordering::Release);
+    POWER_CPU_QUIESCENT_GENERATION[index].store(generation, Ordering::Release);
+    loop {
+        if POWER_PHASE.load(Ordering::Acquire) == POWER_PHASE_RELEASING
+            && POWER_GENERATION.load(Ordering::Acquire) == generation
+        {
+            break;
+        }
+        // STI; HLT is atomic with respect to the release IPI's wakeup.
+        unsafe {
+            core::arch::asm!("sti", "hlt", options(nomem, nostack));
+        }
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
+    }
+
+    if apic::restore_local_apic(saved).is_err() {
+        POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
+        loop {
+            unsafe {
+                core::arch::asm!("cli", "hlt", options(nomem, nostack));
+            }
+        }
+    }
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::suppress_ap_release_ack_for_test() {
+        POWER_CPU_STATE[index].store(POWER_CPU_RESTORE_FAILED, Ordering::Release);
+        loop {
+            unsafe {
+                core::arch::asm!("cli", "hlt", options(nomem, nostack));
+            }
+        }
+    }
+    // Stop suppressing ordinary IPI work only after the APIC state is restored.
+    // The release acknowledgement is published afterwards, so the BSP cannot
+    // consider this CPU released while it can still discard a TLB/reschedule IPI.
+    POWER_CPU_QUIESCENT_GENERATION[index].store(0, Ordering::Release);
+    POWER_CPU_STATE[index].store(POWER_CPU_RELEASED, Ordering::Release);
+    POWER_CPU_RELEASED_GENERATION[index].store(generation, Ordering::Release);
+    if restore_interrupts {
+        unsafe {
+            core::arch::asm!("sti", options(nomem, nostack));
+        }
+    }
+}
+
 const AP_SCHEDULER_CALIBRATE: u8 = 1;
 const AP_SCHEDULER_TIMER_READY: u8 = 2;
 const AP_SCHEDULER_START: u8 = 3;
@@ -666,6 +1076,10 @@ pub fn mark_current_reschedule_pending() {
 
 pub fn take_reschedule_pending() -> bool {
     current_cpu().is_some_and(|local| {
+        let index = local.logical_id as usize;
+        if index < MAX_CPUS && POWER_CPU_QUIESCENT_GENERATION[index].load(Ordering::Acquire) != 0 {
+            return false;
+        }
         if !local.reschedule_pending.swap(false, Ordering::AcqRel) {
             return false;
         }

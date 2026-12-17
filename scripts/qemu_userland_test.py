@@ -12,6 +12,9 @@ import time
 from pathlib import Path
 
 
+KEY_HOLD_TIME_MS = 40
+
+
 def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     deadline = time.monotonic() + timeout
     last = ""
@@ -60,7 +63,7 @@ def press_key(stream, key: str) -> None:
     qmp_command(
         stream,
         "send-key",
-        {"keys": [{"type": "qcode", "data": key}], "hold-time": 80},
+        {"keys": [{"type": "qcode", "data": key}], "hold-time": KEY_HOLD_TIME_MS},
     )
 
 
@@ -73,7 +76,7 @@ def type_text(stream, text: str) -> None:
             qmp_command(
                 stream,
                 "send-key",
-                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shifted_key}], "hold-time": 80},
+                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shifted_key}], "hold-time": KEY_HOLD_TIME_MS},
             )
             continue
         key = mapping.get(character, character)

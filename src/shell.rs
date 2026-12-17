@@ -134,8 +134,8 @@ fn print_help() {
     serial_write(b"  sleep    Sleep this thread for a duration in milliseconds\r\n");
     serial_write(b"  tasks    Show kernel tasks and supervised user processes\r\n");
     serial_write(b"  kill     Request termination of a user process: kill <PID>\r\n");
-    serial_write(b"  reboot   Request a guest reboot (currently unavailable)\r\n");
-    serial_write(b"  poweroff Request guest shutdown (currently unavailable)\r\n");
+    serial_write(b"  reboot   Request a guest reboot\r\n");
+    serial_write(b"  poweroff Request guest shutdown\r\n");
     serial_write(b"  version  Show Shinu build information\r\n");
 }
 
@@ -375,6 +375,12 @@ fn run_block_self_test() {
         }
         Err(BlockError::NotReady) => {
             fail_storage_self_test(b"block device is no longer ready");
+        }
+        Err(BlockError::LockTimeout) => {
+            fail_storage_self_test(b"unexpected block-device lock timeout");
+        }
+        Err(BlockError::DirtyGenerationMismatch) => {
+            fail_storage_self_test(b"unexpected block write-generation mismatch");
         }
     }
 
@@ -2751,14 +2757,22 @@ fn execute_command(command: &[u8]) {
         b"kill" => execute_kill(argument),
         b"reboot" => {
             if argument.is_empty() {
-                serial_write(b"Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed.\r\n");
+                if let Err(error) = crate::power::request_kernel(true) {
+                    serial_write(b"Power transition failed: ");
+                    serial_write(error.message());
+                    serial_write(b"\r\n");
+                }
             } else {
                 serial_write(b"Usage: reboot\r\n");
             }
         }
         b"poweroff" => {
             if argument.is_empty() {
-                serial_write(b"Power transition unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed.\r\n");
+                if let Err(error) = crate::power::request_kernel(false) {
+                    serial_write(b"Power transition failed: ");
+                    serial_write(error.message());
+                    serial_write(b"\r\n");
+                }
             } else {
                 serial_write(b"Usage: poweroff\r\n");
             }
@@ -2833,7 +2847,7 @@ fn run_user_shell_if_available() -> UserShellOutcome {
     scheduler::reset_input_wait_verification();
     scheduler::reset_ipc_wait_verification();
     let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
-    let task = match scheduler::spawn_elf(&image, &arguments) {
+    let task = match scheduler::spawn_initial_shell_elf(&image, &arguments) {
         Ok(task) => task,
         Err(_) => {
             serial_write(b"User shell ELF validation or startup failed; using kernel shell.\r\n");
@@ -2971,6 +2985,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_RESULT=");
         serial_write(if passed { b"PASS" } else { b"FAIL" });
         serial_write(b"\r\n");
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::power::initialize_test_ap_tasks().is_err() {
+        fail_storage_self_test(b"could not initialize AP power safe-point test tasks");
     }
 
     let user_shell_outcome = match storage_outcome {

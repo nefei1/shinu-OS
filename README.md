@@ -7,7 +7,7 @@ The project is under active kernel and userland development. It can boot through
 ## What works today
 
 - A no_std Rust kernel with CPU, ACPI, PCI, interrupt, exception, memory-management, and preemptive per-CPU scheduling for pinned ring-3 processes. Process-context kernel entry is serialized by an IRQ-aware global lock.
-- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing and the privileged recovery shell remain BSP-owned.
+- Limine-based xAPIC secondary-processor bring-up with per-CPU interrupt contexts and fixed-IPI verification; scheduler-online APs execute ring-3 processes, while device IRQ routing, the privileged recovery shell, and UEFI power transitions remain BSP-owned.
 - Isolated ring-3 ELF64 processes, a TTY, a user shell, and a small freestanding Rust userland.
 - Bounded background process supervision: command &, jobs, wait [PID], and direct-child kill PID; the privileged recovery shell can inspect and terminate detached user processes.
 - A filesystem-neutral VFS with native JFS v1 storage and FAT32 compatibility.
@@ -17,6 +17,7 @@ The project is under active kernel and userland development. It can boot through
 - A small interactive shell with clear and sysinfo commands, plus a bounded line-oriented /bin/edit.elf editor.
 - Process-owned temporary files with exit cleanup and a kernel-managed publication/rollback operation used by the editor.
 - ISO-first boot and direct UEFI boot from the configured QEMU disk image, with persistent JFS data.
+- Guest `reboot` and `poweroff` through a BSP-pinned UEFI Runtime Services worker, non-inheritable shell capability, bounded storage flush, and generation-tagged AP quiescence/release. The complete QEMU/OVMF acceptance matrix is pending CI verification on this feature branch.
 
 The [architecture overview](docs/architecture/overview.md) describes the current implementation and its limitations. Long-lived design decisions are recorded in the [ADRs](docs/architecture/decisions/).
 
@@ -65,6 +66,18 @@ make install-disk builds the normal userland and kernel, validates the configure
 
 The ESP contains firmware boot files only. Shinu's kernel provisions and mounts the separate JFS root partition; the installer does not format or modify JFS. This workflow is currently verified with QEMU/OVMF and a regular-file disk image. It is **not** a physical-disk installer.
 
+## UEFI guest reboot and shutdown
+
+The user shell exposes `reboot` and `poweroff`; the privileged recovery shell uses the same BSP worker through a separate kernel entry path. Requests are refused when another user process is active, storage durability cannot be proven, firmware is unavailable, or AP quiescence cannot be safely completed. Every preparation and result-handoff phase has a monotonic deadline. Once the worker publishes `FIRMWARE_ENTERED`, the guest applies no timeout to `ResetSystem`; an apparent firmware hang is bounded by the external QEMU test deadline. A recoverable failure restores acknowledged APs and reopens admission; an AP restoration failure, a pre-firmware result deadline expiry, or an unexpected return from `ResetSystem` is fatal.
+
+Build the isolated test image with fault-injection hooks (normal kernel and ISO artifacts are unchanged):
+
+```bash
+make power-test-image
+```
+
+The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOWN` events, persistent JFS and FAT32-root data, child/background/pipeline authorization, consistent user/recovery-shell errors, storage and worker deadlines, and stale-IPI cancellation. AP cancellation/fatal-release paths run at 2 and 4 vCPUs; AP lock-held and nested-interrupt safe-point deferral run at 4 vCPUs. Separate SeaBIOS boots at 1, 2, and 4 vCPUs verify that both shells reject `reboot` and `poweroff` as unsupported while remaining usable.
+
 ## Disk and firmware configuration
 
 | Variable | Default | Purpose |
@@ -92,7 +105,7 @@ The size variables do not resize an existing image. Stop QEMU before removing an
 
 The primary backup is the raw disk image `.local/shinu-qemu-disk.img`; it contains both the EFI System Partition and JFS data. The writable OVMF variable store `.local/shinu-ovmf-vars.fd` is a separate, optional companion. If the Makefile paths are overridden, use the configured paths instead.
 
-Stop the QEMU process before copying either file. Guest-initiated poweroff is currently disabled, so host termination is an abrupt stop and JFS journal replay may be needed on the next boot. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes. `make clean` preserving `.local/` is not a backup, restore, or integrity check:
+Use the guest `poweroff` command and wait for QEMU's guest `SHUTDOWN`/stopped state before copying either file; then terminate the stopped QEMU host process as cleanup. If the guest reports an unsupported transition or a fatal AP-release condition, do not treat host termination as a clean shutdown. Never copy a live image. Store backups outside `.local/`, reject symlinks, and record byte sizes and SHA-256 hashes. `make clean` preserving `.local/` is not a backup, restore, or integrity check:
 
 ```bash
 set -eu
@@ -143,7 +156,7 @@ Restore the OVMF VARS companion separately using the same preserve/copy/verify/r
 
 ## Reboot and shutdown availability
 
-The `reboot` and `poweroff` command names are reserved in both shells, but they currently return an explicit unsupported result and do not change machine state. The kernel now maps supported EFI runtime descriptors through ADR 0015's physical-mode `SetVirtualAddressMap` transition and validates the converted Runtime Services table and `ResetSystem` entry point during early BSP initialization. The commands remain disabled because there is no BSP-pinned firmware worker, lock-safe request/result handoff, acknowledged AP-quiescence/release protocol, or power-transition storage-flush gate. A host-side QEMU relaunch is only a persistence test, not a guest reboot. See [ADR 0014](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md).
+The `reboot` and `poweroff` built-ins use a BSP-pinned firmware worker and the validated UEFI `ResetSystem` entry point. User requests are capability-checked, serialized against process creation and VFS mutation, gated on bounded storage flush, and followed by a generation-tagged AP quiescence rendezvous. Writable JFS and FAT32 roots require a durability flush; read-only or absent roots skip it only when no unflushed writes remain. A recoverable failure restores acknowledged APs and reopens admission; an AP restoration failure or an unexpected return from firmware is fatal. QEMU/OVMF tests observe guest `RESET` and `SHUTDOWN` QMP events on direct-disk and hybrid-ISO boots at 1/2/4 vCPUs. Separate SeaBIOS boots at 1/2/4 vCPUs verify that both shells reject power commands as unsupported while remaining usable. Fault injection is built separately with `make power-test-image`; it does not alter the normal kernel/ISO artifacts. See [ADR 0016](docs/architecture/decisions/0016-safe-uefi-power-transition-lifecycle.md).
 
 ## Shell process supervision
 
@@ -193,6 +206,7 @@ Saving writes a registered process-owned temporary sibling, closes it, and asks 
 - [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
 - [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [ADR 0014: Gated guest reset and shutdown](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md)
+- [ADR 0016: Safe UEFI power-transition lifecycle](docs/architecture/decisions/0016-safe-uefi-power-transition-lifecycle.md)
 - [QEMU disk backup and restore](docs/qemu-disk-recovery.md)
 - [Technical debt register](docs/architecture/technical-debt.md)
 

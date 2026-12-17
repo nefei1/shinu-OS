@@ -138,7 +138,7 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/main.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+            src/path.rs src/graphics.rs src/main.rs src/power.rs src/storage_sync_policy.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
@@ -3754,7 +3754,7 @@ jobs:
           grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-shell.log
-          grep -Fq "Kernel tasks: 3 active, 1 terminated, 8 slots" build/qemu-shell.log
+          grep -Fq "Kernel tasks: 4 active, 1 terminated, 9 slots" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TASKS_OK" build/qemu-shell.log
           grep -Fq "PCIe devices: " build/qemu-shell.log
           grep -Fq ", bridges: 3, buses scanned: 4" build/qemu-shell.log
@@ -4291,7 +4291,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
         include:
           - transport: modern
@@ -4569,10 +4569,10 @@ jobs:
         run: python3 scripts/qemu_interactive_provision_test.py --iso build/shinu-normal.iso --image build/interactive-qemu-disk.img
 
 
-  uefi-disk-boot-tests:
-    name: OVMF direct-disk and hybrid ISO boot
+  uefi-test-image:
+    name: Prepare UEFI power-test image
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.uefi_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.changes.outputs.uefi_tests == 'true' }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4589,26 +4589,60 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_qemu_esp.py' -v
           python3 -m unittest discover -s scripts -p 'test_qemu_uefi.py' -v
 
-      - name: Build the hybrid ISO for OVMF boot coverage
-        run: make image
+      - name: Build the isolated UEFI power-test image
+        run: make power-test-image
 
-      - name: Boot directly from disk and hybrid ISO with one, two, and four CPUs
+      - name: Upload reusable UEFI power-test inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-uefi-power-test-inputs
+          path: |
+            build/shinu-uefi-power-test.iso
+            target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel
+            tools/limine-12.11.3/bin/BOOTX64.EFI
+          if-no-files-found: error
+
+  uefi-disk-boot-tests:
+    name: OVMF direct-disk and hybrid ISO boot (${{ matrix.cpus }} vCPU)
+    needs: [changes, ci-image, uefi-test-image]
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.uefi-test-image.result == 'success' && needs.changes.outputs.uefi_tests == 'true' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        cpus: [1, 2, 4]
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download reusable UEFI power-test inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: shinu-uefi-power-test-inputs
+          path: .
+
+      - name: Verify direct-disk and hybrid ISO guest power transitions
+        env:
+          CPUS: ${{ matrix.cpus }}
         run: |
           set -euo pipefail
-          for cpus in 1 2 4; do
-            image="build/uefi-disk-test-${cpus}cpu.img"
-            vars_image="build/OVMF_VARS-uefi-disk-test-${cpus}cpu.fd"
-            make install-disk QEMU_DISK_IMAGE="$image"
-            python3 scripts/qemu_uefi_disk_test.py \
-              --image "$image" \
-              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
-              --kernel target/x86_64-unknown-none/release/shinu-kernel \
-              --config limine.conf \
-              --iso build/shinu.iso \
-              --vars-image "$vars_image" \
-              --cpus "$cpus" \
-              --timeout 240
-          done
+          image="build/uefi-disk-test-${CPUS}cpu.img"
+          vars_image="build/OVMF_VARS-uefi-disk-test-${CPUS}cpu.fd"
+          python3 scripts/qemu_uefi_disk_test.py \
+            --image "$image" \
+            --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
+            --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
+            --config limine.conf \
+            --iso build/shinu-uefi-power-test.iso \
+            --vars-image "$vars_image" \
+            --cpus "$CPUS" \
+            --timeout 240
 
   required-checks:
     name: Required CI checks
@@ -4629,6 +4663,7 @@ jobs:
       - userland-integration-tests
       - userland-fallback-tests
       - interactive-first-boot-tests
+      - uefi-test-image
       - uefi-disk-boot-tests
     runs-on: ubuntu-latest
     steps:
@@ -4654,6 +4689,7 @@ jobs:
           FALLBACK_RESULT: ${{ needs.userland-fallback-tests.result }}
           FIRST_BOOT_RESULT: ${{ needs.interactive-first-boot-tests.result }}
           UEFI_REQUIRED: ${{ needs.changes.outputs.uefi_tests }}
+          UEFI_IMAGE_RESULT: ${{ needs.uefi-test-image.result }}
           UEFI_RESULT: ${{ needs.uefi-disk-boot-tests.result }}
         run: |
           set -euo pipefail
@@ -4698,6 +4734,7 @@ jobs:
             check_result "$QEMU_REQUIRED" "$result" "$label"
           done
 
+          check_result "$UEFI_REQUIRED" "$UEFI_IMAGE_RESULT" "UEFI test image preparation"
           check_result "$UEFI_REQUIRED" "$UEFI_RESULT" "direct UEFI disk boot tests"
 
           if [[ "$failed" -ne 0 ]]; then

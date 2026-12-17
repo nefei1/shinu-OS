@@ -7,6 +7,13 @@ LIMINE_VERSION ?= 12.11.3
 LIMINE_URL ?= https://github.com/Limine-Bootloader/Limine/releases/download/v$(LIMINE_VERSION)/limine-$(LIMINE_VERSION).tar.gz
 LIMINE_SHA256 ?= cd64a0987cb6ee91a9f66bc0d3ebd207d08e53e5cf1c6bf9e72bcfbb0033ab97
 LIMINE_DIR ?= tools/limine-$(LIMINE_VERSION)
+# Select a complete host toolchain: some CI images expose LLVM tools only
+# under versioned names, while minimal environments provide GNU binutils.
+LIMINE_CC_FOR_TARGET ?= $(shell if command -v clang >/dev/null 2>&1; then printf clang; elif command -v clang-18 >/dev/null 2>&1; then printf clang-18; else printf gcc; fi)
+LIMINE_LD_FOR_TARGET ?= $(shell if command -v ld.lld >/dev/null 2>&1; then printf ld.lld; elif command -v ld.lld-18 >/dev/null 2>&1; then printf ld.lld-18; else printf ld; fi)
+LIMINE_OBJCOPY_FOR_TARGET ?= $(shell if command -v llvm-objcopy >/dev/null 2>&1; then printf llvm-objcopy; elif command -v llvm-objcopy-18 >/dev/null 2>&1; then printf llvm-objcopy-18; else printf objcopy; fi)
+LIMINE_OBJDUMP_FOR_TARGET ?= $(shell if command -v llvm-objdump >/dev/null 2>&1; then printf llvm-objdump; elif command -v llvm-objdump-18 >/dev/null 2>&1; then printf llvm-objdump-18; else printf objdump; fi)
+LIMINE_READELF_FOR_TARGET ?= $(shell if command -v llvm-readelf >/dev/null 2>&1; then printf llvm-readelf; elif command -v llvm-readelf-18 >/dev/null 2>&1; then printf llvm-readelf-18; else printf readelf; fi)
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
@@ -33,6 +40,10 @@ SMP_TIMEOUT_LATE_ISO_ROOT ?= build/smp-timeout-late-iso-root
 SMP_TIMEOUT_LATE_ISO_IMAGE ?= build/shinu-smp-timeout-late-test.iso
 SMP_TLB_TIMEOUT_ISO_ROOT ?= build/smp-tlb-timeout-iso-root
 SMP_TLB_TIMEOUT_ISO_IMAGE ?= build/shinu-smp-tlb-timeout-test.iso
+POWER_TEST_TARGET_DIR ?= target/uefi-power-test
+POWER_TEST_KERNEL := $(POWER_TEST_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
+POWER_TEST_ISO_ROOT ?= build/uefi-power-test-iso-root
+POWER_TEST_ISO_IMAGE ?= build/shinu-uefi-power-test.iso
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -43,7 +54,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image qemu-disk install-disk run run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image qemu-disk install-disk run run-disk clean
 
 all: image
 
@@ -72,7 +83,13 @@ limine:
 		cp -a "$$source_dir"/. "$(LIMINE_DIR)"/; \
 	fi
 	@if [ ! -f "$(LIMINE_DIR)/config.status" ]; then \
-		cd "$(LIMINE_DIR)" && CC_FOR_TARGET=clang OBJCOPY_FOR_TARGET=llvm-objcopy ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
+		cd "$(LIMINE_DIR)" && \
+			CC_FOR_TARGET="$(LIMINE_CC_FOR_TARGET)" \
+			LD_FOR_TARGET="$(LIMINE_LD_FOR_TARGET)" \
+			OBJCOPY_FOR_TARGET="$(LIMINE_OBJCOPY_FOR_TARGET)" \
+			OBJDUMP_FOR_TARGET="$(LIMINE_OBJDUMP_FOR_TARGET)" \
+			READELF_FOR_TARGET="$(LIMINE_READELF_FOR_TARGET)" \
+			./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd; \
 	fi
 	$(MAKE) -C $(LIMINE_DIR)
 
@@ -92,6 +109,28 @@ image: kernel limine
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(ISO_ROOT) -o $(ISO_IMAGE)
 	$(LIMINE_DIR)/bin/limine bios-install $(ISO_IMAGE)
+
+# Builds an isolated UEFI power-transition test image with fault hooks enabled.
+# Normal kernel and ISO artifacts remain unchanged.
+power-test-image: userland limine
+	SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" \
+	CARGO_TARGET_DIR="$(abspath $(POWER_TEST_TARGET_DIR))" \
+	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
+	rm -rf $(POWER_TEST_ISO_ROOT)
+	mkdir -p $(POWER_TEST_ISO_ROOT)/boot/limine $(POWER_TEST_ISO_ROOT)/EFI/BOOT
+	cp $(POWER_TEST_KERNEL) $(POWER_TEST_ISO_ROOT)/boot/shinu-kernel
+	cp limine.conf $(POWER_TEST_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(POWER_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(POWER_TEST_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(POWER_TEST_ISO_ROOT) -o $(POWER_TEST_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(POWER_TEST_ISO_IMAGE)
 
 # This image uses a separate Cargo target directory and ISO root. The normal
 # kernel/image outputs are never overwritten by the fault-injection build.

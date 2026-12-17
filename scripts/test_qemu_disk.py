@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,6 +39,33 @@ class QemuDiskTests(unittest.TestCase):
 
             self.assertNotEqual(identifiers[0][0], identifiers[1][0])
             self.assertNotEqual(identifiers[0][1], identifiers[1][1])
+
+    def test_creates_and_preserves_a_writable_fat32_root_partition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fat32-root.img"
+            self.assertTrue(qemu_disk.ensure_fat32_root_image(path, 2, 128))
+            qemu_disk.validate_fat32_root_image(path)
+            with path.open("r+b") as image:
+                entries = qemu_disk._read_sector(image, 2)
+                root_entry = entries[
+                    qemu_disk.GPT_ENTRY_SIZE:2 * qemu_disk.GPT_ENTRY_SIZE
+                ]
+                self.assertEqual(root_entry[:16], qemu_disk.BASIC_DATA_TYPE)
+                root_start, root_end = struct.unpack_from("<QQ", root_entry, 32)
+                self.assertGreater(root_end, root_start)
+                boot = qemu_disk._read_sector(image, root_start)
+                self.assertEqual(boot[71:82], b"SHINU ROOT ")
+                marker_lba = root_start + 100_000
+                image.seek(marker_lba * qemu_disk.SECTOR_SIZE)
+                image.write(b"fat32-root-preserved")
+
+            self.assertFalse(qemu_disk.ensure_fat32_root_image(path, 8, 512))
+            with path.open("rb") as image:
+                image.seek(marker_lba * qemu_disk.SECTOR_SIZE)
+                self.assertEqual(
+                    image.read(len(b"fat32-root-preserved")),
+                    b"fat32-root-preserved",
+                )
 
     def test_existing_image_is_never_recreated_or_resized(self):
         with tempfile.TemporaryDirectory() as directory:

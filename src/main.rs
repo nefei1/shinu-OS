@@ -62,11 +62,13 @@ mod path;
 mod pci;
 mod pic;
 mod pipes;
+mod power;
 mod process;
 mod scheduler;
 mod shell;
 mod smp;
 mod smp_validation;
+mod storage_sync_policy;
 mod syscall;
 mod terminal;
 mod tty;
@@ -226,7 +228,7 @@ pub(crate) fn serial_write_u64(mut value: u64) {
     serial_write(&buffer[cursor..]);
 }
 
-fn serial_write_hex(mut value: u64) {
+pub(crate) fn serial_write_hex(mut value: u64) {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut buffer = [b'0'; 16];
 
@@ -370,6 +372,44 @@ fn smp_tlb_timeout_test_requested() -> bool {
     {
         false
     }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn power_test_fault_requested() -> Option<power::PowerTestFault> {
+    EXECUTABLE_CMDLINE.response().and_then(|response| {
+        response
+            .cmdline()
+            .split_ascii_whitespace()
+            .find_map(|argument| {
+                let fault = argument.strip_prefix("shinu.power-test=")?;
+                Some(match fault {
+                    "worker-unavailable" => power::PowerTestFault::WorkerUnavailable,
+                    "worker-handoff-timeout" => power::PowerTestFault::WorkerHandoffTimeout,
+                    "lock-timeout" => power::PowerTestFault::LockTimeout,
+                    "storage-unavailable" => power::PowerTestFault::StorageUnavailable,
+                    "flush-unsupported" => power::PowerTestFault::FlushUnsupported,
+                    "flush-failed" => power::PowerTestFault::FlushFailed,
+                    "dirty-generation-mismatch" => power::PowerTestFault::DirtyGenerationMismatch,
+                    "other-user-processes-active" => {
+                        power::PowerTestFault::OtherUserProcessesActive
+                    }
+                    "ap-quiescence-timeout" => power::PowerTestFault::ApQuiescenceTimeout,
+                    "ap-release-timeout" => power::PowerTestFault::ApReleaseTimeout,
+                    "unsupported-firmware" => power::PowerTestFault::UnsupportedFirmware,
+                    "duplicate-request" => power::PowerTestFault::DuplicateRequest,
+                    "reset-system-returns" => power::PowerTestFault::ResetSystemReturns,
+                    "vfs-lock-timeout" => power::PowerTestFault::VfsLockTimeout,
+                    "block-lock-timeout" => power::PowerTestFault::BlockLockTimeout,
+                    "flush-timeout" => power::PowerTestFault::FlushTimeout,
+                    "worker-result-timeout" => power::PowerTestFault::WorkerResultTimeout,
+                    "ap-lock-safe-point" => power::PowerTestFault::ApLockSafePoint,
+                    "ap-nested-interrupt-safe-point" => {
+                        power::PowerTestFault::ApNestedInterruptSafePoint
+                    }
+                    _ => return None,
+                })
+            })
+    })
 }
 
 fn smp_ap_timer_failure_test_requested() -> bool {
@@ -1482,6 +1522,11 @@ pub extern "C" fn kernel_main() -> ! {
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
+    #[cfg(feature = "smp-test-hooks")]
+    if let Some(fault) = power_test_fault_requested() {
+        power::set_test_fault(fault);
+        serial_write(b"SHINU_POWER_FAULT_INJECTION_REQUESTED=1\r\n");
+    }
     let smp_timeout_test = smp_timeout_test_requested();
     let smp_timeout_late_entry_test = smp_timeout_late_entry_test_requested();
     let smp_tlb_timeout_test = smp_tlb_timeout_test_requested();
@@ -1549,6 +1594,9 @@ pub extern "C" fn kernel_main() -> ! {
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");
     }
+    if power::initialize_worker().is_err() {
+        fail(b"BSP firmware worker initialization failed");
+    }
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");
     }
@@ -1600,7 +1648,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
-    if active_tasks != 3 || terminated_tasks != 1 || task_capacity != 8 {
+    if active_tasks != 4 || terminated_tasks != 1 || task_capacity != 9 {
         fail(b"kernel task accounting self-test failed");
     }
 

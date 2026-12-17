@@ -96,6 +96,37 @@ fn write_signed_to(descriptor: u64, value: i64) {
     let _ = runtime::write_all(descriptor, &buffer[cursor..]);
 }
 
+fn power_error_message(code: i64) -> &'static [u8] {
+    match code {
+        -95 => b"UEFI ResetSystem is unavailable on this boot path.",
+        -13 => b"Permission denied: only the initial interactive shell may request system power.",
+        -16 => b"Another power transition request is already active.",
+        -17 => b"Power transition refused: other user processes are still active.",
+        -19 => b"The BSP firmware worker is unavailable.",
+        -110 => b"The BSP firmware worker did not accept the request before its deadline.",
+        -116 => b"Timed out acquiring the kernel serialization lock.",
+        -117 => b"Timed out acquiring the VFS synchronization lock.",
+        -118 => b"Timed out acquiring the block-device lock.",
+        -19_001 => b"Storage synchronization is unavailable.",
+        -95_001 => b"The writable root device does not support a required durability flush.",
+        -5 => b"The storage durability flush failed.",
+        -110_003 => b"The storage device did not complete its durability flush before the deadline.",
+        -5_001 => b"Storage write generation changed or remains unflushed after synchronization.",
+        -110_001 => b"An online AP did not acknowledge the power-transition quiescence request.",
+        -110_002 => b"Fatal: an AP did not confirm restoration after power-transition cancellation.",
+        -11_001 => b"The scheduler could not park the power-transition requester.",
+        _ => b"The scheduler could not park the power-transition requester.",
+    }
+}
+
+fn write_power_error(code: i64) {
+    write_error(b"Power transition failed: ");
+    write_error(power_error_message(code));
+    write_error(b" (");
+    write_signed_to(STDERR, code);
+    write_error(b")\n");
+}
+
 fn write_signed(value: i64) {
     write_signed_to(STDOUT, value);
 }
@@ -1577,16 +1608,20 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 write_error(b"Usage: reboot\n");
                 command_status = -22;
             } else {
-                write_error(b"sh: reboot unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed\n");
-                command_status = -38;
+                command_status = runtime::power_transition(true);
+                if command_status < 0 {
+                    write_power_error(command_status);
+                }
             }
         } else if argument_equals(arguments[0], b"poweroff") {
             if count != 1 {
                 write_error(b"Usage: poweroff\n");
                 command_status = -22;
             } else {
-                write_error(b"sh: poweroff unavailable: UEFI ResetSystem is not yet usable through a BSP worker with storage-flush and AP-quiescence guarantees; no state changed\n");
-                command_status = -38;
+                command_status = runtime::power_transition(false);
+                if command_status < 0 {
+                    write_power_error(command_status);
+                }
             }
         } else if argument_equals(arguments[0], b"echo") {
             execute_echo(arguments, count);

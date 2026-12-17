@@ -19,6 +19,7 @@ GPT_ENTRY_COUNT = 128
 GPT_ENTRY_SIZE = 128
 GPT_ENTRY_SECTORS = GPT_ENTRY_COUNT * GPT_ENTRY_SIZE // SECTOR_SIZE
 ESP_TYPE = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
+BASIC_DATA_TYPE = bytes.fromhex("a2a0d0ebe5b9334487c068b6b72699c7")
 
 
 class ImageError(RuntimeError):
@@ -62,7 +63,9 @@ def _fat32_geometry(total_sectors: int) -> tuple[int, int, int]:
     return fat_sectors, clusters, reserved + fats * fat_sectors
 
 
-def _write_fat32(file, start_lba: int, total_sectors: int) -> None:
+def _write_fat32(
+    file, start_lba: int, total_sectors: int, label: str = "SHINU ESP",
+) -> None:
     fat_sectors, clusters, first_data = _fat32_geometry(total_sectors)
     boot = bytearray(SECTOR_SIZE)
     boot[:3] = b"\xeb\x58\x90"
@@ -74,7 +77,10 @@ def _write_fat32(file, start_lba: int, total_sectors: int) -> None:
     boot[64] = 0x80
     boot[66] = 0x29
     struct.pack_into("<I", boot, 67, 0x5348494E)
-    boot[71:82] = b"SHINU ESP  "
+    label_bytes = label.encode("ascii")
+    if not 1 <= len(label_bytes) <= 11:
+        raise ImageError("FAT32 volume label must contain 1 to 11 ASCII characters")
+    boot[71:82] = label_bytes.ljust(11, b" ")
     boot[82:90] = b"FAT32   "
     boot[510:512] = b"\x55\xaa"
 
@@ -163,6 +169,163 @@ def _build_image(path: Path, size_gib: int, esp_size_mib: int) -> None:
         _write_fat32(image, ESP_START_LBA, esp_sectors)
         image.flush()
         os.fsync(image.fileno())
+
+
+
+def _add_fat32_root_partition(path: Path) -> None:
+    total_sectors = path.stat().st_size // SECTOR_SIZE
+    backup_header = total_sectors - 1
+    backup_entries = backup_header - GPT_ENTRY_SECTORS
+    with path.open("r+b") as image:
+        entries, first_usable, last_usable = _validate_gpt(image, total_sectors)
+        entries = bytearray(entries)
+        header = _read_sector(image, 1)
+        disk_guid = header[56:72]
+        esp = entries[:GPT_ENTRY_SIZE]
+        if esp[:16] != ESP_TYPE:
+            raise ImageError("first GPT partition is not an EFI System Partition")
+        esp_guid = esp[16:32]
+        esp_start, esp_end = struct.unpack_from("<QQ", esp, 32)
+        if any(entries[2 * GPT_ENTRY_SIZE:]):
+            raise ImageError("cannot add a FAT32 root to a disk with extra partitions")
+
+        root_start = ((esp_end + 1 + 2047) // 2048) * 2048
+        root_end = last_usable
+        if root_start < first_usable or root_start >= root_end:
+            raise ImageError("disk has insufficient aligned space for a FAT32 root")
+
+        root_guid = uuid.uuid4().bytes_le
+        while root_guid in (disk_guid, esp_guid):
+            root_guid = uuid.uuid4().bytes_le
+        root = memoryview(entries)[GPT_ENTRY_SIZE:2 * GPT_ENTRY_SIZE]
+        root[:16] = BASIC_DATA_TYPE
+        root[16:32] = root_guid
+        struct.pack_into("<QQQ", root, 32, root_start, root_end, 0)
+        name = "Shinu FAT32 Root".encode("utf-16le")
+        root[56:56 + len(name)] = name
+
+        entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+        primary_header = _gpt_header(
+            1, backup_header, first_usable, last_usable, 2, entries_crc, disk_guid,
+        )
+        backup_header_data = _gpt_header(
+            backup_header, 1, first_usable, last_usable,
+            backup_entries, entries_crc, disk_guid,
+        )
+        _sector(image, 1, primary_header)
+        _sector(image, backup_header, backup_header_data)
+        for offset in range(0, len(entries), SECTOR_SIZE):
+            sector = bytes(entries[offset:offset + SECTOR_SIZE])
+            _sector(image, 2 + offset // SECTOR_SIZE, sector)
+            _sector(image, backup_entries + offset // SECTOR_SIZE, sector)
+
+        _write_fat32(
+            image, root_start, root_end - root_start + 1, label="SHINU ROOT",
+        )
+        image.flush()
+        os.fsync(image.fileno())
+
+
+def validate_fat32_root_image(path: Path) -> None:
+    if path.is_symlink():
+        raise ImageError("refusing to use a symlink as a FAT32-root disk image")
+    if not path.is_file():
+        raise ImageError(f"FAT32-root disk image is not a regular file: {path}")
+    size = path.stat().st_size
+    if size % SECTOR_SIZE or size < 2 * 1024**3:
+        raise ImageError("FAT32-root disk must be sector-aligned and at least 2 GiB")
+    with path.open("rb") as image:
+        total_sectors = size // SECTOR_SIZE
+        entries, first_usable, last_usable = _validate_gpt(image, total_sectors)
+        disk_guid = _read_sector(image, 1)[56:72]
+        esp = entries[:GPT_ENTRY_SIZE]
+        root = entries[GPT_ENTRY_SIZE:2 * GPT_ENTRY_SIZE]
+        if esp[:16] != ESP_TYPE or root[:16] != BASIC_DATA_TYPE:
+            raise ImageError("disk must contain an ESP followed by a Basic Data FAT32 root")
+        if any(entries[2 * GPT_ENTRY_SIZE:]):
+            raise ImageError("FAT32-root disk contains unexpected extra partitions")
+
+        esp_guid, root_guid = esp[16:32], root[16:32]
+        esp_start, esp_end = struct.unpack_from("<QQ", esp, 32)
+        root_start, root_end = struct.unpack_from("<QQ", root, 32)
+        if (
+            not any(esp_guid) or not any(root_guid)
+            or len({disk_guid, esp_guid, root_guid}) != 3
+        ):
+            raise ImageError("FAT32-root GPT identifiers are invalid")
+        if (
+            esp_start != ESP_START_LBA or esp_start % 2048
+            or esp_end < esp_start or esp_end > last_usable
+            or root_start < first_usable or root_start % 2048
+            or root_start <= esp_end or root_end < root_start
+            or root_end > last_usable
+        ):
+            raise ImageError("FAT32-root partition bounds or alignment are invalid")
+
+        partition_sectors = root_end - root_start + 1
+        boot = _read_sector(image, root_start)
+        if (
+            boot[510:512] != b"\x55\xaa"
+            or boot[71:82] != b"SHINU ROOT "
+            or boot[82:90] != b"FAT32   "
+        ):
+            raise ImageError("Basic Data root does not contain the expected FAT32 volume")
+        bps = struct.unpack_from("<H", boot, 11)[0]
+        spc = boot[13]
+        reserved = struct.unpack_from("<H", boot, 14)[0]
+        fats = boot[16]
+        total = struct.unpack_from("<I", boot, 32)[0]
+        fat_size = struct.unpack_from("<I", boot, 36)[0]
+        root_cluster = struct.unpack_from("<I", boot, 44)[0]
+        if (bps, spc, reserved, fats) != (SECTOR_SIZE, 1, 32, 2):
+            raise ImageError("FAT32 root BPB geometry is invalid")
+        if total != partition_sectors or fat_size == 0 or root_cluster != 2:
+            raise ImageError("FAT32 root size or root-cluster geometry is invalid")
+        data_sectors = total - reserved - fats * fat_size
+        clusters = data_sectors // spc
+        if not 65_525 <= clusters <= 0x0FFF_FFEE:
+            raise ImageError("FAT32 root cluster count is outside the FAT32 range")
+        fsinfo_sector = struct.unpack_from("<H", boot, 48)[0]
+        if fsinfo_sector >= reserved:
+            raise ImageError("FAT32 root FSInfo sector is outside the reserved area")
+        fsinfo = _read_sector(image, root_start + fsinfo_sector)
+        if (
+            struct.unpack_from("<I", fsinfo, 0)[0] != 0x41615252
+            or struct.unpack_from("<I", fsinfo, 484)[0] != 0x61417272
+            or struct.unpack_from("<I", fsinfo, 508)[0] != 0xAA550000
+        ):
+            raise ImageError("FAT32 root FSInfo signatures are invalid")
+        root_lba = root_start + reserved + fats * fat_size
+        root_dir = _read_sector(image, root_lba)
+        if root_dir[:11] != b"EFI        " or root_dir[11] != 0x10:
+            raise ImageError("FAT32 root directory is invalid")
+
+
+def ensure_fat32_root_image(path: Path, size_gib: int, esp_size_mib: int) -> bool:
+    """Create an ESP plus writable Basic Data FAT32 root; preserve existing images."""
+    path = path.expanduser()
+    if path.is_symlink():
+        raise ImageError("refusing to use a symlink as a FAT32-root disk image")
+    if path.exists():
+        validate_fat32_root_image(path)
+        print(f"Reusing existing FAT32-root QEMU disk without modifying it: {path}")
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent,
+    )
+    os.close(fd)
+    temporary = Path(temporary_name)
+    try:
+        _build_image(temporary, size_gib, esp_size_mib)
+        _add_fat32_root_partition(temporary)
+        validate_fat32_root_image(temporary)
+        os.replace(temporary, path)
+        print(f"Created persistent QEMU disk with FAT32 root: {path} ({size_gib} GiB)")
+        return True
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _read_sector(file, lba: int) -> bytes:

@@ -50,6 +50,7 @@ const SYSCALL_SLEEP: u64 = 39;
 const SYSCALL_TEMPORARY_CREATE: u64 = 40;
 const SYSCALL_TEMPORARY_PUBLISH: u64 = 41;
 const SYSCALL_TEMPORARY_DISCARD: u64 = 42;
+const SYSCALL_POWER_TRANSITION: u64 = 43;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -109,6 +110,21 @@ pub extern "C" fn dispatch(frame: *const u64) {
         unsafe {
             frame.add(14).write_volatile(ERROR_INVALID_ARGUMENT);
         }
+        return;
+    }
+
+    // Power requests must enter their own lock-safe handoff path. Acquiring
+    // the global lock here would make the request recursively contend with itself.
+    let number = unsafe { frame.add(14).read_volatile() };
+    if number == SYSCALL_POWER_TRANSITION {
+        let action = unsafe { frame.add(9).read_volatile() };
+        interrupts::enable();
+        let result = match action {
+            1 => crate::power::request_user(true).map_or_else(|error| error as i64 as u64, |_| 0),
+            2 => crate::power::request_user(false).map_or_else(|error| error as i64 as u64, |_| 0),
+            _ => ERROR_INVALID_ARGUMENT,
+        };
+        unsafe { frame.add(14).write_volatile(result); }
         return;
     }
 
