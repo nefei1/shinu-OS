@@ -3,7 +3,7 @@
 #[path = "../../../src/virtio_lifecycle.rs"]
 mod virtio_lifecycle;
 
-use virtio_lifecycle::{RequestFailure, VirtioLifecycle};
+use virtio_lifecycle::{RequestFailure, VirtioLifecycle, reset_device};
 
 #[test]
 fn notification_timeout_and_device_status_failures_are_sticky() {
@@ -45,4 +45,43 @@ fn valid_completion_keeps_the_device_operational() {
 fn dma_reclamation_requires_an_observed_reset_acknowledgement() {
     assert!(VirtioLifecycle::may_reclaim_dma(true));
     assert!(!VirtioLifecycle::may_reclaim_dma(false));
+}
+
+#[test]
+fn reset_requires_status_zero_readback() {
+    let mut reads = 0usize;
+    assert!(reset_device(
+        || true,
+        || {
+            reads += 1;
+            if reads == 3 { 0 } else { 4 }
+        },
+        5,
+    ));
+    assert_eq!(reads, 3);
+}
+
+#[test]
+fn reset_timeout_and_failed_status_write_are_not_success() {
+    let mut reads = 0usize;
+    assert!(!reset_device(
+        || true,
+        || {
+            reads += 1;
+            4
+        },
+        3,
+    ));
+    assert_eq!(reads, 3);
+
+    let mut read_after_failed_write = false;
+    assert!(!reset_device(
+        || false,
+        || {
+            read_after_failed_write = true;
+            0
+        },
+        3,
+    ));
+    assert!(!read_after_failed_write);
 }
