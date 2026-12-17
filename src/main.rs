@@ -294,8 +294,8 @@ fn fail(message: &[u8]) -> ! {
     halt()
 }
 
-/// An opt-in boot argument used only by the QEMU exception-dispatch test.
 #[cfg(feature = "smp-test-hooks")]
+/// An opt-in boot argument used only by the QEMU exception-dispatch test.
 ///
 /// The normal boot entry never executes this instruction. The dedicated test
 /// entry deliberately raises #UD after the IDT is installed, verifying that
