@@ -295,6 +295,7 @@ fn fail(message: &[u8]) -> ! {
 }
 
 /// An opt-in boot argument used only by the QEMU exception-dispatch test.
+#[cfg(feature = "smp-test-hooks")]
 ///
 /// The normal boot entry never executes this instruction. The dedicated test
 /// entry deliberately raises #UD after the IDT is installed, verifying that
@@ -895,6 +896,7 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
     serial_write(b"\r\n");
 
+    #[cfg(feature = "smp-test-hooks")]
     run_exception_self_test_if_requested();
 
     if let Some(info) = BOOTLOADER_INFO.response() {
