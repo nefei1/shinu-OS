@@ -1170,11 +1170,29 @@ pub fn task_slot_quarantine_self_test() -> bool {
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
     let passed = if let Some(slot) = find_available_task_slot(state) {
-        let was_quarantined = state.tasks[slot].user_mapping_quarantined;
-        state.tasks[slot].user_mapping_quarantined = true;
+        let task = &mut state.tasks[slot];
+        let original_state = task.state;
+        let original_completion_consumed = task.completion_consumed;
+        let original_cleanup_done = task.terminated_cleanup_done;
+        let original_user_mode = task.user_mode;
+        let original_quarantine = task.user_mapping_quarantined;
+
+        // Model a completed process whose mapping cleanup is still quarantined.
+        task.state = TaskState::Terminated;
+        task.completion_consumed = true;
+        task.terminated_cleanup_done = true;
+        task.user_mode = false;
+        task.user_mapping_quarantined = true;
+
         let rejected = !task_slot_reusable(state, slot)
             && find_available_task_slot(state) != Some(slot);
-        state.tasks[slot].user_mapping_quarantined = was_quarantined;
+
+        let task = &mut state.tasks[slot];
+        task.state = original_state;
+        task.completion_consumed = original_completion_consumed;
+        task.terminated_cleanup_done = original_cleanup_done;
+        task.user_mode = original_user_mode;
+        task.user_mapping_quarantined = original_quarantine;
         rejected
     } else {
         false
