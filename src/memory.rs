@@ -504,7 +504,8 @@ pub fn page_is_reclaimed_for_test(address: usize) -> bool {
         current = unsafe { (*current).next };
         remaining -= 1;
     }
-    false
+    // A count/list mismatch or cycle is an allocator-integrity failure; fail closed.
+    !current.is_null() || remaining != 0
 }
 
 /// Returns the HHDM offset supplied by the bootloader after memory init.
