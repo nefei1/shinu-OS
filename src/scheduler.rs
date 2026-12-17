@@ -398,6 +398,30 @@ fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
 }
 
 #[cfg(feature = "smp-test-hooks")]
+pub fn arm_next_user_spawn_on_current_cpu() -> bool {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let current_cpu = current_cpu_index();
+    let selected = crate::smp::scheduler_online(current_cpu)
+        && !crate::smp::cpu_failed(current_cpu);
+    if selected {
+        NEXT_TEST_SPAWN_CPU.store(current_cpu, Ordering::Release);
+    }
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+    selected
+}
+
+#[cfg(feature = "smp-test-hooks")]
 pub fn arm_next_user_spawn_on_remote_cpu() -> bool {
     let _kernel_lock =
         crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
@@ -406,10 +430,10 @@ pub fn arm_next_user_spawn_on_remote_cpu() -> bool {
         asm!("cli", options(nostack));
     }
 
-    // The test process must remain runnable while the child CPU withholds its
-    // TLB acknowledgement. A two-vCPU guest has exactly one remote target; it
-    // may also host the blocked shell parent, which is safe because tasks are
-    // pinned and the parent is not executing while it waits for this command.
+    // The caller must remain on its current CPU while the remote child
+    // withholds the TLB acknowledgement. The shell's test command is pinned
+    // to the shell CPU before it starts this scenario, so failing the remote
+    // target cannot strand the blocked shell parent.
     let current_cpu = current_cpu_index();
     let selected = (1..crate::smp::MAX_CPUS).find(|&cpu| {
         cpu != current_cpu
