@@ -496,11 +496,13 @@ pub fn page_is_reclaimed_for_test(address: usize) -> bool {
 
     let _guard = lock_free_pages();
     let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
-    while !current.is_null() {
+    let mut remaining = FREE_PAGE_COUNT.load(Ordering::Acquire);
+    while !current.is_null() && remaining != 0 {
         if current as usize == address {
             return true;
         }
         current = unsafe { (*current).next };
+        remaining -= 1;
     }
     false
 }
