@@ -57,19 +57,21 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
+KEY_HOLD_TIME_MS = 80
+
+
 def press_keys(stream, keys: list[str]) -> None:
-    # Send explicit key-down and key-up events in one ordered QMP request.
-    # Unlike send-key, this does not depend on a virtual-clock hold timer before
-    # the next character (important when the guest is busy or waiting in HLT).
-    events = [
-        {"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": key}}}
-        for key in keys
-    ]
-    events.extend(
-        {"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": key}}}
-        for key in reversed(keys)
+    qmp_command(
+        stream,
+        "send-key",
+        {
+            "keys": [{"type": "qcode", "data": key} for key in keys],
+            "hold-time": KEY_HOLD_TIME_MS,
+        },
     )
-    qmp_command(stream, "input-send-event", {"events": events})
+    # QMP schedules key-up on the guest's virtual clock. Leave a generous
+    # margin before the next character so a busy guest cannot merge key presses.
+    time.sleep(0.25)
 
 
 def press_key(stream, key: str) -> None:
