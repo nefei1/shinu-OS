@@ -1478,8 +1478,10 @@ fn run_filesystem_mutation_self_test() {
         return;
     }
 
-    let _ = runtime::write_all(STDOUT, b"SHINU_OPEN_HANDLE_SELFTEST_OK\n");
-    let _ = runtime::write_all(STDOUT, b"SHINU_FILESYSTEM_MUTATION_SELFTEST_OK\n");
+    let markers = b"SHINU_OPEN_HANDLE_SELFTEST_OK\nSHINU_FILESYSTEM_MUTATION_SELFTEST_OK\n";
+    if runtime::write_all(STDOUT, markers) != markers.len() as i64 {
+        write_error(b"SHINU_FILESYSTEM_MUTATION_MARKER_WRITE_FAILED\n");
+    }
 }
 
 #[unsafe(no_mangle)]
