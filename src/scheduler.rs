@@ -354,12 +354,25 @@ static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
+#[cfg(feature = "smp-test-hooks")]
+static NEXT_TEST_SPAWN_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
 }
 
 fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        let requested = NEXT_TEST_SPAWN_CPU.swap(usize::MAX, Ordering::AcqRel);
+        if requested < crate::smp::MAX_CPUS
+            && crate::smp::scheduler_online(requested)
+            && !crate::smp::cpu_failed(requested)
+        {
+            return requested;
+        }
+    }
+
     let mut loads = [0usize; crate::smp::MAX_CPUS];
     // Kernel threads and the recovery shell are deliberately pinned to the BSP;
     // they are infrastructure, not user-process load for placement purposes.
@@ -382,6 +395,45 @@ fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
     }
     state.next_cpu_assignment = (selected + 1) % crate::smp::MAX_CPUS;
     selected
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn arm_next_user_spawn_on_cpu_away_from_parent() -> bool {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current_cpu = current_cpu_index();
+    let current = state.current_tasks[current_cpu];
+    let parent_cpu = if current < state.task_count {
+        state.tasks[current].parent.and_then(|parent| {
+            (parent.slot < state.task_count
+                && state.tasks[parent.slot].generation == parent.generation)
+                .then_some(state.tasks[parent.slot].owner_cpu)
+        })
+    } else {
+        None
+    };
+    let selected = (1..crate::smp::MAX_CPUS).find(|&cpu| {
+        cpu != current_cpu
+            && Some(cpu) != parent_cpu
+            && crate::smp::scheduler_online(cpu)
+            && !crate::smp::cpu_failed(cpu)
+    });
+    if let Some(cpu) = selected {
+        NEXT_TEST_SPAWN_CPU.store(cpu, Ordering::Release);
+    }
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+    selected.is_some()
 }
 
 /// Rebuilds the bounded per-CPU runnable set from authoritative task states.
