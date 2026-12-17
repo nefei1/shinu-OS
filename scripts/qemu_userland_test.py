@@ -12,8 +12,6 @@ import time
 from pathlib import Path
 
 
-KEY_HOLD_TIME_MS = 40
-
 
 def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     deadline = time.monotonic() + timeout
@@ -60,28 +58,18 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
 
 
 def press_keys(stream, keys: list[str]) -> None:
-    qmp_command(
-        stream,
-        "send-key",
-        {
-            "keys": [{"type": "qcode", "data": key} for key in keys],
-            "hold-time": KEY_HOLD_TIME_MS,
-        },
+    # Send explicit key-down and key-up events in one ordered QMP request.
+    # Unlike send-key, this does not depend on a virtual-clock hold timer before
+    # the next character (important when the guest is busy or waiting in HLT).
+    events = [
+        {"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": key}}}
+        for key in keys
+    ]
+    events.extend(
+        {"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": key}}}
+        for key in reversed(keys)
     )
-    # send-key acknowledges scheduling, not completion of the key-up timer.
-    # Poll the guest-visible key state so Enter cannot overlap a preceding key
-    # when QEMU's virtual clock is slower than the host clock.
-    deadline = time.monotonic() + 2.0
-    while True:
-        response = qmp_command(stream, "query-key")
-        pressed = response.get("return", [])
-        if isinstance(pressed, dict):
-            pressed = pressed.get("keys", [])
-        if not pressed:
-            return
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"QMP keys remained pressed after send-key: {pressed!r}")
-        time.sleep(0.01)
+    qmp_command(stream, "input-send-event", {"events": events})
 
 
 def press_key(stream, key: str) -> None:
