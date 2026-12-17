@@ -1485,6 +1485,46 @@ fn invalidate_page(virtual_address: u64) {
     }
 }
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn allocation_failure_self_test() -> bool {
+    let baseline = memory::allocated_page_count();
+
+    memory::set_allocation_failure_after_for_test(0);
+    let root_result = AddressSpace::new();
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+    if !matches!(root_result, Err(PagingError::OutOfMemory))
+        || memory::allocated_page_count() != baseline
+    {
+        return false;
+    }
+
+    let mut address_space = match AddressSpace::new() {
+        Ok(address_space) => address_space,
+        Err(_) => return false,
+    };
+    let backing = match memory::allocate_zeroed_page() {
+        Some(page) => page,
+        None => return false,
+    };
+    let backing_physical = (backing.as_ptr() as u64).checked_sub(memory::hhdm_offset());
+    let Some(backing_physical) = backing_physical else {
+        unsafe { let _ = memory::free_page(backing); }
+        return false;
+    };
+
+    // The first intermediate page-table allocation succeeds; the next one
+    // fails. Dropping the inactive address space must reclaim its root and
+    // every partially constructed table without touching the caller's frame.
+    memory::set_allocation_failure_after_for_test(1);
+    let mapping_result = address_space.map_user_page(0x0000_0000_4000_0000, backing_physical);
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+    let expected_failure = matches!(mapping_result, Err(PagingError::OutOfMemory));
+    drop(address_space);
+    let backing_released = unsafe { memory::free_page(backing).is_ok() };
+
+    expected_failure && backing_released && memory::allocated_page_count() == baseline
+}
+
 /// Uses the active Limine-provided four-level page tables for the earliest
 /// virtual-memory self-test. A later VM bootstrap will own a fresh CR3 root.
 pub fn initialize_and_test() -> Result<PagingSummary, PagingError> {
