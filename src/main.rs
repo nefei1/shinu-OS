@@ -1560,7 +1560,9 @@ pub extern "C" fn kernel_main() -> ! {
             fail(b"VirtIO request timeout/reset DMA ownership self-test failed");
         }
         loop {
-            unsafe { asm!("cli; hlt", options(nomem, nostack)); }
+            unsafe {
+                asm!("cli; hlt", options(nomem, nostack));
+            }
         }
     }
 
@@ -1648,9 +1650,8 @@ pub extern "C" fn kernel_main() -> ! {
 
     #[cfg(feature = "smp-test-hooks")]
     {
-        if !scheduler::elf_allocation_failure_self_test(
-            userland_bootstrap::shell_binary_for_test(),
-        ) {
+        if !scheduler::elf_allocation_failure_self_test(userland_bootstrap::shell_binary_for_test())
+        {
             fail(b"ELF process allocation failure rollback self-test failed");
         }
         serial_write(b"SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK\r\n");
