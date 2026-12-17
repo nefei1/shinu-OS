@@ -155,10 +155,10 @@ virtio-fault-test-image: smp-timeout-test-image
 		$(VIRTIO_FAULT_ISO_ROOT) -o $(VIRTIO_FAULT_ISO_IMAGE)
 	$(LIMINE_DIR)/bin/limine bios-install $(VIRTIO_FAULT_ISO_IMAGE)
 
-# This image uses a separate Cargo target directory and ISO root. The normal
-# kernel/image outputs are never overwritten by the fault-injection build.
-smp-timeout-test-image: userland limine
-	SHINU_USERLAND_NORMAL_BIN_DIR="$(abspath $(USERLAND_NORMAL_BIN_DIR))" \
+# This image uses a separate kernel target and the qemu-self-test userland
+# bundle. Normal kernel/userland/image outputs never include fault entry points.
+smp-timeout-test-image: userland-test limine
+	SHINU_USERLAND_NORMAL_BIN_DIR="$(USERLAND_TEST_BIN_DIR)" \
 	CARGO_TARGET_DIR="$(abspath $(SMP_TIMEOUT_TARGET_DIR))" \
 	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
 	rm -rf $(SMP_TIMEOUT_ISO_ROOT)
