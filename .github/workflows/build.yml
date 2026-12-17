@@ -3911,6 +3911,9 @@ jobs:
             --log build/qemu-modern.log --timeout 180 \
             --marker SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY \
             --marker SHINU_VIRTIO_PCI_MODERN_READY \
+            --marker SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK \
+            --marker SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK \
+            --marker SHINU_VIRTIO_DMA_OWNERSHIP_OK \
             --marker SHINU_VIRTIO_MSIX_READY \
             --marker SHINU_VIRTIO_MSIX_COMPLETION_OK \
             --marker SHINU_VIRTIO_BLK_READY \
@@ -4123,6 +4126,9 @@ jobs:
           python3 scripts/qemu_wait_for_markers.py \
             --log build/qemu-virtio-fault-transitional.log --timeout 180 \
             --marker SHINU_VIRTIO_PCI_LEGACY_READY \
+            --marker SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK \
+            --marker SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK \
+            --marker SHINU_VIRTIO_DMA_OWNERSHIP_OK \
             --marker SHINU_VIRTIO_REQUEST_TIMEOUT_FAIL_CLOSED_OK \
             --marker SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK \
             --marker SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK \
