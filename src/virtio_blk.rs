@@ -13,6 +13,7 @@ use crate::{
     memory,
     paging::{MappedRange, MappingWindow},
     pci::{self, PciBarKind, PciConfigAccess, PciDevice},
+    virtio_lifecycle::{RequestFailure, VirtioLifecycle},
 };
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
@@ -621,6 +622,50 @@ impl DmaRegion {
     }
 }
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn dma_ownership_self_test() -> bool {
+    let baseline = memory::allocated_page_count();
+
+    let confirmed = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    if memory::allocated_page_count() != baseline + 1 {
+        return false;
+    }
+    if VirtioLifecycle::may_reclaim_dma(true) {
+        drop(confirmed);
+    } else {
+        core::mem::forget(confirmed);
+        return false;
+    }
+    if memory::allocated_page_count() != baseline {
+        return false;
+    }
+
+    let unconfirmed = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    let quarantined_address = unconfirmed.pointer.as_ptr() as usize;
+    if VirtioLifecycle::may_reclaim_dma(false) {
+        drop(unconfirmed);
+        return false;
+    }
+    core::mem::forget(unconfirmed);
+    if memory::allocated_page_count() != baseline + 1 {
+        return false;
+    }
+
+    let replacement = match memory::allocate_zeroed_page() {
+        Some(page) => page,
+        None => return false,
+    };
+    let not_reused = replacement.as_ptr() as usize != quarantined_address;
+    let released = unsafe { memory::free_page(replacement).is_ok() };
+    not_reused && released && memory::allocated_page_count() == baseline + 1
+}
+
 impl Drop for DmaRegion {
     fn drop(&mut self) {
         for index in 0..self.page_count {
@@ -672,7 +717,7 @@ struct VirtioBlock {
     available_index: u16,
     used_index: u16,
     requests_submitted: u64,
-    failed: bool,
+    lifecycle: VirtioLifecycle,
 }
 
 impl VirtioBlock {
@@ -700,7 +745,7 @@ impl VirtioBlock {
     }
 
     fn ensure_operational(&mut self) -> Result<(), BlockError> {
-        if self.failed {
+        if !self.lifecycle.is_ready() {
             return Err(BlockError::NotReady);
         }
 
@@ -708,7 +753,7 @@ impl VirtioBlock {
         if !device_status_is_operational(status) {
             // The device may still own an in-flight descriptor. Latch the
             // failure so no queue or request memory is reused.
-            self.failed = true;
+            self.lifecycle.fail();
             return Err(BlockError::DeviceError);
         }
 
@@ -718,7 +763,8 @@ impl VirtioBlock {
 
 impl Drop for VirtioBlock {
     fn drop(&mut self) {
-        if self.transport.reset() {
+        let reset_acknowledged = self.transport.reset();
+        if VirtioLifecycle::may_reclaim_dma(reset_acknowledged) {
             // The device has acknowledged reset and can no longer access DMA.
             drop(self.queue.take());
             drop(self.request.take());
@@ -1573,7 +1619,7 @@ impl VirtioBlock {
             available_index: 0,
             used_index: 0,
             requests_submitted: 0,
-            failed: false,
+            lifecycle: VirtioLifecycle::new(),
         };
 
         let available_ring = unsafe {
@@ -1644,7 +1690,7 @@ impl VirtioBlock {
         // This fault is injected after the request is submitted and notified,
         // so it exercises the same fail-closed path as a missing completion.
         if force_timeout {
-            self.failed = true;
+            self.lifecycle.fail();
             restore_interrupt_state();
             return Err(BlockError::Timeout);
         }
@@ -1659,7 +1705,7 @@ impl VirtioBlock {
 
                 let status = self.transport.read_status();
                 if !device_status_is_operational(status) {
-                    self.failed = true;
+                    self.lifecycle.fail();
                     restore_interrupt_state();
                     return Err(BlockError::DeviceError);
                 }
@@ -1676,7 +1722,7 @@ impl VirtioBlock {
                 let _ = COMPLETION_PENDING.swap(false, Ordering::Acquire);
 
                 if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                    self.failed = true;
+                    self.lifecycle.fail();
                     restore_interrupt_state();
                     return Err(BlockError::Timeout);
                 }
@@ -1694,7 +1740,7 @@ impl VirtioBlock {
         loop {
             let status = self.transport.read_status();
             if !device_status_is_operational(status) {
-                self.failed = true;
+                self.lifecycle.fail();
                 restore_interrupt_state();
                 return Err(BlockError::DeviceError);
             }
@@ -1703,7 +1749,7 @@ impl VirtioBlock {
                 return Ok(());
             }
             if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                self.failed = true;
+                self.lifecycle.fail();
                 restore_interrupt_state();
                 return Err(BlockError::Timeout);
             }
@@ -1746,7 +1792,7 @@ impl VirtioBlock {
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
         if !self.transport.notify_queue(0) {
-            self.failed = true;
+            self.lifecycle.fail();
             return Err(BlockError::DeviceError);
         }
 
@@ -1769,8 +1815,9 @@ impl VirtioBlock {
         self.used_index = self.used_index.wrapping_add(1);
 
         let completed_id = u32::from_le(completed.id);
-        if completed_id != 0 {
-            self.failed = true;
+        if let Err(RequestFailure::InvalidCompletionId(_)) =
+            self.lifecycle.record_completion(completed_id)
+        {
             return Err(BlockError::InvalidCompletionId(completed_id));
         }
 
@@ -1935,7 +1982,7 @@ impl VirtioBlock {
 
 impl BlockDevice for VirtioBlock {
     fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
-        if self.failed {
+        if !self.lifecycle.is_ready() {
             Err(BlockError::NotReady)
         } else {
             Ok(self.info)
