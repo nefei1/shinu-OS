@@ -363,6 +363,18 @@ fn current_cpu_index() -> usize {
 }
 
 fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize {
+    // The initial shell is launched by the kernel bootstrap, so it has no
+    // user-process parent whose per-task test placement request can be used.
+    // In the dedicated TLB-timeout fixture, keep that top-level shell on the
+    // BSP; the test child is explicitly placed on a remote AP afterwards.
+    #[cfg(feature = "smp-test-hooks")]
+    if parent.is_none() && crate::smp::tlb_ack_timeout_test_requested() {
+        let bsp = 0;
+        if crate::smp::scheduler_online(bsp) && !crate::smp::cpu_failed(bsp) {
+            return bsp;
+        }
+    }
+
     #[cfg(feature = "smp-test-hooks")]
     if let Some(parent_id) = parent {
         if parent_id.slot < state.task_count
