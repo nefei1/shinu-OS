@@ -1505,6 +1505,36 @@ pub fn allocation_failure_self_test() -> bool {
         Ok(address_space) => address_space,
         Err(_) => return false,
     };
+    let backing = match memory::allocate_zeroed_page() {
+        Some(page) => page,
+        None => return false,
+    };
+    let Some(backing_physical) =
+        (backing.as_ptr() as u64).checked_sub(memory::hhdm_offset())
+    else {
+        unsafe { let _ = memory::free_page(backing); }
+        return false;
+    };
+
+    // The first intermediate table is allocated; the next table allocation
+    // fails. Dropping this inactive address space must reclaim its partial tree.
+    memory::set_allocation_failure_after_for_test(1);
+    let partial_table_result =
+        address_space.map_user_page(TEST_VIRTUAL_BASE, backing_physical);
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+    drop(address_space);
+    let backing_released = unsafe { memory::free_page(backing).is_ok() };
+    if !matches!(partial_table_result, Err(PagingError::OutOfMemory))
+        || !backing_released
+        || memory::allocated_page_count() != baseline
+    {
+        return false;
+    }
+
+    let mut address_space = match AddressSpace::new() {
+        Ok(address_space) => address_space,
+        Err(_) => return false,
+    };
     let mut owners = [None, None];
     // One backing page and the three intermediate tables for the first
     // mapping succeed. The next backing-page allocation then fails.
