@@ -86,3 +86,15 @@ fn reset_timeout_and_failed_status_write_are_not_success() {
     ));
     assert!(!read_after_failed_write);
 }
+
+#[test]
+fn first_failure_cause_is_preserved() {
+    let mut lifecycle = VirtioLifecycle::new();
+    lifecycle.record_failure(RequestFailure::Timeout);
+    lifecycle.record_failure(RequestFailure::DeviceStatus);
+    assert_eq!(lifecycle.failure(), Some(RequestFailure::Timeout));
+    assert_eq!(
+        lifecycle.record_completion(0),
+        Err(RequestFailure::Timeout)
+    );
+}
