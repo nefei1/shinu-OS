@@ -1353,6 +1353,14 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
 
     // This path never returns to the syscall dispatcher. Release serialization
     // before notifying the parent so its reschedule IPI can acquire the lock.
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::smp::tlb_ack_timeout_test_requested() {
+        crate::serial_write_raw(b"SHINU_TLB_TEST_EXIT cpu=");
+        crate::serial_write_u64_raw(current_cpu as u64);
+        crate::serial_write_raw(b" parent_cpu=");
+        crate::serial_write_u64_raw(parent_cpu_to_wake.unwrap_or(usize::MAX) as u64);
+        crate::serial_write_raw(b"\r\n");
+    }
     let _ = crate::kernel_lock::release_current();
     if let Some(owner_cpu) = parent_cpu_to_wake {
         let _ = crate::smp::send_reschedule_ipi(owner_cpu);
@@ -5178,6 +5186,18 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
             state.tasks[waiter_index].state = TaskState::Ready;
             let owner = state.tasks[waiter_index].owner_cpu;
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested() {
+                crate::serial_write_raw(b"SHINU_TLB_TEST_WAKE cpu=");
+                crate::serial_write_u64_raw(cpu as u64);
+                crate::serial_write_raw(b" waiter=");
+                crate::serial_write_u64_raw(waiter_index as u64);
+                crate::serial_write_raw(b" target=");
+                crate::serial_write_u64_raw(target.slot as u64);
+                crate::serial_write_raw(b" owner=");
+                crate::serial_write_u64_raw(owner as u64);
+                crate::serial_write_raw(b"\\r\\n");
+            }
             if owner != cpu { let _ = crate::smp::send_reschedule_ipi(owner); }
         }
     }
@@ -5247,6 +5267,19 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         return unchanged();
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::smp::tlb_ack_timeout_test_requested()
+        && current < state.task_count
+        && state.tasks[current].state == TaskState::Terminated
+    {
+        crate::serial_write_raw(b"SHINU_TLB_TEST_SWITCH cpu=");
+        crate::serial_write_u64_raw(cpu as u64);
+        crate::serial_write_raw(b" current=");
+        crate::serial_write_u64_raw(current as u64);
+        crate::serial_write_raw(b" next=");
+        crate::serial_write_u64_raw(next as u64);
+        crate::serial_write_raw(b"\\r\\n");
+    }
     state.tasks[next].state = TaskState::Running;
     state.runnable_sets[cpu] &= !(1u64 << next);
     if state.tasks[next].user_mode {
