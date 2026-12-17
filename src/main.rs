@@ -79,6 +79,7 @@ mod user_mapping;
 mod userland_bootstrap;
 mod vfs;
 mod virtio_blk;
+mod virtio_lifecycle;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -913,6 +914,19 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b" bytes\r\n");
 
     verify_page_allocator();
+
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !memory::allocation_failure_self_test() {
+            fail(b"physical-page allocation rollback/quarantine self-test failed");
+        }
+        serial_write(b"SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+
+        if !virtio_blk::dma_ownership_self_test() {
+            fail(b"VirtIO DMA reset ownership self-test failed");
+        }
+        serial_write(b"SHINU_VIRTIO_DMA_OWNERSHIP_OK\r\n");
+    }
 
     let heap_summary = match heap::initialize_and_test() {
         Ok(summary) => summary,
