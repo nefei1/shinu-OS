@@ -421,6 +421,11 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 } else {
                     ERROR_NOT_PERMITTED
                 },
+                4 => if scheduler::arm_next_user_spawn_on_current_cpu() {
+                    0
+                } else {
+                    ERROR_NOT_PERMITTED
+                },
                 _ => ERROR_INVALID_ARGUMENT,
             };
             unsafe { frame.add(14).write_volatile(result); }
