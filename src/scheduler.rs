@@ -1111,50 +1111,81 @@ pub fn reap_terminated_tasks() {
     }
 }
 
-fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
-    (1..state.task_count).find(|&slot| {
-        if state.current_tasks.contains(&slot) {
-            return false;
-        }
+fn task_slot_reusable(state: &SchedulerState, slot: usize) -> bool {
+    if slot == 0 || slot >= state.task_count || state.current_tasks.contains(&slot) {
+        return false;
+    }
 
-        let task = &state.tasks[slot];
-        if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
-            return false;
+    let task = &state.tasks[slot];
+    if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
+        return false;
+    }
+    if task.user_mode
+        || task.address_space.is_some()
+        || task.user_pages.iter().any(Option::is_some)
+        || task.shared_handles.iter().any(Option::is_some)
+        || task.user_files.iter().any(Option::is_some)
+        || !task.mailbox.is_empty()
+        || !task.ipc_senders.is_empty()
+        || task.user_heap_quarantined
+        || task.user_heap_page_owners.iter().any(Option::is_some)
+        || task.user_mapping_quarantined
+        || task.user_mapping_page_count != 0
+        || task.user_mapping_page_owners.iter().any(Option::is_some)
+        || task.user_mapping_descriptors.iter()
+            .any(|descriptor| descriptor.state != MappingState::Free)
+    {
+        return false;
+    }
+    match task.state {
+        TaskState::Empty => true,
+        TaskState::Terminated => {
+            let task_id = TaskId {
+                slot,
+                generation: task.generation,
+            };
+            task.completion_consumed
+                && !state
+                    .tasks
+                    .iter()
+                    .take(state.task_count)
+                    .any(|waiter| waiter.waiting_for == Some(task_id))
         }
-        if task.user_mode
-            || task.address_space.is_some()
-            || task.user_pages.iter().any(Option::is_some)
-            || task.shared_handles.iter().any(Option::is_some)
-            || task.user_files.iter().any(Option::is_some)
-            || !task.mailbox.is_empty()
-            || !task.ipc_senders.is_empty()
-            || task.user_heap_quarantined
-            || task.user_heap_page_owners.iter().any(Option::is_some)
-            || task.user_mapping_quarantined
-            || task.user_mapping_page_count != 0
-            || task.user_mapping_page_owners.iter().any(Option::is_some)
-            || task.user_mapping_descriptors.iter()
-                .any(|descriptor| descriptor.state != MappingState::Free)
-        {
-            return false;
+        _ => false,
+    }
+}
+
+fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
+    (1..state.task_count).find(|&slot| task_slot_reusable(state, slot))
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn task_slot_quarantine_self_test() -> bool {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let passed = if let Some(slot) = find_available_task_slot(state) {
+        let was_quarantined = state.tasks[slot].user_mapping_quarantined;
+        state.tasks[slot].user_mapping_quarantined = true;
+        let rejected = !task_slot_reusable(state, slot)
+            && find_available_task_slot(state) != Some(slot);
+        state.tasks[slot].user_mapping_quarantined = was_quarantined;
+        rejected
+    } else {
+        false
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
         }
-        match task.state {
-            TaskState::Empty => true,
-            TaskState::Terminated => {
-                let task_id = TaskId {
-                    slot,
-                    generation: task.generation,
-                };
-                task.completion_consumed
-                    && !state
-                        .tasks
-                        .iter()
-                        .take(state.task_count)
-                        .any(|waiter| waiter.waiting_for == Some(task_id))
-            }
-            _ => false,
-        }
-    })
+    }
+    passed
 }
 
 extern "C" fn thread_trampoline(entry: ThreadEntry, argument: usize) -> ! {
