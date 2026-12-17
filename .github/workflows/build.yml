@@ -150,12 +150,16 @@ jobs:
             tools/editor-document-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
+            src/virtio_lifecycle.rs tools/virtio-lifecycle-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \
             tools/process-abi-tests/src/lib.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
 
       - name: Test SMP topology validation and AP lifecycle transitions
         run: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml
+
+      - name: Test VirtIO request, reset, and DMA ownership lifecycle
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/virtio-lifecycle-tests/Cargo.toml
 
       - name: Test bounded path normalization
         run: cargo +nightly-2026-06-07 test --manifest-path tools/path-tests/Cargo.toml
