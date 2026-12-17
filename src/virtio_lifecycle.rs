@@ -13,31 +13,38 @@ pub enum RequestFailure {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VirtioLifecycle {
-    failed: bool,
+    failure: Option<RequestFailure>,
 }
 
 impl VirtioLifecycle {
     pub const fn new() -> Self {
-        Self { failed: false }
+        Self { failure: None }
     }
 
     pub const fn is_ready(&self) -> bool {
-        !self.failed
+        self.failure.is_none()
     }
 
-    pub fn record_failure(&mut self, _failure: RequestFailure) {
-        self.failed = true;
+    pub fn record_failure(&mut self, failure: RequestFailure) {
+        if self.failure.is_none() {
+            self.failure = Some(failure);
+        }
+    }
+
+    pub const fn failure(&self) -> Option<RequestFailure> {
+        self.failure
     }
 
     /// Records a used-ring completion. Only descriptor zero is valid for the
     /// driver's currently serialized single-request queue contract.
     pub fn record_completion(&mut self, completed_id: u32) -> Result<(), RequestFailure> {
-        if self.failed {
-            return Err(RequestFailure::DeviceStatus);
+        if let Some(failure) = self.failure {
+            return Err(failure);
         }
         if completed_id != 0 {
-            self.failed = true;
-            return Err(RequestFailure::InvalidCompletionId(completed_id));
+            let failure = RequestFailure::InvalidCompletionId(completed_id);
+            self.failure = Some(failure);
+            return Err(failure);
         }
         Ok(())
     }
