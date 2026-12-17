@@ -29,6 +29,13 @@ struct FreePage {
 static FREE_PAGE_HEAD: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
 static FREE_PAGE_LOCK: AtomicBool = AtomicBool::new(false);
 static FREE_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static ALLOCATED_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "smp-test-hooks")]
+static ALLOCATION_FAILURE_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
+static ALLOCATION_FAILURE_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 impl MemoryRegion {
     const fn new() -> Self {
@@ -156,6 +163,8 @@ fn initialize_inner(
     HHDM_OFFSET.store(hhdm_offset, Ordering::Relaxed);
     FREE_PAGE_HEAD.store(null_mut(), Ordering::Relaxed);
     FREE_PAGE_COUNT.store(0, Ordering::Relaxed);
+    #[cfg(feature = "smp-test-hooks")]
+    ALLOCATED_PAGE_COUNT.store(0, Ordering::Relaxed);
     USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
     REGION_COUNT.store(region_count, Ordering::Release);
 
@@ -275,6 +284,43 @@ fn take_reclaimed_pages_below(
     Some(pages)
 }
 
+#[cfg(feature = "smp-test-hooks")]
+#[inline(always)]
+fn should_fail_allocation_for_test() -> bool {
+    let owner_cpu = ALLOCATION_FAILURE_CPU.load(Ordering::Acquire);
+    let current_cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
+    if owner_cpu != usize::MAX && owner_cpu != current_cpu {
+        return false;
+    }
+
+    let mut remaining = ALLOCATION_FAILURE_AFTER.load(Ordering::Acquire);
+    loop {
+        if remaining == usize::MAX {
+            return false;
+        }
+        let next = if remaining == 0 {
+            usize::MAX
+        } else {
+            remaining - 1
+        };
+        match ALLOCATION_FAILURE_AFTER.compare_exchange_weak(
+            remaining,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return remaining == 0,
+            Err(observed) => remaining = observed,
+        }
+    }
+}
+
+#[cfg(not(feature = "smp-test-hooks"))]
+#[inline(always)]
+fn should_fail_allocation_for_test() -> bool {
+    false
+}
+
 /// Returns a zero-filled run of physically contiguous pages below an exclusive
 /// physical-address limit. This is used for legacy DMA interfaces with a
 /// 32-bit queue address. Reclaimed frames above the limit are left untouched.
@@ -285,6 +331,7 @@ pub fn allocate_zeroed_pages_below(
     if INITIALIZATION_STATE.load(Ordering::Acquire) != INITIALIZED
         || page_count == 0
         || max_physical_exclusive == 0
+        || should_fail_allocation_for_test()
     {
         return None;
     }
@@ -294,6 +341,8 @@ pub fn allocate_zeroed_pages_below(
     let byte_count_usize = usize::try_from(byte_count).ok()?;
 
     if let Some(pages) = take_reclaimed_pages_below(page_count, max_physical_exclusive) {
+        #[cfg(feature = "smp-test-hooks")]
+        ALLOCATED_PAGE_COUNT.fetch_add(page_count, Ordering::AcqRel);
         return Some(pages);
     }
 
@@ -330,6 +379,8 @@ pub fn allocate_zeroed_pages_below(
                     unsafe {
                         pointer.as_ptr().write_bytes(0, byte_count_usize);
                     }
+                    #[cfg(feature = "smp-test-hooks")]
+                    ALLOCATED_PAGE_COUNT.fetch_add(page_count, Ordering::AcqRel);
                     return Some(pointer);
                 }
                 Err(observed) => current = observed,
@@ -425,6 +476,8 @@ pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
         }
     }
     FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "smp-test-hooks")]
+    ALLOCATED_PAGE_COUNT.fetch_sub(1, Ordering::AcqRel);
 
     Ok(())
 }
@@ -442,6 +495,91 @@ pub fn hhdm_offset() -> u64 {
 
 pub fn usable_bytes() -> u64 {
     USABLE_BYTES.load(Ordering::Acquire)
+}
+
+
+/// Number of page frames currently owned by kernel subsystems.
+#[cfg(feature = "smp-test-hooks")]
+pub fn allocated_page_count() -> usize {
+    ALLOCATED_PAGE_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn set_allocation_failure_after_for_test(successful_allocations: usize) {
+    let owner_cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
+    ALLOCATION_FAILURE_CPU.store(owner_cpu, Ordering::Release);
+    ALLOCATION_FAILURE_AFTER.store(successful_allocations, Ordering::Release);
+}
+
+/// Exercises partial owner-range setup against the real physical allocator.
+/// The second phase deliberately fails rollback and verifies that the frame
+/// remains charged until the test explicitly releases its retained owner.
+#[cfg(feature = "smp-test-hooks")]
+pub fn allocation_failure_self_test() -> bool {
+    use crate::user_mapping::{MapFailure, MapOperation, map_transaction};
+
+    let baseline = allocated_page_count();
+    let mut owners = [None, None];
+
+    set_allocation_failure_after_for_test(1);
+    let rollback = map_transaction(
+        &mut owners,
+        0,
+        2,
+        || allocate_zeroed_page().ok_or(()),
+        |operation, _, _| match operation {
+            MapOperation::Map | MapOperation::Unmap => Ok(()),
+        },
+        |page| unsafe { free_page(page) }.map_err(|_| page),
+    );
+    set_allocation_failure_after_for_test(usize::MAX);
+
+    let Ok(rollback) = rollback else {
+        return false;
+    };
+    if rollback.failure != Some(MapFailure::Allocation(()))
+        || rollback.allocated_pages != 1
+        || rollback.mapped_pages != 1
+        || rollback.released_pages != 1
+        || rollback.retained_pages != 0
+        || rollback.quarantined
+        || owners.iter().any(Option::is_some)
+        || allocated_page_count() != baseline
+    {
+        return false;
+    }
+
+    set_allocation_failure_after_for_test(1);
+    let quarantine = map_transaction(
+        &mut owners,
+        0,
+        2,
+        || allocate_zeroed_page().ok_or(()),
+        |operation, _, _| match operation {
+            MapOperation::Map => Ok(()),
+            MapOperation::Unmap => Err(()),
+        },
+        |page| unsafe { free_page(page) }.map_err(|_| page),
+    );
+    set_allocation_failure_after_for_test(usize::MAX);
+
+    let Ok(quarantine) = quarantine else {
+        return false;
+    };
+    if quarantine.failure != Some(MapFailure::Allocation(()))
+        || quarantine.retained_pages != 1
+        || quarantine.released_pages != 0
+        || !quarantine.quarantined
+        || allocated_page_count() != baseline + 1
+    {
+        return false;
+    }
+
+    let Some(retained) = owners[0].take() else {
+        return false;
+    };
+    let released = unsafe { free_page(retained).is_ok() };
+    released && allocated_page_count() == baseline
 }
 
 pub fn region_count() -> usize {

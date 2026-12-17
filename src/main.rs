@@ -79,6 +79,7 @@ mod user_mapping;
 mod userland_bootstrap;
 mod vfs;
 mod virtio_blk;
+mod virtio_lifecycle;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -353,6 +354,19 @@ fn smp_timeout_late_entry_test_requested() -> bool {
     {
         false
     }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn virtio_request_timeout_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.virtio-request-timeout-test=1")
+        })
+        .unwrap_or(false)
 }
 
 fn smp_tlb_timeout_test_requested() -> bool {
@@ -914,6 +928,19 @@ pub extern "C" fn kernel_main() -> ! {
 
     verify_page_allocator();
 
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !memory::allocation_failure_self_test() {
+            fail(b"physical-page allocation rollback/quarantine self-test failed");
+        }
+        serial_write(b"SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+
+        if !virtio_blk::dma_ownership_self_test() {
+            fail(b"VirtIO DMA reset ownership self-test failed");
+        }
+        serial_write(b"SHINU_VIRTIO_DMA_OWNERSHIP_OK\r\n");
+    }
+
     let heap_summary = match heap::initialize_and_test() {
         Ok(summary) => summary,
         Err(_) => fail(b"kernel heap initialization or self-test failed"),
@@ -1070,6 +1097,14 @@ pub extern "C" fn kernel_main() -> ! {
         Ok(summary) => summary,
         Err(error) => fail(paging::error_message(error)),
     };
+
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !paging::allocation_failure_self_test() {
+            fail(b"page-table allocation failure rollback self-test failed");
+        }
+        serial_write(b"SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+    }
 
     serial_write(b"Virtual page mapping: 0x");
     serial_write_hex(paging_summary.virtual_address);
@@ -1519,6 +1554,18 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(b"VirtIO block completion uses polling fallback\r\n");
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if virtio_request_timeout_test_requested() {
+        if !virtio_blk::request_timeout_and_dma_self_test() {
+            fail(b"VirtIO request timeout/reset DMA ownership self-test failed");
+        }
+        loop {
+            unsafe {
+                asm!("cli; hlt", options(nomem, nostack));
+            }
+        }
+    }
+
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
@@ -1599,6 +1646,15 @@ pub extern "C" fn kernel_main() -> ! {
     }
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !scheduler::elf_allocation_failure_self_test(userland_bootstrap::shell_binary_for_test())
+        {
+            fail(b"ELF process allocation failure rollback self-test failed");
+        }
+        serial_write(b"SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK\r\n");
     }
     let first_task = match scheduler::spawn(task_lifecycle_test, 0) {
         Ok(task_id) => task_id,

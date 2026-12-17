@@ -19,6 +19,8 @@ import qemu_uefi
 
 
 PENDING_QMP_EVENTS: list[dict] = []
+DIAGNOSTICS_DIR: Path | None = None
+DIAGNOSTIC_SEQUENCE = 0
 
 
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
@@ -213,6 +215,14 @@ def run_boot(
                     pass
                 process.wait(timeout=5)
 
+        if DIAGNOSTICS_DIR is not None:
+            global DIAGNOSTIC_SEQUENCE
+            DIAGNOSTIC_SEQUENCE += 1
+            for source in (log, debug):
+                if source.is_file():
+                    destination = DIAGNOSTICS_DIR / f"{DIAGNOSTIC_SEQUENCE:04d}-{source.name}"
+                    destination.write_bytes(source.read_bytes())
+
 
 def assert_smp_markers(log: str, cpus: int, boot_name: str) -> None:
     expected = (
@@ -244,6 +254,10 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         "SHINU_USER_SHELL_STARTED",
         "SHINU_USER_SHELL_READY",
         "SHINU_POWER_WORKER_BSP_PINNED=1",
+        "SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK",
+        "SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK",
+        "SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK",
+        "SHINU_VIRTIO_DMA_OWNERSHIP_OK",
     ):
         if marker not in log:
             raise AssertionError(
@@ -834,7 +848,17 @@ def main() -> int:
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=240)
+    parser.add_argument("--diagnostics-dir", type=Path)
     args = parser.parse_args()
+
+    global DIAGNOSTICS_DIR, DIAGNOSTIC_SEQUENCE
+    if args.diagnostics_dir is not None:
+        DIAGNOSTICS_DIR = args.diagnostics_dir
+        DIAGNOSTICS_DIR.mkdir(parents=True, exist_ok=True)
+        for previous in DIAGNOSTICS_DIR.iterdir():
+            if previous.is_file() or previous.is_symlink():
+                previous.unlink()
+        DIAGNOSTIC_SEQUENCE = 0
     if not 1 <= args.cpus <= 16:
         parser.error("--cpus must be between 1 and 16")
     if args.iso.is_symlink() or not args.iso.is_file():

@@ -2111,6 +2111,51 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// frames are zero-filled first, which supplies the required zero-filled
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
+#[cfg(feature = "smp-test-hooks")]
+fn allocation_test_resource_counts() -> (usize, usize, usize, usize) {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let counts = (
+        state.shared_pages,
+        state.user_heap_pages,
+        state.user_mapping_pages,
+        state.dynamic_user_pages,
+    );
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    counts
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn elf_allocation_failure_self_test(program: &[u8]) -> bool {
+    if elf::parse(program).is_err() {
+        return false;
+    }
+
+    let pages_before = memory::allocated_page_count();
+    let tasks_before = task_counts();
+    let resources_before = allocation_test_resource_counts();
+    memory::set_allocation_failure_after_for_test(2);
+    let result = spawn_elf(program, &[]);
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+
+    let probe = memory::allocate_zeroed_page();
+    let probe_released = probe.is_some_and(|page| unsafe {
+        memory::free_page(page).is_ok()
+    });
+    matches!(
+        result,
+        Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
+    ) && probe_released
+        && memory::allocated_page_count() == pages_before
+        && task_counts() == tasks_before
+        && allocation_test_resource_counts() == resources_before
+}
+
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
     spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty(), false)
         .map(|(task_id, _)| task_id)
