@@ -48,3 +48,22 @@ impl VirtioLifecycle {
         reset_acknowledged
     }
 }
+
+/// Runs the bounded reset handshake shared by the hardware driver and host tests.
+/// A write alone is never sufficient: success requires an observed zero status.
+pub fn reset_device<W, R>(write_reset: W, mut read_status: R, poll_limit: usize) -> bool
+where
+    W: FnOnce() -> bool,
+    R: FnMut() -> u8,
+{
+    if !write_reset() {
+        return false;
+    }
+    for _ in 0..poll_limit {
+        if read_status() == 0 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
