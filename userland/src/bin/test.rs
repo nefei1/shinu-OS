@@ -3697,26 +3697,40 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if concurrency_repeats > 1 {
             let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK\n");
         }
-        if !run_ipc_self_test() {
-            let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
-            return 119;
+        let local_repeats = if shinu_userland::smp_online_cpu_count() == 1 {
+            2
+        } else {
+            1
+        };
+        for _ in 0..local_repeats {
+            if !run_ipc_self_test() {
+                let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
+                return 119;
+            }
+            let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
+            if !run_shared_memory_self_test() {
+                let _ = write_all(STDERR, b"SHINU_SHM_SELFTEST_FAILED\n");
+                return 126;
+            }
+            let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
+            if !run_user_mapping_self_test() {
+                let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
+                return 188;
+            }
+            let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
+            if !run_user_heap_self_test() {
+                let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
+                return 172;
+            }
+            let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
+            if pipe_resource_self_test() != 0 {
+                let _ = write_all(STDERR, b"SHINU_PIPE_RESOURCE_SELFTEST_FAILED\n");
+                return 215;
+            }
         }
-        let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
-        if !run_shared_memory_self_test() {
-            let _ = write_all(STDERR, b"SHINU_SHM_SELFTEST_FAILED\n");
-            return 126;
+        if local_repeats > 1 {
+            let _ = write_all(STDOUT, b"SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK\n");
         }
-        let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
-        if !run_user_mapping_self_test() {
-            let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
-            return 188;
-        }
-        let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
-        if !run_user_heap_self_test() {
-            let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
-            return 172;
-        }
-        let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
