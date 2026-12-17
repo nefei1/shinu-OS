@@ -246,6 +246,7 @@ def assert_boot_markers(log: str, boot_name: str) -> None:
         "SHINU_POWER_WORKER_BSP_PINNED=1",
         "SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK",
         "SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK",
+        "SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK",
         "SHINU_VIRTIO_DMA_OWNERSHIP_OK",
     ):
         if marker not in log:
