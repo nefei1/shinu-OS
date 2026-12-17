@@ -1615,7 +1615,9 @@ pub fn allocation_failure_self_test() -> bool {
         && quarantine.retained_pages == 1
         && quarantine.released_pages == 0
         && quarantine.quarantined
-        && owners[0].is_some();
+        && owners[0].is_some_and(|page| {
+            !memory::page_is_reclaimed_for_test(page.as_ptr() as usize)
+        });
     drop(address_space);
     if !quarantine_passed || memory::allocated_page_count() != baseline + 1 {
         return false;
