@@ -33,6 +33,8 @@ static ALLOCATED_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(feature = "smp-test-hooks")]
 static ALLOCATION_FAILURE_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
+static ALLOCATION_FAILURE_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 impl MemoryRegion {
     const fn new() -> Self {
@@ -282,6 +284,12 @@ fn take_reclaimed_pages_below(
 
 #[cfg(feature = "smp-test-hooks")]
 fn should_fail_allocation_for_test() -> bool {
+    let owner_cpu = ALLOCATION_FAILURE_CPU.load(Ordering::Acquire);
+    let current_cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
+    if owner_cpu != usize::MAX && owner_cpu != current_cpu {
+        return false;
+    }
+
     let mut remaining = ALLOCATION_FAILURE_AFTER.load(Ordering::Acquire);
     loop {
         if remaining == usize::MAX {
@@ -490,6 +498,8 @@ pub fn allocated_page_count() -> usize {
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn set_allocation_failure_after_for_test(successful_allocations: usize) {
+    let owner_cpu = crate::smp::current_cpu_index().unwrap_or(usize::MAX);
+    ALLOCATION_FAILURE_CPU.store(owner_cpu, Ordering::Release);
     ALLOCATION_FAILURE_AFTER.store(successful_allocations, Ordering::Release);
 }
 
