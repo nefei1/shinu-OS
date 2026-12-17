@@ -1998,10 +1998,12 @@ impl VirtioBlock {
         self.used_index = self.used_index.wrapping_add(1);
 
         let completed_id = u32::from_le(completed.id);
-        if let Err(RequestFailure::InvalidCompletionId(_)) =
-            self.lifecycle.record_completion(completed_id)
-        {
-            return Err(BlockError::InvalidCompletionId(completed_id));
+        match self.lifecycle.record_completion(completed_id) {
+            Ok(()) => {}
+            Err(RequestFailure::InvalidCompletionId(invalid_id)) => {
+                return Err(BlockError::InvalidCompletionId(invalid_id));
+            }
+            Err(_) => return Err(BlockError::NotReady),
         }
 
         // Legacy VirtIO PCI drivers must ignore used lengths: devices have
