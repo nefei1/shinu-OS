@@ -3907,6 +3907,7 @@ jobs:
             --log build/qemu-modern.log --timeout 180 \
             --marker SHINU_VIRTIO_PCI_CAPABILITY_DECODE_READY \
             --marker SHINU_VIRTIO_PCI_MODERN_READY \
+            --marker SHINU_VIRTIO_MSIX_READY \
             --marker SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK \
             --marker SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK \
             --marker SHINU_VIRTIO_DMA_OWNERSHIP_OK \
