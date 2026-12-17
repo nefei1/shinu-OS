@@ -1296,14 +1296,30 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         asm!("cli", options(nostack));
     }
 
+    let current_cpu = current_cpu_index();
+    let mut parent_cpu_to_wake = None;
     {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_tasks[current_cpu_index()];
+        let current = state.current_tasks[current_cpu];
         if state.initialized && current < state.task_count {
             let exiting_id = TaskId {
                 slot: current,
                 generation: state.tasks[current].generation,
             };
+
+            // Wake the exact parent waiter at the point the child becomes
+            // terminal. Do not rely solely on a later timer scan: the parent
+            // may be the only runnable task on this CPU after a nested wait.
+            if let Some(parent_id) = state.tasks[current].parent {
+                if parent_id.slot < state.task_count
+                    && state.tasks[parent_id.slot].generation == parent_id.generation
+                    && state.tasks[parent_id.slot].waiting_for == Some(exiting_id)
+                    && state.tasks[parent_id.slot].state == TaskState::Waiting
+                {
+                    state.tasks[parent_id.slot].state = TaskState::Ready;
+                    parent_cpu_to_wake = Some(state.tasks[parent_id.slot].owner_cpu);
+                }
+            }
 
             // Detach children without introducing a dedicated init/reaper process.
             // Their completed resources are reclaimed here only when they are
@@ -1335,11 +1351,15 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         }
     }
 
-    // This path never returns to the syscall dispatcher.
+    // This path never returns to the syscall dispatcher. Release serialization
+    // before notifying the parent so its reschedule IPI can acquire the lock.
     let _ = crate::kernel_lock::release_current();
+    if let Some(owner_cpu) = parent_cpu_to_wake {
+        let _ = crate::smp::send_reschedule_ipi(owner_cpu);
+    }
 
-    // The timer interrupt moves execution to another runnable thread. If none
-    // exists yet, this terminated context remains parked until one is ready.
+    // The timer interrupt (or the explicit parent reschedule IPI) moves
+    // execution away from this terminated stack.
     loop {
         unsafe {
             asm!("sti", "hlt", options(nostack));
