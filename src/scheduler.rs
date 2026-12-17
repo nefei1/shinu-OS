@@ -4007,6 +4007,14 @@ pub fn tlb_ack_timeout_quarantine_valid() -> bool {
         return false;
     };
 
+    // The allocator must not expose any quarantined frame through its free list.
+    if quarantined_frames[..page_count]
+        .iter()
+        .any(|&address| memory::page_is_reclaimed_for_test(address as usize))
+    {
+        return false;
+    }
+
     // Attempt fresh allocations while the object is quarantined. None may
     // resolve to a frame that the still-live object continues to own.
     let baseline = memory::allocated_page_count();
