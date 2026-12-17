@@ -952,7 +952,7 @@ impl Drop for VirtioBlock {
 
 struct DeviceSlot(UnsafeCell<Option<VirtioBlock>>);
 
-// Access is serialized by DEVICE_LOCK. The kernel is currently single-CPU.
+// Access is serialized by DEVICE_LOCK across all CPUs.
 unsafe impl Sync for DeviceSlot {}
 
 static DEVICE: DeviceSlot = DeviceSlot(UnsafeCell::new(None));
