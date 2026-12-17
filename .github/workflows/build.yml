@@ -294,7 +294,7 @@ jobs:
               b"shinu.virtio-request-timeout-test=1",
               b"shinu.smp-timeout-test=1",
               b"shinu.smp-ap-timer-timeout-test=1",
-              b"shinu.smp-late-ap-entry-test=1",
+              b"shinu.smp-timeout-late-entry=1",
               b"shinu.power-test=",
           )
           present = [marker.decode() for marker in kernel_markers if marker in kernel]
@@ -326,7 +326,7 @@ jobs:
               b"shinu.virtio-request-timeout-test=1",
               b"shinu.smp-timeout-test=1",
               b"shinu.smp-ap-timer-timeout-test=1",
-              b"shinu.smp-late-ap-entry-test=1",
+              b"shinu.smp-timeout-late-entry=1",
               b"shinu.power-test=",
           )
           present = [
