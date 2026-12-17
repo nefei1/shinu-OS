@@ -1085,6 +1085,14 @@ pub extern "C" fn kernel_main() -> ! {
         Err(error) => fail(paging::error_message(error)),
     };
 
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !paging::allocation_failure_self_test() {
+            fail(b"page-table allocation failure rollback self-test failed");
+        }
+        serial_write(b"SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+    }
+
     serial_write(b"Virtual page mapping: 0x");
     serial_write_hex(paging_summary.virtual_address);
     serial_write(b" -> physical 0x");
