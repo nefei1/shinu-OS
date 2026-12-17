@@ -720,7 +720,9 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     #[cfg(feature = "smp-test-hooks")]
-    { task.test_next_spawn_cpu = usize::MAX; }
+    {
+        task.test_next_spawn_cpu = usize::MAX;
+    }
     task.state = TaskState::Ready;
     true
 }
@@ -900,7 +902,9 @@ fn prepare_user_task(
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     #[cfg(feature = "smp-test-hooks")]
-    { task.test_next_spawn_cpu = usize::MAX; }
+    {
+        task.test_next_spawn_cpu = usize::MAX;
+    }
     task.state = TaskState::Ready;
     true
 }
