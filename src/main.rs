@@ -202,6 +202,39 @@ fn serial_write_byte(byte: u8) {
     port_write(SERIAL_PORT, byte);
 }
 
+/// Writes only to the UART. Fatal paths use this to avoid terminal locks and
+/// scheduler safe points that are inappropriate while the kernel is halting.
+pub(crate) fn serial_write_raw(message: &[u8]) {
+    for &byte in message {
+        serial_write_byte(byte);
+    }
+}
+
+pub(crate) fn serial_write_u64_raw(mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+    if value == 0 {
+        serial_write_raw(b"0");
+        return;
+    }
+    while value != 0 {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    serial_write_raw(&buffer[cursor..]);
+}
+
+pub(crate) fn serial_write_hex_raw(mut value: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut buffer = [b'0'; 16];
+    for index in (0..16).rev() {
+        buffer[index] = DIGITS[(value & 0xF) as usize];
+        value >>= 4;
+    }
+    serial_write_raw(&buffer);
+}
+
 pub(crate) fn serial_write(message: &[u8]) {
     let _preemption = scheduler::PreemptionGuard::new();
     for &byte in message {
