@@ -192,24 +192,6 @@ The editor preserves existing LF/CRLF line endings and the final-newline state w
 
 Saving writes a registered process-owned temporary sibling, closes it, and asks the kernel to publish it. The VFS verifies namespace state, restores the original file when publication fails safely, and preserves candidate paths when recovery is uncertain. This protects against process termination during the operation, but it does not promise power-loss or whole-system-crash atomicity. See ADR 0012 and ADR 0013.
 
-## Documentation
-
-- [Architecture overview](docs/architecture/overview.md) — current boot flow, kernel, storage, userland, IPC, graphics, and limitations.
-- [ADR 0001: Bounded private anonymous user mappings](docs/architecture/decisions/0001-bounded-anonymous-user-mappings.md)
-- [ADR 0002: JFS v1 filesystem](docs/architecture/decisions/0002-jfs-filesystem.md)
-- [ADR 0003: EFI System Partition and JFS root](docs/architecture/decisions/0003-efi-system-partition-and-jfs-root.md)
-- [ADR 0004: Built-in userland and first-boot installation](docs/architecture/decisions/0004-userland-bootstrap.md)
-- [ADR 0005: UEFI disk boot](docs/architecture/decisions/0005-uefi-disk-boot.md)
-- [ADR 0006: SMP processor bring-up](docs/architecture/decisions/0006-smp-processor-bring-up.md)
-- [ADR 0007: SMP user-process execution](docs/architecture/decisions/0007-smp-user-process-execution.md)
-- [ADR 0008: User-process supervision and console multitasking](docs/architecture/decisions/0008-user-process-supervision.md)
-- [ADR 0012: Canonical TTY line editing and history](docs/architecture/decisions/0012-tty-canonical-line-editing-and-history.md)
-- [ADR 0013: Process-owned temporary files and VFS publication](docs/architecture/decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
-- [ADR 0014: Gated guest reset and shutdown](docs/architecture/decisions/0014-gated-guest-reset-and-shutdown.md)
-- [ADR 0016: Safe UEFI power-transition lifecycle](docs/architecture/decisions/0016-safe-uefi-power-transition-lifecycle.md)
-- [QEMU disk backup and restore](docs/qemu-disk-recovery.md)
-- [Technical debt register](docs/architecture/technical-debt.md)
-
 
 ### File publication recovery
 
