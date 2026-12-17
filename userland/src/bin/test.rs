@@ -1340,7 +1340,7 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
     231
 }
 
-fn run_smp_ring3_concurrency_self_test() -> bool {
+fn run_smp_ring3_concurrency_self_test(require_full_cpu_coverage: bool) -> bool {
     let online_cpus = shinu_userland::smp_online_cpu_count();
     let online_cpu_mask = shinu_userland::smp_online_cpu_mask();
     if online_cpus < 2 {
@@ -1557,16 +1557,17 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     let started = shared.started.load(Ordering::Acquire);
     let finished = shared.finished.load(Ordering::Acquire);
     let mut worker_cpu_mask = 0u64;
-    let mut worker_cpus_valid = true;
+    let mut worker_cpu_ids_valid = true;
+    let mut worker_cpus_unique = true;
     for index in 0..worker_count {
         let cpu = shared.cpu_ids[index].load(Ordering::Acquire);
         if cpu == u64::MAX || cpu >= 64 || online_cpu_mask & (1u64 << cpu) == 0 {
-            worker_cpus_valid = false;
+            worker_cpu_ids_valid = false;
             continue;
         }
         let bit = 1u64 << cpu;
         if worker_cpu_mask & bit != 0 {
-            worker_cpus_valid = false;
+            worker_cpus_unique = false;
         }
         worker_cpu_mask |= bit;
     }
@@ -1579,8 +1580,16 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         worker_cpu_mask
     };
     let expected_cpu_mask = online_cpu_mask;
-    let cpu_coverage_valid =
-        worker_cpus_valid && parent_cpu_valid && covered_cpus == expected_cpu_mask;
+    // The first pass proves placement across every online CPU. Repeated passes
+    // retain the cross-CPU requirement without assuming the scheduler will
+    // repack every worker onto a distinct CPU after the previous tasks exit.
+    let cpu_coverage_valid = worker_cpu_ids_valid
+        && parent_cpu_valid
+        && if require_full_cpu_coverage {
+            worker_cpus_unique && covered_cpus == expected_cpu_mask
+        } else {
+            remote_worker_index.is_some() && covered_cpus.count_ones() >= 2
+        };
 
     let mut pipe_mask = 0u64;
     let mut pipe_messages_valid = pipe_offset == pipe_length;
@@ -3692,8 +3701,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         } else {
             1
         };
-        for _ in 0..concurrency_repeats {
-            if !run_smp_ring3_concurrency_self_test() {
+        for iteration in 0..concurrency_repeats {
+            if !run_smp_ring3_concurrency_self_test(iteration == 0) {
                 let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
                 return 230;
             }
