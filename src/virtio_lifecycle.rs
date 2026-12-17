@@ -29,6 +29,10 @@ impl VirtioLifecycle {
         self.failed = true;
     }
 
+    pub fn record_failure(&mut self, _failure: RequestFailure) {
+        self.failed = true;
+    }
+
     /// Records a used-ring completion. Only descriptor zero is valid for the
     /// driver's currently serialized single-request queue contract.
     pub fn record_completion(&mut self, completed_id: u32) -> Result<(), RequestFailure> {
