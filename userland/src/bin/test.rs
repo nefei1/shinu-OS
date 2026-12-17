@@ -3729,16 +3729,23 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
                 return 126;
             }
             let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
-            if !run_user_mapping_self_test() {
-                let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
-                return 188;
+
+            // Mapping and heap quota probes deliberately retain allocator
+            // regions in this process until exit. Run those one-shot probes
+            // once, while repeating the local IPC/shared-memory/pipe lifecycle
+            // that can be safely reclaimed and exercised again in-process.
+            if iteration == 0 {
+                if !run_user_mapping_self_test() {
+                    let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
+                    return 188;
+                }
+                let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
+                if !run_user_heap_self_test() {
+                    let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
+                    return 172;
+                }
+                let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
             }
-            let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
-            if !run_user_heap_self_test() {
-                let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
-                return 172;
-            }
-            let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
             if pipe_resource_self_test() != 0 {
                 let _ = write_all(STDERR, b"SHINU_PIPE_RESOURCE_SELFTEST_FAILED\n");
                 return 215;
