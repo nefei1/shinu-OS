@@ -626,44 +626,76 @@ impl DmaRegion {
 pub fn dma_ownership_self_test() -> bool {
     let baseline = memory::allocated_page_count();
 
-    let confirmed = match DmaRegion::allocate(1) {
+    let confirmed_queue = match DmaRegion::allocate(1) {
         Ok(region) => region,
         Err(_) => return false,
     };
-    if memory::allocated_page_count() != baseline + 1 {
+    let confirmed_request = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    if memory::allocated_page_count() != baseline + 2 {
         return false;
     }
     if VirtioLifecycle::may_reclaim_dma(true) {
-        drop(confirmed);
+        drop(confirmed_queue);
+        drop(confirmed_request);
     } else {
-        core::mem::forget(confirmed);
+        core::mem::forget(confirmed_queue);
+        core::mem::forget(confirmed_request);
         return false;
     }
     if memory::allocated_page_count() != baseline {
         return false;
     }
 
-    let unconfirmed = match DmaRegion::allocate(1) {
+    let unconfirmed_queue = match DmaRegion::allocate(1) {
         Ok(region) => region,
         Err(_) => return false,
     };
-    let quarantined_address = unconfirmed.pointer.as_ptr() as usize;
+    let unconfirmed_request = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    let quarantined_addresses = [
+        unconfirmed_queue.pointer.as_ptr() as usize,
+        unconfirmed_request.pointer.as_ptr() as usize,
+    ];
     if VirtioLifecycle::may_reclaim_dma(false) {
-        drop(unconfirmed);
+        drop(unconfirmed_queue);
+        drop(unconfirmed_request);
         return false;
     }
-    core::mem::forget(unconfirmed);
-    if memory::allocated_page_count() != baseline + 1 {
+    core::mem::forget(unconfirmed_queue);
+    core::mem::forget(unconfirmed_request);
+    if memory::allocated_page_count() != baseline + 2 {
         return false;
     }
 
-    let replacement = match memory::allocate_zeroed_page() {
+    let first_replacement = match memory::allocate_zeroed_page() {
         Some(page) => page,
         None => return false,
     };
-    let not_reused = replacement.as_ptr() as usize != quarantined_address;
-    let released = unsafe { memory::free_page(replacement).is_ok() };
-    not_reused && released && memory::allocated_page_count() == baseline + 1
+    let second_replacement = match memory::allocate_zeroed_page() {
+        Some(page) => page,
+        None => {
+            unsafe { let _ = memory::free_page(first_replacement); }
+            return false;
+        }
+    };
+    let replacement_addresses = [
+        first_replacement.as_ptr() as usize,
+        second_replacement.as_ptr() as usize,
+    ];
+    let not_reused = replacement_addresses
+        .iter()
+        .all(|address| !quarantined_addresses.contains(address));
+    let first_released = unsafe { memory::free_page(first_replacement).is_ok() };
+    let second_released = unsafe { memory::free_page(second_replacement).is_ok() };
+    not_reused
+        && first_released
+        && second_released
+        && memory::allocated_page_count() == baseline + 2
 }
 
 impl Drop for DmaRegion {
