@@ -283,11 +283,7 @@ jobs:
           print("Normal kernel excludes test-only reliability hooks.")
           PY
           make smp-timeout-test-image
-          make power-test-image \
-            POWER_TEST_TARGET_DIR=target/virtio-fault-test \
-            POWER_TEST_ISO_ROOT=build/virtio-fault-test-iso-root \
-            POWER_TEST_ISO_IMAGE=build/shinu-virtio-fault-test.iso \
-            POWER_TEST_LIMINE_CONFIG=limine-virtio-fault-test.conf
+          make virtio-fault-test-image
 
 
       - name: Download freestanding userland binaries
