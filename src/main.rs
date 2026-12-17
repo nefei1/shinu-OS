@@ -356,6 +356,19 @@ fn smp_timeout_late_entry_test_requested() -> bool {
     }
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn virtio_request_timeout_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.virtio-request-timeout-test=1")
+        })
+        .unwrap_or(false)
+}
+
 fn smp_tlb_timeout_test_requested() -> bool {
     #[cfg(feature = "smp-test-hooks")]
     {
@@ -1539,6 +1552,16 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(b"SHINU_VIRTIO_MSIX_READY\r\n");
     } else {
         serial_write(b"VirtIO block completion uses polling fallback\r\n");
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    if virtio_request_timeout_test_requested() {
+        if !virtio_blk::request_timeout_and_dma_self_test() {
+            fail(b"VirtIO request timeout/reset DMA ownership self-test failed");
+        }
+        loop {
+            unsafe { asm!("cli; hlt", options(nomem, nostack)); }
+        }
     }
 
     run_keyboard_self_test(keyboard_ready);
