@@ -45,6 +45,9 @@ POWER_TEST_KERNEL := $(POWER_TEST_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/sh
 POWER_TEST_ISO_ROOT ?= build/uefi-power-test-iso-root
 POWER_TEST_ISO_IMAGE ?= build/shinu-uefi-power-test.iso
 POWER_TEST_LIMINE_CONFIG ?= limine.conf
+EXCEPTION_TEST_ISO_ROOT ?= build/exception-test-iso-root
+EXCEPTION_TEST_ISO_IMAGE ?= build/shinu-exception-test.iso
+EXCEPTION_TEST_LIMINE_CONFIG ?= limine-exception-test.conf
 VIRTIO_FAULT_ISO_ROOT ?= build/virtio-fault-test-iso-root
 VIRTIO_FAULT_ISO_IMAGE ?= build/shinu-virtio-fault-test.iso
 VIRTIO_FAULT_LIMINE_CONFIG ?= limine-virtio-fault-test.conf
@@ -58,7 +61,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image virtio-fault-test-image qemu-disk install-disk run run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image exception-test-image virtio-fault-test-image qemu-disk install-disk run run-disk clean
 
 all: image
 
@@ -135,6 +138,25 @@ power-test-image: userland limine
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(POWER_TEST_ISO_ROOT) -o $(POWER_TEST_ISO_IMAGE)
 	$(LIMINE_DIR)/bin/limine bios-install $(POWER_TEST_ISO_IMAGE)
+
+# The deliberate #UD dispatch test uses the same isolated smp-test-hooks
+# kernel as the power tests; the normal kernel never parses this boot argument.
+exception-test-image: power-test-image
+	rm -rf $(EXCEPTION_TEST_ISO_ROOT)
+	mkdir -p $(EXCEPTION_TEST_ISO_ROOT)/boot/limine $(EXCEPTION_TEST_ISO_ROOT)/EFI/BOOT
+	cp $(POWER_TEST_KERNEL) $(EXCEPTION_TEST_ISO_ROOT)/boot/shinu-kernel
+	cp $(EXCEPTION_TEST_LIMINE_CONFIG) $(EXCEPTION_TEST_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(EXCEPTION_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(EXCEPTION_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(EXCEPTION_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(EXCEPTION_TEST_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(EXCEPTION_TEST_ISO_ROOT) -o $(EXCEPTION_TEST_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(EXCEPTION_TEST_ISO_IMAGE)
 
 # Repackage the already-built smp-test-hooks kernel with a VirtIO fault-test
 # command line. This avoids a second feature-enabled kernel compilation.
