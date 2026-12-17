@@ -57,21 +57,34 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
-KEY_HOLD_TIME_MS = 80
+def send_key_event(stream, key: str, down: bool) -> None:
+    qmp_command(
+        stream,
+        "input-send-event",
+        {
+            "events": [
+                {
+                    "type": "key",
+                    "data": {
+                        "down": down,
+                        "key": {"type": "qcode", "data": key},
+                    },
+                }
+            ]
+        },
+    )
 
 
 def press_keys(stream, keys: list[str]) -> None:
-    qmp_command(
-        stream,
-        "send-key",
-        {
-            "keys": [{"type": "qcode", "data": key} for key in keys],
-            "hold-time": KEY_HOLD_TIME_MS,
-        },
-    )
-    # QMP schedules key-up on the guest's virtual clock. Leave a generous
-    # margin before the next character so a busy guest cannot merge key presses.
-    time.sleep(0.25)
+    # Keep key-down and key-up in separate QMP requests. Sending both in one
+    # batch can collapse a short press before the emulated PS/2 controller
+    # raises the keyboard IRQ, especially while the guest is in HLT.
+    for key in keys:
+        send_key_event(stream, key, True)
+    time.sleep(0.05)
+    for key in reversed(keys):
+        send_key_event(stream, key, False)
+    time.sleep(0.05)
 
 
 def press_key(stream, key: str) -> None:
