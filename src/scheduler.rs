@@ -1193,7 +1193,7 @@ pub fn task_slot_quarantine_self_test() -> bool {
         task.terminated_cleanup_done = original_cleanup_done;
         task.user_mode = original_user_mode;
         task.user_mapping_quarantined = original_quarantine;
-        rejected
+        rejected && find_available_task_slot(state) == Some(slot)
     } else {
         false
     };
