@@ -4661,7 +4661,16 @@ jobs:
             --iso build/shinu-uefi-power-test.iso \
             --vars-image "$vars_image" \
             --cpus "$CPUS" \
-            --timeout 240
+            --timeout 240 \
+            --diagnostics-dir build/uefi-power-diagnostics
+
+      - name: Upload UEFI reliability diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinu-uefi-diagnostics-${{ matrix.cpus }}-vcpu
+          path: build/uefi-power-diagnostics/*.log
+          if-no-files-found: ignore
 
   required-checks:
     name: Required CI checks
