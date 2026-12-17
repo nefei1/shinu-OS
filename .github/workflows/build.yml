@@ -298,10 +298,18 @@ jobs:
               b"shm-tlb-timeout-child",
               b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK",
           )
-          present = [marker.decode() for marker in userland_fault_markers if marker in normal_userland_test]
+          present = [
+              marker.decode()
+              for marker in userland_fault_markers
+              if marker in normal_userland_test
+          ]
           if present:
               raise SystemExit(f"test-only fault entry points leaked into normal userland: {present}")
-          missing = [marker.decode() for marker in userland_fault_markers if marker not in test_userland_test]
+          missing = [
+              marker.decode()
+              for marker in userland_fault_markers
+              if marker not in test_userland_test
+          ]
           if missing:
               raise SystemExit(f"dedicated qemu-self-test userland is missing fault entry points: {missing}")
 
@@ -309,8 +317,15 @@ jobs:
               b"shinu.smp-tlb-timeout-test=1",
               b"shinu.virtio-request-timeout-test=1",
               b"shinu.smp-timeout-test=1",
+              b"shinu.smp-ap-timer-timeout-test=1",
+              b"shinu.smp-late-ap-entry-test=1",
+              b"shinu.power-test=",
           )
-          present = [argument.decode() for argument in iso_fault_arguments if argument in normal_iso]
+          present = [
+              argument.decode()
+              for argument in iso_fault_arguments
+              if argument in normal_iso
+          ]
           if present:
               raise SystemExit(f"test-only boot arguments leaked into normal ISO: {present}")
 
