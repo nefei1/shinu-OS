@@ -5141,10 +5141,19 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
 
     for waiter_index in 0..state.task_count {
         let Some(target) = state.tasks[waiter_index].waiting_for else { continue; };
+        // A terminated task that is still the current task on this CPU is
+        // leaving its stack in this very interrupt. Wake a same-CPU parent
+        // now, rather than requiring an idle-frame round trip that the BSP
+        // deliberately does not have.
+        let target_is_current_terminated = target.slot == current
+            && current < state.task_count
+            && state.tasks[current].state == TaskState::Terminated
+            && state.tasks[current].owner_cpu == cpu;
         let target_has_terminated = target.slot < state.task_count
             && state.tasks[target.slot].generation == target.generation
             && state.tasks[target.slot].state == TaskState::Terminated
-            && (!state.current_tasks.contains(&target.slot)
+            && (target_is_current_terminated
+                || !state.current_tasks.contains(&target.slot)
                 || crate::smp::cpu_failed(state.tasks[target.slot].owner_cpu));
         if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
             state.tasks[waiter_index].state = TaskState::Ready;
