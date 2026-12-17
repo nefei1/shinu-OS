@@ -273,6 +273,9 @@ jobs:
               b"SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK",
               b"SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK",
               b"SHINU_VIRTIO_DMA_OWNERSHIP_OK",
+              b"SHINU_VIRTIO_REQUEST_TIMEOUT_FAIL_CLOSED_OK",
+              b"SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK",
+              b"SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK",
           )
           present = [marker.decode() for marker in test_markers if marker in kernel]
           if present:
