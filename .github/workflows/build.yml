@@ -265,10 +265,20 @@ jobs:
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
+          make virtio-fault-test-image
           python3 - <<'PY'
           from pathlib import Path
+
           kernel = Path("target/x86_64-unknown-none/release/shinu-kernel").read_bytes()
-          test_markers = (
+          normal_userland_test = Path(
+              "target/userland/normal/x86_64-unknown-none/release/test"
+          ).read_bytes()
+          test_userland_test = Path(
+              "target/userland/test/x86_64-unknown-none/release/test"
+          ).read_bytes()
+          normal_iso = Path("build/shinu-normal.iso").read_bytes()
+
+          kernel_markers = (
               b"SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK",
               b"SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK",
               b"SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK",
@@ -278,12 +288,34 @@ jobs:
               b"SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK",
               b"SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK",
           )
-          present = [marker.decode() for marker in test_markers if marker in kernel]
+          present = [marker.decode() for marker in kernel_markers if marker in kernel]
           if present:
               raise SystemExit(f"test-only reliability hooks leaked into normal kernel: {present}")
-          print("Normal kernel excludes test-only reliability hooks.")
+
+          userland_fault_markers = (
+              b"tlb-timeout-selftest",
+              b"shm-tlb-timeout-child",
+              b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK",
+          )
+          present = [marker.decode() for marker in userland_fault_markers if marker in normal_userland_test]
+          if present:
+              raise SystemExit(f"test-only fault entry points leaked into normal userland: {present}")
+          missing = [marker.decode() for marker in userland_fault_markers if marker not in test_userland_test]
+          if missing:
+              raise SystemExit(f"dedicated qemu-self-test userland is missing fault entry points: {missing}")
+
+          iso_fault_arguments = (
+              b"shinu.smp-tlb-timeout-test=1",
+              b"shinu.virtio-request-timeout-test=1",
+              b"shinu.smp-timeout-test=1",
+          )
+          present = [argument.decode() for argument in iso_fault_arguments if argument in normal_iso]
+          if present:
+              raise SystemExit(f"test-only boot arguments leaked into normal ISO: {present}")
+
+          print("Normal kernel, userland bundle, and ISO exclude test-only fault entry points.")
+          print("Dedicated qemu-self-test userland contains the TLB timeout test entry points.")
           PY
-          make virtio-fault-test-image
 
 
       - name: Download freestanding userland binaries
