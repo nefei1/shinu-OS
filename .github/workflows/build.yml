@@ -4404,6 +4404,7 @@ jobs:
             grep -Fq "SHINU_SMP_RING3_CPU_COVERAGE_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_WORKERS_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_CONCURRENCY_OK" "$log_file"
+            grep -Fq "SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK" "$log_file"
           fi
           if [ "$cpus" -eq 4 ]; then
             grep -Eq "SHINU_SMP_TLB_SHOOTDOWN_ACKS=[1-9][0-9]*" "$log_file"
