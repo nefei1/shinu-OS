@@ -1804,6 +1804,9 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     if parent_pid <= 0 || parent_cpu < 0 { return 251; }
     let handle = shinu_userland::shm_create(4096);
     if handle <= 0 { return 252; }
+    // The failed CPU must not own the invoking shell's stack. Reserve a
+    // healthy AP distinct from both this command process and its parent.
+    if raw_syscall(35, 3, 0) != 0 { return 262; }
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
     let arguments = [b"test.elf\0".as_ptr(), b"shm-tlb-timeout-child\0".as_ptr(), parent_argument.as_ptr()];
