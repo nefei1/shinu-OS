@@ -975,6 +975,20 @@ fn execute_external(
         }
     };
 
+    // The TLB-timeout test deliberately fails its remote CPU. Keep the
+    // command process on the shell's CPU so the blocked shell parent is not
+    // stranded when the remote target is quarantined.
+    #[cfg(feature = "qemu-self-test")]
+    if !background
+        && command.eq_ignore_ascii_case(b"test")
+        && count == 2
+        && command_argument(arguments, 1) == b"tlb-timeout-selftest"
+        && !runtime::pin_next_spawn_to_current_cpu_for_test()
+    {
+        write_error(b"sh: could not pin TLB test process to the shell CPU\n");
+        return -1;
+    }
+
     let process_id = if background {
         runtime::spawn_with_options(&path[..path_length], &arguments[..count], None, None, true)
     } else {
