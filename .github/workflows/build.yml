@@ -282,7 +282,6 @@ jobs:
               raise SystemExit(f"test-only reliability hooks leaked into normal kernel: {present}")
           print("Normal kernel excludes test-only reliability hooks.")
           PY
-          make smp-timeout-test-image
           make virtio-fault-test-image
 
 
