@@ -435,7 +435,7 @@ pub fn arm_next_user_spawn_on_remote_cpu() -> bool {
     // to the shell CPU before it starts this scenario, so failing the remote
     // target cannot strand the blocked shell parent.
     let current_cpu = current_cpu_index();
-    let selected = (1..crate::smp::MAX_CPUS).find(|&cpu| {
+    let selected = (0..crate::smp::MAX_CPUS).find(|&cpu| {
         cpu != current_cpu
             && crate::smp::scheduler_online(cpu)
             && !crate::smp::cpu_failed(cpu)
