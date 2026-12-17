@@ -37,6 +37,11 @@ const CAPACITY: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_D
 const FAULT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/fault"));
 const EDIT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/edit"));
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn shell_binary_for_test() -> &'static [u8] {
+    SH
+}
+
 const SYSTEM_FILES: [BundleFile; 6] = [
     BundleFile {
         path: b"/etc/os-release",

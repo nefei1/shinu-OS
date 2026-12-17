@@ -61,3 +61,14 @@ This register contains concrete liabilities that create a measurable maintenance
 - **Dependencies:** Future storage-reliability work; no current CON-02 runtime guarantee depends on reboot recovery.
 - **Remediation direction:** Design a persistent, backend-aware operation-intent/recovery protocol and validate its ordering against JFS journaling and FAT32 metadata semantics before promising automatic reboot reconciliation.
 - **Status:** planned — explicitly deferred; CON-02 does not claim crash-atomic replacement or automatic post-reboot recovery.
+
+
+## CON-04 reliability baseline scope
+
+The evidence map for the CON-04 reliability baseline is maintained in [reliability.md](reliability.md). CON-04 adds deterministic allocator, address-space, process-construction, VirtIO request/reset/DMA, and bounded SMP regression evidence; it does not change the disposition of the existing debt items:
+
+- TD-004 remains planned until separate lock-contention and syscall-latency measurements justify a synchronization redesign.
+- TD-005 remains planned. Process-owned file publication and ESP multi-file publication are not power-loss atomic; CON-04 does not add persistent intent/recovery.
+- TD-006 remains resolved according to Brief 028 and PR #44 acceptance evidence. CON-04 does not retroactively extend or replace that evidence.
+
+The reliability matrix is an experimental-OS regression baseline, not formal verification, security certification, or physical-hardware support evidence.

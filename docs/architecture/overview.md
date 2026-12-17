@@ -78,6 +78,9 @@ CPU exceptions are currently fatal to the kernel and halt after reporting vector
 
 ### Block layer and VirtIO
 
+The failure/ownership guarantees and their concrete regression evidence are maintained in [the reliability model](reliability.md). This matrix distinguishes request failure from device DMA quiescence and records the known limits of allocator, SMP, storage, and provisioning tests.
+
+
 The block layer exposes a transport-independent 512-byte sector API. The VirtIO PCI driver supports a modern capability/MMIO transport and a transitional legacy I/O-BAR fallback.
 
 The modern path validates common, notify, and device capabilities, negotiates VIRTIO_F_VERSION_1, configures 64-bit split-virtqueue addresses, and derives notification addresses from the advertised multiplier. Both transports share one split queue and can batch up to seven contiguous sectors into one DMA request.

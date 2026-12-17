@@ -44,6 +44,10 @@ POWER_TEST_TARGET_DIR ?= target/uefi-power-test
 POWER_TEST_KERNEL := $(POWER_TEST_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
 POWER_TEST_ISO_ROOT ?= build/uefi-power-test-iso-root
 POWER_TEST_ISO_IMAGE ?= build/shinu-uefi-power-test.iso
+POWER_TEST_LIMINE_CONFIG ?= limine.conf
+VIRTIO_FAULT_ISO_ROOT ?= build/virtio-fault-test-iso-root
+VIRTIO_FAULT_ISO_IMAGE ?= build/shinu-virtio-fault-test.iso
+VIRTIO_FAULT_LIMINE_CONFIG ?= limine-virtio-fault-test.conf
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -54,7 +58,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image qemu-disk install-disk run run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image virtio-fault-test-image qemu-disk install-disk run run-disk clean
 
 all: image
 
@@ -119,7 +123,7 @@ power-test-image: userland limine
 	rm -rf $(POWER_TEST_ISO_ROOT)
 	mkdir -p $(POWER_TEST_ISO_ROOT)/boot/limine $(POWER_TEST_ISO_ROOT)/EFI/BOOT
 	cp $(POWER_TEST_KERNEL) $(POWER_TEST_ISO_ROOT)/boot/shinu-kernel
-	cp limine.conf $(POWER_TEST_ISO_ROOT)/boot/limine/limine.conf
+	cp $(POWER_TEST_LIMINE_CONFIG) $(POWER_TEST_ISO_ROOT)/boot/limine/limine.conf
 	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(POWER_TEST_ISO_ROOT)/boot/limine/
 	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
 	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
@@ -131,6 +135,25 @@ power-test-image: userland limine
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(POWER_TEST_ISO_ROOT) -o $(POWER_TEST_ISO_IMAGE)
 	$(LIMINE_DIR)/bin/limine bios-install $(POWER_TEST_ISO_IMAGE)
+
+# Repackage the already-built smp-test-hooks kernel with a VirtIO fault-test
+# command line. This avoids a second feature-enabled kernel compilation.
+virtio-fault-test-image: smp-timeout-test-image
+	rm -rf $(VIRTIO_FAULT_ISO_ROOT)
+	mkdir -p $(VIRTIO_FAULT_ISO_ROOT)/boot/limine $(VIRTIO_FAULT_ISO_ROOT)/EFI/BOOT
+	cp $(SMP_TIMEOUT_KERNEL) $(VIRTIO_FAULT_ISO_ROOT)/boot/shinu-kernel
+	cp $(VIRTIO_FAULT_LIMINE_CONFIG) $(VIRTIO_FAULT_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(VIRTIO_FAULT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(VIRTIO_FAULT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(VIRTIO_FAULT_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(VIRTIO_FAULT_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(VIRTIO_FAULT_ISO_ROOT) -o $(VIRTIO_FAULT_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(VIRTIO_FAULT_ISO_IMAGE)
 
 # This image uses a separate Cargo target directory and ISO root. The normal
 # kernel/image outputs are never overwritten by the fault-injection build.
