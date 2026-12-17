@@ -265,6 +265,18 @@ jobs:
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
+          python3 - <<'PY'
+          from pathlib import Path
+          kernel = Path("target/x86_64-unknown-none/release/shinu-kernel").read_bytes()
+          test_markers = (
+              b"SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK",
+              b"SHINU_VIRTIO_DMA_OWNERSHIP_OK",
+          )
+          present = [marker.decode() for marker in test_markers if marker in kernel]
+          if present:
+              raise SystemExit(f"test-only reliability hooks leaked into normal kernel: {present}")
+          print("Normal kernel excludes test-only reliability hooks.")
+          PY
           make smp-timeout-test-image
 
 
