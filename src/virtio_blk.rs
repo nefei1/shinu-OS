@@ -698,6 +698,143 @@ pub fn dma_ownership_self_test() -> bool {
         && memory::allocated_page_count() == baseline + 2
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn dma_test_snapshot(device: &VirtioBlock) -> Option<([usize; 16], usize)> {
+    let queue = device.queue.as_ref()?;
+    let request = device.request.as_ref()?;
+    let total_pages = queue.page_count.checked_add(request.page_count)?;
+    if total_pages > 16 {
+        return None;
+    }
+
+    let mut addresses = [0usize; 16];
+    let mut index = 0usize;
+    for region in [queue, request] {
+        for page_index in 0..region.page_count {
+            let offset = page_index.checked_mul(memory::PAGE_SIZE as usize)?;
+            addresses[index] = (region.pointer.as_ptr() as usize).checked_add(offset)?;
+            index += 1;
+        }
+    }
+
+    Some((addresses, total_pages))
+}
+
+/// Exercises a real read request with its used-ring completion suppressed
+/// until the normal finite request deadline. It then verifies reset-confirmed
+/// reclamation and reset-unconfirmed quarantine using the active driver.
+#[cfg(feature = "smp-test-hooks")]
+pub fn request_timeout_and_dma_self_test() -> bool {
+    let (first_dma_pages, first_request, first_retry) = {
+        let _guard = DeviceLockGuard::acquire();
+        let Some(device) = (unsafe { (*DEVICE.0.get()).as_mut() }) else {
+            return false;
+        };
+        let Some((_, dma_pages)) = dma_test_snapshot(device) else {
+            return false;
+        };
+
+        SUPPRESS_NEXT_COMPLETION_FOR_TEST.store(true, Ordering::Release);
+        let mut output = [0u8; SECTOR_SIZE];
+        let request = device.read_sectors(0, &mut output);
+        let retry = device.read_sectors(0, &mut output);
+        (dma_pages, request, retry)
+    };
+
+    if !matches!(first_request, Err(BlockError::Timeout))
+        || !matches!(first_retry, Err(BlockError::NotReady))
+    {
+        return false;
+    }
+
+    let allocated_before_drop = memory::allocated_page_count();
+    let first_device = {
+        let _guard = DeviceLockGuard::acquire();
+        unsafe { (*DEVICE.0.get()).take() }
+    };
+    let Some(first_device) = first_device else {
+        return false;
+    };
+    drop(first_device);
+    if memory::allocated_page_count().checked_add(first_dma_pages)
+        != Some(allocated_before_drop)
+    {
+        return false;
+    }
+    crate::serial_write(b"SHINU_VIRTIO_REQUEST_TIMEOUT_FAIL_CLOSED_OK\r\n");
+    crate::serial_write(b"SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK\r\n");
+
+    if !matches!(initialize(), Ok(Some(_))) {
+        return false;
+    }
+
+    let (quarantined_addresses, dma_pages, second_request, second_retry) = {
+        let _guard = DeviceLockGuard::acquire();
+        let Some(device) = (unsafe { (*DEVICE.0.get()).as_mut() }) else {
+            return false;
+        };
+        let Some((addresses, dma_pages)) = dma_test_snapshot(device) else {
+            return false;
+        };
+
+        SUPPRESS_NEXT_COMPLETION_FOR_TEST.store(true, Ordering::Release);
+        let mut output = [0u8; SECTOR_SIZE];
+        let request = device.read_sectors(0, &mut output);
+        let retry = device.read_sectors(0, &mut output);
+        (addresses, dma_pages, request, retry)
+    };
+
+    if !matches!(second_request, Err(BlockError::Timeout))
+        || !matches!(second_retry, Err(BlockError::NotReady))
+    {
+        return false;
+    }
+
+    let allocated_before_unconfirmed_drop = memory::allocated_page_count();
+    FORCE_RESET_UNACKNOWLEDGED_FOR_TEST.store(true, Ordering::Release);
+    let second_device = {
+        let _guard = DeviceLockGuard::acquire();
+        unsafe { (*DEVICE.0.get()).take() }
+    };
+    let Some(second_device) = second_device else {
+        return false;
+    };
+    drop(second_device);
+    if memory::allocated_page_count() != allocated_before_unconfirmed_drop {
+        return false;
+    }
+
+    let mut replacements = [None; 16];
+    let mut no_reuse = true;
+    for index in 0..dma_pages {
+        let Some(page) = memory::allocate_zeroed_page() else {
+            for page in replacements.into_iter().flatten() {
+                let _ = unsafe { memory::free_page(page) };
+            }
+            return false;
+        };
+        if quarantined_addresses[..dma_pages].contains(&(page.as_ptr() as usize)) {
+            no_reuse = false;
+        }
+        replacements[index] = Some(page);
+    }
+
+    let mut replacements_released = true;
+    for page in replacements.into_iter().flatten() {
+        if unsafe { memory::free_page(page) }.is_err() {
+            replacements_released = false;
+        }
+    }
+
+    let passed = no_reuse
+        && replacements_released
+        && memory::allocated_page_count() == allocated_before_unconfirmed_drop;
+    if passed {
+        crate::serial_write(b"SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK\r\n");
+    }
+    passed
+}
+
 impl Drop for DmaRegion {
     fn drop(&mut self) {
         for index in 0..self.page_count {
@@ -824,6 +961,10 @@ static WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static FLUSHED_WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static COMPLETION_PENDING: AtomicBool = AtomicBool::new(false);
 static COMPLETION_INTERRUPT_COUNT: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static SUPPRESS_NEXT_COMPLETION_FOR_TEST: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static FORCE_RESET_UNACKNOWLEDGED_FOR_TEST: AtomicBool = AtomicBool::new(false);
 
 /// Interrupt entry point for the dedicated VirtIO block MSI-X vector.
 ///
@@ -1316,6 +1457,15 @@ impl VirtioTransport {
     }
 
     fn reset(&self) -> bool {
+        #[cfg(feature = "smp-test-hooks")]
+        if FORCE_RESET_UNACKNOWLEDGED_FOR_TEST.swap(false, Ordering::AcqRel) {
+            return crate::virtio_lifecycle::reset_device(
+                || self.write_status(0),
+                || 1,
+                DEVICE_RESET_POLL_LIMIT,
+            );
+        }
+
         crate::virtio_lifecycle::reset_device(
             || self.write_status(0),
             || self.read_status(),
@@ -1722,6 +1872,12 @@ impl VirtioBlock {
             return Err(BlockError::Timeout);
         }
 
+        #[cfg(feature = "smp-test-hooks")]
+        let suppress_completion =
+            SUPPRESS_NEXT_COMPLETION_FOR_TEST.swap(false, Ordering::AcqRel);
+        #[cfg(not(feature = "smp-test-hooks"))]
+        let suppress_completion = false;
+
         if self.transport.msix_enabled() {
             loop {
                 // Check the used ring with interrupts masked, then briefly enable them
@@ -1738,7 +1894,7 @@ impl VirtioBlock {
                 }
 
                 fence(Ordering::Acquire);
-                if self.read_used_index() != self.used_index {
+                if !suppress_completion && self.read_used_index() != self.used_index {
                     restore_interrupt_state();
                     return Ok(());
                 }
@@ -1771,7 +1927,7 @@ impl VirtioBlock {
                 restore_interrupt_state();
                 return Err(BlockError::DeviceError);
             }
-            if self.read_used_index() != self.used_index {
+            if !suppress_completion && self.read_used_index() != self.used_index {
                 restore_interrupt_state();
                 return Ok(());
             }
