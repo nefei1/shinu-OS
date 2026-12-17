@@ -15,7 +15,8 @@ fn notification_timeout_and_device_status_failures_are_sticky() {
         let mut lifecycle = VirtioLifecycle::new();
         assert!(lifecycle.is_ready());
         lifecycle.record_failure(failure);
-        assert_eq!(lifecycle.record_completion(0), Err(RequestFailure::DeviceStatus));
+        assert_eq!(lifecycle.failure(), Some(failure));
+        assert_eq!(lifecycle.record_completion(0), Err(failure));
         assert!(!lifecycle.is_ready(), "failure {failure:?} must be sticky");
     }
 }
@@ -30,7 +31,7 @@ fn invalid_completion_id_fails_the_device_and_rejects_later_requests() {
     assert!(!lifecycle.is_ready());
     assert_eq!(
         lifecycle.record_completion(0),
-        Err(RequestFailure::DeviceStatus)
+        Err(RequestFailure::InvalidCompletionId(7))
     );
 }
 
