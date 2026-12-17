@@ -4404,6 +4404,9 @@ jobs:
           python3 scripts/qemu_userland_test.py \
             --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus"
           grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "$log_file"
+          if [ "$cpus" -eq 1 ]; then
+            grep -Fq "SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK" "$log_file"
+          fi
           if [ "$cpus" -gt 1 ]; then
             grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
             grep -Fq "SHINU_SMP_USER_SHELL_AP=1" "$log_file"
