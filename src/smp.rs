@@ -1007,6 +1007,11 @@ pub fn set_tlb_ack_timeout_test_requested(requested: bool) {
 }
 
 #[cfg(feature = "smp-test-hooks")]
+pub fn tlb_ack_timeout_test_requested() -> bool {
+    TLB_ACK_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "smp-test-hooks")]
 pub fn arm_tlb_ack_timeout_test() -> bool {
     if !TLB_ACK_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
         || CPU_COUNT.load(Ordering::Acquire) < 2
