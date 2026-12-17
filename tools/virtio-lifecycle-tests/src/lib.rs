@@ -98,6 +98,10 @@ fn first_failure_cause_is_preserved() {
 
 #[test]
 fn notification_failure_uses_the_driver_lifecycle_seam() {
+    let mut healthy = VirtioLifecycle::new();
+    assert_eq!(healthy.record_notification(true), Ok(()));
+    assert!(healthy.is_ready());
+
     let mut lifecycle = VirtioLifecycle::new();
     assert_eq!(
         lifecycle.record_notification(false),
@@ -131,7 +135,7 @@ fn device_status_change_while_request_is_pending_fails_closed() {
 fn completion_and_timeout_are_classified_by_the_driver_lifecycle_seam() {
     let mut completed = VirtioLifecycle::new();
     assert_eq!(
-        completed.observe_request_progress(true, true, false),
+        completed.observe_request_progress(true, true, true),
         Ok(RequestProgress::Completed)
     );
     assert!(completed.is_ready());
@@ -142,4 +146,10 @@ fn completion_and_timeout_are_classified_by_the_driver_lifecycle_seam() {
         Err(RequestFailure::Timeout)
     );
     assert!(!timed_out.is_ready());
+
+    let mut failed_device = VirtioLifecycle::new();
+    assert_eq!(
+        failed_device.observe_request_progress(false, true, false),
+        Err(RequestFailure::DeviceStatus)
+    );
 }
