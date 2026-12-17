@@ -1805,7 +1805,7 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     let handle = shinu_userland::shm_create(4096);
     if handle <= 0 { return 252; }
     // The failed CPU must not own the invoking shell's stack. Reserve a
-    // healthy AP distinct from both this command process and its parent.
+    // healthy AP distinct from this command process.
     if raw_syscall(35, 3, 0) != 0 { return 262; }
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
