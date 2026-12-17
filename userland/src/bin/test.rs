@@ -1763,6 +1763,7 @@ fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
 fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_allow(parent_pid) != 0
         || shinu_userland::ipc_send(parent_pid, b"tlb-ready") != 9 { return 246; }
@@ -1787,6 +1788,7 @@ fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
 fn run_tlb_ack_timeout_self_test() -> i64 {
     let parent_pid = shinu_userland::getpid();
     let parent_cpu = shinu_userland::current_cpu_id();
@@ -3391,6 +3393,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             let _ = write_all(STDERR, b"SHINU_PROCESS_CANCELLATION_SELFTEST_FAILED\n");
             return 251;
         }
+        #[cfg(feature = "qemu-self-test")]
         if argument_equals(arguments[1], b"tlb-timeout-selftest") {
             return run_tlb_ack_timeout_self_test();
         }
@@ -3479,6 +3482,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if argc == 3 && argument_equals(arguments[1], b"shm-revoke-child") {
         return parse_pid_argument(arguments[2]).map_or(139, shared_memory_revoke_child);
     }
+    #[cfg(feature = "qemu-self-test")]
     if argc == 3 && argument_equals(arguments[1], b"shm-tlb-timeout-child") {
         return parse_pid_argument(arguments[2]).map_or(262, tlb_ack_timeout_child);
     }
