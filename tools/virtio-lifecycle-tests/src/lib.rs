@@ -3,7 +3,7 @@
 #[path = "../../../src/virtio_lifecycle.rs"]
 mod virtio_lifecycle;
 
-use virtio_lifecycle::{RequestFailure, VirtioLifecycle, reset_device};
+use virtio_lifecycle::{RequestFailure, RequestProgress, VirtioLifecycle, reset_device};
 
 #[test]
 fn notification_timeout_and_device_status_failures_are_sticky() {
@@ -94,4 +94,52 @@ fn first_failure_cause_is_preserved() {
     lifecycle.record_failure(RequestFailure::DeviceStatus);
     assert_eq!(lifecycle.failure(), Some(RequestFailure::Timeout));
     assert_eq!(lifecycle.record_completion(0), Err(RequestFailure::Timeout));
+}
+
+#[test]
+fn notification_failure_uses_the_driver_lifecycle_seam() {
+    let mut lifecycle = VirtioLifecycle::new();
+    assert_eq!(
+        lifecycle.record_notification(false),
+        Err(RequestFailure::Notification)
+    );
+    assert!(!lifecycle.is_ready());
+    assert_eq!(
+        lifecycle.record_notification(true),
+        Err(RequestFailure::Notification)
+    );
+}
+
+#[test]
+fn device_status_change_while_request_is_pending_fails_closed() {
+    let mut lifecycle = VirtioLifecycle::new();
+    assert_eq!(
+        lifecycle.observe_request_progress(true, false, false),
+        Ok(RequestProgress::Pending)
+    );
+    assert_eq!(
+        lifecycle.observe_request_progress(false, false, false),
+        Err(RequestFailure::DeviceStatus)
+    );
+    assert_eq!(
+        lifecycle.observe_request_progress(true, true, false),
+        Err(RequestFailure::DeviceStatus)
+    );
+}
+
+#[test]
+fn completion_and_timeout_are_classified_by_the_driver_lifecycle_seam() {
+    let mut completed = VirtioLifecycle::new();
+    assert_eq!(
+        completed.observe_request_progress(true, true, false),
+        Ok(RequestProgress::Completed)
+    );
+    assert!(completed.is_ready());
+
+    let mut timed_out = VirtioLifecycle::new();
+    assert_eq!(
+        timed_out.observe_request_progress(true, false, true),
+        Err(RequestFailure::Timeout)
+    );
+    assert!(!timed_out.is_ready());
 }
