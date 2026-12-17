@@ -14,7 +14,7 @@ fn notification_timeout_and_device_status_failures_are_sticky() {
     ] {
         let mut lifecycle = VirtioLifecycle::new();
         assert!(lifecycle.is_ready());
-        lifecycle.fail();
+        lifecycle.record_failure(failure);
         assert_eq!(lifecycle.record_completion(0), Err(RequestFailure::DeviceStatus));
         assert!(!lifecycle.is_ready(), "failure {failure:?} must be sticky");
     }
