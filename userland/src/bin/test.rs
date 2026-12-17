@@ -3683,9 +3683,19 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
 
     if should_run_ipc_self_test {
-        if !run_smp_ring3_concurrency_self_test() {
-            let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
-            return 230;
+        let concurrency_repeats = if shinu_userland::smp_online_cpu_count() > 1 {
+            2
+        } else {
+            1
+        };
+        for _ in 0..concurrency_repeats {
+            if !run_smp_ring3_concurrency_self_test() {
+                let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
+                return 230;
+            }
+        }
+        if concurrency_repeats > 1 {
+            let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK\n");
         }
         if !run_ipc_self_test() {
             let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
