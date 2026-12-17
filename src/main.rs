@@ -1655,6 +1655,11 @@ pub extern "C" fn kernel_main() -> ! {
             fail(b"ELF process allocation failure rollback self-test failed");
         }
         serial_write(b"SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+
+        if !scheduler::task_slot_quarantine_self_test() {
+            fail(b"quarantined task slot was incorrectly reusable");
+        }
+        serial_write(b"SHINU_TASK_SLOT_QUARANTINE_OK\r\n");
     }
     let first_task = match scheduler::spawn(task_lifecycle_test, 0) {
         Ok(task_id) => task_id,
