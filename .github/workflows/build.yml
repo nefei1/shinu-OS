@@ -4520,48 +4520,52 @@ jobs:
           trap - EXIT
 
           if [ "$transport" = "modern" ] && [ "$cpus" -eq 2 ]; then
-            vars_file="build/OVMF_VARS-smp-tlb-timeout.fd"
-            log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout.log"
-            debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout-debug.log"
-            artifact_log="build/qemu-smp-tlb-timeout.log"
-            artifact_debug="build/qemu-smp-tlb-timeout-debug.log"
-            qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout.sock"
-            cp "$ovmf_vars" "$vars_file"
-            rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
+            # The remote-CPU timeout/quarantine scenario is required at both
+            # 2 and 4 vCPUs; it deliberately suppresses one matching IPI ack.
+            for tlb_cpus in 2 4; do
+              vars_file="build/OVMF_VARS-smp-tlb-timeout-${tlb_cpus}.fd"
+              log_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout-${tlb_cpus}.log"
+              debug_file="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout-${tlb_cpus}-debug.log"
+              artifact_log="build/qemu-smp-tlb-timeout-${tlb_cpus}.log"
+              artifact_debug="build/qemu-smp-tlb-timeout-${tlb_cpus}-debug.log"
+              qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-smp-tlb-timeout-${tlb_cpus}.sock"
+              cp "$ovmf_vars" "$vars_file"
+              rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
 
-            qemu-system-x86_64 \
-              -machine q35 \
-              -smp 2 \
-              -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
-              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
-              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
-              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
-              -device "virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on" \
-              -netdev user,id=net-rp1 \
-              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
-              -m 512M \
-              -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" \
-              -drive "if=pflash,format=raw,file=$vars_file" \
-              -cdrom build/shinu-smp-tlb-timeout-test.iso \
-              -boot order=d \
-              -serial "file:$log_file" \
-              -qmp "unix:$qmp_socket,server=on,wait=off" \
-              -monitor none \
-              -display none \
-              -no-reboot \
-              -no-shutdown \
-              > "$debug_file" 2>&1 &
-            qemu_pid=$!
-            trap cleanup_userland_qemu EXIT
+              qemu-system-x86_64 \
+                -machine q35 \
+                -smp "$tlb_cpus" \
+                -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
+                -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+                -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+                -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+                -device "virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on" \
+                -netdev user,id=net-rp1 \
+                -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+                -m 512M \
+                -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" \
+                -drive "if=pflash,format=raw,file=$vars_file" \
+                -cdrom build/shinu-smp-tlb-timeout-test.iso \
+                -boot order=d \
+                -serial "file:$log_file" \
+                -qmp "unix:$qmp_socket,server=on,wait=off" \
+                -monitor none \
+                -display none \
+                -no-reboot \
+                -no-shutdown \
+                > "$debug_file" 2>&1 &
+              qemu_pid=$!
+              trap cleanup_userland_qemu EXIT
 
-            python3 scripts/qemu_userland_test.py \
-              --qmp "$qmp_socket" --log "$log_file" --timeout 90 --tlb-timeout-test
-            grep -Fq "SHINU_SMP_TLB_ACK_TIMEOUT_TEST_REQUESTED=1" "$log_file"
-            grep -Fq "SHINU_TLB_SHOOTDOWN_FAILURE reason=ACK_TIMEOUT" "$log_file"
-            grep -Fq "SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK" "$log_file"
+              python3 scripts/qemu_userland_test.py \
+                --qmp "$qmp_socket" --log "$log_file" --timeout 90 --tlb-timeout-test
+              grep -Fq "SHINU_SMP_TLB_ACK_TIMEOUT_TEST_REQUESTED=1" "$log_file"
+              grep -Fq "SHINU_TLB_SHOOTDOWN_FAILURE reason=ACK_TIMEOUT" "$log_file"
+              grep -Fq "SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK" "$log_file"
 
-            cleanup_userland_qemu
-            trap - EXIT
+              cleanup_userland_qemu
+              trap - EXIT
+            done
           fi
 
       - name: Upload Ring-3 integration diagnostics
@@ -4572,6 +4576,7 @@ jobs:
           path: |
             build/qemu-userland-${{ matrix.variant }}.log
             build/qemu-userland-${{ matrix.variant }}-debug.log
+            build/qemu-smp-tlb-timeout-*.log
           if-no-files-found: ignore
 
 
