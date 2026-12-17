@@ -25,10 +25,6 @@ impl VirtioLifecycle {
         !self.failed
     }
 
-    pub fn fail(&mut self) {
-        self.failed = true;
-    }
-
     pub fn record_failure(&mut self, _failure: RequestFailure) {
         self.failed = true;
     }
