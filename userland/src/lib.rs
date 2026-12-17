@@ -653,6 +653,12 @@ pub fn smp_online_cpu_mask() -> u64 {
     syscall4(34, 2, 0, 0, 0) as u64
 }
 
+/// Pins the next test-only user-process spawn to the calling CPU.
+#[cfg(feature = "qemu-self-test")]
+pub fn pin_next_spawn_to_current_cpu_for_test() -> bool {
+    syscall4(35, 4, 0, 0, 0) == 0
+}
+
 
 /// Sends a copied, bounded message to a live user process.
 pub fn ipc_send(target_pid: u64, payload: &[u8]) -> i64 {
