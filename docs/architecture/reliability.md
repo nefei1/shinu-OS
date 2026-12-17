@@ -31,3 +31,9 @@ This document records the failure guarantees exercised by the current QEMU/host 
 - Existing subsystem tests: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml, tools/ipc-tests, tools/pipe-tests, tools/shared-memory-tests, tools/jfs-tests, and tools/storage-tests.
 - Isolated allocator/DMA tests: make power-test-image, followed by the required OVMF direct-disk/hybrid-ISO matrix at 1, 2, and 4 vCPUs. The test image emits the allocator, page-table, and DMA ownership markers only after their checks pass.
 - Full required CI remains authoritative for the exact PR head SHA. A host test or successful build alone does not establish the complete QEMU/SMP acceptance matrix.
+
+
+## References
+
+- [OASIS VirtIO Specification 1.2 — Device Status and Device Reset](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html#x1-350002): the driver considers a reset complete after reading status zero; the device must not interact with queues after reporting reset completion.
+- [OASIS VirtIO Specification 1.2 — Device Cleanup](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html): exposed queue buffers must not be removed while a virtqueue is live; reset is the required boundary before reclaiming queue resources.
