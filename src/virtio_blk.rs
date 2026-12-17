@@ -1284,16 +1284,11 @@ impl VirtioTransport {
     }
 
     fn reset(&self) -> bool {
-        if !self.write_status(0) {
-            return false;
-        }
-        for _ in 0..DEVICE_RESET_POLL_LIMIT {
-            if self.read_status() == 0 {
-                return true;
-            }
-            spin_loop();
-        }
-        false
+        crate::virtio_lifecycle::reset_device(
+            || self.write_status(0),
+            || self.read_status(),
+            DEVICE_RESET_POLL_LIMIT,
+        )
     }
 
     fn read_device_features(&self, selector: u32) -> Option<u32> {
