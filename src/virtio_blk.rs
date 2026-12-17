@@ -1867,7 +1867,9 @@ impl VirtioBlock {
         // This fault is injected after the request is submitted and notified,
         // so it exercises the same fail-closed path as a missing completion.
         if force_timeout {
-            self.lifecycle.record_failure(RequestFailure::Timeout);
+            let _ = self
+                .lifecycle
+                .observe_request_progress(true, false, true);
             restore_interrupt_state();
             return Err(BlockError::Timeout);
         }
@@ -1887,28 +1889,40 @@ impl VirtioBlock {
                 }
 
                 let status = self.transport.read_status();
-                if !device_status_is_operational(status) {
-                    self.lifecycle.record_failure(RequestFailure::DeviceStatus);
-                    restore_interrupt_state();
-                    return Err(BlockError::DeviceError);
-                }
-
                 fence(Ordering::Acquire);
-                if !suppress_completion && self.read_used_index() != self.used_index {
-                    restore_interrupt_state();
-                    return Ok(());
+                let progress = self.lifecycle.observe_request_progress(
+                    device_status_is_operational(status),
+                    !suppress_completion && self.read_used_index() != self.used_index,
+                    clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS,
+                );
+                match progress {
+                    Ok(crate::virtio_lifecycle::RequestProgress::Completed) => {
+                        restore_interrupt_state();
+                        return Ok(());
+                    }
+                    Ok(crate::virtio_lifecycle::RequestProgress::Pending) => {}
+                    Err(RequestFailure::DeviceStatus) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::DeviceError);
+                    }
+                    Err(RequestFailure::Timeout) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::Timeout);
+                    }
+                    Err(RequestFailure::Notification) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::DeviceError);
+                    }
+                    Err(RequestFailure::InvalidCompletionId(id)) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::InvalidCompletionId(id));
+                    }
                 }
 
                 // Consume any earlier notification while interrupts are disabled.
                 // The used ring is authoritative; a pending vector without a new
                 // used entry is treated as a spurious wake and does not complete I/O.
                 let _ = COMPLETION_PENDING.swap(false, Ordering::Acquire);
-
-                if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                    self.lifecycle.record_failure(RequestFailure::Timeout);
-                    restore_interrupt_state();
-                    return Err(BlockError::Timeout);
-                }
 
                 // Keep maskable interrupts serviceable while polling completion.
                 // The global process-context lock remains held here, so this path
@@ -1922,19 +1936,33 @@ impl VirtioBlock {
 
         loop {
             let status = self.transport.read_status();
-            if !device_status_is_operational(status) {
-                self.lifecycle.record_failure(RequestFailure::DeviceStatus);
-                restore_interrupt_state();
-                return Err(BlockError::DeviceError);
-            }
-            if !suppress_completion && self.read_used_index() != self.used_index {
-                restore_interrupt_state();
-                return Ok(());
-            }
-            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                self.lifecycle.record_failure(RequestFailure::Timeout);
-                restore_interrupt_state();
-                return Err(BlockError::Timeout);
+            let progress = self.lifecycle.observe_request_progress(
+                device_status_is_operational(status),
+                !suppress_completion && self.read_used_index() != self.used_index,
+                clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS,
+            );
+            match progress {
+                Ok(crate::virtio_lifecycle::RequestProgress::Completed) => {
+                    restore_interrupt_state();
+                    return Ok(());
+                }
+                Ok(crate::virtio_lifecycle::RequestProgress::Pending) => {}
+                Err(RequestFailure::DeviceStatus) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::DeviceError);
+                }
+                Err(RequestFailure::Timeout) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::Timeout);
+                }
+                Err(RequestFailure::Notification) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::DeviceError);
+                }
+                Err(RequestFailure::InvalidCompletionId(id)) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::InvalidCompletionId(id));
+                }
             }
             // Legacy polling has no completion IRQ to wait for, but timer and
             // IPI delivery must remain serviceable while the global lock is held.
@@ -1974,8 +2002,11 @@ impl VirtioBlock {
         }
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
-        if !self.transport.notify_queue(0) {
-            self.lifecycle.record_failure(RequestFailure::Notification);
+        if self
+            .lifecycle
+            .record_notification(self.transport.notify_queue(0))
+            .is_err()
+        {
             return Err(BlockError::DeviceError);
         }
 
