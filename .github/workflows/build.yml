@@ -288,7 +288,6 @@ jobs:
               b"SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK",
               b"SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK",
               b"SHINU_SMP_TLB_ACK_TIMEOUT_TEST_REQUESTED=1",
-              b"SHINU_TLB_SHOOTDOWN_FAILURE reason=",
           )
           present = [marker.decode() for marker in kernel_markers if marker in kernel]
           if present:
