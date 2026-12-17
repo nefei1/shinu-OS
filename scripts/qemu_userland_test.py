@@ -59,15 +59,33 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
-def press_key(stream, key: str) -> None:
+def press_keys(stream, keys: list[str]) -> None:
     qmp_command(
         stream,
         "send-key",
-        {"keys": [{"type": "qcode", "data": key}], "hold-time": KEY_HOLD_TIME_MS},
+        {
+            "keys": [{"type": "qcode", "data": key} for key in keys],
+            "hold-time": KEY_HOLD_TIME_MS,
+        },
     )
-    # QMP schedules key-up asynchronously; wait for it before sending the next
-    # key so fast text entry cannot merge adjacent key presses.
-    time.sleep((KEY_HOLD_TIME_MS + 20) / 1000)
+    # send-key acknowledges scheduling, not completion of the key-up timer.
+    # Poll the guest-visible key state so Enter cannot overlap a preceding key
+    # when QEMU's virtual clock is slower than the host clock.
+    deadline = time.monotonic() + 2.0
+    while True:
+        response = qmp_command(stream, "query-key")
+        pressed = response.get("return", [])
+        if isinstance(pressed, dict):
+            pressed = pressed.get("keys", [])
+        if not pressed:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"QMP keys remained pressed after send-key: {pressed!r}")
+        time.sleep(0.01)
+
+
+def press_key(stream, key: str) -> None:
+    press_keys(stream, [key])
 
 
 def type_text(stream, text: str) -> None:
@@ -76,11 +94,7 @@ def type_text(stream, text: str) -> None:
     for character in text:
         shifted_key = shifted_keys.get(character)
         if shifted_key is not None:
-            qmp_command(
-                stream,
-                "send-key",
-                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shifted_key}], "hold-time": KEY_HOLD_TIME_MS},
-            )
+            press_keys(stream, ["shift", shifted_key])
             continue
         key = mapping.get(character, character)
         press_key(stream, key)
