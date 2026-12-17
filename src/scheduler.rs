@@ -232,6 +232,8 @@ struct Task {
     state: TaskState,
     owner_cpu: usize,
     terminated_cleanup_done: bool,
+    #[cfg(feature = "smp-test-hooks")]
+    test_next_spawn_cpu: usize,
 }
 
 impl Task {
@@ -272,6 +274,8 @@ impl Task {
             state: TaskState::Empty,
             owner_cpu: 0,
             terminated_cleanup_done: false,
+            #[cfg(feature = "smp-test-hooks")]
+            test_next_spawn_cpu: usize::MAX,
         }
     }
 }
@@ -355,21 +359,29 @@ static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
 #[cfg(feature = "smp-test-hooks")]
-static NEXT_TEST_SPAWN_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
-
 fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
 }
 
-fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
+fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize {
     #[cfg(feature = "smp-test-hooks")]
-    {
-        let requested = NEXT_TEST_SPAWN_CPU.swap(usize::MAX, Ordering::AcqRel);
-        if requested < crate::smp::MAX_CPUS
-            && crate::smp::scheduler_online(requested)
-            && !crate::smp::cpu_failed(requested)
+    if let Some(parent_id) = parent {
+        if parent_id.slot < state.task_count
+            && state.tasks[parent_id.slot].generation == parent_id.generation
         {
-            return requested;
+            // Bind the one-shot placement request to its owning process. A
+            // global request can be stolen by another concurrent spawn while
+            // this process is preempted during executable loading.
+            let requested = core::mem::replace(
+                &mut state.tasks[parent_id.slot].test_next_spawn_cpu,
+                usize::MAX,
+            );
+            if requested < crate::smp::MAX_CPUS
+                && crate::smp::scheduler_online(requested)
+                && !crate::smp::cpu_failed(requested)
+            {
+                return requested;
+            }
         }
     }
 
@@ -407,10 +419,15 @@ pub fn arm_next_user_spawn_on_current_cpu() -> bool {
     }
 
     let current_cpu = current_cpu_index();
-    let selected = crate::smp::scheduler_online(current_cpu)
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let caller = state.current_tasks[current_cpu];
+    let selected = caller < state.task_count
+        && state.tasks[caller].user_mode
+        && state.tasks[caller].state == TaskState::Running
+        && crate::smp::scheduler_online(current_cpu)
         && !crate::smp::cpu_failed(current_cpu);
     if selected {
-        NEXT_TEST_SPAWN_CPU.store(current_cpu, Ordering::Release);
+        state.tasks[caller].test_next_spawn_cpu = current_cpu;
     }
 
     if restore_interrupts {
@@ -430,18 +447,26 @@ pub fn arm_next_user_spawn_on_remote_cpu() -> bool {
         asm!("cli", options(nostack));
     }
 
-    // The caller must remain on its current CPU while the remote child
-    // withholds the TLB acknowledgement. The shell's test command is pinned
-    // to the shell CPU before it starts this scenario, so failing the remote
-    // target cannot strand the blocked shell parent.
+    // Bind the remote placement request to this process. The request must not
+    // be consumed by an unrelated concurrent spawn while this process waits
+    // for the remote TLB acknowledgement test child.
     let current_cpu = current_cpu_index();
-    let selected = (0..crate::smp::MAX_CPUS).find(|&cpu| {
-        cpu != current_cpu
-            && crate::smp::scheduler_online(cpu)
-            && !crate::smp::cpu_failed(cpu)
-    });
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let caller = state.current_tasks[current_cpu];
+    let selected = if caller < state.task_count
+        && state.tasks[caller].user_mode
+        && state.tasks[caller].state == TaskState::Running
+    {
+        (0..crate::smp::MAX_CPUS).find(|&cpu| {
+            cpu != current_cpu
+                && crate::smp::scheduler_online(cpu)
+                && !crate::smp::cpu_failed(cpu)
+        })
+    } else {
+        None
+    };
     if let Some(cpu) = selected {
-        NEXT_TEST_SPAWN_CPU.store(cpu, Ordering::Release);
+        state.tasks[caller].test_next_spawn_cpu = cpu;
     }
 
     if restore_interrupts {
@@ -695,6 +720,8 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.power_capability = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
+    #[cfg(feature = "smp-test-hooks")]
+    { task.test_next_spawn_cpu = usize::MAX; }
     task.state = TaskState::Ready;
     true
 }
@@ -873,6 +900,8 @@ fn prepare_user_task(
     task.user_mode = true;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
+    #[cfg(feature = "smp-test-hooks")]
+    { task.test_next_spawn_cpu = usize::MAX; }
     task.state = TaskState::Ready;
     true
 }
@@ -1310,30 +1339,6 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             // Wake the exact parent waiter at the point the child becomes
             // terminal. Do not rely solely on a later timer scan: the parent
             // may be the only runnable task on this CPU after a nested wait.
-            #[cfg(feature = "smp-test-hooks")]
-            if crate::smp::tlb_ack_timeout_test_requested() {
-                crate::serial_write_raw(b"SHINU_TLB_TEST_PARENT current_slot=");
-                crate::serial_write_u64_raw(current as u64);
-                match state.tasks[current].parent {
-                    Some(parent_id) => {
-                        crate::serial_write_raw(b" parent_slot=");
-                        crate::serial_write_u64_raw(parent_id.slot as u64);
-                        crate::serial_write_raw(b" parent_valid=");
-                        crate::serial_write_u64_raw((parent_id.slot < state.task_count
-                            && state.tasks[parent_id.slot].generation == parent_id.generation) as u64);
-                        if parent_id.slot < state.task_count {
-                            crate::serial_write_raw(b" parent_waiting=");
-                            crate::serial_write_u64_raw((state.tasks[parent_id.slot].state == TaskState::Waiting) as u64);
-                            crate::serial_write_raw(b" wait_matches=");
-                            crate::serial_write_u64_raw((state.tasks[parent_id.slot].waiting_for == Some(exiting_id)) as u64);
-                            crate::serial_write_raw(b" parent_cpu=");
-                            crate::serial_write_u64_raw(state.tasks[parent_id.slot].owner_cpu as u64);
-                        }
-                    }
-                    None => crate::serial_write_raw(b" parent=none"),
-                }
-                crate::serial_write_raw(b"\\r\\n");
-            }
             if let Some(parent_id) = state.tasks[current].parent {
                 if parent_id.slot < state.task_count
                     && state.tasks[parent_id.slot].generation == parent_id.generation
@@ -2126,7 +2131,7 @@ fn enqueue_user_task(
                                     })
                                     .unwrap_or((root_cwd(), 1));
                                 let _ = release_user_resources(state, slot);
-                                let owner_cpu = choose_owner_cpu(state);
+                                let owner_cpu = choose_owner_cpu(state, parent);
                                 let task = &mut state.tasks[slot];
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
                                     task.owner_cpu = owner_cpu;
