@@ -29,7 +29,8 @@ This document records the failure guarantees exercised by the current QEMU/host 
 
 - Host-side contract tests: cargo +nightly-2026-06-07 test --manifest-path tools/virtio-lifecycle-tests/Cargo.toml.
 - Existing subsystem tests: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml, tools/ipc-tests, tools/pipe-tests, tools/shared-memory-tests, tools/jfs-tests, and tools/storage-tests.
-- Isolated allocator/DMA tests: make power-test-image, followed by the required OVMF direct-disk/hybrid-ISO matrix at 1, 2, and 4 vCPUs. The test image emits the allocator, page-table, and DMA ownership markers only after their checks pass.
+- Isolated allocator/DMA tests: make power-test-image, followed by the required OVMF direct-disk/hybrid-ISO matrix at 1, 2, and 4 vCPUs. The test image emits the allocator, page-table, ELF rollback, and DMA ownership markers only after their checks pass.
+- Isolated request/reset tests: make virtio-fault-test-image, followed by the modern MSI-X and transitional polling scenarios in the virtio-tests job. The fault image reuses the separate smp-test-hooks kernel target and emits request timeout, reset-acknowledged reclamation, and reset-unconfirmed quarantine markers only after those checks pass.
 - Ring-3 stress markers: SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK at 2/4 vCPUs and SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK at 1 vCPU.
 - Full required CI remains authoritative for the exact PR head SHA. A host test or successful build alone does not establish the complete QEMU/SMP acceptance matrix.
 
