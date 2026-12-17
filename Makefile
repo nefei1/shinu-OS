@@ -44,6 +44,7 @@ POWER_TEST_TARGET_DIR ?= target/uefi-power-test
 POWER_TEST_KERNEL := $(POWER_TEST_TARGET_DIR)/$(RUST_TARGET)/$(BUILD_PROFILE)/shinu-kernel
 POWER_TEST_ISO_ROOT ?= build/uefi-power-test-iso-root
 POWER_TEST_ISO_IMAGE ?= build/shinu-uefi-power-test.iso
+POWER_TEST_LIMINE_CONFIG ?= limine.conf
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -119,7 +120,7 @@ power-test-image: userland limine
 	rm -rf $(POWER_TEST_ISO_ROOT)
 	mkdir -p $(POWER_TEST_ISO_ROOT)/boot/limine $(POWER_TEST_ISO_ROOT)/EFI/BOOT
 	cp $(POWER_TEST_KERNEL) $(POWER_TEST_ISO_ROOT)/boot/shinu-kernel
-	cp limine.conf $(POWER_TEST_ISO_ROOT)/boot/limine/limine.conf
+	cp $(POWER_TEST_LIMINE_CONFIG) $(POWER_TEST_ISO_ROOT)/boot/limine/limine.conf
 	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(POWER_TEST_ISO_ROOT)/boot/limine/
 	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
 	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(POWER_TEST_ISO_ROOT)/boot/limine/
