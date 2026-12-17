@@ -65,6 +65,9 @@ def press_key(stream, key: str) -> None:
         "send-key",
         {"keys": [{"type": "qcode", "data": key}], "hold-time": KEY_HOLD_TIME_MS},
     )
+    # QMP schedules key-up asynchronously; wait for it before sending the next
+    # key so fast text entry cannot merge adjacent key presses.
+    time.sleep((KEY_HOLD_TIME_MS + 20) / 1000)
 
 
 def type_text(stream, text: str) -> None:
