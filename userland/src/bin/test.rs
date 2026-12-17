@@ -3718,7 +3718,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         } else {
             1
         };
-        for _ in 0..local_repeats {
+        for iteration in 0..local_repeats {
             if !run_ipc_self_test() {
                 let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
                 return 119;
