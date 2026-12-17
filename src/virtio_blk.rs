@@ -2002,11 +2002,8 @@ impl VirtioBlock {
         }
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
-        if self
-            .lifecycle
-            .record_notification(self.transport.notify_queue(0))
-            .is_err()
-        {
+        let notified = self.transport.notify_queue(0);
+        if self.lifecycle.record_notification(notified).is_err() {
             return Err(BlockError::DeviceError);
         }
 
