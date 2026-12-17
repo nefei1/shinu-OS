@@ -1894,14 +1894,16 @@ impl VirtioBlock {
         #[cfg(not(feature = "smp-test-hooks"))]
         let suppress_completion = false;
 
+        // Keep maskable interrupts enabled for the complete bounded poll. The
+        // preemption guard prevents a task switch, while timer IRQs must advance
+        // the deadline and the lock-free VirtIO IRQ handler may publish completion.
+        // Restore the caller's original IF state on every return path below.
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
+
         if self.transport.msix_enabled() {
             loop {
-                // Check the used ring with interrupts masked, then briefly enable them
-                // between polls so an MSI-X arriving after the check is serviced.
-                unsafe {
-                    asm!("cli", options(nomem, nostack));
-                }
-
                 let status = self.transport.read_status();
                 fence(Ordering::Acquire);
                 let progress = self.lifecycle.observe_request_progress(
@@ -1933,18 +1935,10 @@ impl VirtioBlock {
                     }
                 }
 
-                // Consume any earlier notification while interrupts are disabled.
                 // The used ring is authoritative; a pending vector without a new
                 // used entry is treated as a spurious wake and does not complete I/O.
                 let _ = COMPLETION_PENDING.swap(false, Ordering::Acquire);
-
-                // Keep maskable interrupts serviceable while polling completion.
-                // The global process-context lock remains held here, so this path
-                // must not HLT or enter a scheduler wait; the IRQ handler only sets
-                // an atomic notification and the used ring remains authoritative.
-                unsafe {
-                    asm!("sti", "pause", "cli", options(nomem, nostack));
-                }
+                core::hint::spin_loop();
             }
         }
 
@@ -1978,11 +1972,9 @@ impl VirtioBlock {
                     return Err(BlockError::InvalidCompletionId(id));
                 }
             }
-            // Legacy polling has no completion IRQ to wait for, but timer and
-            // IPI delivery must remain serviceable while the global lock is held.
-            unsafe {
-                asm!("sti", "pause", "cli", options(nomem, nostack));
-            }
+            // Legacy polling has no completion IRQ, but timer interrupts must
+            // remain enabled so the finite request deadline continues to advance.
+            core::hint::spin_loop();
         }
     }
 
