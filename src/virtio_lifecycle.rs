@@ -12,6 +12,12 @@ pub enum RequestFailure {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestProgress {
+    Pending,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VirtioLifecycle {
     failure: Option<RequestFailure>,
 }
@@ -29,6 +35,44 @@ impl VirtioLifecycle {
         if self.failure.is_none() {
             self.failure = Some(failure);
         }
+    }
+
+    /// Records the result of the transport notification used to publish a request.
+    pub fn record_notification(&mut self, notified: bool) -> Result<(), RequestFailure> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        if !notified {
+            self.record_failure(RequestFailure::Notification);
+            return Err(RequestFailure::Notification);
+        }
+        Ok(())
+    }
+
+    /// Observes the same status/completion/deadline conditions used by the driver.
+    /// Device failure takes precedence over a visible completion, matching the
+    /// driver's fail-closed polling order.
+    pub fn observe_request_progress(
+        &mut self,
+        device_operational: bool,
+        completion_ready: bool,
+        timed_out: bool,
+    ) -> Result<RequestProgress, RequestFailure> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        if !device_operational {
+            self.record_failure(RequestFailure::DeviceStatus);
+            return Err(RequestFailure::DeviceStatus);
+        }
+        if completion_ready {
+            return Ok(RequestProgress::Completed);
+        }
+        if timed_out {
+            self.record_failure(RequestFailure::Timeout);
+            return Err(RequestFailure::Timeout);
+        }
+        Ok(RequestProgress::Pending)
     }
 
     pub const fn failure(&self) -> Option<RequestFailure> {
