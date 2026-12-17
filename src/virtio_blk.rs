@@ -668,7 +668,11 @@ pub fn dma_ownership_self_test() -> bool {
     }
     core::mem::forget(unconfirmed_queue);
     core::mem::forget(unconfirmed_request);
-    if memory::allocated_page_count() != baseline + 2 {
+    if memory::allocated_page_count() != baseline + 2
+        || quarantined_addresses
+            .iter()
+            .any(|&address| memory::page_is_reclaimed_for_test(address))
+    {
         return false;
     }
 
@@ -676,6 +680,10 @@ pub fn dma_ownership_self_test() -> bool {
         Some(page) => page,
         None => return false,
     };
+    if quarantined_addresses.contains(&(first_replacement.as_ptr() as usize)) {
+        // Never return a page still owned by the unconfirmed DMA regions.
+        return false;
+    }
     let second_replacement = match memory::allocate_zeroed_page() {
         Some(page) => page,
         None => {
@@ -683,20 +691,14 @@ pub fn dma_ownership_self_test() -> bool {
             return false;
         }
     };
-    let replacement_addresses = [
-        first_replacement.as_ptr() as usize,
-        second_replacement.as_ptr() as usize,
-    ];
-    let not_reused = quarantined_addresses
-        .iter()
-        .all(|&address| !memory::page_is_reclaimed_for_test(address))
-        && replacement_addresses
-            .iter()
-            .all(|address| !quarantined_addresses.contains(address));
+    if quarantined_addresses.contains(&(second_replacement.as_ptr() as usize)) {
+        let _ = unsafe { memory::free_page(first_replacement) };
+        // Keep the matched frame allocated; it is still owned by the device.
+        return false;
+    }
     let first_released = unsafe { memory::free_page(first_replacement).is_ok() };
     let second_released = unsafe { memory::free_page(second_replacement).is_ok() };
-    not_reused
-        && first_released
+    first_released
         && second_released
         && memory::allocated_page_count() == baseline + 2
 }
@@ -824,7 +826,9 @@ pub fn request_timeout_and_dma_self_test() -> bool {
             return false;
         };
         if quarantined_addresses[..dma_pages].contains(&(page.as_ptr() as usize)) {
+            // Do not free a replacement that aliases DMA memory still owned by the device.
             no_reuse = false;
+            break;
         }
         replacements[index] = Some(page);
     }
