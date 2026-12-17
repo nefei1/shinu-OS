@@ -1624,8 +1624,8 @@ pub fn allocation_failure_self_test() -> bool {
     let Some(retained) = owners[0].take() else {
         return false;
     };
-    unsafe { memory::free_page(retained).is_ok() }
-        && memory::allocated_page_count() == baseline
+    let released = unsafe { memory::free_page(retained).is_ok() };
+    released && memory::allocated_page_count() == baseline
 }
 
 /// Uses the active Limine-provided four-level page tables for the earliest
