@@ -2144,7 +2144,9 @@ pub fn elf_allocation_failure_self_test(program: &[u8]) -> bool {
     memory::set_allocation_failure_after_for_test(usize::MAX);
 
     let probe = memory::allocate_zeroed_page();
-    let probe_released = probe.is_some_and(|page| unsafe { memory::free_page(page).is_ok() });
+    let probe_released = probe.is_some_and(|page| unsafe {
+        memory::free_page(page).is_ok()
+    });
     matches!(
         result,
         Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
