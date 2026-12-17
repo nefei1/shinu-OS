@@ -93,8 +93,5 @@ fn first_failure_cause_is_preserved() {
     lifecycle.record_failure(RequestFailure::Timeout);
     lifecycle.record_failure(RequestFailure::DeviceStatus);
     assert_eq!(lifecycle.failure(), Some(RequestFailure::Timeout));
-    assert_eq!(
-        lifecycle.record_completion(0),
-        Err(RequestFailure::Timeout)
-    );
+    assert_eq!(lifecycle.record_completion(0), Err(RequestFailure::Timeout));
 }
