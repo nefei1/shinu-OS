@@ -487,6 +487,24 @@ pub fn reclaimed_page_count() -> usize {
     FREE_PAGE_COUNT.load(Ordering::Acquire)
 }
 
+/// Test-only query used to prove that a quarantined frame is not allocator-visible.
+#[cfg(feature = "smp-test-hooks")]
+pub fn page_is_reclaimed_for_test(address: usize) -> bool {
+    if address == 0 || address & (PAGE_SIZE as usize - 1) != 0 {
+        return false;
+    }
+
+    let _guard = lock_free_pages();
+    let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
+    while !current.is_null() {
+        if current as usize == address {
+            return true;
+        }
+        current = unsafe { (*current).next };
+    }
+    false
+}
+
 /// Returns the HHDM offset supplied by the bootloader after memory init.
 pub fn hhdm_offset() -> u64 {
     HHDM_OFFSET.load(Ordering::Acquire)
@@ -570,6 +588,7 @@ pub fn allocation_failure_self_test() -> bool {
         || quarantine.retained_pages != 1
         || quarantine.released_pages != 0
         || !quarantine.quarantined
+        || owners[0].is_none_or(|page| page_is_reclaimed_for_test(page.as_ptr() as usize))
         || allocated_page_count() != baseline + 1
     {
         return false;
