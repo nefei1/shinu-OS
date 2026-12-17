@@ -358,7 +358,6 @@ static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
-#[cfg(feature = "smp-test-hooks")]
 fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
 }
