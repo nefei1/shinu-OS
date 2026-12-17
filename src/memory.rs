@@ -578,7 +578,8 @@ pub fn allocation_failure_self_test() -> bool {
     let Some(retained) = owners[0].take() else {
         return false;
     };
-    unsafe { free_page(retained).is_ok() } && allocated_page_count() == baseline
+    let released = unsafe { free_page(retained).is_ok() };
+    released && allocated_page_count() == baseline
 }
 
 pub fn region_count() -> usize {
