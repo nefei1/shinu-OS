@@ -753,7 +753,7 @@ impl VirtioBlock {
         if !device_status_is_operational(status) {
             // The device may still own an in-flight descriptor. Latch the
             // failure so no queue or request memory is reused.
-            self.lifecycle.fail();
+            self.lifecycle.record_failure(RequestFailure::DeviceStatus);
             return Err(BlockError::DeviceError);
         }
 
@@ -1685,7 +1685,7 @@ impl VirtioBlock {
         // This fault is injected after the request is submitted and notified,
         // so it exercises the same fail-closed path as a missing completion.
         if force_timeout {
-            self.lifecycle.fail();
+            self.lifecycle.record_failure(RequestFailure::Timeout);
             restore_interrupt_state();
             return Err(BlockError::Timeout);
         }
@@ -1700,7 +1700,7 @@ impl VirtioBlock {
 
                 let status = self.transport.read_status();
                 if !device_status_is_operational(status) {
-                    self.lifecycle.fail();
+                    self.lifecycle.record_failure(RequestFailure::DeviceStatus);
                     restore_interrupt_state();
                     return Err(BlockError::DeviceError);
                 }
@@ -1717,7 +1717,7 @@ impl VirtioBlock {
                 let _ = COMPLETION_PENDING.swap(false, Ordering::Acquire);
 
                 if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                    self.lifecycle.fail();
+                    self.lifecycle.record_failure(RequestFailure::Timeout);
                     restore_interrupt_state();
                     return Err(BlockError::Timeout);
                 }
@@ -1735,7 +1735,7 @@ impl VirtioBlock {
         loop {
             let status = self.transport.read_status();
             if !device_status_is_operational(status) {
-                self.lifecycle.fail();
+                self.lifecycle.record_failure(RequestFailure::DeviceStatus);
                 restore_interrupt_state();
                 return Err(BlockError::DeviceError);
             }
@@ -1744,7 +1744,7 @@ impl VirtioBlock {
                 return Ok(());
             }
             if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                self.lifecycle.fail();
+                self.lifecycle.record_failure(RequestFailure::Timeout);
                 restore_interrupt_state();
                 return Err(BlockError::Timeout);
             }
@@ -1787,7 +1787,7 @@ impl VirtioBlock {
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
         if !self.transport.notify_queue(0) {
-            self.lifecycle.fail();
+            self.lifecycle.record_failure(RequestFailure::Notification);
             return Err(BlockError::DeviceError);
         }
 
