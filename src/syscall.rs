@@ -416,7 +416,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
                     if crate::smp::tlb_ack_timeout_test_suppressed()
                         && scheduler::tlb_ack_timeout_quarantine_valid() { 0 } else { ERROR_IO }
                 }
-                3 => if scheduler::arm_next_user_spawn_on_cpu_away_from_parent() {
+                3 => if scheduler::arm_next_user_spawn_on_remote_cpu() {
                     0
                 } else {
                     ERROR_NOT_PERMITTED
