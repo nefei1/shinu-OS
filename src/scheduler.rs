@@ -3982,17 +3982,62 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
 #[cfg(feature = "smp-test-hooks")]
 pub fn tlb_ack_timeout_quarantine_valid() -> bool {
     let state = unsafe { &*SCHEDULER.0.get() };
-    dynamic_user_page_accounting_valid(state)
-        && state.shared_objects.iter().any(|object| {
-            if !object.active || !object.quarantined || object.handle_count == 0 || object.page_count == 0 {
-                return false;
-            }
-            let owned_frames = object.frames[..object.page_count].iter()
-                .filter(|&&address| address != 0).count();
-            owned_frames == object.page_count
-                && state.shared_pages >= owned_frames
-                && state.dynamic_user_pages >= owned_frames
-        })
+    if !dynamic_user_page_accounting_valid(state) {
+        return false;
+    }
+
+    let Some((page_count, quarantined_frames)) = state.shared_objects.iter().find_map(|object| {
+        if !object.active
+            || !object.quarantined
+            || object.handle_count == 0
+            || object.page_count == 0
+            || object.page_count > SHM_MAX_OBJECT_PAGES
+        {
+            return None;
+        }
+        let owned_frames = object.frames[..object.page_count]
+            .iter()
+            .filter(|&&address| address != 0)
+            .count();
+        (owned_frames == object.page_count
+            && state.shared_pages >= owned_frames
+            && state.dynamic_user_pages >= owned_frames)
+            .then_some((object.page_count, object.frames))
+    }) else {
+        return false;
+    };
+
+    // Attempt fresh allocations while the object is quarantined. None may
+    // resolve to a frame that the still-live object continues to own.
+    let baseline = memory::allocated_page_count();
+    let mut replacements = [None; SHM_MAX_OBJECT_PAGES];
+    let mut allocated = 0usize;
+    let mut no_reuse = true;
+    for index in 0..page_count {
+        let Some(page) = memory::allocate_zeroed_page() else {
+            no_reuse = false;
+            break;
+        };
+        if quarantined_frames[..page_count].contains(&(page.as_ptr() as u64)) {
+            // Do not free a frame that the quarantined object still references.
+            no_reuse = false;
+            break;
+        }
+        replacements[index] = Some(page);
+        allocated += 1;
+    }
+
+    let mut replacements_released = true;
+    for page in replacements.into_iter().flatten() {
+        if unsafe { memory::free_page(page) }.is_err() {
+            replacements_released = false;
+        }
+    }
+
+    no_reuse
+        && allocated == page_count
+        && replacements_released
+        && memory::allocated_page_count() == baseline
 }
 
 /// Returns the opaque PID of the currently running user process.
