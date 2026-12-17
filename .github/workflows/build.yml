@@ -301,8 +301,11 @@ jobs:
           if present:
               raise SystemExit(f"test-only reliability hooks leaked into normal kernel: {present}")
 
+          # The command-dispatch literal may be lowered into compare immediates
+          # by optimized codegen, so it is not a stable byte-string artifact.
+          # The retained child argv and the test's terminal success marker prove
+          # that the qemu-self-test entry points are linked into this binary.
           userland_fault_markers = (
-              b"tlb-timeout-selftest",
               b"shm-tlb-timeout-child",
               b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK",
           )
