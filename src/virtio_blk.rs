@@ -687,9 +687,12 @@ pub fn dma_ownership_self_test() -> bool {
         first_replacement.as_ptr() as usize,
         second_replacement.as_ptr() as usize,
     ];
-    let not_reused = replacement_addresses
+    let not_reused = quarantined_addresses
         .iter()
-        .all(|address| !quarantined_addresses.contains(address));
+        .all(|&address| !memory::page_is_reclaimed_for_test(address))
+        && replacement_addresses
+            .iter()
+            .all(|address| !quarantined_addresses.contains(address));
     let first_released = unsafe { memory::free_page(first_replacement).is_ok() };
     let second_released = unsafe { memory::free_page(second_replacement).is_ok() };
     not_reused
@@ -725,12 +728,12 @@ fn dma_test_snapshot(device: &VirtioBlock) -> Option<([usize; 16], usize)> {
 /// reclamation and reset-unconfirmed quarantine using the active driver.
 #[cfg(feature = "smp-test-hooks")]
 pub fn request_timeout_and_dma_self_test() -> bool {
-    let (first_dma_pages, first_request, first_retry) = {
+    let (first_dma_addresses, first_dma_pages, first_request, first_retry) = {
         let _guard = DeviceLockGuard::acquire();
         let Some(device) = (unsafe { (*DEVICE.0.get()).as_mut() }) else {
             return false;
         };
-        let Some((_, dma_pages)) = dma_test_snapshot(device) else {
+        let Some((addresses, dma_pages)) = dma_test_snapshot(device) else {
             return false;
         };
 
@@ -738,7 +741,7 @@ pub fn request_timeout_and_dma_self_test() -> bool {
         let mut output = [0u8; SECTOR_SIZE];
         let request = device.read_sectors(0, &mut output);
         let retry = device.read_sectors(0, &mut output);
-        (dma_pages, request, retry)
+        (addresses, dma_pages, request, retry)
     };
 
     if !matches!(first_request, Err(BlockError::Timeout))
@@ -758,6 +761,9 @@ pub fn request_timeout_and_dma_self_test() -> bool {
     drop(first_device);
     if memory::allocated_page_count().checked_add(first_dma_pages)
         != Some(allocated_before_drop)
+        || first_dma_addresses[..first_dma_pages]
+            .iter()
+            .any(|&address| !memory::page_is_reclaimed_for_test(address))
     {
         return false;
     }
@@ -800,7 +806,11 @@ pub fn request_timeout_and_dma_self_test() -> bool {
         return false;
     };
     drop(second_device);
-    if memory::allocated_page_count() != allocated_before_unconfirmed_drop {
+    if memory::allocated_page_count() != allocated_before_unconfirmed_drop
+        || quarantined_addresses[..dma_pages]
+            .iter()
+            .any(|&address| memory::page_is_reclaimed_for_test(address))
+    {
         return false;
     }
 
