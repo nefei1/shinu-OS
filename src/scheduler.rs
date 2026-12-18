@@ -1370,6 +1370,8 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                             TaskState::Empty => 0, TaskState::Ready => 1, TaskState::Running => 2,
                             TaskState::Waiting => 3, TaskState::WaitingIpc => 4, TaskState::Sleeping => 5,
                             TaskState::WaitingPower => 6, TaskState::Terminated => 7,
+                            TaskState::WaitingInput => 8, TaskState::WaitingPipeRead => 9,
+                            TaskState::WaitingPipeWrite => 10,
                         });
                         crate::serial_write_raw(b" parent_waiter=");
                         crate::serial_write_u64_raw(state.tasks[parent_id.slot].waiting_for.map_or(usize::MAX, |id| id.slot) as u64);
