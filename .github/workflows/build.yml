@@ -4868,20 +4868,35 @@ jobs:
       - name: Verify direct-disk and hybrid ISO guest power transitions
         env:
           CPUS: ${{ matrix.cpus }}
+          RUN_DEFERRED_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_deferred_diagnostics || false }}
         run: |
           set -euo pipefail
           image="build/uefi-disk-test-${CPUS}cpu.img"
           vars_image="build/OVMF_VARS-uefi-disk-test-${CPUS}cpu.fd"
-          python3 scripts/qemu_uefi_disk_test.py \
-            --image "$image" \
-            --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
-            --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
-            --config limine.conf \
-            --iso build/shinu-uefi-power-test.iso \
-            --vars-image "$vars_image" \
-            --cpus "$CPUS" \
-            --timeout 240 \
-            --diagnostics-dir build/uefi-power-diagnostics
+          if [[ "$RUN_DEFERRED_DIAGNOSTICS" == "true" ]]; then
+            python3 scripts/qemu_uefi_disk_test.py \
+              --image "$image" \
+              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
+              --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
+              --config limine.conf \
+              --iso build/shinu-uefi-power-test.iso \
+              --vars-image "$vars_image" \
+              --cpus "$CPUS" \
+              --timeout 240 \
+              --diagnostics-dir build/uefi-power-diagnostics \
+              --run-deferred-diagnostics
+          else
+            python3 scripts/qemu_uefi_disk_test.py \
+              --image "$image" \
+              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
+              --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
+              --config limine.conf \
+              --iso build/shinu-uefi-power-test.iso \
+              --vars-image "$vars_image" \
+              --cpus "$CPUS" \
+              --timeout 240 \
+              --diagnostics-dir build/uefi-power-diagnostics
+          fi
 
       - name: Upload UEFI reliability diagnostics
         if: always()
