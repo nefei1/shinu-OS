@@ -9,6 +9,7 @@ import re
 import socket
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 
@@ -118,6 +119,12 @@ def last_background_pid(path: Path) -> int:
     if not matches:
         raise RuntimeError("background launch did not print a PID")
     return int(matches[-1])
+
+
+def userland_package_version() -> str:
+    manifest = Path(__file__).resolve().parents[1] / "userland" / "Cargo.toml"
+    with manifest.open("rb") as source:
+        return tomllib.load(source)["package"]["version"]
 
 
 def main() -> int:
@@ -418,7 +425,11 @@ def main() -> int:
 
         type_text(stream, "sysinfo")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("Shinu OS | x86-64", "PID: ", "online CPUs: "), args.timeout)
+        wait_for_log(
+            args.log,
+            (f"Shinu OS v{userland_package_version()} | x86-64", "PID: ", "online CPUs: "),
+            args.timeout,
+        )
 
         type_text(stream, "cd /missing-directory")
         press_key(stream, "ret")
