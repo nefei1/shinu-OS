@@ -305,6 +305,10 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
         changed |= install_file(&state, true)?;
     }
 
+    if changed {
+        vfs::sync_bounded(500).map_err(|_| InstallError::Filesystem)?;
+    }
+
     Ok(if changed {
         InstallOutcome::Installed
     } else {
