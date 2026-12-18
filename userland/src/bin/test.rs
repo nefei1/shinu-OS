@@ -172,7 +172,7 @@ fn run_user_heap_self_test() -> bool {
 
     let limit_child_arguments = [b"test.elf\0".as_ptr(), b"heap-limit-child\0".as_ptr()];
     for _ in 0..4 {
-        let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &limit_child_arguments);
+        let child_pid = shinu_userland::spawn(b"/bin/test.elf", &limit_child_arguments);
         if child_pid <= 0 {
             return false;
         }
@@ -183,7 +183,7 @@ fn run_user_heap_self_test() -> bool {
     }
 
     for _ in 0..4 {
-        let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &child_arguments);
+        let child_pid = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
         if child_pid <= 0 {
             return false;
         }
@@ -280,7 +280,7 @@ fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], b
     let mut receive_allowed = [false; 4];
     let mut all_ready = true;
     for index in 0..child_count {
-        let process_id = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
+        let process_id = shinu_userland::spawn(b"/bin/test.elf", &arguments);
         if process_id <= 0 {
             let _ = write_all(STDOUT, b"SHINU_VM_CHILD_SPAWN_FAILED\n");
             all_ready = false;
@@ -577,7 +577,7 @@ fn run_user_mapping_self_test() -> bool {
         expected_address.as_ptr(),
     ];
     for _ in 0..4 {
-        let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &isolation_arguments);
+        let child_pid = shinu_userland::spawn(b"/bin/test.elf", &isolation_arguments);
         if child_pid <= 0 {
             return false;
         }
@@ -595,7 +595,7 @@ fn run_user_mapping_self_test() -> bool {
 
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_05\n");
     let readonly_arguments = [b"test.elf\0".as_ptr(), b"vm-readonly-fault\0".as_ptr()];
-    let readonly_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &readonly_arguments);
+    let readonly_pid = shinu_userland::spawn(b"/bin/test.elf", &readonly_arguments);
     if readonly_pid <= 0 {
         return false;
     }
@@ -608,7 +608,7 @@ fn run_user_mapping_self_test() -> bool {
 
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_06\n");
     let nx_arguments = [b"test.elf\0".as_ptr(), b"vm-nx-fault\0".as_ptr()];
-    let nx_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &nx_arguments);
+    let nx_pid = shinu_userland::spawn(b"/bin/test.elf", &nx_arguments);
     if nx_pid <= 0 {
         return false;
     }
@@ -622,7 +622,7 @@ fn run_user_mapping_self_test() -> bool {
         b"test.elf\0".as_ptr(),
         b"vm-aggregate-parent\0".as_ptr(),
     ];
-    let aggregate_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &aggregate_arguments);
+    let aggregate_pid = shinu_userland::spawn(b"/bin/test.elf", &aggregate_arguments);
     if aggregate_pid <= 0 {
         return false;
     }
@@ -742,7 +742,7 @@ fn ipc_deny_parent_process(main_pid: u64, revoke_first: bool) -> i64 {
         parent_argument.as_ptr(),
         main_argument.as_ptr(),
     ];
-    let helper_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &helper_arguments);
+    let helper_pid = shinu_userland::spawn(b"/bin/test.elf", &helper_arguments);
     if helper_pid <= 0 {
         return 158;
     }
@@ -808,7 +808,7 @@ fn run_ipc_denied_sender_self_test(
         mode.as_ptr(),
         main_argument.as_ptr(),
     ];
-    let denied_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
+    let denied_pid = shinu_userland::spawn(b"/bin/test.elf", &arguments);
     if denied_pid <= 0 {
         return false;
     }
@@ -890,7 +890,7 @@ fn ipc_server_process(parent_pid: u64) -> i64 {
         server_argument.as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let hold_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &hold_arguments);
+    let hold_pid = shinu_userland::spawn(b"/bin/test.elf", &hold_arguments);
     if hold_pid <= 0 {
         return 112;
     }
@@ -946,7 +946,7 @@ fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
         b"ipc-slot-owner\0".as_ptr(),
         main_argument.as_ptr(),
     ];
-    let owner_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &owner_arguments);
+    let owner_pid = shinu_userland::spawn(b"/bin/test.elf", &owner_arguments);
     if owner_pid <= 0 {
         return false;
     }
@@ -977,7 +977,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         b"ipc-server\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let server_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &server_arguments);
+    let server_pid = shinu_userland::spawn(b"/bin/test.elf", &server_arguments);
     if server_pid <= 0 {
         return false;
     }
@@ -1089,7 +1089,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         b"ipc-sender\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let sender_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &sender_arguments);
+    let sender_pid = shinu_userland::spawn(b"/bin/test.elf", &sender_arguments);
     if sender_pid <= 0 {
         return false;
     }
@@ -1123,7 +1123,7 @@ fn run_ipc_self_test() -> bool {
         b"ipc-tty\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let tty_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &tty_arguments);
+    let tty_pid = shinu_userland::spawn(b"/bin/test.elf", &tty_arguments);
     if tty_pid <= 0 {
         return false;
     }
@@ -1361,7 +1361,7 @@ fn run_smp_ring3_concurrency_self_test(require_full_cpu_coverage: bool) -> bool 
             worker_index_arguments[index],
         ];
         let pid = shinu_userland::spawn_with_stdio(
-            b"/BIN/TEST.ELF",
+            b"/bin/test.elf",
             &arguments,
             None,
             Some(pipe_write),
@@ -1478,7 +1478,7 @@ fn run_smp_ring3_concurrency_self_test(require_full_cpu_coverage: bool) -> bool 
         b"ipc-exit-worker\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let exit_worker = shinu_userland::spawn(b"/BIN/TEST.ELF", &exit_worker_arguments);
+    let exit_worker = shinu_userland::spawn(b"/bin/test.elf", &exit_worker_arguments);
     let mut ready_message = [0u8; 1];
     let mut ready_sender = 0u64;
     let ready_received = exit_worker > 0
@@ -1767,7 +1767,7 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
     let arguments = [b"test.elf\0".as_ptr(), b"shm-tlb-timeout-child\0".as_ptr(), parent_argument.as_ptr()];
-    let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &arguments);
+    let child_pid = shinu_userland::spawn(b"/bin/test.elf", &arguments);
     if child_pid <= 0 { return 253; }
     let mut ready = [0u8; 9];
     let mut sender = 0u64;
@@ -1859,7 +1859,7 @@ fn run_shared_memory_self_test() -> bool {
         b"shm-child\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let child_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &child_arguments);
+    let child_pid = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
     if child_pid <= 0 { return false; }
     let mut shm_ready = [0u8; 9];
     let mut sender = 0u64;
@@ -1955,7 +1955,7 @@ fn run_shared_memory_self_test() -> bool {
         b"shm-revoke-child\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let revoke_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &revoke_arguments);
+    let revoke_pid = shinu_userland::spawn(b"/bin/test.elf", &revoke_arguments);
     if revoke_pid <= 0 { return false; }
     let mut revoke_ready = [0u8; 12];
     if shinu_userland::ipc_receive(&mut revoke_ready, Some(&mut sender), 0) != 12
@@ -2072,7 +2072,7 @@ fn run_shared_memory_self_test() -> bool {
         b"shm-hold-object\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
-    let hold_pid = shinu_userland::spawn(b"/BIN/TEST.ELF", &hold_arguments);
+    let hold_pid = shinu_userland::spawn(b"/bin/test.elf", &hold_arguments);
     if hold_pid <= 0 { return false; }
     let mut created_message = [0u8; 8];
     if shinu_userland::ipc_receive(&mut created_message, Some(&mut sender), 0) != 7
@@ -2182,8 +2182,8 @@ fn pipe_resource_self_test() -> i64 {
     let mut byte = [0u8; 1];
     if shinu_userland::read(write_fd, &mut byte) != -22
         || shinu_userland::write(read_fd, b"x") != -22
-        || shinu_userland::spawn_with_stdio(b"/BIN/TEST.ELF", &child_arguments, Some(write_fd), None) != -22
-        || shinu_userland::spawn_with_stdio(b"/BIN/TEST.ELF", &child_arguments, None, Some(read_fd)) != -22
+        || shinu_userland::spawn_with_stdio(b"/bin/test.elf", &child_arguments, Some(write_fd), None) != -22
+        || shinu_userland::spawn_with_stdio(b"/bin/test.elf", &child_arguments, None, Some(read_fd)) != -22
         || shinu_userland::close(read_fd) != 0
         || shinu_userland::write(write_fd, b"x") != -32
         || shinu_userland::close(write_fd) != 0
@@ -2232,7 +2232,7 @@ fn pipe_resource_self_test() -> i64 {
         };
         if shinu_userland::close(read_fd) != 0 { return 220; }
         let result = shinu_userland::spawn_with_stdio(
-            b"/BIN/TEST.ELF", &child_arguments, Some(read_fd), None,
+            b"/bin/test.elf", &child_arguments, Some(read_fd), None,
         );
         if result != -9 || shinu_userland::close(write_fd) != 0 { return 221; }
     }
