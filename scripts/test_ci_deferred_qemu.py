@@ -30,6 +30,11 @@ class DeferredQemuSelectionTests(unittest.TestCase):
             "--run-managed-bundle-recovery",
         )
 
+    def test_uefi_deferred_diagnostics_are_explicitly_opt_in(self) -> None:
+        self.assert_cli_option(
+            "qemu_uefi_disk_test.py", "--run-deferred-diagnostics"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
