@@ -290,10 +290,22 @@ install-disk: kernel limine qemu-disk
 run-disk: install-disk
 	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
 		--vars-image "$(OVMF_VARS_IMAGE)" --qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" --cpus "$(QEMU_CPUS)" \
+		--display "$(QEMU_DISPLAY)" \
 		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
 		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
 
+# The normal interactive ISO workflow uses OVMF so guest reboot/poweroff can
+# call validated UEFI Runtime Services. Keep BIOS available as an explicit
+# compatibility path where those commands correctly remain unsupported.
 run: image qemu-disk
+	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
+		--vars-image "$(OVMF_VARS_IMAGE)" --iso "$(ISO_IMAGE)" \
+		--qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" --cpus "$(QEMU_CPUS)" \
+		--display "$(QEMU_DISPLAY)" \
+		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
+		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
+
+run-bios: image qemu-disk
 	$(QEMU) -machine q35 -smp $(QEMU_CPUS) -m $(QEMU_MEMORY) \
 		-drive "id=shinu-disk,file=$(QEMU_DISK_IMAGE),if=none,format=raw" \
 		-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5,addr=0x5 \
