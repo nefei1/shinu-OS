@@ -75,10 +75,6 @@ impl VirtioLifecycle {
         Ok(RequestProgress::Pending)
     }
 
-    pub const fn failure(&self) -> Option<RequestFailure> {
-        self.failure
-    }
-
     /// Records a used-ring completion. Only descriptor zero is valid for the
     /// driver's currently serialized single-request queue contract.
     pub fn record_completion(&mut self, completed_id: u32) -> Result<(), RequestFailure> {
