@@ -70,7 +70,7 @@ This explicitly starts the hybrid ISO under SeaBIOS. It is useful for BIOS compa
 make run-disk
 ~~~
 
-make install-disk builds the normal userland and kernel, validates the configured regular-file disk image and its FAT32 ESP, then installs the Limine EFI application, kernel, and configuration into the ESP. make run-disk starts OVMF with that disk as the only boot medium; it does not attach an ISO.
+make install-disk builds the normal userland and kernel, validates the configured regular-file disk image and its FAT32 ESP, then installs the Limine EFI application, kernel, and configuration into the ESP. make run-disk starts OVMF with that disk as the only boot medium and an interactive display; it does not attach an ISO.
 
 The ESP contains firmware boot files only. Shinu's kernel provisions and mounts the separate JFS root partition; the installer does not format or modify JFS. This workflow is currently verified with QEMU/OVMF and a regular-file disk image. It is **not** a physical-disk installer.
 
