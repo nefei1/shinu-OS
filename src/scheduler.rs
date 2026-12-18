@@ -2479,7 +2479,6 @@ pub fn spawn_initial_shell_elf(
     }
 }
 
-
 pub fn spawn_child_elf_with_options(
     bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
@@ -3407,7 +3406,6 @@ pub fn wake_task_bounded(task_id: TaskId, timeout_ticks: u64) -> bool {
     }
     valid
 }
-
 
 /// Returns the generation-safe identity of the current running scheduler task,
 /// including privileged kernel threads such as the recovery shell.
