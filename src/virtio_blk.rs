@@ -13,6 +13,7 @@ use crate::{
     memory,
     paging::{MappedRange, MappingWindow},
     pci::{self, PciBarKind, PciConfigAccess, PciDevice},
+    virtio_lifecycle::{RequestFailure, VirtioLifecycle},
 };
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
@@ -621,6 +622,233 @@ impl DmaRegion {
     }
 }
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn dma_ownership_self_test() -> bool {
+    let baseline = memory::allocated_page_count();
+
+    let confirmed_queue = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    let confirmed_request = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    if memory::allocated_page_count() != baseline + 2 {
+        return false;
+    }
+    if VirtioLifecycle::may_reclaim_dma(true) {
+        drop(confirmed_queue);
+        drop(confirmed_request);
+    } else {
+        core::mem::forget(confirmed_queue);
+        core::mem::forget(confirmed_request);
+        return false;
+    }
+    if memory::allocated_page_count() != baseline {
+        return false;
+    }
+
+    let unconfirmed_queue = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    let unconfirmed_request = match DmaRegion::allocate(1) {
+        Ok(region) => region,
+        Err(_) => return false,
+    };
+    let quarantined_addresses = [
+        unconfirmed_queue.pointer.as_ptr() as usize,
+        unconfirmed_request.pointer.as_ptr() as usize,
+    ];
+    if VirtioLifecycle::may_reclaim_dma(false) {
+        drop(unconfirmed_queue);
+        drop(unconfirmed_request);
+        return false;
+    }
+    core::mem::forget(unconfirmed_queue);
+    core::mem::forget(unconfirmed_request);
+    if memory::allocated_page_count() != baseline + 2
+        || quarantined_addresses
+            .iter()
+            .any(|&address| memory::page_is_reclaimed_for_test(address))
+    {
+        return false;
+    }
+
+    let first_replacement = match memory::allocate_zeroed_page() {
+        Some(page) => page,
+        None => return false,
+    };
+    if quarantined_addresses.contains(&(first_replacement.as_ptr() as usize)) {
+        // Never return a page still owned by the unconfirmed DMA regions.
+        return false;
+    }
+    let second_replacement = match memory::allocate_zeroed_page() {
+        Some(page) => page,
+        None => {
+            unsafe { let _ = memory::free_page(first_replacement); }
+            return false;
+        }
+    };
+    if quarantined_addresses.contains(&(second_replacement.as_ptr() as usize)) {
+        let _ = unsafe { memory::free_page(first_replacement) };
+        // Keep the matched frame allocated; it is still owned by the device.
+        return false;
+    }
+    let first_released = unsafe { memory::free_page(first_replacement).is_ok() };
+    let second_released = unsafe { memory::free_page(second_replacement).is_ok() };
+    first_released
+        && second_released
+        && memory::allocated_page_count() == baseline + 2
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn dma_test_snapshot(device: &VirtioBlock) -> Option<([usize; 16], usize)> {
+    let queue = device.queue.as_ref()?;
+    let request = device.request.as_ref()?;
+    let total_pages = queue.page_count.checked_add(request.page_count)?;
+    if total_pages > 16 {
+        return None;
+    }
+
+    let mut addresses = [0usize; 16];
+    let mut index = 0usize;
+    for region in [queue, request] {
+        for page_index in 0..region.page_count {
+            let offset = page_index.checked_mul(memory::PAGE_SIZE as usize)?;
+            addresses[index] = (region.pointer.as_ptr() as usize).checked_add(offset)?;
+            index += 1;
+        }
+    }
+
+    Some((addresses, total_pages))
+}
+
+/// Exercises a real read request with its used-ring completion suppressed
+/// until the normal finite request deadline. It then verifies reset-confirmed
+/// reclamation and reset-unconfirmed quarantine using the active driver.
+#[cfg(feature = "smp-test-hooks")]
+pub fn request_timeout_and_dma_self_test() -> bool {
+    let (first_dma_addresses, first_dma_pages, first_request, first_retry) = {
+        let _guard = DeviceLockGuard::acquire();
+        let Some(device) = (unsafe { (*DEVICE.0.get()).as_mut() }) else {
+            return false;
+        };
+        let Some((addresses, dma_pages)) = dma_test_snapshot(device) else {
+            return false;
+        };
+
+        SUPPRESS_NEXT_COMPLETION_FOR_TEST.store(true, Ordering::Release);
+        let mut output = [0u8; SECTOR_SIZE];
+        let request = device.read_sectors(0, &mut output);
+        let retry = device.read_sectors(0, &mut output);
+        (addresses, dma_pages, request, retry)
+    };
+
+    if !matches!(first_request, Err(BlockError::Timeout))
+        || !matches!(first_retry, Err(BlockError::NotReady))
+    {
+        return false;
+    }
+
+    let allocated_before_drop = memory::allocated_page_count();
+    let first_device = {
+        let _guard = DeviceLockGuard::acquire();
+        unsafe { (*DEVICE.0.get()).take() }
+    };
+    let Some(first_device) = first_device else {
+        return false;
+    };
+    drop(first_device);
+    if memory::allocated_page_count().checked_add(first_dma_pages)
+        != Some(allocated_before_drop)
+        || first_dma_addresses[..first_dma_pages]
+            .iter()
+            .any(|&address| !memory::page_is_reclaimed_for_test(address))
+    {
+        return false;
+    }
+    crate::serial_write(b"SHINU_VIRTIO_REQUEST_TIMEOUT_FAIL_CLOSED_OK\r\n");
+    crate::serial_write(b"SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK\r\n");
+
+    if !matches!(initialize(), Ok(Some(_))) {
+        return false;
+    }
+
+    let (quarantined_addresses, dma_pages, second_request, second_retry) = {
+        let _guard = DeviceLockGuard::acquire();
+        let Some(device) = (unsafe { (*DEVICE.0.get()).as_mut() }) else {
+            return false;
+        };
+        let Some((addresses, dma_pages)) = dma_test_snapshot(device) else {
+            return false;
+        };
+
+        SUPPRESS_NEXT_COMPLETION_FOR_TEST.store(true, Ordering::Release);
+        let mut output = [0u8; SECTOR_SIZE];
+        let request = device.read_sectors(0, &mut output);
+        let retry = device.read_sectors(0, &mut output);
+        (addresses, dma_pages, request, retry)
+    };
+
+    if !matches!(second_request, Err(BlockError::Timeout))
+        || !matches!(second_retry, Err(BlockError::NotReady))
+    {
+        return false;
+    }
+
+    let allocated_before_unconfirmed_drop = memory::allocated_page_count();
+    FORCE_RESET_UNACKNOWLEDGED_FOR_TEST.store(true, Ordering::Release);
+    let second_device = {
+        let _guard = DeviceLockGuard::acquire();
+        unsafe { (*DEVICE.0.get()).take() }
+    };
+    let Some(second_device) = second_device else {
+        return false;
+    };
+    drop(second_device);
+    if memory::allocated_page_count() != allocated_before_unconfirmed_drop
+        || quarantined_addresses[..dma_pages]
+            .iter()
+            .any(|&address| memory::page_is_reclaimed_for_test(address))
+    {
+        return false;
+    }
+
+    let mut replacements = [None; 16];
+    let mut no_reuse = true;
+    for index in 0..dma_pages {
+        let Some(page) = memory::allocate_zeroed_page() else {
+            for page in replacements.into_iter().flatten() {
+                let _ = unsafe { memory::free_page(page) };
+            }
+            return false;
+        };
+        if quarantined_addresses[..dma_pages].contains(&(page.as_ptr() as usize)) {
+            // Do not free a replacement that aliases DMA memory still owned by the device.
+            no_reuse = false;
+            break;
+        }
+        replacements[index] = Some(page);
+    }
+
+    let mut replacements_released = true;
+    for page in replacements.into_iter().flatten() {
+        if unsafe { memory::free_page(page) }.is_err() {
+            replacements_released = false;
+        }
+    }
+
+    let passed = no_reuse
+        && replacements_released
+        && memory::allocated_page_count() == allocated_before_unconfirmed_drop;
+    if passed {
+        crate::serial_write(b"SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK\r\n");
+    }
+    passed
+}
+
 impl Drop for DmaRegion {
     fn drop(&mut self) {
         for index in 0..self.page_count {
@@ -672,7 +900,7 @@ struct VirtioBlock {
     available_index: u16,
     used_index: u16,
     requests_submitted: u64,
-    failed: bool,
+    lifecycle: VirtioLifecycle,
 }
 
 impl VirtioBlock {
@@ -700,7 +928,7 @@ impl VirtioBlock {
     }
 
     fn ensure_operational(&mut self) -> Result<(), BlockError> {
-        if self.failed {
+        if !self.lifecycle.is_ready() {
             return Err(BlockError::NotReady);
         }
 
@@ -708,7 +936,7 @@ impl VirtioBlock {
         if !device_status_is_operational(status) {
             // The device may still own an in-flight descriptor. Latch the
             // failure so no queue or request memory is reused.
-            self.failed = true;
+            self.lifecycle.record_failure(RequestFailure::DeviceStatus);
             return Err(BlockError::DeviceError);
         }
 
@@ -718,7 +946,8 @@ impl VirtioBlock {
 
 impl Drop for VirtioBlock {
     fn drop(&mut self) {
-        if self.transport.reset() {
+        let reset_acknowledged = self.transport.reset();
+        if VirtioLifecycle::may_reclaim_dma(reset_acknowledged) {
             // The device has acknowledged reset and can no longer access DMA.
             drop(self.queue.take());
             drop(self.request.take());
@@ -737,7 +966,7 @@ impl Drop for VirtioBlock {
 
 struct DeviceSlot(UnsafeCell<Option<VirtioBlock>>);
 
-// Access is serialized by DEVICE_LOCK. The kernel is currently single-CPU.
+// Access is serialized by DEVICE_LOCK across all CPUs.
 unsafe impl Sync for DeviceSlot {}
 
 static DEVICE: DeviceSlot = DeviceSlot(UnsafeCell::new(None));
@@ -746,6 +975,10 @@ static WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static FLUSHED_WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static COMPLETION_PENDING: AtomicBool = AtomicBool::new(false);
 static COMPLETION_INTERRUPT_COUNT: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "smp-test-hooks")]
+static SUPPRESS_NEXT_COMPLETION_FOR_TEST: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static FORCE_RESET_UNACKNOWLEDGED_FOR_TEST: AtomicBool = AtomicBool::new(false);
 
 /// Interrupt entry point for the dedicated VirtIO block MSI-X vector.
 ///
@@ -1238,16 +1471,20 @@ impl VirtioTransport {
     }
 
     fn reset(&self) -> bool {
-        if !self.write_status(0) {
-            return false;
+        #[cfg(feature = "smp-test-hooks")]
+        if FORCE_RESET_UNACKNOWLEDGED_FOR_TEST.swap(false, Ordering::AcqRel) {
+            return crate::virtio_lifecycle::reset_device(
+                || self.write_status(0),
+                || 1,
+                DEVICE_RESET_POLL_LIMIT,
+            );
         }
-        for _ in 0..DEVICE_RESET_POLL_LIMIT {
-            if self.read_status() == 0 {
-                return true;
-            }
-            spin_loop();
-        }
-        false
+
+        crate::virtio_lifecycle::reset_device(
+            || self.write_status(0),
+            || self.read_status(),
+            DEVICE_RESET_POLL_LIMIT,
+        )
     }
 
     fn read_device_features(&self, selector: u32) -> Option<u32> {
@@ -1573,7 +1810,7 @@ impl VirtioBlock {
             available_index: 0,
             used_index: 0,
             requests_submitted: 0,
-            failed: false,
+            lifecycle: VirtioLifecycle::new(),
         };
 
         let available_ring = unsafe {
@@ -1644,74 +1881,100 @@ impl VirtioBlock {
         // This fault is injected after the request is submitted and notified,
         // so it exercises the same fail-closed path as a missing completion.
         if force_timeout {
-            self.failed = true;
+            let _ = self
+                .lifecycle
+                .observe_request_progress(true, false, true);
             restore_interrupt_state();
             return Err(BlockError::Timeout);
         }
 
+        #[cfg(feature = "smp-test-hooks")]
+        let suppress_completion =
+            SUPPRESS_NEXT_COMPLETION_FOR_TEST.swap(false, Ordering::AcqRel);
+        #[cfg(not(feature = "smp-test-hooks"))]
+        let suppress_completion = false;
+
+        // Keep maskable interrupts enabled for the complete bounded poll. The
+        // preemption guard prevents a task switch, while timer IRQs must advance
+        // the deadline and the lock-free VirtIO IRQ handler may publish completion.
+        // Restore the caller's original IF state on every return path below.
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
+
         if self.transport.msix_enabled() {
             loop {
-                // Check the used ring with interrupts masked, then briefly enable them
-                // between polls so an MSI-X arriving after the check is serviced.
-                unsafe {
-                    asm!("cli", options(nomem, nostack));
-                }
-
                 let status = self.transport.read_status();
-                if !device_status_is_operational(status) {
-                    self.failed = true;
-                    restore_interrupt_state();
-                    return Err(BlockError::DeviceError);
-                }
-
                 fence(Ordering::Acquire);
-                if self.read_used_index() != self.used_index {
-                    restore_interrupt_state();
-                    return Ok(());
+                let progress = self.lifecycle.observe_request_progress(
+                    device_status_is_operational(status),
+                    !suppress_completion && self.read_used_index() != self.used_index,
+                    clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS,
+                );
+                match progress {
+                    Ok(crate::virtio_lifecycle::RequestProgress::Completed) => {
+                        restore_interrupt_state();
+                        return Ok(());
+                    }
+                    Ok(crate::virtio_lifecycle::RequestProgress::Pending) => {}
+                    Err(RequestFailure::DeviceStatus) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::DeviceError);
+                    }
+                    Err(RequestFailure::Timeout) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::Timeout);
+                    }
+                    Err(RequestFailure::Notification) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::DeviceError);
+                    }
+                    Err(RequestFailure::InvalidCompletionId(id)) => {
+                        restore_interrupt_state();
+                        return Err(BlockError::InvalidCompletionId(id));
+                    }
                 }
 
-                // Consume any earlier notification while interrupts are disabled.
                 // The used ring is authoritative; a pending vector without a new
                 // used entry is treated as a spurious wake and does not complete I/O.
                 let _ = COMPLETION_PENDING.swap(false, Ordering::Acquire);
-
-                if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                    self.failed = true;
-                    restore_interrupt_state();
-                    return Err(BlockError::Timeout);
-                }
-
-                // Keep maskable interrupts serviceable while polling completion.
-                // The global process-context lock remains held here, so this path
-                // must not HLT or enter a scheduler wait; the IRQ handler only sets
-                // an atomic notification and the used ring remains authoritative.
-                unsafe {
-                    asm!("sti", "pause", "cli", options(nomem, nostack));
-                }
+                core::hint::spin_loop();
             }
         }
 
         loop {
             let status = self.transport.read_status();
-            if !device_status_is_operational(status) {
-                self.failed = true;
-                restore_interrupt_state();
-                return Err(BlockError::DeviceError);
+            let progress = self.lifecycle.observe_request_progress(
+                device_status_is_operational(status),
+                !suppress_completion && self.read_used_index() != self.used_index,
+                clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS,
+            );
+            match progress {
+                Ok(crate::virtio_lifecycle::RequestProgress::Completed) => {
+                    restore_interrupt_state();
+                    return Ok(());
+                }
+                Ok(crate::virtio_lifecycle::RequestProgress::Pending) => {}
+                Err(RequestFailure::DeviceStatus) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::DeviceError);
+                }
+                Err(RequestFailure::Timeout) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::Timeout);
+                }
+                Err(RequestFailure::Notification) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::DeviceError);
+                }
+                Err(RequestFailure::InvalidCompletionId(id)) => {
+                    restore_interrupt_state();
+                    return Err(BlockError::InvalidCompletionId(id));
+                }
             }
-            if self.read_used_index() != self.used_index {
-                restore_interrupt_state();
-                return Ok(());
-            }
-            if clock::ticks().wrapping_sub(start_tick) >= IO_TIMEOUT_TICKS {
-                self.failed = true;
-                restore_interrupt_state();
-                return Err(BlockError::Timeout);
-            }
-            // Legacy polling has no completion IRQ to wait for, but timer and
-            // IPI delivery must remain serviceable while the global lock is held.
-            unsafe {
-                asm!("sti", "pause", "cli", options(nomem, nostack));
-            }
+            // Legacy polling has no completion IRQ, but timer interrupts must
+            // remain enabled so the finite request deadline continues to advance.
+            core::hint::spin_loop();
         }
     }
 
@@ -1745,8 +2008,8 @@ impl VirtioBlock {
         }
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
-        if !self.transport.notify_queue(0) {
-            self.failed = true;
+        let notified = self.transport.notify_queue(0);
+        if self.lifecycle.record_notification(notified).is_err() {
             return Err(BlockError::DeviceError);
         }
 
@@ -1769,9 +2032,12 @@ impl VirtioBlock {
         self.used_index = self.used_index.wrapping_add(1);
 
         let completed_id = u32::from_le(completed.id);
-        if completed_id != 0 {
-            self.failed = true;
-            return Err(BlockError::InvalidCompletionId(completed_id));
+        match self.lifecycle.record_completion(completed_id) {
+            Ok(()) => {}
+            Err(RequestFailure::InvalidCompletionId(invalid_id)) => {
+                return Err(BlockError::InvalidCompletionId(invalid_id));
+            }
+            Err(_) => return Err(BlockError::NotReady),
         }
 
         // Legacy VirtIO PCI drivers must ignore used lengths: devices have
@@ -1935,7 +2201,7 @@ impl VirtioBlock {
 
 impl BlockDevice for VirtioBlock {
     fn info(&self) -> Result<BlockDeviceInfo, BlockError> {
-        if self.failed {
+        if !self.lifecycle.is_ready() {
             Err(BlockError::NotReady)
         } else {
             Ok(self.info)
@@ -2134,7 +2400,7 @@ pub fn info() -> Option<BlockDeviceInfo> {
     unsafe {
         (*DEVICE.0.get())
             .as_ref()
-            .filter(|device| !device.failed)
+            .filter(|device| device.lifecycle.is_ready())
             .map(|device| device.info)
     }
 }

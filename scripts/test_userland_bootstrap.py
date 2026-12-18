@@ -123,6 +123,28 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         ):
             self.assertIn(destination, source)
 
+    def test_tlb_fault_entry_point_is_confined_to_test_userland(self) -> None:
+        makefile = (ROOT / "Makefile").read_text()
+        test_source = (ROOT / "userland/src/bin/test.rs").read_text()
+
+        self.assertRegex(makefile, r"(?m)^smp-timeout-test-image:\s+userland-test\s+limine$")
+        self.assertIn(
+            'SHINU_USERLAND_NORMAL_BIN_DIR="$(USERLAND_TEST_BIN_DIR)"',
+            makefile,
+        )
+        self.assertIn(
+            'cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test',
+            makefile,
+        )
+        self.assertIn(
+            '#[cfg(feature = "qemu-self-test")]\nfn run_tlb_ack_timeout_self_test()',
+            test_source,
+        )
+        self.assertIn(
+            '#[cfg(feature = "qemu-self-test")]\nfn tlb_ack_timeout_child(',
+            test_source,
+        )
+
     def test_editor_is_uploaded_and_installed_in_the_fat32_qemu_fixture(self) -> None:
         workflow = (ROOT / ".github/workflows/build.yml").read_text()
         qemu_test = (ROOT / "scripts/qemu_userland_test.py").read_text()

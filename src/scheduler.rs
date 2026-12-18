@@ -51,7 +51,9 @@ impl SharedObject {
 
 
 const WORKER_TASKS: usize = 2;
-const TASK_STACK_SIZE: usize = 64 * 1024;
+const TASK_STACK_SIZE: usize = 128 * 1024;
+const TASK_STACK_GUARD_SIZE: usize = 32 * 1024;
+const TASK_STACK_GUARD_BYTE: u8 = 0xA5;
 const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
@@ -193,10 +195,14 @@ impl Drop for UserPage {
 struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity>, stdin_at_eof: bool }
 impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None, stdin_at_eof: false } } }
 
-// Keep the downward-growing embedded kernel stack physically first. Rust's
-// default representation may reorder fields and let stack use corrupt task state.
+// The sacrificial guard precedes each downward-growing stack in the task array.
+// A stack underflow must not overwrite the preceding task's trailing state fields.
+#[repr(C, align(16))]
+struct StackGuard([u8; TASK_STACK_GUARD_SIZE]);
+
 #[repr(C)]
 struct Task {
+    stack_guard: StackGuard,
     stack: ThreadStack,
     fx_state: FxState,
     saved_stack_pointer: usize,
@@ -232,11 +238,14 @@ struct Task {
     state: TaskState,
     owner_cpu: usize,
     terminated_cleanup_done: bool,
+    #[cfg(feature = "smp-test-hooks")]
+    test_next_spawn_cpu: usize,
 }
 
 impl Task {
     const fn new() -> Self {
         Self {
+            stack_guard: StackGuard([TASK_STACK_GUARD_BYTE; TASK_STACK_GUARD_SIZE]),
             stack: ThreadStack([0; TASK_STACK_SIZE]),
             fx_state: FxState::initial(),
             saved_stack_pointer: 0,
@@ -272,6 +281,8 @@ impl Task {
             state: TaskState::Empty,
             owner_cpu: 0,
             terminated_cleanup_done: false,
+            #[cfg(feature = "smp-test-hooks")]
+            test_next_spawn_cpu: usize::MAX,
         }
     }
 }
@@ -354,12 +365,44 @@ static INPUT_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 static USER_TASK_DISPATCHES: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static NEXT_TLB_GENERATION: AtomicU64 = AtomicU64::new(1);
-
 fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
 }
 
-fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
+fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize {
+    // The initial shell is launched by the kernel bootstrap, so it has no
+    // user-process parent whose per-task test placement request can be used.
+    // In the dedicated TLB-timeout fixture, keep that top-level shell on the
+    // BSP; the test child is explicitly placed on a remote AP afterwards.
+    #[cfg(feature = "smp-test-hooks")]
+    if parent.is_none() && crate::smp::tlb_ack_timeout_test_requested() {
+        let bsp = 0;
+        if crate::smp::scheduler_online(bsp) && !crate::smp::cpu_failed(bsp) {
+            return bsp;
+        }
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    if let Some(parent_id) = parent {
+        if parent_id.slot < state.task_count
+            && state.tasks[parent_id.slot].generation == parent_id.generation
+        {
+            // Bind the one-shot placement request to its owning process. A
+            // global request can be stolen by another concurrent spawn while
+            // this process is preempted during executable loading.
+            let requested = core::mem::replace(
+                &mut state.tasks[parent_id.slot].test_next_spawn_cpu,
+                usize::MAX,
+            );
+            if requested < crate::smp::MAX_CPUS
+                && crate::smp::scheduler_online(requested)
+                && !crate::smp::cpu_failed(requested)
+            {
+                return requested;
+            }
+        }
+    }
+
     let mut loads = [0usize; crate::smp::MAX_CPUS];
     // Kernel threads and the recovery shell are deliberately pinned to the BSP;
     // they are infrastructure, not user-process load for placement purposes.
@@ -382,6 +425,74 @@ fn choose_owner_cpu(state: &mut SchedulerState) -> usize {
     }
     state.next_cpu_assignment = (selected + 1) % crate::smp::MAX_CPUS;
     selected
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn arm_next_user_spawn_on_current_cpu() -> bool {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let current_cpu = current_cpu_index();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let caller = state.current_tasks[current_cpu];
+    let selected = caller < state.task_count
+        && state.tasks[caller].user_mode
+        && state.tasks[caller].state == TaskState::Running
+        && crate::smp::scheduler_online(current_cpu)
+        && !crate::smp::cpu_failed(current_cpu);
+    if selected {
+        state.tasks[caller].test_next_spawn_cpu = current_cpu;
+    }
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+    selected
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn arm_next_user_spawn_on_remote_cpu() -> bool {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    // Bind the remote placement request to this process. The request must not
+    // be consumed by an unrelated concurrent spawn while this process waits
+    // for the remote TLB acknowledgement test child.
+    let current_cpu = current_cpu_index();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let caller = state.current_tasks[current_cpu];
+    let selected = if caller < state.task_count
+        && state.tasks[caller].user_mode
+        && state.tasks[caller].state == TaskState::Running
+    {
+        (0..crate::smp::MAX_CPUS).find(|&cpu| {
+            cpu != current_cpu
+                && crate::smp::scheduler_online(cpu)
+                && !crate::smp::cpu_failed(cpu)
+        })
+    } else {
+        None
+    };
+    if let Some(cpu) = selected {
+        state.tasks[caller].test_next_spawn_cpu = cpu;
+    }
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+    selected.is_some()
 }
 
 /// Rebuilds the bounded per-CPU runnable set from authoritative task states.
@@ -558,6 +669,10 @@ fn interrupts_are_disabled() -> bool {
     flags & (1 << 9) == 0
 }
 
+fn task_stack_guard_intact(task: &Task) -> bool {
+    task.stack_guard.0.iter().all(|byte| *byte == TASK_STACK_GUARD_BYTE)
+}
+
 fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
@@ -627,6 +742,10 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.power_capability = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        task.test_next_spawn_cpu = usize::MAX;
+    }
     task.state = TaskState::Ready;
     true
 }
@@ -805,6 +924,10 @@ fn prepare_user_task(
     task.user_mode = true;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        task.test_next_spawn_cpu = usize::MAX;
+    }
     task.state = TaskState::Ready;
     true
 }
@@ -1003,6 +1126,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
 
         let handles = core::mem::replace(&mut task.shared_handles, [None; MAX_SHARED_HANDLES]);
         task.user_mode = false;
+        task.waiting_for = None;
         task.cwd = root_cwd();
         task.cwd_length = 1;
         task.mailbox.clear();
@@ -1111,50 +1235,158 @@ pub fn reap_terminated_tasks() {
     }
 }
 
-fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
-    (1..state.task_count).find(|&slot| {
-        if state.current_tasks.contains(&slot) {
-            return false;
-        }
+fn task_slot_reusable(state: &SchedulerState, slot: usize) -> bool {
+    if slot == 0 || slot >= state.task_count || state.current_tasks.contains(&slot) {
+        return false;
+    }
 
-        let task = &state.tasks[slot];
-        if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
-            return false;
+    let task = &state.tasks[slot];
+    let task_id = TaskId {
+        slot,
+        generation: task.generation,
+    };
+    // A completed parent is not reusable while it still owns a wait target or
+    // any live child still carries its identity. Otherwise a reused slot can
+    // invalidate the child's parent generation and strand the original waiter.
+    if task.waiting_for.is_some()
+        || state.tasks.iter().take(state.task_count).any(|child| {
+            child.state != TaskState::Empty && child.parent == Some(task_id)
+        })
+    {
+        return false;
+    }
+    if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
+        return false;
+    }
+    if task.user_mode
+        || task.address_space.is_some()
+        || task.user_pages.iter().any(Option::is_some)
+        || task.shared_handles.iter().any(Option::is_some)
+        || task.user_files.iter().any(Option::is_some)
+        || !task.mailbox.is_empty()
+        || !task.ipc_senders.is_empty()
+        || task.user_heap_quarantined
+        || task.user_heap_page_owners.iter().any(Option::is_some)
+        || task.user_mapping_quarantined
+        || task.user_mapping_page_count != 0
+        || task.user_mapping_page_owners.iter().any(Option::is_some)
+        || task.user_mapping_descriptors.iter()
+            .any(|descriptor| descriptor.state != MappingState::Free)
+    {
+        return false;
+    }
+    match task.state {
+        TaskState::Empty => true,
+        TaskState::Terminated => {
+            let task_id = TaskId {
+                slot,
+                generation: task.generation,
+            };
+            task.completion_consumed
+                && !state
+                    .tasks
+                    .iter()
+                    .take(state.task_count)
+                    .any(|waiter| waiter.waiting_for == Some(task_id))
         }
-        if task.user_mode
-            || task.address_space.is_some()
-            || task.user_pages.iter().any(Option::is_some)
-            || task.shared_handles.iter().any(Option::is_some)
-            || task.user_files.iter().any(Option::is_some)
-            || !task.mailbox.is_empty()
-            || !task.ipc_senders.is_empty()
-            || task.user_heap_quarantined
-            || task.user_heap_page_owners.iter().any(Option::is_some)
-            || task.user_mapping_quarantined
-            || task.user_mapping_page_count != 0
-            || task.user_mapping_page_owners.iter().any(Option::is_some)
-            || task.user_mapping_descriptors.iter()
-                .any(|descriptor| descriptor.state != MappingState::Free)
-        {
-            return false;
+        _ => false,
+    }
+}
+
+fn find_available_task_slot(state: &SchedulerState) -> Option<usize> {
+    (1..state.task_count).find(|&slot| task_slot_reusable(state, slot))
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn task_slot_quarantine_self_test() -> bool {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let passed = if let Some(slot) = find_available_task_slot(state) {
+        let child_slot = (1..state.task_count)
+            .find(|&candidate| candidate != slot && task_slot_reusable(state, candidate));
+        if let Some(child_slot) = child_slot {
+            let task_id = TaskId {
+                slot,
+                generation: state.tasks[slot].generation,
+            };
+            let child_id = TaskId {
+                slot: child_slot,
+                generation: state.tasks[child_slot].generation,
+            };
+
+            let original_state = state.tasks[slot].state;
+            let original_completion_consumed = state.tasks[slot].completion_consumed;
+            let original_cleanup_done = state.tasks[slot].terminated_cleanup_done;
+            let original_user_mode = state.tasks[slot].user_mode;
+            let original_quarantine = state.tasks[slot].user_mapping_quarantined;
+            let original_waiting_for = state.tasks[slot].waiting_for;
+            let original_child_state = state.tasks[child_slot].state;
+            let original_child_parent = state.tasks[child_slot].parent;
+
+            // A consumed parent completion is still not reusable while it
+            // retains a child wait target or a live child references its ID.
+            state.tasks[slot].state = TaskState::Terminated;
+            state.tasks[slot].completion_consumed = true;
+            state.tasks[slot].terminated_cleanup_done = true;
+            state.tasks[slot].user_mode = false;
+            state.tasks[slot].user_mapping_quarantined = false;
+            state.tasks[slot].waiting_for = Some(child_id);
+            let rejects_wait_target = !task_slot_reusable(state, slot);
+
+            state.tasks[slot].waiting_for = None;
+            state.tasks[child_slot].state = TaskState::Ready;
+            state.tasks[child_slot].parent = Some(task_id);
+            let rejects_live_child = !task_slot_reusable(state, slot);
+
+            state.tasks[child_slot].state = original_child_state;
+            state.tasks[child_slot].parent = original_child_parent;
+            state.tasks[slot].state = original_state;
+            state.tasks[slot].completion_consumed = original_completion_consumed;
+            state.tasks[slot].terminated_cleanup_done = original_cleanup_done;
+            state.tasks[slot].user_mode = original_user_mode;
+            state.tasks[slot].user_mapping_quarantined = original_quarantine;
+            state.tasks[slot].waiting_for = original_waiting_for;
+
+            // Model a completed process whose mapping cleanup is still quarantined.
+            state.tasks[slot].state = TaskState::Terminated;
+            state.tasks[slot].completion_consumed = true;
+            state.tasks[slot].terminated_cleanup_done = true;
+            state.tasks[slot].user_mode = false;
+            state.tasks[slot].user_mapping_quarantined = true;
+
+            let rejects_quarantined = !task_slot_reusable(state, slot)
+                && find_available_task_slot(state) != Some(slot);
+
+            state.tasks[slot].state = original_state;
+            state.tasks[slot].completion_consumed = original_completion_consumed;
+            state.tasks[slot].terminated_cleanup_done = original_cleanup_done;
+            state.tasks[slot].user_mode = original_user_mode;
+            state.tasks[slot].user_mapping_quarantined = original_quarantine;
+            state.tasks[slot].waiting_for = original_waiting_for;
+
+            rejects_wait_target
+                && rejects_live_child
+                && rejects_quarantined
+                && find_available_task_slot(state) == Some(slot)
+        } else {
+            false
         }
-        match task.state {
-            TaskState::Empty => true,
-            TaskState::Terminated => {
-                let task_id = TaskId {
-                    slot,
-                    generation: task.generation,
-                };
-                task.completion_consumed
-                    && !state
-                        .tasks
-                        .iter()
-                        .take(state.task_count)
-                        .any(|waiter| waiter.waiting_for == Some(task_id))
-            }
-            _ => false,
+    } else {
+        false
+    };
+
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
         }
-    })
+    }
+    passed
 }
 
 extern "C" fn thread_trampoline(entry: ThreadEntry, argument: usize) -> ! {
@@ -1179,14 +1411,61 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         asm!("cli", options(nostack));
     }
 
+    let current_cpu = current_cpu_index();
+    let mut parent_cpu_to_wake = None;
     {
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current = state.current_tasks[current_cpu_index()];
+        let current = state.current_tasks[current_cpu];
         if state.initialized && current < state.task_count {
             let exiting_id = TaskId {
                 slot: current,
                 generation: state.tasks[current].generation,
             };
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested()
+                && !task_stack_guard_intact(&state.tasks[current])
+            {
+                crate::serial_write_raw(b"SHINU_KERNEL_TASK_STACK_GUARD_CORRUPTED\\r\\n");
+            }
+
+            // Wake the exact parent waiter at the point the child becomes
+            // terminal. Do not rely solely on a later timer scan: the parent
+            // may be the only runnable task on this CPU after a nested wait.
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested() {
+                let parent = state.tasks[current].parent;
+                crate::serial_write_raw(b"SHINU_TLB_EXIT_REL current=");
+                crate::serial_write_u64_raw(current as u64);
+                crate::serial_write_raw(b" parent=");
+                crate::serial_write_u64_raw(parent.map_or(usize::MAX, |id| id.slot) as u64);
+                crate::serial_write_raw(b" waiter=");
+                crate::serial_write_u64_raw(state.tasks[current].waiting_for.map_or(usize::MAX, |id| id.slot) as u64);
+                if let Some(parent_id) = parent {
+                    if parent_id.slot < state.task_count {
+                        crate::serial_write_raw(b" parent_state=");
+                        crate::serial_write_u64_raw(match state.tasks[parent_id.slot].state {
+                            TaskState::Empty => 0, TaskState::Ready => 1, TaskState::Running => 2,
+                            TaskState::Waiting => 3, TaskState::WaitingIpc => 4, TaskState::Sleeping => 5,
+                            TaskState::WaitingPower => 6, TaskState::Terminated => 7,
+                            TaskState::WaitingInput => 8, TaskState::WaitingPipeRead => 9,
+                            TaskState::WaitingPipeWrite => 10,
+                        });
+                        crate::serial_write_raw(b" parent_waiter=");
+                        crate::serial_write_u64_raw(state.tasks[parent_id.slot].waiting_for.map_or(usize::MAX, |id| id.slot) as u64);
+                    }
+                }
+                crate::serial_write_raw(b"\\r\\n");
+            }
+            if let Some(parent_id) = state.tasks[current].parent {
+                if parent_id.slot < state.task_count
+                    && state.tasks[parent_id.slot].generation == parent_id.generation
+                    && state.tasks[parent_id.slot].waiting_for == Some(exiting_id)
+                    && state.tasks[parent_id.slot].state == TaskState::Waiting
+                {
+                    state.tasks[parent_id.slot].state = TaskState::Ready;
+                    parent_cpu_to_wake = Some(state.tasks[parent_id.slot].owner_cpu);
+                }
+            }
 
             // Detach children without introducing a dedicated init/reaper process.
             // Their completed resources are reclaimed here only when they are
@@ -1218,11 +1497,23 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
         }
     }
 
-    // This path never returns to the syscall dispatcher.
+    // This path never returns to the syscall dispatcher. Release serialization
+    // before notifying the parent so its reschedule IPI can acquire the lock.
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::smp::tlb_ack_timeout_test_requested() {
+        crate::serial_write_raw(b"SHINU_TLB_TEST_EXIT cpu=");
+        crate::serial_write_u64_raw(current_cpu as u64);
+        crate::serial_write_raw(b" parent_cpu=");
+        crate::serial_write_u64_raw(parent_cpu_to_wake.unwrap_or(usize::MAX) as u64);
+        crate::serial_write_raw(b"\r\n");
+    }
     let _ = crate::kernel_lock::release_current();
+    if let Some(owner_cpu) = parent_cpu_to_wake {
+        let _ = crate::smp::send_reschedule_ipi(owner_cpu);
+    }
 
-    // The timer interrupt moves execution to another runnable thread. If none
-    // exists yet, this terminated context remains parked until one is ready.
+    // The timer interrupt (or the explicit parent reschedule IPI) moves
+    // execution away from this terminated stack.
     loop {
         unsafe {
             asm!("sti", "hlt", options(nostack));
@@ -1904,6 +2195,10 @@ fn enqueue_user_task(
     power_capability: bool,
     stdio: StdioBindings,
 ) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
+    // Slot selection, generation assignment, parent linkage, and publication
+    // must be one SMP-serialized transaction. CLI alone protects only this CPU.
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
     let mut address_space = Some(address_space);
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
@@ -1957,7 +2252,7 @@ fn enqueue_user_task(
                                     })
                                     .unwrap_or((root_cwd(), 1));
                                 let _ = release_user_resources(state, slot);
-                                let owner_cpu = choose_owner_cpu(state);
+                                let owner_cpu = choose_owner_cpu(state, parent);
                                 let task = &mut state.tasks[slot];
                                 if prepare_user_task(task, entry_point, user_stack_pointer) {
                                     task.owner_cpu = owner_cpu;
@@ -2111,6 +2406,51 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 /// frames are zero-filled first, which supplies the required zero-filled
 /// p_memsz - p_filesz tail (including complete BSS pages). Segment permissions
 /// are applied independently; the parser rejects overlapping pages and W+X.
+#[cfg(feature = "smp-test-hooks")]
+fn allocation_test_resource_counts() -> (usize, usize, usize, usize) {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let counts = (
+        state.shared_pages,
+        state.user_heap_pages,
+        state.user_mapping_pages,
+        state.dynamic_user_pages,
+    );
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    counts
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn elf_allocation_failure_self_test(program: &[u8]) -> bool {
+    if elf::parse(program).is_err() {
+        return false;
+    }
+
+    let pages_before = memory::allocated_page_count();
+    let tasks_before = task_counts();
+    let resources_before = allocation_test_resource_counts();
+    memory::set_allocation_failure_after_for_test(2);
+    let result = spawn_elf(program, &[]);
+    memory::set_allocation_failure_after_for_test(usize::MAX);
+
+    let probe = memory::allocate_zeroed_page();
+    let probe_released = probe.is_some_and(|page| unsafe {
+        memory::free_page(page).is_ok()
+    });
+    matches!(
+        result,
+        Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
+    ) && probe_released
+        && memory::allocated_page_count() == pages_before
+        && task_counts() == tasks_before
+        && allocation_test_resource_counts() == resources_before
+}
+
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
     spawn_elf_with_parent(bytes, argv, None, StdioBindings::empty(), false)
         .map(|(task_id, _)| task_id)
@@ -3888,17 +4228,70 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
 #[cfg(feature = "smp-test-hooks")]
 pub fn tlb_ack_timeout_quarantine_valid() -> bool {
     let state = unsafe { &*SCHEDULER.0.get() };
-    dynamic_user_page_accounting_valid(state)
-        && state.shared_objects.iter().any(|object| {
-            if !object.active || !object.quarantined || object.handle_count == 0 || object.page_count == 0 {
-                return false;
-            }
-            let owned_frames = object.frames[..object.page_count].iter()
-                .filter(|&&address| address != 0).count();
-            owned_frames == object.page_count
-                && state.shared_pages >= owned_frames
-                && state.dynamic_user_pages >= owned_frames
-        })
+    if !dynamic_user_page_accounting_valid(state) {
+        return false;
+    }
+
+    let Some((page_count, quarantined_frames)) = state.shared_objects.iter().find_map(|object| {
+        if !object.active
+            || !object.quarantined
+            || object.handle_count == 0
+            || object.page_count == 0
+            || object.page_count > SHM_MAX_OBJECT_PAGES
+        {
+            return None;
+        }
+        let owned_frames = object.frames[..object.page_count]
+            .iter()
+            .filter(|&&address| address != 0)
+            .count();
+        (owned_frames == object.page_count
+            && state.shared_pages >= owned_frames
+            && state.dynamic_user_pages >= owned_frames)
+            .then_some((object.page_count, object.frames))
+    }) else {
+        return false;
+    };
+
+    // The allocator must not expose any quarantined frame through its free list.
+    if quarantined_frames[..page_count]
+        .iter()
+        .any(|&address| memory::page_is_reclaimed_for_test(address as usize))
+    {
+        return false;
+    }
+
+    // Attempt fresh allocations while the object is quarantined. None may
+    // resolve to a frame that the still-live object continues to own.
+    let baseline = memory::allocated_page_count();
+    let mut replacements = [None; SHM_MAX_OBJECT_PAGES];
+    let mut allocated = 0usize;
+    let mut no_reuse = true;
+    for index in 0..page_count {
+        let Some(page) = memory::allocate_zeroed_page() else {
+            no_reuse = false;
+            break;
+        };
+        if quarantined_frames[..page_count].contains(&(page.as_ptr() as u64)) {
+            // Do not free a frame that the quarantined object still references.
+            no_reuse = false;
+            break;
+        }
+        replacements[index] = Some(page);
+        allocated += 1;
+    }
+
+    let mut replacements_released = true;
+    for page in replacements.into_iter().flatten() {
+        if unsafe { memory::free_page(page) }.is_err() {
+            replacements_released = false;
+        }
+    }
+
+    no_reuse
+        && allocated == page_count
+        && replacements_released
+        && memory::allocated_page_count() == baseline
 }
 
 /// Returns the opaque PID of the currently running user process.
@@ -4926,14 +5319,35 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
 
     for waiter_index in 0..state.task_count {
         let Some(target) = state.tasks[waiter_index].waiting_for else { continue; };
+        // A terminated task that is still the current task on this CPU is
+        // leaving its stack in this very interrupt. Wake a same-CPU parent
+        // now, rather than requiring an idle-frame round trip that the BSP
+        // deliberately does not have.
+        let target_is_current_terminated = target.slot == current
+            && current < state.task_count
+            && state.tasks[current].state == TaskState::Terminated
+            && state.tasks[current].owner_cpu == cpu;
         let target_has_terminated = target.slot < state.task_count
             && state.tasks[target.slot].generation == target.generation
             && state.tasks[target.slot].state == TaskState::Terminated
-            && (!state.current_tasks.contains(&target.slot)
+            && (target_is_current_terminated
+                || !state.current_tasks.contains(&target.slot)
                 || crate::smp::cpu_failed(state.tasks[target.slot].owner_cpu));
         if target_has_terminated && state.tasks[waiter_index].state == TaskState::Waiting {
             state.tasks[waiter_index].state = TaskState::Ready;
             let owner = state.tasks[waiter_index].owner_cpu;
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested() {
+                crate::serial_write_raw(b"SHINU_TLB_TEST_WAKE cpu=");
+                crate::serial_write_u64_raw(cpu as u64);
+                crate::serial_write_raw(b" waiter=");
+                crate::serial_write_u64_raw(waiter_index as u64);
+                crate::serial_write_raw(b" target=");
+                crate::serial_write_u64_raw(target.slot as u64);
+                crate::serial_write_raw(b" owner=");
+                crate::serial_write_u64_raw(owner as u64);
+                crate::serial_write_raw(b"\\r\\n");
+            }
             if owner != cpu { let _ = crate::smp::send_reschedule_ipi(owner); }
         }
     }
@@ -5003,6 +5417,19 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         return unchanged();
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if crate::smp::tlb_ack_timeout_test_requested()
+        && current < state.task_count
+        && state.tasks[current].state == TaskState::Terminated
+    {
+        crate::serial_write_raw(b"SHINU_TLB_TEST_SWITCH cpu=");
+        crate::serial_write_u64_raw(cpu as u64);
+        crate::serial_write_raw(b" current=");
+        crate::serial_write_u64_raw(current as u64);
+        crate::serial_write_raw(b" next=");
+        crate::serial_write_u64_raw(next as u64);
+        crate::serial_write_raw(b"\\r\\n");
+    }
     state.tasks[next].state = TaskState::Running;
     state.runnable_sets[cpu] &= !(1u64 << next);
     if state.tasks[next].user_mode {

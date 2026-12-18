@@ -12,8 +12,6 @@ import time
 from pathlib import Path
 
 
-KEY_HOLD_TIME_MS = 40
-
 
 def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     deadline = time.monotonic() + timeout
@@ -59,12 +57,38 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
-def press_key(stream, key: str) -> None:
+def send_key_event(stream, key: str, down: bool) -> None:
     qmp_command(
         stream,
-        "send-key",
-        {"keys": [{"type": "qcode", "data": key}], "hold-time": KEY_HOLD_TIME_MS},
+        "input-send-event",
+        {
+            "events": [
+                {
+                    "type": "key",
+                    "data": {
+                        "down": down,
+                        "key": {"type": "qcode", "data": key},
+                    },
+                }
+            ]
+        },
     )
+
+
+def press_keys(stream, keys: list[str]) -> None:
+    # Keep key-down and key-up in separate QMP requests. Sending both in one
+    # batch can collapse a short press before the emulated PS/2 controller
+    # raises the keyboard IRQ, especially while the guest is in HLT.
+    for key in keys:
+        send_key_event(stream, key, True)
+    time.sleep(0.05)
+    for key in reversed(keys):
+        send_key_event(stream, key, False)
+    time.sleep(0.05)
+
+
+def press_key(stream, key: str) -> None:
+    press_keys(stream, [key])
 
 
 def type_text(stream, text: str) -> None:
@@ -73,11 +97,7 @@ def type_text(stream, text: str) -> None:
     for character in text:
         shifted_key = shifted_keys.get(character)
         if shifted_key is not None:
-            qmp_command(
-                stream,
-                "send-key",
-                {"keys": [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shifted_key}], "hold-time": KEY_HOLD_TIME_MS},
-            )
+            press_keys(stream, ["shift", shifted_key])
             continue
         key = mapping.get(character, character)
         press_key(stream, key)
@@ -136,26 +156,32 @@ def main() -> int:
         type_text(stream, "x")
         press_key(stream, "ret")
 
-        wait_for_log(
-            args.log,
-            (
-                "SHINU_USERLAND_CHILD_ARGS_OK",
-                "SHINU_IPC_SELFTEST_OK",
-                "SHINU_IPC_SELFTEST_OK",
-                "SHINU_SHM_SELFTEST_OK",
-                "SHINU_USER_MAPPING_SELFTEST_OK",
-                "SHINU_USER_HEAP_SELFTEST_OK",
-                "SHINU_CWD_PROCESS_RELATIVE_OK",
-                "SHINU_CWD_PROCESS_RELATIVE_OK",
-                "SHINU_CWD_INVALID_USER_POINTERS_OK",
-                "SHINU_FILESYSTEM_INVALID_POINTERS_OK",
-                "SHINU_OPEN_HANDLE_SELFTEST_OK",
-                "SHINU_FILESYSTEM_MUTATION_SELFTEST_OK",
-                "SHINU_USERLAND_SELFTEST_OK",
-                "SHINU_USER_SHELL_READY",
-            ),
-            args.timeout,
+        # The single-vCPU variant repeats the local IPC/shared-memory lifecycle
+        # twice. Each IPC pass deliberately blocks on the TTY waiter, so release
+        # the second waiter as well instead of leaving shell startup blocked.
+        if args.cpus == 1:
+            wait_for_occurrences(args.log, "SHINU_IPC_SELFTEST_OK", 1, args.timeout)
+            wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 2, args.timeout)
+            type_text(stream, "x")
+            press_key(stream, "ret")
+
+        required_markers = (
+            "SHINU_USERLAND_CHILD_ARGS_OK",
+            "SHINU_IPC_SELFTEST_OK",
+            "SHINU_SHM_SELFTEST_OK",
+            "SHINU_USER_MAPPING_SELFTEST_OK",
+            "SHINU_USER_HEAP_SELFTEST_OK",
+            "SHINU_CWD_PROCESS_RELATIVE_OK",
+            "SHINU_CWD_INVALID_USER_POINTERS_OK",
+            "SHINU_FILESYSTEM_INVALID_POINTERS_OK",
+            "SHINU_OPEN_HANDLE_SELFTEST_OK",
+            "SHINU_FILESYSTEM_MUTATION_SELFTEST_OK",
+            "SHINU_USERLAND_SELFTEST_OK",
+            "SHINU_USER_SHELL_READY",
         )
+        if args.cpus == 1:
+            required_markers += ("SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK",)
+        wait_for_log(args.log, required_markers, args.timeout)
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
         # Let the shell park in TTY input wait before injecting the first key.
         time.sleep(0.1)

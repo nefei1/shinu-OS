@@ -1185,7 +1185,7 @@ fn process_request() {
 
 fn fatal_reset_system_returned() -> ! {
     crate::interrupts::disable();
-    crate::serial_write(b"SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED\r\n");
+    crate::serial_write_raw(b"SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED\r\n");
     crate::halt();
 }
 
@@ -1283,14 +1283,14 @@ fn enter_firmware(generation: u64) {
 }
 
 fn fatal_result_handoff_timeout(generation: u64) -> ! {
-    crate::serial_write(b"SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT generation=");
-    crate::serial_write_u64(generation);
-    crate::serial_write(b" cpu=");
-    crate::serial_write_u64(smp::current_cpu_index().unwrap_or(usize::MAX) as u64);
-    crate::serial_write(b" state=0x");
-    crate::serial_write_hex(STATE.load(Ordering::Acquire) as u64);
-    crate::serial_write(b"\r\n");
     crate::interrupts::disable();
+    crate::serial_write_raw(b"SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT generation=");
+    crate::serial_write_u64_raw(generation);
+    crate::serial_write_raw(b" cpu=");
+    crate::serial_write_u64_raw(smp::current_cpu_index().unwrap_or(usize::MAX) as u64);
+    crate::serial_write_raw(b" state=0x");
+    crate::serial_write_hex_raw(STATE.load(Ordering::Acquire) as u64);
+    crate::serial_write_raw(b"\r\n");
     crate::halt();
 }
 
@@ -1307,8 +1307,8 @@ fn wake_requester(generation: u64) {
 }
 
 fn fatal_ap_release(generation: u64) -> ! {
-    crate::serial_write(b"SHINU_POWER_FATAL_AP_RELEASE generation=");
-    crate::serial_write_u64(generation);
-    crate::serial_write(b"\r\n");
+    crate::serial_write_raw(b"SHINU_POWER_FATAL_AP_RELEASE generation=");
+    crate::serial_write_u64_raw(generation);
+    crate::serial_write_raw(b"\r\n");
     crate::halt()
 }

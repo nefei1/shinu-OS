@@ -79,6 +79,7 @@ mod user_mapping;
 mod userland_bootstrap;
 mod vfs;
 mod virtio_blk;
+mod virtio_lifecycle;
 
 #[used]
 #[unsafe(link_section = ".requests_start")]
@@ -201,6 +202,39 @@ fn serial_write_byte(byte: u8) {
     port_write(SERIAL_PORT, byte);
 }
 
+/// Writes only to the UART. Fatal paths use this to avoid terminal locks and
+/// scheduler safe points that are inappropriate while the kernel is halting.
+pub(crate) fn serial_write_raw(message: &[u8]) {
+    for &byte in message {
+        serial_write_byte(byte);
+    }
+}
+
+pub(crate) fn serial_write_u64_raw(mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+    if value == 0 {
+        serial_write_raw(b"0");
+        return;
+    }
+    while value != 0 {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    serial_write_raw(&buffer[cursor..]);
+}
+
+pub(crate) fn serial_write_hex_raw(mut value: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut buffer = [b'0'; 16];
+    for index in (0..16).rev() {
+        buffer[index] = DIGITS[(value & 0xF) as usize];
+        value >>= 4;
+    }
+    serial_write_raw(&buffer);
+}
+
 pub(crate) fn serial_write(message: &[u8]) {
     let _preemption = scheduler::PreemptionGuard::new();
     for &byte in message {
@@ -293,6 +327,7 @@ fn fail(message: &[u8]) -> ! {
     halt()
 }
 
+#[cfg(feature = "smp-test-hooks")]
 /// An opt-in boot argument used only by the QEMU exception-dispatch test.
 ///
 /// The normal boot entry never executes this instruction. The dedicated test
@@ -353,6 +388,19 @@ fn smp_timeout_late_entry_test_requested() -> bool {
     {
         false
     }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+fn virtio_request_timeout_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.virtio-request-timeout-test=1")
+        })
+        .unwrap_or(false)
 }
 
 fn smp_tlb_timeout_test_requested() -> bool {
@@ -881,6 +929,7 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write_hex(pic::shinu_irq_dispatch as *const () as usize as u64);
     serial_write(b"\r\n");
 
+    #[cfg(feature = "smp-test-hooks")]
     run_exception_self_test_if_requested();
 
     if let Some(info) = BOOTLOADER_INFO.response() {
@@ -913,6 +962,19 @@ pub extern "C" fn kernel_main() -> ! {
     serial_write(b" bytes\r\n");
 
     verify_page_allocator();
+
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !memory::allocation_failure_self_test() {
+            fail(b"physical-page allocation rollback/quarantine self-test failed");
+        }
+        serial_write(b"SHINU_MEMORY_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+
+        if !virtio_blk::dma_ownership_self_test() {
+            fail(b"VirtIO DMA reset ownership self-test failed");
+        }
+        serial_write(b"SHINU_VIRTIO_DMA_OWNERSHIP_OK\r\n");
+    }
 
     let heap_summary = match heap::initialize_and_test() {
         Ok(summary) => summary,
@@ -1070,6 +1132,14 @@ pub extern "C" fn kernel_main() -> ! {
         Ok(summary) => summary,
         Err(error) => fail(paging::error_message(error)),
     };
+
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !paging::allocation_failure_self_test() {
+            fail(b"page-table allocation failure rollback self-test failed");
+        }
+        serial_write(b"SHINU_PAGE_TABLE_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+    }
 
     serial_write(b"Virtual page mapping: 0x");
     serial_write_hex(paging_summary.virtual_address);
@@ -1519,6 +1589,18 @@ pub extern "C" fn kernel_main() -> ! {
         serial_write(b"VirtIO block completion uses polling fallback\r\n");
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if virtio_request_timeout_test_requested() {
+        if !virtio_blk::request_timeout_and_dma_self_test() {
+            fail(b"VirtIO request timeout/reset DMA ownership self-test failed");
+        }
+        loop {
+            unsafe {
+                asm!("cli; hlt", options(nomem, nostack));
+            }
+        }
+    }
+
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
@@ -1599,6 +1681,20 @@ pub extern "C" fn kernel_main() -> ! {
     }
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        if !scheduler::elf_allocation_failure_self_test(userland_bootstrap::shell_binary_for_test())
+        {
+            fail(b"ELF process allocation failure rollback self-test failed");
+        }
+        serial_write(b"SHINU_ELF_ALLOC_FAILURE_ROLLBACK_OK\r\n");
+
+        if !scheduler::task_slot_quarantine_self_test() {
+            fail(b"quarantined task slot was incorrectly reusable");
+        }
+        serial_write(b"SHINU_TASK_SLOT_QUARANTINE_OK\r\n");
     }
     let first_task = match scheduler::spawn(task_lifecycle_test, 0) {
         Ok(task_id) => task_id,

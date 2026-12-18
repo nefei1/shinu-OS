@@ -1340,7 +1340,7 @@ fn smp_concurrency_worker(parent_pid: u64, index: u64) -> i64 {
     231
 }
 
-fn run_smp_ring3_concurrency_self_test() -> bool {
+fn run_smp_ring3_concurrency_self_test(require_full_cpu_coverage: bool) -> bool {
     let online_cpus = shinu_userland::smp_online_cpu_count();
     let online_cpu_mask = shinu_userland::smp_online_cpu_mask();
     if online_cpus < 2 {
@@ -1557,16 +1557,17 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
     let started = shared.started.load(Ordering::Acquire);
     let finished = shared.finished.load(Ordering::Acquire);
     let mut worker_cpu_mask = 0u64;
-    let mut worker_cpus_valid = true;
+    let mut worker_cpu_ids_valid = true;
+    let mut worker_cpus_unique = true;
     for index in 0..worker_count {
         let cpu = shared.cpu_ids[index].load(Ordering::Acquire);
         if cpu == u64::MAX || cpu >= 64 || online_cpu_mask & (1u64 << cpu) == 0 {
-            worker_cpus_valid = false;
+            worker_cpu_ids_valid = false;
             continue;
         }
         let bit = 1u64 << cpu;
         if worker_cpu_mask & bit != 0 {
-            worker_cpus_valid = false;
+            worker_cpus_unique = false;
         }
         worker_cpu_mask |= bit;
     }
@@ -1579,8 +1580,16 @@ fn run_smp_ring3_concurrency_self_test() -> bool {
         worker_cpu_mask
     };
     let expected_cpu_mask = online_cpu_mask;
-    let cpu_coverage_valid =
-        worker_cpus_valid && parent_cpu_valid && covered_cpus == expected_cpu_mask;
+    // The first pass proves placement across every online CPU. Repeated passes
+    // retain the cross-CPU requirement without assuming the scheduler will
+    // repack every worker onto a distinct CPU after the previous tasks exit.
+    let cpu_coverage_valid = worker_cpu_ids_valid
+        && parent_cpu_valid
+        && if require_full_cpu_coverage {
+            worker_cpus_unique && covered_cpus == expected_cpu_mask
+        } else {
+            remote_worker_index.is_some() && covered_cpus.count_ones() >= 2
+        };
 
     let mut pipe_mask = 0u64;
     let mut pipe_messages_valid = pipe_offset == pipe_length;
@@ -1763,6 +1772,7 @@ fn shared_memory_revoke_child(parent_pid: u64) -> i64 {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
 fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_allow(parent_pid) != 0
         || shinu_userland::ipc_send(parent_pid, b"tlb-ready") != 9 { return 246; }
@@ -1787,12 +1797,16 @@ fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
 fn run_tlb_ack_timeout_self_test() -> i64 {
     let parent_pid = shinu_userland::getpid();
     let parent_cpu = shinu_userland::current_cpu_id();
     if parent_pid <= 0 || parent_cpu < 0 { return 251; }
     let handle = shinu_userland::shm_create(4096);
     if handle <= 0 { return 252; }
+    // The failed CPU must not own the invoking shell's stack. Reserve a
+    // healthy AP distinct from this command process.
+    if raw_syscall(35, 3, 0) != 0 { return 262; }
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
     let arguments = [b"test.elf\0".as_ptr(), b"shm-tlb-timeout-child\0".as_ptr(), parent_argument.as_ptr()];
@@ -3391,6 +3405,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             let _ = write_all(STDERR, b"SHINU_PROCESS_CANCELLATION_SELFTEST_FAILED\n");
             return 251;
         }
+        #[cfg(feature = "qemu-self-test")]
         if argument_equals(arguments[1], b"tlb-timeout-selftest") {
             return run_tlb_ack_timeout_self_test();
         }
@@ -3479,6 +3494,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if argc == 3 && argument_equals(arguments[1], b"shm-revoke-child") {
         return parse_pid_argument(arguments[2]).map_or(139, shared_memory_revoke_child);
     }
+    #[cfg(feature = "qemu-self-test")]
     if argc == 3 && argument_equals(arguments[1], b"shm-tlb-timeout-child") {
         return parse_pid_argument(arguments[2]).map_or(262, tlb_ack_timeout_child);
     }
@@ -3683,30 +3699,61 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let _ = write_all(STDOUT, b"SHINU_CWD_PROCESS_RELATIVE_OK\n");
 
     if should_run_ipc_self_test {
-        if !run_smp_ring3_concurrency_self_test() {
-            let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
-            return 230;
+        let concurrency_repeats = if shinu_userland::smp_online_cpu_count() > 1 {
+            2
+        } else {
+            1
+        };
+        for iteration in 0..concurrency_repeats {
+            if !run_smp_ring3_concurrency_self_test(iteration == 0) {
+                let _ = write_all(STDERR, b"SHINU_SMP_RING3_CONCURRENCY_FAILED\n");
+                return 230;
+            }
         }
-        if !run_ipc_self_test() {
-            let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
-            return 119;
+        if concurrency_repeats > 1 {
+            let _ = write_all(STDOUT, b"SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK\n");
         }
-        let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
-        if !run_shared_memory_self_test() {
-            let _ = write_all(STDERR, b"SHINU_SHM_SELFTEST_FAILED\n");
-            return 126;
+        let local_repeats = if shinu_userland::smp_online_cpu_count() == 1 {
+            2
+        } else {
+            1
+        };
+        for iteration in 0..local_repeats {
+            if !run_ipc_self_test() {
+                let _ = write_all(STDERR, b"SHINU_IPC_SELFTEST_FAILED\n");
+                return 119;
+            }
+            let _ = write_all(STDOUT, b"SHINU_IPC_SELFTEST_OK\n");
+            if !run_shared_memory_self_test() {
+                let _ = write_all(STDERR, b"SHINU_SHM_SELFTEST_FAILED\n");
+                return 126;
+            }
+            let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
+
+            // Mapping and heap quota probes deliberately retain allocator
+            // regions in this process until exit. Run those one-shot probes
+            // once, while repeating the local IPC/shared-memory/pipe lifecycle
+            // that can be safely reclaimed and exercised again in-process.
+            if iteration == 0 {
+                if !run_user_mapping_self_test() {
+                    let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
+                    return 188;
+                }
+                let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
+                if !run_user_heap_self_test() {
+                    let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
+                    return 172;
+                }
+                let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
+            }
+            if pipe_resource_self_test() != 0 {
+                let _ = write_all(STDERR, b"SHINU_PIPE_RESOURCE_SELFTEST_FAILED\n");
+                return 215;
+            }
         }
-        let _ = write_all(STDOUT, b"SHINU_SHM_SELFTEST_OK\n");
-        if !run_user_mapping_self_test() {
-            let _ = write_all(STDERR, b"SHINU_USER_MAPPING_SELFTEST_FAILED\n");
-            return 188;
+        if local_repeats > 1 {
+            let _ = write_all(STDOUT, b"SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK\n");
         }
-        let _ = write_all(STDOUT, b"SHINU_USER_MAPPING_SELFTEST_OK\n");
-        if !run_user_heap_self_test() {
-            let _ = write_all(STDERR, b"SHINU_USER_HEAP_SELFTEST_FAILED\n");
-            return 172;
-        }
-        let _ = write_all(STDOUT, b"SHINU_USER_HEAP_SELFTEST_OK\n");
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CHILD_ARGS_OK\n");
     23
