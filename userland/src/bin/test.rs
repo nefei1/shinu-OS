@@ -2180,14 +2180,45 @@ fn pipe_resource_self_test() -> i64 {
         Err(_) => return 211,
     };
     let mut byte = [0u8; 1];
-    if shinu_userland::read(write_fd, &mut byte) != -22
-        || shinu_userland::write(read_fd, b"x") != -22
-        || shinu_userland::spawn_with_stdio(b"/bin/test.elf", &child_arguments, Some(write_fd), None) != -22
-        || shinu_userland::spawn_with_stdio(b"/bin/test.elf", &child_arguments, None, Some(read_fd)) != -22
-        || shinu_userland::close(read_fd) != 0
-        || shinu_userland::write(write_fd, b"x") != -32
-        || shinu_userland::close(write_fd) != 0
-    { return 212; }
+    let result = shinu_userland::read(write_fd, &mut byte);
+    if result != -22 {
+        write_debug_i64(b"pipe-selftest read(write_fd)=", result);
+        return 212;
+    }
+    let result = shinu_userland::write(read_fd, b"x");
+    if result != -22 {
+        write_debug_i64(b"pipe-selftest write(read_fd)=", result);
+        return 226;
+    }
+    let result = shinu_userland::spawn_with_stdio(
+        b"/bin/test.elf", &child_arguments, Some(write_fd), None,
+    );
+    if result != -22 {
+        write_debug_i64(b"pipe-selftest spawn(stdin=write_fd)=", result);
+        return 227;
+    }
+    let result = shinu_userland::spawn_with_stdio(
+        b"/bin/test.elf", &child_arguments, None, Some(read_fd),
+    );
+    if result != -22 {
+        write_debug_i64(b"pipe-selftest spawn(stdout=read_fd)=", result);
+        return 228;
+    }
+    let result = shinu_userland::close(read_fd);
+    if result != 0 {
+        write_debug_i64(b"pipe-selftest close(read_fd)=", result);
+        return 229;
+    }
+    let result = shinu_userland::write(write_fd, b"x");
+    if result != -32 {
+        write_debug_i64(b"pipe-selftest write(after reader close)=", result);
+        return 230;
+    }
+    let result = shinu_userland::close(write_fd);
+    if result != 0 {
+        write_debug_i64(b"pipe-selftest close(write_fd)=", result);
+        return 231;
+    }
 
     let (read_fd, write_fd) = match shinu_userland::pipe_create() {
         Ok(pair) => pair,
