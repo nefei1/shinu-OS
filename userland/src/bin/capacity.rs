@@ -16,7 +16,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     let mut capacity_reached = false;
 
     for _ in 0..MAX_CHILDREN {
-        let process_id = spawn(b"/BIN/TEST.ELF", &arguments);
+        let process_id = spawn(b"/bin/test.elf", &arguments);
         if process_id > 0 {
             process_ids[child_count] = process_id as u64;
             child_count += 1;
@@ -52,7 +52,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
 
     for _ in 0..MAX_CHILDREN {
         let process_id = spawn_with_options(
-            b"/BIN/TEST.ELF",
+            b"/bin/test.elf",
             &arguments,
             None,
             None,
@@ -86,7 +86,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     }
 
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CAPACITY_OPTIONS_LIMIT_OK\n");
-    let reused = spawn_with_options(b"/BIN/TEST.ELF", &arguments, None, None, true);
+    let reused = spawn_with_options(b"/bin/test.elf", &arguments, None, None, true);
     if reused <= 0 {
         let _ = write_all(STDERR, b"capacity: task slot was not reusable after wait\n");
         return 96;
