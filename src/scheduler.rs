@@ -1115,6 +1115,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
 
         let handles = core::mem::replace(&mut task.shared_handles, [None; MAX_SHARED_HANDLES]);
         task.user_mode = false;
+        task.waiting_for = None;
         task.cwd = root_cwd();
         task.cwd_length = 1;
         task.mailbox.clear();
@@ -1229,6 +1230,20 @@ fn task_slot_reusable(state: &SchedulerState, slot: usize) -> bool {
     }
 
     let task = &state.tasks[slot];
+    let task_id = TaskId {
+        slot,
+        generation: task.generation,
+    };
+    // A completed parent is not reusable while it still owns a wait target or
+    // any live child still carries its identity. Otherwise a reused slot can
+    // invalidate the child's parent generation and strand the original waiter.
+    if task.waiting_for.is_some()
+        || state.tasks.iter().take(state.task_count).any(|child| {
+            child.state != TaskState::Empty && child.parent == Some(task_id)
+        })
+    {
+        return false;
+    }
     if task.owner_cpu < crate::smp::MAX_CPUS && crate::smp::cpu_failed(task.owner_cpu) {
         return false;
     }
@@ -1282,30 +1297,75 @@ pub fn task_slot_quarantine_self_test() -> bool {
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
     let passed = if let Some(slot) = find_available_task_slot(state) {
-        let task = &mut state.tasks[slot];
-        let original_state = task.state;
-        let original_completion_consumed = task.completion_consumed;
-        let original_cleanup_done = task.terminated_cleanup_done;
-        let original_user_mode = task.user_mode;
-        let original_quarantine = task.user_mapping_quarantined;
+        let child_slot = (1..state.task_count)
+            .find(|&candidate| candidate != slot && task_slot_reusable(state, candidate));
+        if let Some(child_slot) = child_slot {
+            let task_id = TaskId {
+                slot,
+                generation: state.tasks[slot].generation,
+            };
+            let child_id = TaskId {
+                slot: child_slot,
+                generation: state.tasks[child_slot].generation,
+            };
 
-        // Model a completed process whose mapping cleanup is still quarantined.
-        task.state = TaskState::Terminated;
-        task.completion_consumed = true;
-        task.terminated_cleanup_done = true;
-        task.user_mode = false;
-        task.user_mapping_quarantined = true;
+            let original_state = state.tasks[slot].state;
+            let original_completion_consumed = state.tasks[slot].completion_consumed;
+            let original_cleanup_done = state.tasks[slot].terminated_cleanup_done;
+            let original_user_mode = state.tasks[slot].user_mode;
+            let original_quarantine = state.tasks[slot].user_mapping_quarantined;
+            let original_waiting_for = state.tasks[slot].waiting_for;
+            let original_child_state = state.tasks[child_slot].state;
+            let original_child_parent = state.tasks[child_slot].parent;
 
-        let rejected = !task_slot_reusable(state, slot)
-            && find_available_task_slot(state) != Some(slot);
+            // A consumed parent completion is still not reusable while it
+            // retains a child wait target or a live child references its ID.
+            state.tasks[slot].state = TaskState::Terminated;
+            state.tasks[slot].completion_consumed = true;
+            state.tasks[slot].terminated_cleanup_done = true;
+            state.tasks[slot].user_mode = false;
+            state.tasks[slot].user_mapping_quarantined = false;
+            state.tasks[slot].waiting_for = Some(child_id);
+            let rejects_wait_target = !task_slot_reusable(state, slot);
 
-        let task = &mut state.tasks[slot];
-        task.state = original_state;
-        task.completion_consumed = original_completion_consumed;
-        task.terminated_cleanup_done = original_cleanup_done;
-        task.user_mode = original_user_mode;
-        task.user_mapping_quarantined = original_quarantine;
-        rejected && find_available_task_slot(state) == Some(slot)
+            state.tasks[slot].waiting_for = None;
+            state.tasks[child_slot].state = TaskState::Ready;
+            state.tasks[child_slot].parent = Some(task_id);
+            let rejects_live_child = !task_slot_reusable(state, slot);
+
+            state.tasks[child_slot].state = original_child_state;
+            state.tasks[child_slot].parent = original_child_parent;
+            state.tasks[slot].state = original_state;
+            state.tasks[slot].completion_consumed = original_completion_consumed;
+            state.tasks[slot].terminated_cleanup_done = original_cleanup_done;
+            state.tasks[slot].user_mode = original_user_mode;
+            state.tasks[slot].user_mapping_quarantined = original_quarantine;
+            state.tasks[slot].waiting_for = original_waiting_for;
+
+            // Model a completed process whose mapping cleanup is still quarantined.
+            state.tasks[slot].state = TaskState::Terminated;
+            state.tasks[slot].completion_consumed = true;
+            state.tasks[slot].terminated_cleanup_done = true;
+            state.tasks[slot].user_mode = false;
+            state.tasks[slot].user_mapping_quarantined = true;
+
+            let rejects_quarantined = !task_slot_reusable(state, slot)
+                && find_available_task_slot(state) != Some(slot);
+
+            state.tasks[slot].state = original_state;
+            state.tasks[slot].completion_consumed = original_completion_consumed;
+            state.tasks[slot].terminated_cleanup_done = original_cleanup_done;
+            state.tasks[slot].user_mode = original_user_mode;
+            state.tasks[slot].user_mapping_quarantined = original_quarantine;
+            state.tasks[slot].waiting_for = original_waiting_for;
+
+            rejects_wait_target
+                && rejects_live_child
+                && rejects_quarantined
+                && find_available_task_slot(state) == Some(slot)
+        } else {
+            false
+        }
     } else {
         false
     };
