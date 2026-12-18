@@ -151,6 +151,10 @@ def main() -> int:
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--memory", default="512M")
     parser.add_argument("--cpus", type=int, default=1)
+    parser.add_argument(
+        "--display", default="none",
+        help="QEMU display backend, or 'default' to select the host default",
+    )
     args = parser.parse_args()
     try:
         if args.disk.is_symlink() or not args.disk.is_file():
