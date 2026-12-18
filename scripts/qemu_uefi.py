@@ -124,8 +124,10 @@ def build_command(
         "-drive", f"if=pflash,format=raw,file={vars_image}",
         "-serial", serial,
         "-monitor", "none",
-        "-display", "none",
     ]
+    # 'default' means let QEMU select the host's available display backend.
+    if display != "default":
+        command.extend(["-display", display])
     if iso is None:
         command.extend(["-boot", "order=c,strict=on"])
     else:
