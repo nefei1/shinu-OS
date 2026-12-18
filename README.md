@@ -95,6 +95,7 @@ The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOW
 | QEMU_ESP_SIZE_MIB | 512 | ESP size used only when creating a new image |
 | QEMU | qemu-system-x86_64 | QEMU executable |
 | QEMU_MEMORY | 512M | Guest memory |
+| QEMU_DISPLAY | default | QEMU display backend; `default` selects the host default |
 | OVMF_CODE | auto-discovered | OVMF read-only firmware image |
 | OVMF_VARS_TEMPLATE | auto-discovered | Matching OVMF variable-store template |
 | OVMF_VARS_IMAGE | .local/shinu-ovmf-vars.fd | Persistent writable OVMF variable store |
