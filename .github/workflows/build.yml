@@ -690,7 +690,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          make image LIMINE_CONFIG=limine-virtio-blk-test.conf ISO_IMAGE=build/shinu-virtio-blk-test.iso
+          make virtio-userland-test-image VIRTIO_USERLAND_TEST_ISO_IMAGE=build/shinu-virtio-blk-test.iso
           python3 - <<'PY'
           import struct
           from pathlib import Path
