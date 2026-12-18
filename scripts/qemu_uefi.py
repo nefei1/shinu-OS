@@ -172,7 +172,7 @@ def main() -> int:
     try:
         command = build_command(
             args.qemu, args.disk, code, args.vars_image, args.memory,
-            cpus=args.cpus, iso=args.iso,
+            cpus=args.cpus, iso=args.iso, display=args.display,
         )
     except FirmwareError as error:
         parser.exit(2, f"UEFI QEMU: {error}\n")
