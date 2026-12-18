@@ -147,6 +147,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             self.assertIn(f'path: b"{destination}"', source)
 
         self.assertIn("state_needs_update", source)
+        self.assertIn("files_need_update.iter().any", source)
         self.assertIn("// The state manifest is deliberately published last.", source)
 
     def test_tlb_fault_entry_point_is_confined_to_test_userland(self) -> None:
