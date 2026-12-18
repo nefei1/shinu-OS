@@ -315,10 +315,6 @@ pub fn storage_mutations_allowed() -> bool {
     !ADMISSION_CLOSED.load(Ordering::Acquire)
 }
 
-pub fn admission_closed() -> bool {
-    ADMISSION_CLOSED.load(Ordering::Acquire)
-}
-
 /// Creates the permanent firmware worker. Kernel threads are explicitly pinned to BSP CPU 0.
 pub fn initialize_worker() -> Result<(), PowerError> {
     if WORKER_READY.load(Ordering::Acquire) {
