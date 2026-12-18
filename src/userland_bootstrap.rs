@@ -154,7 +154,8 @@ fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallEr
     let mut offset = 0usize;
     while offset < expected.len() {
         let requested = (expected.len() - offset).min(buffer.len());
-        let count = vfs::read(file, &mut buffer[..requested]).map_err(|_| InstallError::Filesystem)?;
+        let count = vfs::read(file, &mut buffer[..requested])
+            .map_err(|_| InstallError::Filesystem)?;
         if count == 0 || count > requested {
             return Ok(false);
         }
