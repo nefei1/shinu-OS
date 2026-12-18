@@ -1606,7 +1606,7 @@ pub extern "C" fn kernel_main() -> ! {
         if !virtio_blk::request_fault_injection_self_test() {
             fail(b"VirtIO notification/completion fault-injection self-test failed");
         }
-        serial_write(b"SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK\\r\\n");
+        serial_write(b"SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK\r\n");
     }
 
     run_keyboard_self_test(keyboard_ready);
