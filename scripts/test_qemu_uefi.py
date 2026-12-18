@@ -93,6 +93,20 @@ class QemuUefiTests(unittest.TestCase):
                     Path("OVMF_VARS.fd"), "512M", iso=iso,
                 )
 
+    def test_default_display_uses_the_host_default_backend(self):
+        command = qemu_uefi.build_command(
+            "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+            Path("OVMF_VARS.fd"), "512M", display="default",
+        )
+        self.assertNotIn("-display", command)
+
+    def test_headless_display_remains_the_build_command_default(self):
+        command = qemu_uefi.build_command(
+            "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+            Path("OVMF_VARS.fd"), "512M",
+        )
+        self.assertEqual(command[command.index("-display") + 1], "none")
+
     def test_build_command_accepts_a_bounded_smp_topology(self):
         command = qemu_uefi.build_command(
             "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
