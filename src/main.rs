@@ -403,6 +403,19 @@ fn virtio_request_timeout_test_requested() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn virtio_request_fault_injection_test_requested() -> bool {
+    EXECUTABLE_CMDLINE
+        .response()
+        .map(|response| {
+            response
+                .cmdline()
+                .split_ascii_whitespace()
+                .any(|argument| argument == "shinu.virtio-fault-injection-test=1")
+        })
+        .unwrap_or(false)
+}
+
 fn smp_tlb_timeout_test_requested() -> bool {
     #[cfg(feature = "smp-test-hooks")]
     {
@@ -1602,8 +1615,8 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     #[cfg(feature = "smp-test-hooks")]
-    if virtio_blk::info().is_some() {
-        if !virtio_blk::request_fault_injection_self_test() {
+    if virtio_request_fault_injection_test_requested() {
+        if virtio_blk::info().is_none() || !virtio_blk::request_fault_injection_self_test() {
             fail(b"VirtIO notification/completion fault-injection self-test failed");
         }
         serial_write(b"SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK\r\n");
