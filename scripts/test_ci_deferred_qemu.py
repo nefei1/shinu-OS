@@ -19,10 +19,23 @@ class DeferredQemuSelectionTests(unittest.TestCase):
         )
         self.assertIn(option, result.stdout)
 
-    def test_userland_deferred_diagnostics_are_explicitly_opt_in(self) -> None:
-        self.assert_cli_option(
-            "qemu_userland_test.py", "--run-deferred-diagnostics"
+    def test_userland_reliability_diagnostics_are_mandatory(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "qemu_userland_test.py"), "--help"],
+            check=True,
+            capture_output=True,
+            text=True,
         )
+        self.assertNotIn("--run-deferred-diagnostics", result.stdout)
+
+        source = (SCRIPTS / "qemu_userland_test.py").read_text()
+        for command in (
+            'type_text(stream, "capacity")',
+            'type_text(stream, "test pipe-resource-selftest")',
+            'type_text(stream, "test virtio-io-stress")',
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, source)
 
     def test_managed_bundle_recovery_is_explicitly_opt_in(self) -> None:
         self.assert_cli_option(
