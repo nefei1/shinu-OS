@@ -43,7 +43,6 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
     }
 }
 
-
 pub fn spawn_with_options(
     path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
