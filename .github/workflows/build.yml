@@ -145,7 +145,14 @@ jobs:
           trap 'rm -rf "$userland_tmp"' EXIT
           cp userland/Cargo.toml "$userland_tmp/Cargo.toml"
           cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$userland_tmp/Cargo.toml"
-          diff -u "$userland_tmp/Cargo.lock" userland/Cargo.lock
+          python3 - "$userland_tmp/Cargo.lock" userland/Cargo.lock <<'PY'
+          from pathlib import Path
+          import sys
+
+          generated, committed = (Path(path).read_bytes() for path in sys.argv[1:])
+          if generated != committed:
+              raise SystemExit("userland/Cargo.lock differs from Cargo-generated metadata")
+          PY
 
       - name: Check formatting of new Rust modules
         run: |
