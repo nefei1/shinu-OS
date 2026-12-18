@@ -307,6 +307,7 @@ def main() -> int:
                 (("shinu$ ",), "write /etc/os-release modified", ("shinu$ ",)),
                 (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
                 (("shinu$ ",), "truncate sh.elf 64", ("shinu$ ",)),
+                (("shinu$ ",), "write /var/lib/shinu/installer/manifest legacy-manifest", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
