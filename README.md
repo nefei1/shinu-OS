@@ -54,7 +54,15 @@ This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts
 
 On the first boot, Shinu displays the proposed JFS partition range and asks for explicit confirmation before creating the root volume. After provisioning, the JFS filesystem and installed userland persist across subsequent runs. make clean removes build outputs but preserves .local/.
 
-The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and builds it under tools/limine-12.11.3/; this generated directory is not committed. The UEFI build requires clang and lld.
+The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and builds it under tools/limine-12.11.3/; this generated directory is not committed. The UEFI build requires clang and lld. OVMF CODE/VARS firmware files are auto-discovered from the standard system directories; override them with `OVMF_CODE` and `OVMF_VARS_TEMPLATE` when needed.
+
+### Legacy BIOS compatibility boot
+
+~~~bash
+make run-bios
+~~~
+
+This explicitly starts the hybrid ISO under SeaBIOS. It is useful for BIOS compatibility checks, but UEFI Runtime Services are unavailable, so `reboot` and `poweroff` correctly report that they are unsupported on this boot path. Use `make run` or `make run-disk` when testing guest reboot and shutdown.
 
 ## Direct UEFI boot from the QEMU disk
 
