@@ -8,7 +8,8 @@ Shinu targets x86-64 and uses a freestanding Rust no_std kernel. Limine supplies
 
 Supported development paths:
 
-- **ISO-first:** make run builds the hybrid BIOS/UEFI development and recovery ISO, attaches the persistent QEMU disk, and selects the ISO first (-boot order=d). This remains the primary development and recovery path.
+- **ISO-first:** make run builds the hybrid BIOS/UEFI development and recovery ISO, attaches the persistent QEMU disk, and boots the ISO first under OVMF. This is the primary interactive development path and enables guest UEFI reboot/shutdown.
+- **Legacy BIOS compatibility:** make run-bios boots the same hybrid ISO under SeaBIOS. UEFI Runtime Services are absent on this path, so guest reboot/shutdown remain intentionally unsupported.
 - **Direct UEFI disk boot:** make run-disk installs the Limine EFI application, kernel, and configuration into the EFI System Partition (ESP) of the configured regular-file QEMU disk image, then starts OVMF with that disk as the only boot medium.
 
 The direct-disk boot chain is UEFI firmware → /EFI/BOOT/BOOTX64.EFI → Limine → /boot/limine/limine.conf → /boot/shinu-kernel. The Limine configuration loads the kernel through boot():/boot/shinu-kernel.
