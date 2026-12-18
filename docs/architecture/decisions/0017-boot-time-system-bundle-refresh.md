@@ -29,7 +29,7 @@ The boot-time refresh follows these rules:
 2. Compare each managed destination byte-for-byte with the embedded payload. Leave identical files untouched.
 3. For each missing or different managed file, create or reopen a reserved staging file in the same directory as its destination, write the complete payload, read it back, and verify it byte-for-byte.
 4. Publish the verified staging file through the VFS publication state machine. Existing destinations are moved to a unique recovery backup before the new file is published; the publication state machine attempts to restore the old destination if the new file cannot be published. If rollback cannot be verified, the boot fails closed and retains the surviving recovery artifacts.
-5. Publish the versioned bundle manifest last, after all managed payload files have been verified and published.
+5. Publish the versioned bundle manifest last, after all managed payload files have been verified and published; then complete a bounded VFS/device durability flush before reporting success.
 6. Complete bootstrap before launching the user shell. A fatal filesystem, verification, or publication error returns to the kernel recovery console.
 
 The refresh runs only for a mounted JFS root. FAT32 compatibility roots retain their existing behavior.
@@ -51,6 +51,7 @@ The booted kernel image is the source of truth. Booting an older kernel image in
 - A persistent JFS root converges to the userland embedded in the kernel image on every successful boot.
 - Locally modified files at managed system paths are intentionally overwritten. Users must keep personal data outside the managed bundle paths.
 - Byte-identical files are not rewritten, so ordinary boots avoid unnecessary filesystem mutations.
+- A changed bundle is not reported as successfully installed until its manifest and payload writes pass the bounded durability flush.
 - A failure before publication leaves the previous destination intact. A failed or ambiguous publication enters the established recovery path and retains candidates rather than silently discarding them.
 - The kernel image remains larger by the size of the embedded userland artifacts; no new boot protocol or filesystem format is introduced.
 - FAT32 compatibility roots and network-based updates remain outside this decision.
