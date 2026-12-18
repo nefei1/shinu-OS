@@ -32,7 +32,7 @@ fn write_debug_i64(label: &[u8], value: i64) {
         length += 1;
     }
     if length < buffer.len() {
-        buffer[length] = b'\\n';
+        buffer[length] = b'\n';
         length += 1;
     }
     let _ = write_all(STDERR, &buffer[..length]);
