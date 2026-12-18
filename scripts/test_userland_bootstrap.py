@@ -132,6 +132,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         self.assertIn('"USERLAND_BUNDLE_FORMAT=\\\"2\\\"\\n"', source)
         self.assertIn("open_or_create_kernel_temporary", source)
         self.assertIn("publish_temporary_file_for_kernel", source)
+        self.assertIn("sync_bounded(500)", source)
         self.assertIn("PUBLICATION_RECOVERY_REQUIRED", vfs)
 
         for stage, destination in (
