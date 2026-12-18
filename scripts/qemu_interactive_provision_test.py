@@ -339,7 +339,12 @@ def main() -> int:
                     "cat /var/lib/shinu/persist",
                     ("durable", "jfs-editor-second"),
                 ),
-                (("jfs-editor-second",), "rm /etc/os-release", ("shinu$ ",)),
+                (
+                    ("jfs-editor-second",),
+                    "sysinfo",
+                    ("Shinu OS v0.2.0 | x86-64",),
+                ),
+                (("Shinu OS v0.2.0 | x86-64",), "rm /etc/os-release", ("shinu$ ",)),
                 (("shinu$ ",), "mkdir /etc/os-release", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
