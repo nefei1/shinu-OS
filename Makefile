@@ -305,14 +305,15 @@ clean:
 	rm -rf build target
 
 USERLAND_RUSTFLAGS = -C target-feature=-avx,-avx2,-avx512f,-fma -C relocation-model=static -C code-model=small -C link-arg=-Tlinker/x86_64-user.ld -C link-arg=--gc-sections -C codegen-units=1
+SHINU_OS_VERSION := $(shell python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
 
 # Normal artifacts are isolated from the self-test feature build. The kernel
 # embeds only this directory, preventing make userland-test from contaminating
 # a subsequent normal image.
 userland:
-	cd userland && CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
+	cd userland && SHINU_OS_VERSION="$(SHINU_OS_VERSION)" CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
 	python3 userland/scripts/validate_elf.py $(USERLAND_NORMAL_BIN_DIR)/sh $(USERLAND_NORMAL_BIN_DIR)/test $(USERLAND_NORMAL_BIN_DIR)/capacity $(USERLAND_NORMAL_BIN_DIR)/fault $(USERLAND_NORMAL_BIN_DIR)/edit
 
 userland-test:
-	cd userland && CARGO_TARGET_DIR="$(USERLAND_TEST_TARGET_DIR_ABS)" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
+	cd userland && SHINU_OS_VERSION="$(SHINU_OS_VERSION)" CARGO_TARGET_DIR="$(USERLAND_TEST_TARGET_DIR_ABS)" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
 	python3 userland/scripts/validate_elf.py $(USERLAND_TEST_BIN_DIR)/sh $(USERLAND_TEST_BIN_DIR)/test $(USERLAND_TEST_BIN_DIR)/capacity $(USERLAND_TEST_BIN_DIR)/fault $(USERLAND_TEST_BIN_DIR)/edit
