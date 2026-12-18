@@ -282,7 +282,7 @@ fn execute_clear() {
 
 fn execute_sysinfo() {
     let _ = runtime::write_all(STDOUT, b"Shinu OS v");
-    let _ = runtime::write_all(STDOUT, env!("CARGO_PKG_VERSION").as_bytes());
+    let _ = runtime::write_all(STDOUT, env!("SHINU_OS_VERSION").as_bytes());
     let _ = runtime::write_all(STDOUT, b" | x86-64\nPID: ");
     write_unsigned_to(STDOUT, runtime::getpid() as u64);
     let _ = runtime::write_all(STDOUT, b" | CPU: ");
