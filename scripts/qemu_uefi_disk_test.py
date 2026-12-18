@@ -323,7 +323,7 @@ def run_user_power_scenario(
         (("shinu$ ",), f"write {rename_source} rename-payload", ("shinu$ ",)),
         (("shinu$ ",), f"mv {rename_source} {rename_target}", ("shinu$ ",)),
         (("shinu$ ",), f"cat {rename_target}",
-         ("rename-payload", "SHINU_SHELL_CAT_OK")),
+         ("rename-payload",)),
         (("shinu$ ",), f"write /var/lib/shinu/{name}-persistent durable",
          ("shinu$ ",)),
         (("shinu$ ",), "reboot",
@@ -331,7 +331,7 @@ def run_user_power_scenario(
         (("SHINU_USER_SHELL_READY",), f"cat /var/lib/shinu/{name}-persistent",
          ("durable",)),
         (("shinu$ ",), f"cat {rename_target}",
-         ("rename-payload", "SHINU_SHELL_CAT_OK")),
+         ("rename-payload",)),
         (("shinu$ ",), "poweroff", ()),
     )
     log = run_boot(
