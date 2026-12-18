@@ -59,7 +59,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             capacity_reached = true;
             break;
         }
-        let _ = write_all(STDERR, b"capacity: spawn failed for an unexpected reason\n");
+        write_debug_i64(b"capacity: spawn errno=", process_id);
         return 90;
     }
 
@@ -100,7 +100,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             option_capacity_reached = true;
             break;
         }
-        let _ = write_all(STDERR, b"capacity: spawn-options failed for an unexpected reason\n");
+        write_debug_i64(b"capacity: spawn-options errno=", process_id);
         return 93;
     }
 
