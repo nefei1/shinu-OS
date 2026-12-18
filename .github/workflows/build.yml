@@ -14,6 +14,16 @@ on:
         type: boolean
         required: false
         default: false
+      run_deferred_diagnostics:
+        description: Run the known deferred capacity and pipe-resource diagnostics (currently expected to fail)
+        type: boolean
+        required: false
+        default: false
+      run_managed_bundle_recovery:
+        description: Run opt-in managed system-file mutation and recovery scenarios on a disposable QEMU disk
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -4528,6 +4538,7 @@ jobs:
           CPUS: ${{ matrix.cpus }}
           DISK_IMAGE: ${{ matrix.disk_image }}
           VIRTIO_MODE: ${{ matrix.virtio_mode }}
+          RUN_DEFERRED_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_deferred_diagnostics || false }}
         run: |
           set -euo pipefail
 
@@ -4579,8 +4590,12 @@ jobs:
           }
           trap cleanup_userland_qemu EXIT
 
+          deferred_args=()
+          if [[ "$RUN_DEFERRED_DIAGNOSTICS" == "true" ]]; then
+            deferred_args+=(--run-deferred-diagnostics)
+          fi
           python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus"
+            --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus" "${deferred_args[@]}"
           grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "$log_file"
           if [ "$cpus" -eq 1 ]; then
             grep -Fq "SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK" "$log_file"
@@ -4774,7 +4789,17 @@ jobs:
           path: .
 
       - name: Exercise interactive provisioning, cancellation, and reboot
-        run: python3 scripts/qemu_interactive_provision_test.py --iso build/shinu-normal.iso --image build/interactive-qemu-disk.img
+        env:
+          RUN_MANAGED_BUNDLE_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.run_managed_bundle_recovery || false }}
+        run: |
+          set -euo pipefail
+          recovery_args=()
+          if [[ "$RUN_MANAGED_BUNDLE_RECOVERY" == "true" ]]; then
+            recovery_args+=(--run-managed-bundle-recovery)
+          fi
+          python3 scripts/qemu_interactive_provision_test.py \
+            --iso build/shinu-normal.iso \
+            --image build/interactive-qemu-disk.img "${recovery_args[@]}"
 
 
   uefi-test-image:
