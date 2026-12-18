@@ -264,49 +264,6 @@ fn vm_wait_for_release() -> bool {
     vm_wait_for_message(b"release")
 }
 
-fn vm_global_anonymous_child(parent_pid: u64) -> i64 {
-    let mapping = shinu_userland::vm_map(
-        4 * 1024 * 1024,
-        shinu_userland::VM_READ | shinu_userland::VM_WRITE,
-    );
-    if shinu_userland::ipc_allow(parent_pid) != 0 {
-        let _ = vm_send_message(parent_pid, b"map-fail");
-        return 189;
-    }
-    match mapping {
-        Ok(_) => {
-            if !vm_send_message(parent_pid, b"map-ready") {
-                return 190;
-            }
-            if vm_wait_for_release() { 0 } else { 191 }
-        }
-        Err(_) => {
-            let _ = vm_send_message(parent_pid, b"map-fail");
-            192
-        }
-    }
-}
-
-fn vm_aggregate_child(parent_pid: u64) -> i64 {
-    let heap = shinu_userland::heap_extend(2048);
-    if shinu_userland::ipc_allow(parent_pid) != 0 {
-        let _ = vm_send_message(parent_pid, b"heap-fail");
-        return 193;
-    }
-    match heap {
-        Ok(_) => {
-            if !vm_send_message(parent_pid, b"map-ready") {
-                return 194;
-            }
-            if vm_wait_for_release() { 0 } else { 195 }
-        }
-        Err(_) => {
-            let _ = vm_send_message(parent_pid, b"heap-fail");
-            196
-        }
-    }
-}
-
 fn spawn_mapping_children(child_mode: &[u8], child_count: usize) -> ([u64; 4], bool) {
     let parent_pid = shinu_userland::getpid();
     if parent_pid <= 0 || child_count > 4 {
