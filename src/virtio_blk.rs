@@ -849,6 +849,82 @@ pub fn request_timeout_and_dma_self_test() -> bool {
     passed
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn reset_active_device_and_verify_dma_reclaimed_for_test() -> bool {
+    let (addresses, page_count) = {
+        let _guard = DeviceLockGuard::acquire();
+        let Some(device) = (unsafe { (*DEVICE.0.get()).as_ref() }) else {
+            return false;
+        };
+        let Some(snapshot) = dma_test_snapshot(device) else {
+            return false;
+        };
+        snapshot
+    };
+
+    let retired = {
+        let _guard = DeviceLockGuard::acquire();
+        unsafe { (*DEVICE.0.get()).take() }
+    };
+    let Some(retired) = retired else {
+        return false;
+    };
+    drop(retired);
+
+    addresses[..page_count]
+        .iter()
+        .all(|&address| memory::page_is_reclaimed_for_test(address))
+}
+
+/// Injects notification and used-ring corruption against the active device.
+/// Every failure must latch the driver, require a reset, and reclaim DMA only
+/// after the device acknowledges that reset. The successful request first
+/// proves that timer ticks and MSI-X delivery continue while DEVICE_LOCK is held.
+#[cfg(feature = "smp-test-hooks")]
+pub fn request_fault_injection_self_test() -> bool {
+    let msix_was_enabled = msix_enabled();
+    let interrupts_before = completion_interrupt_count();
+
+    WAIT_FOR_TIMER_TICK_AFTER_COMPLETION_FOR_TEST.store(true, Ordering::Release);
+    let tick_before = clock::ticks();
+    let mut output = [0u8; SECTOR_SIZE];
+    if read_sectors(0, &mut output).is_err()
+        || clock::ticks().wrapping_sub(tick_before) == 0
+        || (msix_was_enabled && completion_interrupt_count() <= interrupts_before)
+    {
+        return false;
+    }
+
+    FORCE_NOTIFICATION_FAILURE_FOR_TEST.store(true, Ordering::Release);
+    let notification_failure = read_sectors(0, &mut output);
+    let notification_retry = read_sectors(0, &mut output);
+    if !matches!(notification_failure, Err(BlockError::DeviceError))
+        || !matches!(notification_retry, Err(BlockError::NotReady))
+        || !reset_active_device_and_verify_dma_reclaimed_for_test()
+        || !matches!(initialize(), Ok(Some(_)))
+        || (msix_was_enabled && !enable_msix_interrupts())
+    {
+        return false;
+    }
+    crate::serial_write(b"SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK\\r\\n");
+
+    FORCE_INVALID_COMPLETION_ID_FOR_TEST.store(true, Ordering::Release);
+    let invalid_completion = read_sectors(0, &mut output);
+    let invalid_retry = read_sectors(0, &mut output);
+    if !matches!(
+        invalid_completion,
+        Err(BlockError::InvalidCompletionId(u32::MAX))
+    ) || !matches!(invalid_retry, Err(BlockError::NotReady))
+        || !reset_active_device_and_verify_dma_reclaimed_for_test()
+        || !matches!(initialize(), Ok(Some(_)))
+        || (msix_was_enabled && !enable_msix_interrupts())
+    {
+        return false;
+    }
+    crate::serial_write(b"SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK\\r\\n");
+    true
+}
+
 impl Drop for DmaRegion {
     fn drop(&mut self) {
         for index in 0..self.page_count {
@@ -979,6 +1055,27 @@ static COMPLETION_INTERRUPT_COUNT: AtomicU64 = AtomicU64::new(0);
 static SUPPRESS_NEXT_COMPLETION_FOR_TEST: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static FORCE_RESET_UNACKNOWLEDGED_FOR_TEST: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static FORCE_NOTIFICATION_FAILURE_FOR_TEST: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static FORCE_INVALID_COMPLETION_ID_FOR_TEST: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
+static WAIT_FOR_TIMER_TICK_AFTER_COMPLETION_FOR_TEST: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "smp-test-hooks")]
+fn wait_for_timer_tick_after_completion_for_test() -> bool {
+    if !WAIT_FOR_TIMER_TICK_AFTER_COMPLETION_FOR_TEST.swap(false, Ordering::AcqRel) {
+        return true;
+    }
+    let start_tick = clock::ticks();
+    for _ in 0..100_000_000 {
+        if clock::ticks() != start_tick {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
 
 /// Interrupt entry point for the dedicated VirtIO block MSI-X vector.
 ///
@@ -1913,6 +2010,12 @@ impl VirtioBlock {
                 );
                 match progress {
                     Ok(crate::virtio_lifecycle::RequestProgress::Completed) => {
+                        #[cfg(feature = "smp-test-hooks")]
+                        if !wait_for_timer_tick_after_completion_for_test() {
+                            self.lifecycle.record_failure(RequestFailure::Timeout);
+                            restore_interrupt_state();
+                            return Err(BlockError::Timeout);
+                        }
                         restore_interrupt_state();
                         return Ok(());
                     }
@@ -1951,6 +2054,12 @@ impl VirtioBlock {
             );
             match progress {
                 Ok(crate::virtio_lifecycle::RequestProgress::Completed) => {
+                    #[cfg(feature = "smp-test-hooks")]
+                    if !wait_for_timer_tick_after_completion_for_test() {
+                        self.lifecycle.record_failure(RequestFailure::Timeout);
+                        restore_interrupt_state();
+                        return Err(BlockError::Timeout);
+                    }
                     restore_interrupt_state();
                     return Ok(());
                 }
@@ -2008,6 +2117,13 @@ impl VirtioBlock {
         }
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
+        #[cfg(feature = "smp-test-hooks")]
+        let notified = if FORCE_NOTIFICATION_FAILURE_FOR_TEST.swap(false, Ordering::AcqRel) {
+            false
+        } else {
+            self.transport.notify_queue(0)
+        };
+        #[cfg(not(feature = "smp-test-hooks"))]
         let notified = self.transport.notify_queue(0);
         if self.lifecycle.record_notification(notified).is_err() {
             return Err(BlockError::DeviceError);
@@ -2031,6 +2147,13 @@ impl VirtioBlock {
         let completed = unsafe { used_elements.add(used_slot).read_volatile() };
         self.used_index = self.used_index.wrapping_add(1);
 
+        #[cfg(feature = "smp-test-hooks")]
+        let completed_id = if FORCE_INVALID_COMPLETION_ID_FOR_TEST.swap(false, Ordering::AcqRel) {
+            u32::MAX
+        } else {
+            u32::from_le(completed.id)
+        };
+        #[cfg(not(feature = "smp-test-hooks"))]
         let completed_id = u32::from_le(completed.id);
         match self.lifecycle.record_completion(completed_id) {
             Ok(()) => {}
