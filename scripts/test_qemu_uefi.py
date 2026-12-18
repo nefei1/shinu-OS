@@ -116,7 +116,7 @@ class QemuUefiTests(unittest.TestCase):
         self.assertNotIn("$(QEMU) -machine", uefi_target)
         self.assertIn("$(QEMU) -machine", bios_target)
         self.assertIn("-cdrom $(ISO_IMAGE)", bios_target)
-        disk_target = makefile.split("\\nrun-disk:", 1)[1].split("\\n# The normal interactive ISO", 1)[0]
+        disk_target = makefile.split("\nrun-disk:", 1)[1].split("\n# The normal interactive ISO", 1)[0]
         self.assertIn("--allow-guest-reboot", disk_target)
 
     def test_hybrid_iso_must_be_a_regular_file(self):
