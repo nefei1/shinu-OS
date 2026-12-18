@@ -51,7 +51,9 @@ impl SharedObject {
 
 
 const WORKER_TASKS: usize = 2;
-const TASK_STACK_SIZE: usize = 64 * 1024;
+const TASK_STACK_SIZE: usize = 128 * 1024;
+const TASK_STACK_GUARD_SIZE: usize = 32 * 1024;
+const TASK_STACK_GUARD_BYTE: u8 = 0xA5;
 const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
@@ -193,10 +195,14 @@ impl Drop for UserPage {
 struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity>, stdin_at_eof: bool }
 impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None, stdin_at_eof: false } } }
 
-// Keep the downward-growing embedded kernel stack physically first. Rust's
-// default representation may reorder fields and let stack use corrupt task state.
+// The sacrificial guard precedes each downward-growing stack in the task array.
+// A stack underflow must not overwrite the preceding task's trailing state fields.
+#[repr(C, align(16))]
+struct StackGuard([u8; TASK_STACK_GUARD_SIZE]);
+
 #[repr(C)]
 struct Task {
+    stack_guard: StackGuard,
     stack: ThreadStack,
     fx_state: FxState,
     saved_stack_pointer: usize,
@@ -239,6 +245,7 @@ struct Task {
 impl Task {
     const fn new() -> Self {
         Self {
+            stack_guard: StackGuard([TASK_STACK_GUARD_BYTE; TASK_STACK_GUARD_SIZE]),
             stack: ThreadStack([0; TASK_STACK_SIZE]),
             fx_state: FxState::initial(),
             saved_stack_pointer: 0,
@@ -660,6 +667,10 @@ fn interrupts_are_disabled() -> bool {
         );
     }
     flags & (1 << 9) == 0
+}
+
+fn task_stack_guard_intact(task: &Task) -> bool {
+    task.stack_guard.0.iter().all(|byte| *byte == TASK_STACK_GUARD_BYTE)
 }
 
 fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
@@ -1410,6 +1421,12 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 slot: current,
                 generation: state.tasks[current].generation,
             };
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested()
+                && !task_stack_guard_intact(&state.tasks[current])
+            {
+                crate::serial_write_raw(b"SHINU_KERNEL_TASK_STACK_GUARD_CORRUPTED\\r\\n");
+            }
 
             // Wake the exact parent waiter at the point the child becomes
             // terminal. Do not rely solely on a later timer scan: the parent
