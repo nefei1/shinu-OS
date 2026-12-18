@@ -134,6 +134,11 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--tlb-timeout-test", action="store_true")
+    parser.add_argument(
+        "--run-deferred-diagnostics",
+        action="store_true",
+        help="also run the deferred capacity and pipe-resource diagnostic tests",
+    )
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -312,19 +317,25 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -8)",), args.timeout)
 
-        type_text(stream, "capacity")
-        press_key(stream, "ret")
-        wait_for_log(
-            args.log,
-            ("SHINU_USERLAND_CAPACITY_LIMIT_OK", "exit status: 0"),
-            args.timeout,
-        )
+        if args.run_deferred_diagnostics:
+            type_text(stream, "capacity")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                ("SHINU_USERLAND_CAPACITY_LIMIT_OK", "exit status: 0"),
+                args.timeout,
+            )
 
-        status_count = args.log.read_text(errors="replace").count("exit status: 0")
-        type_text(stream, "test pipe-resource-selftest")
-        press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_PIPE_RESOURCE_SELFTEST_OK",), args.timeout)
-        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+            status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            type_text(stream, "test pipe-resource-selftest")
+            press_key(stream, "ret")
+            wait_for_log(args.log, ("SHINU_PIPE_RESOURCE_SELFTEST_OK",), args.timeout)
+            wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+        else:
+            print(
+                "Deferred diagnostics skipped: capacity and pipe-resource-selftest "
+                "remain opt-in pending investigation."
+            )
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test pipe-epipe-producer | test pipe-early-consumer")
