@@ -135,6 +135,13 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Regenerate Cargo lockfiles and verify committed metadata
+        run: |
+          set -euo pipefail
+          cargo +nightly-2026-06-07 generate-lockfile --manifest-path Cargo.toml
+          cargo +nightly-2026-06-07 generate-lockfile --manifest-path userland/Cargo.toml
+          git diff --exit-code -- Cargo.lock userland/Cargo.lock
+
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
