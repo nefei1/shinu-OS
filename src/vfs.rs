@@ -989,13 +989,6 @@ pub fn mounted_info() -> Option<MountInfo> {
     volume.mount_info(&mut device).ok()
 }
 
-/// Completes all synchronous filesystem writes and requests a device durability
-/// flush whenever the root is writable or the block layer still has writes
-/// that have not been flushed. No VFS lock is held while a caller waits elsewhere.
-pub fn sync() -> Result<(), VfsError> {
-    sync_bounded(500)
-}
-
 /// Closes the VFS side of storage admission, snapshots the mount policy, then
 /// drops VFS_LOCK before waiting for the block-device lock or completion IRQ.
 pub fn sync_bounded(timeout_ticks: u64) -> Result<(), VfsError> {
