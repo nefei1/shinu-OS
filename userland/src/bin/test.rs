@@ -2357,7 +2357,7 @@ fn virtio_io_stress_self_test() -> i64 {
     } else {
         2
     };
-    let argv = [b"test.elf\\0".as_ptr(), b"virtio-io-worker\\0".as_ptr()];
+    let argv = [b"test.elf\0".as_ptr(), b"virtio-io-worker\0".as_ptr()];
     let mut process_ids = [0i64; MAX_WORKERS];
 
     for index in 0..worker_count {
@@ -2376,12 +2376,12 @@ fn virtio_io_stress_self_test() -> i64 {
         let mut status = -1i64;
         let result = shinu_userland::wait(process_id as u64, &mut status);
         if result != 0 || status != 0 {
-            let _ = write_all(STDERR, b"virtio-io-stress: worker wait/status mismatch\\n");
+            let _ = write_all(STDERR, b"virtio-io-stress: worker wait/status mismatch\n");
             return 246;
         }
     }
 
-    let _ = write_all(STDOUT, b"SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK\n");
     0
 }
 
