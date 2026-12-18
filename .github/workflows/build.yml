@@ -138,20 +138,25 @@ jobs:
       - name: Regenerate Cargo lockfiles and verify committed metadata
         run: |
           set -euo pipefail
-          cargo +nightly-2026-06-07 generate-lockfile --manifest-path Cargo.toml
-          git diff --exit-code -- Cargo.lock
-
+          kernel_tmp="$(mktemp -d)"
           userland_tmp="$(mktemp -d)"
-          trap 'rm -rf "$userland_tmp"' EXIT
+          trap 'rm -rf "$kernel_tmp" "$userland_tmp"' EXIT
+          cp Cargo.toml "$kernel_tmp/Cargo.toml"
           cp userland/Cargo.toml "$userland_tmp/Cargo.toml"
+          cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$kernel_tmp/Cargo.toml"
           cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$userland_tmp/Cargo.toml"
-          python3 - "$userland_tmp/Cargo.lock" userland/Cargo.lock <<'PY'
+          python3 - "$kernel_tmp/Cargo.lock" Cargo.lock "$userland_tmp/Cargo.lock" userland/Cargo.lock <<'PY'
           from pathlib import Path
           import sys
 
-          generated, committed = (Path(path).read_bytes() for path in sys.argv[1:])
-          if generated != committed:
-              raise SystemExit("userland/Cargo.lock differs from Cargo-generated metadata")
+          paths = iter(sys.argv[1:])
+          for generated_path, committed_path in zip(paths, paths):
+              generated = Path(generated_path).read_bytes()
+              committed = Path(committed_path).read_bytes()
+              if generated != committed:
+                  raise SystemExit(
+                      f"{committed_path} differs from Cargo-generated metadata"
+                  )
           PY
 
       - name: Check formatting of new Rust modules
