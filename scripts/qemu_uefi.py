@@ -104,7 +104,7 @@ def prepare_vars(template: Path, writable: Path) -> None:
 def build_command(
     qemu: str, disk: Path, code: Path, vars_image: Path, memory: str,
     serial: str = "stdio", qmp: Path | None = None, cpus: int = 1,
-    iso: Path | None = None,
+    iso: Path | None = None, display: str = "none",
 ) -> list[str]:
     if not 1 <= cpus <= 16:
         raise FirmwareError("CPU count must be between 1 and 16")
