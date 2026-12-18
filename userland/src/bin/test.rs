@@ -2323,6 +2323,68 @@ fn pipe_resource_self_test() -> i64 {
     0
 }
 
+/// Repeated read-only VFS requests from separate processes exercise the
+/// serialized VirtIO request path while timer and completion IRQs remain live.
+fn virtio_io_worker() -> i64 {
+    let mut buffer = [0u8; 128];
+    for _ in 0..16 {
+        let descriptor = shinu_userland::open(
+            b"/readme.txt",
+            shinu_userland::OPEN_READ,
+        );
+        if descriptor < 3 {
+            return 241;
+        }
+        let read = shinu_userland::read(descriptor as u64, &mut buffer);
+        let close = shinu_userland::close(descriptor as u64);
+        if read <= 0 {
+            return 242;
+        }
+        if close != 0 {
+            return 243;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return 244;
+        }
+    }
+    0
+}
+
+fn virtio_io_stress_self_test() -> i64 {
+    const MAX_WORKERS: usize = 3;
+    let worker_count = if shinu_userland::smp_online_cpu_count() > 1 {
+        MAX_WORKERS
+    } else {
+        2
+    };
+    let argv = [b"test.elf\\0".as_ptr(), b"virtio-io-worker\\0".as_ptr()];
+    let mut process_ids = [0i64; MAX_WORKERS];
+
+    for index in 0..worker_count {
+        let process_id = shinu_userland::spawn(b"/bin/test.elf", &argv);
+        if process_id <= 0 {
+            for previous in process_ids.iter().copied().take(index) {
+                let mut status = -1i64;
+                let _ = shinu_userland::wait(previous as u64, &mut status);
+            }
+            return 245;
+        }
+        process_ids[index] = process_id;
+    }
+
+    for process_id in process_ids.iter().copied().take(worker_count) {
+        let mut status = -1i64;
+        let result = shinu_userland::wait(process_id as u64, &mut status);
+        if result != 0 || status != 0 {
+            let _ = write_all(STDERR, b"virtio-io-stress: worker wait/status mismatch\\n");
+            return 246;
+        }
+    }
+
+    let _ = write_all(STDOUT, b"SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK\\n");
+    0
+}
+
 fn argument_equals(pointer: *const u8, expected: &[u8]) -> bool {
     if pointer.is_null() {
         return false;
