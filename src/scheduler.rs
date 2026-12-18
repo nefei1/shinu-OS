@@ -2428,28 +2428,48 @@ fn allocation_test_resource_counts() -> (usize, usize, usize, usize) {
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn elf_allocation_failure_self_test(program: &[u8]) -> bool {
-    if elf::parse(program).is_err() {
-        return false;
-    }
+    let image = match elf::parse(program) {
+        Ok(image) => image,
+        Err(_) => return false,
+    };
 
     let pages_before = memory::allocated_page_count();
-    let tasks_before = task_counts();
-    let resources_before = allocation_test_resource_counts();
-    memory::set_allocation_failure_after_for_test(2);
-    let result = spawn_elf(program, &[]);
-    memory::set_allocation_failure_after_for_test(usize::MAX);
+    let maximum_failure_point = image.page_count.saturating_add(4);
 
-    let probe = memory::allocate_zeroed_page();
-    let probe_released = probe.is_some_and(|page| unsafe {
-        memory::free_page(page).is_ok()
-    });
-    matches!(
-        result,
-        Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
-    ) && probe_released
-        && memory::allocated_page_count() == pages_before
-        && task_counts() == tasks_before
-        && allocation_test_resource_counts() == resources_before
+    // Exercise every early physical-allocation boundary through ELF segment
+    // backing, intermediate page tables, and the initial user stack. The
+    // bound remains before enqueue: root + load pages + three first-use tables
+    // + stack page require at least page_count + 5 physical allocations.
+    for failure_after in 0..=maximum_failure_point {
+        let tasks_before = task_counts();
+        let resources_before = allocation_test_resource_counts();
+
+        memory::set_allocation_failure_after_for_test(failure_after);
+        let result = spawn_elf(program, &[b"elf-allocation-failure-self-test"]);
+        memory::set_allocation_failure_after_for_test(usize::MAX);
+
+        if !matches!(
+            result,
+            Err(SchedulerError::OutOfMemory)
+                | Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
+        ) || memory::allocated_page_count() != pages_before
+            || task_counts() != tasks_before
+            || allocation_test_resource_counts() != resources_before
+        {
+            return false;
+        }
+
+        // Prove the allocator remains usable after every partial loader unwind.
+        let probe = memory::allocate_zeroed_page();
+        let probe_released = probe.is_some_and(|page| unsafe {
+            memory::free_page(page).is_ok()
+        });
+        if !probe_released || memory::allocated_page_count() != pages_before {
+            return false;
+        }
+    }
+
+    true
 }
 
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
