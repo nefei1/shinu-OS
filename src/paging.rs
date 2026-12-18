@@ -1545,7 +1545,7 @@ pub fn allocation_failure_self_test() -> bool {
         let mapping = map_transaction(
             &mut owners,
             0,
-            owners.len(),
+            4,
             || memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory),
             |operation, offset, owner| {
                 let virtual_address = TEST_VIRTUAL_BASE + offset as u64 * PAGE_SIZE;
