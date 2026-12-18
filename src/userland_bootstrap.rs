@@ -199,12 +199,12 @@ fn write_payload(
     Ok(())
 }
 
-fn install_file(entry: &BundleFile) -> Result<bool, InstallError> {
+fn install_file(entry: &BundleFile, force_publish: bool) -> Result<bool, InstallError> {
     if entry.contents.len() != entry.expected_len {
         return Err(InstallError::Verification(entry.path));
     }
 
-    if matches!(existing_file_matches(entry.path, entry.contents)?, Some(true)) {
+    if !force_publish && matches!(existing_file_matches(entry.path, entry.contents)?, Some(true)) {
         return Ok(false);
     }
 
@@ -260,9 +260,6 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
     // Validate the persistent state and every existing destination before making
     // any changes. A conflict therefore cannot cause earlier bundle files to be
     // installed as a side effect.
-    let state_needs_update =
-        !matches!(existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)?, Some(true));
-
     let mut missing_directories = [false; DIRECTORIES.len()];
     for (index, path) in DIRECTORIES.iter().enumerate() {
         missing_directories[index] = !directory_exists(path)?;
@@ -277,6 +274,9 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
         }
     }
 
+    let state_needs_update =
+        !matches!(existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)?, Some(true))
+            || files_need_update.iter().any(|needs_update| *needs_update);
     if state_needs_update {
         staging_path_is_file_or_missing(STATE_STAGE_PATH)?;
     }
@@ -290,7 +290,7 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
 
     for (index, entry) in SYSTEM_FILES.iter().enumerate() {
         if files_need_update[index] {
-            changed |= install_file(entry)?;
+            changed |= install_file(entry, false)?;
         }
     }
 
@@ -302,7 +302,7 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
             contents: BUNDLE_MANIFEST,
             expected_len: BUNDLE_MANIFEST.len(),
         };
-        changed |= install_file(&state)?;
+        changed |= install_file(&state, true)?;
     }
 
     Ok(if changed {
