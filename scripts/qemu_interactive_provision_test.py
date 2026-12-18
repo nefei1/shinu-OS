@@ -277,8 +277,8 @@ def main() -> int:
                 ),
                 (("jfs-new-target",), "cd /bin", ("shinu$ ",)),
                 (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
-                (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
-                (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
+                (("shinu$ ",), "cd /bin", ("shinu$ ",)),
+                (("shinu$ ",), "write .shinu-fault.elf.stage partial", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
@@ -304,7 +304,9 @@ def main() -> int:
                     ("fault.elf",),
                 ),
                 (("fault.elf",), "cd /bin", ("shinu$ ",)),
+                (("shinu$ ",), "write /etc/os-release modified", ("shinu$ ",)),
                 (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
+                (("shinu$ ",), "truncate sh.elf 64", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
@@ -315,8 +317,46 @@ def main() -> int:
         if "fault.elf" not in recovered:
             raise AssertionError("recovered userland executable is missing")
 
+        refreshed = run_qemu(
+            args.qemu, args.iso, args.image, directory, "bundle-refresh",
+            (
+                (
+                    (
+                        "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+                        "SHINU_USER_SHELL_STARTED",
+                        "SHINU_USER_SHELL_READY",
+                    ),
+                    "cat /etc/os-release",
+                    ('VERSION_ID="0.2.0"', 'USERLAND_BUNDLE_FORMAT="2"'),
+                ),
+                (
+                    ('VERSION_ID="0.2.0"',),
+                    "cat /var/lib/shinu/installer/manifest",
+                    ("format=2", "version=0.2.0"),
+                ),
+                (
+                    ("version=0.2.0",),
+                    "cat /var/lib/shinu/persist",
+                    ("durable", "jfs-editor-second"),
+                ),
+                (("jfs-editor-second",), "rm /etc/os-release", ("shinu$ ",)),
+                (("shinu$ ",), "mkdir /etc/os-release", ("shinu$ ",)),
+                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
+            ),
+            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
+            args.timeout,
+        )
+        if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in refreshed:
+            raise AssertionError("boot did not refresh modified managed system files")
+        if "VERSION_ID=\"0.2.0\"" not in refreshed:
+            raise AssertionError("refreshed os-release did not match the booted image")
+        if "modified" in refreshed:
+            raise AssertionError("user-modified system file content survived the bundle refresh")
+        if "durable" not in refreshed:
+            raise AssertionError("bundle refresh damaged persistent user data")
+
         conflict = run_qemu(
-            args.qemu, args.iso, args.image, directory, "conflict",
+            args.qemu, args.iso, args.image, directory, "path-type-conflict",
             (
                 (
                     (
@@ -324,19 +364,17 @@ def main() -> int:
                         "SHINU_USER_SHELL_STARTED",
                         "SHINU_USER_SHELL_READY",
                     ),
-                    "cat /bin/test.elf",
-                    ("modified",),
+                    "cat /var/lib/shinu/persist",
+                    ("durable", "jfs-editor-second"),
                 ),
-                (("modified",), "truncate /bin/sh.elf 1048577", ("shinu$ ",)),
+                (("jfs-editor-second",), "truncate /bin/sh.elf 1048577", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
             args.timeout,
         )
         if "SHINU_USERLAND_BOOTSTRAP_CONFLICT" not in conflict:
-            raise AssertionError("modified system executable was not reported as a conflict")
-        if "modified" not in conflict:
-            raise AssertionError("bootstrap overwrote a user-modified executable")
+            raise AssertionError("directory at a managed system path was not reported as a conflict")
 
         oversized_shell = run_qemu(
             args.qemu, args.iso, args.image, directory, "oversized-shell",
