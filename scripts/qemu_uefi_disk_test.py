@@ -59,8 +59,12 @@ def type_text(stream, text: str) -> None:
                     {"type": "qcode", "data": shifted_key},
                 ], "hold-time": 80},
             )
-            continue
-        press_key(stream, mapping.get(character, character))
+        else:
+            press_key(stream, mapping.get(character, character))
+        # QMP acknowledges send-key before the guest has necessarily consumed it.
+        # Pace keystrokes like qemu_interactive_provision_test.type_text so
+        # long shell commands cannot overrun the guest's input processing.
+        time.sleep(0.025)
 
 
 def wait_for_qmp_event(connection, stream, event_name: str, timeout: float,
@@ -305,10 +309,8 @@ def run_user_power_scenario(
     name: str, cpus: int, timeout: float, iso: Path | None = None,
     run_deferred_diagnostics: bool = False,
 ) -> str:
-    # Keep interactive commands below the shell's bounded input-line capacity.
-    # Each QEMU scenario has an isolated disk, so short root paths are unique per run.
-    rename_source = "/rs"
-    rename_target = "/rt"
+    rename_source = f"/var/lib/shinu/{name}-rename-source.txt"
+    rename_target = f"/var/lib/shinu/{name}-rename-target.txt"
     steps = [
         (("Enter size in whole GiB",), "1",
          ("Type 'yes' to commit partition metadata and format",)),
