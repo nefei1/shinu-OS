@@ -12,7 +12,7 @@ The running kernel already contains the validated normal userland artifacts. The
 
 ## Decision
 
-For every boot with a mounted JFS root, the kernel treats the explicitly enumerated embedded system bundle as authoritative for its managed destination paths.
+For every normal boot with a mounted JFS root, the kernel treats the explicitly enumerated embedded system bundle as authoritative for its managed destination paths. Dedicated VFS self-test boots continue to bypass normal bootstrap.
 
 The managed bundle currently consists of:
 
