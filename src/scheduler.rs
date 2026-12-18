@@ -1342,6 +1342,17 @@ pub fn task_slot_quarantine_self_test() -> bool {
             state.tasks[slot].user_mapping_quarantined = original_quarantine;
             state.tasks[slot].waiting_for = original_waiting_for;
 
+            // A wait target pins the parent generation even if its scheduler
+            // state was transiently cleared; child completion must revive it.
+            let original_owner_cpu = state.tasks[slot].owner_cpu;
+            state.tasks[slot].state = TaskState::Empty;
+            state.tasks[slot].waiting_for = Some(child_id);
+            let recovered_parent = wake_waiting_parent(state, task_id, child_id);
+            let wakes_empty_parent = recovered_parent == Some((original_owner_cpu, true))
+                && state.tasks[slot].state == TaskState::Ready;
+            state.tasks[slot].state = original_state;
+            state.tasks[slot].waiting_for = original_waiting_for;
+
             // Model a completed process whose mapping cleanup is still quarantined.
             state.tasks[slot].state = TaskState::Terminated;
             state.tasks[slot].completion_consumed = true;
@@ -1361,6 +1372,7 @@ pub fn task_slot_quarantine_self_test() -> bool {
 
             rejects_wait_target
                 && rejects_live_child
+                && wakes_empty_parent
                 && rejects_quarantined
                 && find_available_task_slot(state) == Some(slot)
         } else {
@@ -1376,6 +1388,32 @@ pub fn task_slot_quarantine_self_test() -> bool {
         }
     }
     passed
+}
+
+/// Makes the exact parent runnable when its child publishes completion.
+///
+/// A task with an outstanding wait target cannot have its slot reused, even if
+/// an earlier scheduler transition left its state as Empty. The saved context
+/// remains owned by that task generation, so restoring Ready is safe.
+fn wake_waiting_parent(
+    state: &mut SchedulerState,
+    parent_id: TaskId,
+    child_id: TaskId,
+) -> Option<(usize, bool)> {
+    if parent_id.slot >= state.task_count {
+        return None;
+    }
+    let parent = &mut state.tasks[parent_id.slot];
+    if parent.generation != parent_id.generation || parent.waiting_for != Some(child_id) {
+        return None;
+    }
+    let recovered_empty_state = parent.state == TaskState::Empty;
+    if matches!(parent.state, TaskState::Waiting | TaskState::Empty) {
+        parent.state = TaskState::Ready;
+        Some((parent.owner_cpu, recovered_empty_state))
+    } else {
+        None
+    }
 }
 
 extern "C" fn thread_trampoline(entry: ThreadEntry, argument: usize) -> ! {
@@ -1440,13 +1478,14 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 crate::serial_write_raw(b"\\r\\n");
             }
             if let Some(parent_id) = state.tasks[current].parent {
-                if parent_id.slot < state.task_count
-                    && state.tasks[parent_id.slot].generation == parent_id.generation
-                    && state.tasks[parent_id.slot].waiting_for == Some(exiting_id)
-                    && state.tasks[parent_id.slot].state == TaskState::Waiting
+                if let Some((owner_cpu, recovered_empty_state)) =
+                    wake_waiting_parent(state, parent_id, exiting_id)
                 {
-                    state.tasks[parent_id.slot].state = TaskState::Ready;
-                    parent_cpu_to_wake = Some(state.tasks[parent_id.slot].owner_cpu);
+                    parent_cpu_to_wake = Some(owner_cpu);
+                    #[cfg(feature = "smp-test-hooks")]
+                    if recovered_empty_state && crate::smp::tlb_ack_timeout_test_requested() {
+                        crate::serial_write_raw(b"SHINU_TLB_PARENT_EMPTY_RECOVERED\\r\\n");
+                    }
                 }
             }
 
