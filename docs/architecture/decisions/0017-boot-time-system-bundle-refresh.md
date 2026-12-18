@@ -28,7 +28,7 @@ The boot-time refresh follows these rules:
 1. Validate the bundle payload lengths and the existing destination/staging path types before making changes.
 2. Compare each managed destination byte-for-byte with the embedded payload. Leave identical files untouched.
 3. For each missing or different managed file, create or reopen a reserved staging file in the same directory as its destination, write the complete payload, read it back, and verify it byte-for-byte.
-4. Publish the verified staging file through the VFS publication state machine. Existing destinations are moved to a unique recovery backup before the new file is published; the old destination is restored if publication cannot complete safely. Ambiguous states fail closed and retain recovery artifacts.
+4. Publish the verified staging file through the VFS publication state machine. Existing destinations are moved to a unique recovery backup before the new file is published; the publication state machine attempts to restore the old destination if the new file cannot be published. If rollback cannot be verified, the boot fails closed and retains the surviving recovery artifacts.
 5. Publish the versioned bundle manifest last, after all managed payload files have been verified and published.
 6. Complete bootstrap before launching the user shell. A fatal filesystem, verification, or publication error returns to the kernel recovery console.
 
