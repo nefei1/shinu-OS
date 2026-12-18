@@ -167,6 +167,19 @@ mod tests {
     }
 
     #[test]
+    fn kernel_owned_temporary_files_are_not_accessible_to_user_processes() {
+        let mut entry = TemporaryFileEntry::<u64>::EMPTY;
+        entry.active = true;
+        entry.owner_pid = 0;
+        entry.identity = Some(7);
+
+        assert!(allows_open(&entry, 0, true, true));
+        assert!(!allows_open(&entry, 1, true, false));
+        assert!(!allows_open(&entry, 1, true, true));
+        assert!(!allows_open(&entry, 0, false, true));
+    }
+
+    #[test]
     fn recovery_artifacts_are_disowned_read_only_and_copyable_only_by_identity() {
         let entry = TemporaryFileEntry::recovery_artifact(b"/backup", Some(9)).unwrap();
         assert_eq!(entry.owner_pid, 0);
