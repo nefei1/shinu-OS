@@ -2178,6 +2178,10 @@ fn enqueue_user_task(
     power_capability: bool,
     stdio: StdioBindings,
 ) -> Result<(TaskId, Option<ProcessId>), SchedulerError> {
+    // Slot selection, generation assignment, parent linkage, and publication
+    // must be one SMP-serialized transaction. CLI alone protects only this CPU.
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
     let mut address_space = Some(address_space);
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
