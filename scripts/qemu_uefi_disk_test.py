@@ -313,6 +313,7 @@ def run_user_power_scenario(
          ("SHINU_USER_SHELL_READY",)),
         (("SHINU_USER_SHELL_READY",), "cd /bin/sh.elf",
          ("cd: unable to change directory (errno -20)", "shinu$ ")),
+        (("shinu$ ",), "pwd", ("\n/\n",)),
         (("shinu$ ",), "test pipe-resource-selftest",
          ("SHINU_PIPE_RESOURCE_SELFTEST_OK", "exit status: 0")),
         (("shinu$ ",), "capacity",
