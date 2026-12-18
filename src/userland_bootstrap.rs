@@ -90,7 +90,7 @@ pub enum InstallOutcome {
 #[derive(Clone, Copy)]
 pub enum InstallError {
     Conflict(&'static [u8]),
-    Filesystem(vfs::VfsError),
+    Filesystem,
     Verification(&'static [u8]),
     WriteFailed(&'static [u8]),
 }
@@ -114,7 +114,7 @@ fn directory_exists(path: &'static [u8]) -> Result<bool, InstallError> {
         }
         Err(error) if is_not_found(error) => Ok(false),
         Err(error) if is_path_type_conflict(error) => Err(InstallError::Conflict(path)),
-        Err(error) => Err(InstallError::Filesystem(error)),
+        Err(_) => Err(InstallError::Filesystem),
     }
 }
 
@@ -127,7 +127,7 @@ fn existing_file_matches(
         Err(error) if is_not_found(error) => Ok(None),
         Err(error) if is_path_type_conflict(error) => Err(InstallError::Conflict(path)),
         Err(vfs::VfsError::Jfs(jfs::Error::AlreadyExists)) => Err(InstallError::Conflict(path)),
-        Err(error) => Err(InstallError::Filesystem(error)),
+        Err(_) => Err(InstallError::Filesystem),
     }
 }
 
@@ -139,12 +139,12 @@ fn staging_path_is_file_or_missing(path: &'static [u8]) -> Result<(), InstallErr
         }
         Err(error) if is_not_found(error) => Ok(()),
         Err(error) if is_path_type_conflict(error) => Err(InstallError::Conflict(path)),
-        Err(error) => Err(InstallError::Filesystem(error)),
+        Err(_) => Err(InstallError::Filesystem),
     }
 }
 
 fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallError> {
-    file.refresh().map_err(InstallError::Filesystem)?;
+    file.refresh().map_err(|_| InstallError::Filesystem)?;
     if file.size() != expected.len() as u64 {
         return Ok(false);
     }
@@ -154,7 +154,7 @@ fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallEr
     let mut offset = 0usize;
     while offset < expected.len() {
         let requested = (expected.len() - offset).min(buffer.len());
-        let count = vfs::read(file, &mut buffer[..requested]).map_err(InstallError::Filesystem)?;
+        let count = vfs::read(file, &mut buffer[..requested]).map_err(|_| InstallError::Filesystem)?;
         if count == 0 || count > requested {
             return Ok(false);
         }
@@ -165,7 +165,7 @@ fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallEr
     }
 
     let mut extra = [0u8; 1];
-    Ok(vfs::read(file, &mut extra).map_err(InstallError::Filesystem)? == 0)
+    Ok(vfs::read(file, &mut extra).map_err(|_| InstallError::Filesystem)? == 0)
 }
 
 fn write_payload(
@@ -173,12 +173,12 @@ fn write_payload(
     path: &'static [u8],
     contents: &[u8],
 ) -> Result<(), InstallError> {
-    file.set_len(0).map_err(InstallError::Filesystem)?;
-    let written = vfs::write(file, contents).map_err(InstallError::Filesystem)?;
+    file.set_len(0).map_err(|_| InstallError::Filesystem)?;
+    let written = vfs::write(file, contents).map_err(|_| InstallError::Filesystem)?;
     if written != contents.len() {
         return Err(InstallError::WriteFailed(path));
     }
-    file.refresh().map_err(InstallError::Filesystem)?;
+    file.refresh().map_err(|_| InstallError::Filesystem)?;
     if !file_matches(file, contents)? {
         return Err(InstallError::Verification(path));
     }
@@ -199,12 +199,12 @@ fn install_file(entry: &BundleFile) -> Result<bool, InstallError> {
     let mut staging = match vfs::open(entry.stage_path) {
         Ok(file) => file,
         Err(error) if is_not_found(error) => {
-            vfs::create(entry.stage_path).map_err(InstallError::Filesystem)?
+            vfs::create(entry.stage_path).map_err(|_| InstallError::Filesystem)?
         }
         Err(error) if is_path_type_conflict(error) => {
             return Err(InstallError::Conflict(entry.stage_path));
         }
-        Err(error) => return Err(InstallError::Filesystem(error)),
+        Err(_) => return Err(InstallError::Filesystem),
     };
 
     if !file_matches(&mut staging, entry.contents)? {
@@ -212,9 +212,9 @@ fn install_file(entry: &BundleFile) -> Result<bool, InstallError> {
     }
     drop(staging);
 
-    vfs::rename(entry.stage_path, entry.path).map_err(InstallError::Filesystem)?;
+    vfs::rename(entry.stage_path, entry.path).map_err(|_| InstallError::Filesystem)?;
 
-    let mut installed = vfs::open(entry.path).map_err(InstallError::Filesystem)?;
+    let mut installed = vfs::open(entry.path).map_err(|_| InstallError::Filesystem)?;
     if !file_matches(&mut installed, entry.contents)? {
         return Err(InstallError::Verification(entry.path));
     }
@@ -229,7 +229,7 @@ fn ensure_directory(path: &'static [u8]) -> Result<bool, InstallError> {
         Ok(()) => Ok(true),
         Err(vfs::VfsError::Jfs(jfs::Error::AlreadyExists)) if directory_exists(path)? => Ok(false),
         Err(error) if is_path_type_conflict(error) => Err(InstallError::Conflict(path)),
-        Err(error) => Err(InstallError::Filesystem(error)),
+        Err(_) => Err(InstallError::Filesystem),
     }
 }
 
