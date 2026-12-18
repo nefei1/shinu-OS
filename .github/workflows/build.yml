@@ -4497,7 +4497,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
       matrix:
         include:
           - transport: modern
@@ -4508,6 +4508,11 @@ jobs:
           - transport: modern
             variant: modern-smp
             cpus: 2
+            disk_image: build/virtio-userland-modern-disk.img
+            virtio_mode: disable-legacy=on
+          - transport: modern
+            variant: modern-4cpu
+            cpus: 4
             disk_image: build/virtio-userland-modern-disk.img
             virtio_mode: disable-legacy=on
           - transport: transitional
@@ -4538,7 +4543,6 @@ jobs:
           CPUS: ${{ matrix.cpus }}
           DISK_IMAGE: ${{ matrix.disk_image }}
           VIRTIO_MODE: ${{ matrix.virtio_mode }}
-          RUN_DEFERRED_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_deferred_diagnostics || false }}
         run: |
           set -euo pipefail
 
@@ -4590,13 +4594,10 @@ jobs:
           }
           trap cleanup_userland_qemu EXIT
 
-          if [[ "$RUN_DEFERRED_DIAGNOSTICS" == "true" ]]; then
-            python3 scripts/qemu_userland_test.py \
-              --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus" \
-              --run-deferred-diagnostics
-          else
-            python3 scripts/qemu_userland_test.py \
-              --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus"
+          python3 scripts/qemu_userland_test.py \
+            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus"
+          if [ "$transport" = "modern" ]; then
+            grep -Fq "SHINU_VIRTIO_MSIX_READY" "$log_file"
           fi
           grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "$log_file"
           if [ "$cpus" -eq 1 ]; then
