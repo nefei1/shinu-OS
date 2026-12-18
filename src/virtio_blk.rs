@@ -862,6 +862,13 @@ fn reset_active_device_and_verify_dma_reclaimed_for_test() -> bool {
         snapshot
     };
 
+    if addresses[..page_count]
+        .iter()
+        .any(|&address| memory::page_is_reclaimed_for_test(address))
+    {
+        return false;
+    }
+
     let retired = {
         let _guard = DeviceLockGuard::acquire();
         unsafe { (*DEVICE.0.get()).take() }
