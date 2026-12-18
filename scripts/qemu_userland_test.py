@@ -121,8 +121,8 @@ def last_background_pid(path: Path) -> int:
     return int(matches[-1])
 
 
-def userland_package_version() -> str:
-    manifest = Path(__file__).resolve().parents[1] / "userland" / "Cargo.toml"
+def kernel_package_version() -> str:
+    manifest = Path(__file__).resolve().parents[1] / "Cargo.toml"
     with manifest.open("rb") as source:
         return tomllib.load(source)["package"]["version"]
 
@@ -427,7 +427,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(
             args.log,
-            (f"Shinu OS v{userland_package_version()} | x86-64", "PID: ", "online CPUs: "),
+            (f"Shinu OS v{kernel_package_version()} | x86-64", "PID: ", "online CPUs: "),
             args.timeout,
         )
 
