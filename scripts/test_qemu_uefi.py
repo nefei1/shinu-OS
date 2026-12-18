@@ -68,6 +68,26 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("-no-reboot", command)
         self.assertNotIn("-no-shutdown", command)
 
+    def test_interactive_guest_reboot_is_not_disabled(self):
+        command = qemu_uefi.build_command(
+            "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+            Path("OVMF_VARS.fd"), "512M", allow_guest_reboot=True,
+        )
+        self.assertNotIn("-no-reboot", command)
+        self.assertNotIn("-no-shutdown", command)
+
+    def test_interactive_iso_guest_reboot_is_not_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            iso = Path(directory) / "shinu.iso"
+            iso.write_bytes(b"iso")
+            command = qemu_uefi.build_command(
+                "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
+                Path("OVMF_VARS.fd"), "512M", iso=iso,
+                allow_guest_reboot=True,
+            )
+        self.assertNotIn("-no-reboot", command)
+        self.assertNotIn("-no-shutdown", command)
+
     def test_hybrid_iso_command_selects_cdrom_under_ovmf(self):
         with tempfile.TemporaryDirectory() as directory:
             iso = Path(directory) / "shinu.iso"
@@ -92,9 +112,12 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("scripts/qemu_uefi.py", uefi_target)
         self.assertIn("--iso", uefi_target)
         self.assertIn("--display", uefi_target)
+        self.assertIn("--allow-guest-reboot", uefi_target)
         self.assertNotIn("$(QEMU) -machine", uefi_target)
         self.assertIn("$(QEMU) -machine", bios_target)
         self.assertIn("-cdrom $(ISO_IMAGE)", bios_target)
+        disk_target = makefile.split("\\nrun-disk:", 1)[1].split("\\n# The normal interactive ISO", 1)[0]
+        self.assertIn("--allow-guest-reboot", disk_target)
 
     def test_hybrid_iso_must_be_a_regular_file(self):
         with tempfile.TemporaryDirectory() as directory:
