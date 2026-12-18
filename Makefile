@@ -52,6 +52,8 @@ EXCEPTION_TEST_LIMINE_CONFIG ?= limine-exception-test.conf
 VIRTIO_FAULT_ISO_ROOT ?= build/virtio-fault-test-iso-root
 VIRTIO_FAULT_ISO_IMAGE ?= build/shinu-virtio-fault-test.iso
 VIRTIO_FAULT_LIMINE_CONFIG ?= limine-virtio-fault-test.conf
+VIRTIO_USERLAND_TEST_ISO_ROOT ?= build/virtio-userland-test-iso-root
+VIRTIO_USERLAND_TEST_ISO_IMAGE ?= build/shinu-virtio-blk-test.iso
 ISO_ROOT ?= build/iso-root
 ISO_IMAGE ?= build/shinu.iso
 LIMINE_CONFIG ?= limine.conf
@@ -62,7 +64,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image exception-test-image virtio-fault-test-image qemu-disk install-disk run run-bios run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image exception-test-image virtio-fault-test-image virtio-userland-test-image qemu-disk install-disk run run-bios run-disk clean
 
 all: image
 
@@ -177,6 +179,29 @@ virtio-fault-test-image: smp-timeout-test-image
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		$(VIRTIO_FAULT_ISO_ROOT) -o $(VIRTIO_FAULT_ISO_IMAGE)
 	$(LIMINE_DIR)/bin/limine bios-install $(VIRTIO_FAULT_ISO_IMAGE)
+
+# Build the userland integration image with the isolated smp-test-hooks
+# kernel. This keeps fault-injection entry points out of normal artifacts while
+# allowing QEMU integration to exercise allocator and VirtIO failure paths.
+virtio-userland-test-image: userland-test limine
+	SHINU_USERLAND_NORMAL_BIN_DIR="$(USERLAND_TEST_BIN_DIR)" \
+	CARGO_TARGET_DIR="$(abspath $(SMP_TIMEOUT_TARGET_DIR))" \
+	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
+	rm -rf $(VIRTIO_USERLAND_TEST_ISO_ROOT)
+	mkdir -p $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine $(VIRTIO_USERLAND_TEST_ISO_ROOT)/EFI/BOOT
+	cp $(SMP_TIMEOUT_KERNEL) $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/shinu-kernel
+	cp limine-virtio-blk-test.conf $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/common-bios/limine-bios.sys $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-bios-cd.bin $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/limine-uefi-cd.bin $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine/
+	cp $(LIMINE_DIR)/bin/BOOTX64.EFI $(VIRTIO_USERLAND_TEST_ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		$(VIRTIO_USERLAND_TEST_ISO_ROOT) -o $(VIRTIO_USERLAND_TEST_ISO_IMAGE)
+	$(LIMINE_DIR)/bin/limine bios-install $(VIRTIO_USERLAND_TEST_ISO_IMAGE)
 
 # This image uses a separate kernel target and the qemu-self-test userland
 # bundle. Normal kernel/userland/image outputs never include fault entry points.
