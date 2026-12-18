@@ -309,8 +309,10 @@ def run_user_power_scenario(
     name: str, cpus: int, timeout: float, iso: Path | None = None,
     run_deferred_diagnostics: bool = False,
 ) -> str:
-    rename_source = f"/var/lib/shinu/{name}-rename-source.txt"
-    rename_target = f"/var/lib/shinu/{name}-rename-target.txt"
+    # This QEMU test uses a bounded shell input line; each scenario has
+    # an isolated disk, so short root paths avoid overflowing that line.
+    rename_source = "/rs"
+    rename_target = "/rt"
     steps = [
         (("Enter size in whole GiB",), "1",
          ("Type 'yes' to commit partition metadata and format",)),
