@@ -2678,7 +2678,8 @@ pub fn change_directory(input: &[u8]) -> Result<(), CwdError> {
         open_handle_abi::ACCESS_READ,
     ).map_err(|error| match error {
         vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)
-        | vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory) => CwdError::NotDirectory,
+        | vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory)
+        | vfs::VfsError::Jfs(crate::jfs::Error::NotDirectory) => CwdError::NotDirectory,
         other => CwdError::Vfs(other),
     })?;
     drop(directory);
@@ -2811,7 +2812,8 @@ pub fn rename_user_path(source: &[u8], destination: &[u8]) -> Result<(), UserFil
 
     let is_directory = match vfs::directory_identity(from) {
         Ok(_) => true,
-        Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => false,
+        Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory))
+        | Err(vfs::VfsError::Jfs(crate::jfs::Error::NotDirectory)) => false,
         Err(error) => return Err(UserFileError::Vfs(error)),
     };
     if is_directory {
