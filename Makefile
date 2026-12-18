@@ -301,7 +301,7 @@ run: image qemu-disk
 	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
 		--vars-image "$(OVMF_VARS_IMAGE)" --iso "$(ISO_IMAGE)" \
 		--qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" --cpus "$(QEMU_CPUS)" \
-		--display "$(QEMU_DISPLAY)" \
+		--display "$(QEMU_DISPLAY)" --allow-guest-reboot \
 		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
 		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
 
