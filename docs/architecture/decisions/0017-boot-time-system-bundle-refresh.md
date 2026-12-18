@@ -34,7 +34,7 @@ The boot-time refresh follows these rules:
 
 The refresh runs only for a mounted JFS root. FAT32 compatibility roots retain their existing behavior.
 
-The ownership boundary is explicit: files listed in the embedded bundle are system-owned and may be replaced on every boot, including locally modified copies. The bootstrap never enumerates or recursively rewrites /bin, /etc, /var, or any other directory; it touches only the fixed managed paths and their reserved staging/recovery siblings. User-created files outside that list, including persistent data under /var/lib/shinu, are preserved.
+The ownership boundary is explicit: files listed in the embedded bundle are system-owned and may be replaced on every boot, including locally modified copies. The bootstrap never enumerates or recursively rewrites /bin, /etc, /var, or any other directory; it touches only the fixed managed paths and their reserved staging/recovery siblings. The reserved bootstrap metadata files are /var/lib/shinu/installer/manifest and /var/lib/shinu/installer/manifest.stage. Other user-created files outside those fixed payload, metadata, staging, and recovery paths—including persistent data such as /var/lib/shinu/persist—are preserved.
 
 The booted kernel image is the source of truth. Booting an older kernel image intentionally restores that image's older managed userland payload. This mechanism does not update the kernel, firmware boot files, or any other image artifact, and it does not download updates from a network.
 
