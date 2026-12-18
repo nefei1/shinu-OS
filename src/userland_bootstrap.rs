@@ -167,8 +167,8 @@ fn file_matches(file: &mut vfs::File, expected: &[u8]) -> Result<bool, InstallEr
     let mut offset = 0usize;
     while offset < expected.len() {
         let requested = (expected.len() - offset).min(buffer.len());
-        let count = vfs::read(file, &mut buffer[..requested])
-            .map_err(|_| InstallError::Filesystem)?;
+        let count =
+            vfs::read(file, &mut buffer[..requested]).map_err(|_| InstallError::Filesystem)?;
         if count == 0 || count > requested {
             return Ok(false);
         }
@@ -227,12 +227,8 @@ fn install_file(entry: &BundleFile, force_publish: bool) -> Result<bool, Install
     drop(staging);
 
     let mut publication = crate::temporary_file_abi::TemporaryPublicationResult::empty();
-    vfs::publish_temporary_file_for_kernel(
-        entry.stage_path,
-        entry.path,
-        &mut publication,
-    )
-    .map_err(|_| InstallError::Filesystem)?;
+    vfs::publish_temporary_file_for_kernel(entry.stage_path, entry.path, &mut publication)
+        .map_err(|_| InstallError::Filesystem)?;
     match publication.outcome {
         crate::temporary_file_abi::PUBLICATION_PUBLISHED
         | crate::temporary_file_abi::PUBLICATION_PUBLISHED_WITH_BACKUP => {}
@@ -272,16 +268,19 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
 
     let mut files_need_update = [false; SYSTEM_FILES.len()];
     for (index, entry) in SYSTEM_FILES.iter().enumerate() {
-        files_need_update[index] =
-            !matches!(existing_file_matches(entry.path, entry.contents)?, Some(true));
+        files_need_update[index] = !matches!(
+            existing_file_matches(entry.path, entry.contents)?,
+            Some(true)
+        );
         if files_need_update[index] {
             staging_path_is_file_or_missing(entry.stage_path)?;
         }
     }
 
-    let state_needs_update =
-        !matches!(existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)?, Some(true))
-            || files_need_update.iter().any(|needs_update| *needs_update);
+    let state_needs_update = !matches!(
+        existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)?,
+        Some(true)
+    ) || files_need_update.iter().any(|needs_update| *needs_update);
     if state_needs_update {
         staging_path_is_file_or_missing(STATE_STAGE_PATH)?;
     }
