@@ -2268,25 +2268,55 @@ fn pipe_resource_self_test() -> i64 {
         if result != -9 || shinu_userland::close(write_fd) != 0 { return 221; }
     }
 
-    let mut file_descriptors = [0u64; 8];
-    for descriptor in &mut file_descriptors {
-        let opened = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
-        if opened < 3 {
-            for opened in file_descriptors.iter().copied() {
-                if opened >= 3 { let _ = shinu_userland::close(opened); }
+    // Three pipes consume six of the eight process-local descriptor slots.
+    // One regular file consumes the seventh, leaving exactly one slot: creating
+    // another pipe must fail atomically because it needs two descriptors.
+    let mut descriptor_pressure_pipes = [(0u64, 0u64); 3];
+    for index in 0..descriptor_pressure_pipes.len() {
+        match shinu_userland::pipe_create() {
+            Ok(pair) => descriptor_pressure_pipes[index] = pair,
+            Err(error) => {
+                write_debug_i64(b"pipe-selftest descriptor-pressure pipe=", error);
+                for (read_fd, write_fd) in descriptor_pressure_pipes.iter().copied() {
+                    if read_fd != 0 { let _ = shinu_userland::close(read_fd); }
+                    if write_fd != 0 { let _ = shinu_userland::close(write_fd); }
+                }
+                return 223;
             }
-            return 223;
         }
-        *descriptor = opened as u64;
     }
-    if shinu_userland::pipe_create() != Err(-12) {
-        for descriptor in file_descriptors.iter().copied() {
-            let _ = shinu_userland::close(descriptor);
+
+    let file_descriptor = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
+    if file_descriptor < 3 {
+        write_debug_i64(b"pipe-selftest descriptor-pressure open=", file_descriptor);
+        for (read_fd, write_fd) in descriptor_pressure_pipes {
+            let _ = shinu_userland::close(read_fd);
+            let _ = shinu_userland::close(write_fd);
         }
         return 224;
     }
-    for descriptor in file_descriptors {
-        if shinu_userland::close(descriptor) != 0 { return 225; }
+
+    let extra_pipe = shinu_userland::pipe_create();
+    if extra_pipe != Err(-12) {
+        if let Ok((read_fd, write_fd)) = extra_pipe {
+            let _ = shinu_userland::close(read_fd);
+            let _ = shinu_userland::close(write_fd);
+        }
+        let _ = shinu_userland::close(file_descriptor as u64);
+        for (read_fd, write_fd) in descriptor_pressure_pipes {
+            let _ = shinu_userland::close(read_fd);
+            let _ = shinu_userland::close(write_fd);
+        }
+        return 225;
+    }
+
+    if shinu_userland::close(file_descriptor as u64) != 0 {
+        return 226;
+    }
+    for (read_fd, write_fd) in descriptor_pressure_pipes {
+        if shinu_userland::close(read_fd) != 0 || shinu_userland::close(write_fd) != 0 {
+            return 227;
+        }
     }
 
     let _ = write_all(STDOUT, b"SHINU_PIPE_RESOURCE_SELFTEST_OK\n");
