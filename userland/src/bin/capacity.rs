@@ -5,6 +5,39 @@ use shinu_userland::{spawn, spawn_with_options, wait, write_all, STDERR, STDOUT}
 
 const MAX_CHILDREN: usize = 8;
 
+fn write_debug_i64(label: &[u8], value: i64) {
+    let mut buffer = [0u8; 64];
+    let mut length = 0usize;
+    for byte in label {
+        if length == buffer.len() { break; }
+        buffer[length] = *byte;
+        length += 1;
+    }
+    let mut magnitude = value.unsigned_abs();
+    if value < 0 && length < buffer.len() {
+        buffer[length] = b'-';
+        length += 1;
+    }
+    let mut reverse = [0u8; 20];
+    let mut digits = 0usize;
+    loop {
+        reverse[digits] = b'0' + (magnitude % 10) as u8;
+        digits += 1;
+        magnitude /= 10;
+        if magnitude == 0 { break; }
+    }
+    for index in 0..digits {
+        if length == buffer.len() { break; }
+        buffer[length] = reverse[digits - index - 1];
+        length += 1;
+    }
+    if length < buffer.len() {
+        buffer[length] = b'\\n';
+        length += 1;
+    }
+    let _ = write_all(STDERR, &buffer[..length]);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     let argv0 = b"test\0";
