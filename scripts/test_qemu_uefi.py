@@ -84,6 +84,18 @@ class QemuUefiTests(unittest.TestCase):
         self.assertNotIn("-no-reboot", command)
         self.assertIn("-no-shutdown", command)
 
+    def test_make_run_defaults_to_uefi_and_preserves_explicit_bios_path(self):
+        makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
+        uefi_target = makefile.split("\nrun:", 1)[1].split("\nrun-bios:", 1)[0]
+        bios_target = makefile.split("\nrun-bios:", 1)[1].split("\nclean:", 1)[0]
+
+        self.assertIn("scripts/qemu_uefi.py", uefi_target)
+        self.assertIn("--iso", uefi_target)
+        self.assertIn("--display", uefi_target)
+        self.assertNotIn("$(QEMU) -machine", uefi_target)
+        self.assertIn("$(QEMU) -machine", bios_target)
+        self.assertIn("-cdrom $(ISO_IMAGE)", bios_target)
+
     def test_hybrid_iso_must_be_a_regular_file(self):
         with tempfile.TemporaryDirectory() as directory:
             iso = Path(directory) / "missing.iso"
