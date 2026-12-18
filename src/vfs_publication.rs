@@ -6,13 +6,6 @@ pub enum PathState<Identity> {
 }
 
 impl<Identity: Copy> PathState<Identity> {
-    pub fn identity(self) -> Option<Identity> {
-        match self {
-            Self::Present(identity) => Some(identity),
-            Self::Absent | Self::Unknown => None,
-        }
-    }
-
     pub fn is_absent(self) -> bool {
         matches!(self, Self::Absent)
     }
