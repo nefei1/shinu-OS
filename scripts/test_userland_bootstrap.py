@@ -123,6 +123,31 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
         ):
             self.assertIn(destination, source)
 
+    def test_boot_refreshes_only_managed_system_files_through_vfs_publication(self) -> None:
+        source = (ROOT / "src/userland_bootstrap.rs").read_text()
+        vfs = (ROOT / "src/vfs.rs").read_text()
+
+        self.assertIn('"format=2\\n"', source)
+        self.assertIn('"version="', source)
+        self.assertIn('"USERLAND_BUNDLE_FORMAT=\\\"2\\\"\\n"', source)
+        self.assertIn("open_or_create_kernel_temporary", source)
+        self.assertIn("publish_temporary_file_for_kernel", source)
+        self.assertIn("PUBLICATION_RECOVERY_REQUIRED", vfs)
+
+        for stage, destination in (
+            ("/etc/.shinu-os-release.stage", "/etc/os-release"),
+            ("/bin/.shinu-sh.elf.stage", "/bin/sh.elf"),
+            ("/bin/.shinu-test.elf.stage", "/bin/test.elf"),
+            ("/bin/.shinu-capacity.elf.stage", "/bin/capacity.elf"),
+            ("/bin/.shinu-fault.elf.stage", "/bin/fault.elf"),
+            ("/bin/.shinu-edit.elf.stage", "/bin/edit.elf"),
+        ):
+            self.assertIn(f'stage_path: b"{stage}"', source)
+            self.assertIn(f'path: b"{destination}"', source)
+
+        self.assertIn("state_needs_update", source)
+        self.assertIn("// The state manifest is deliberately published last.", source)
+
     def test_tlb_fault_entry_point_is_confined_to_test_userland(self) -> None:
         makefile = (ROOT / "Makefile").read_text()
         test_source = (ROOT / "userland/src/bin/test.rs").read_text()
