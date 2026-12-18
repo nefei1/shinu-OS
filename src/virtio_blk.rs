@@ -906,7 +906,7 @@ pub fn request_fault_injection_self_test() -> bool {
     {
         return false;
     }
-    crate::serial_write(b"SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK\\r\\n");
+    crate::serial_write(b"SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK\r\n");
 
     FORCE_INVALID_COMPLETION_ID_FOR_TEST.store(true, Ordering::Release);
     let invalid_completion = read_sectors(0, &mut output);
@@ -921,7 +921,7 @@ pub fn request_fault_injection_self_test() -> bool {
     {
         return false;
     }
-    crate::serial_write(b"SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK\\r\\n");
+    crate::serial_write(b"SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK\r\n");
     true
 }
 
