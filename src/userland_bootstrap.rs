@@ -204,7 +204,12 @@ fn install_file(entry: &BundleFile, force_publish: bool) -> Result<bool, Install
         return Err(InstallError::Verification(entry.path));
     }
 
-    if !force_publish && matches!(existing_file_matches(entry.path, entry.contents)?, Some(true)) {
+    if !force_publish
+        && matches!(
+            existing_file_matches(entry.path, entry.contents)?,
+            Some(true)
+        )
+    {
         return Ok(false);
     }
 
