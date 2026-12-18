@@ -139,8 +139,13 @@ jobs:
         run: |
           set -euo pipefail
           cargo +nightly-2026-06-07 generate-lockfile --manifest-path Cargo.toml
-          cargo +nightly-2026-06-07 generate-lockfile --manifest-path userland/Cargo.toml
-          git diff --exit-code -- Cargo.lock userland/Cargo.lock
+          git diff --exit-code -- Cargo.lock
+
+          userland_tmp="$(mktemp -d)"
+          trap 'rm -rf "$userland_tmp"' EXIT
+          cp userland/Cargo.toml "$userland_tmp/Cargo.toml"
+          cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$userland_tmp/Cargo.toml"
+          diff -u "$userland_tmp/Cargo.lock" userland/Cargo.lock
 
       - name: Check formatting of new Rust modules
         run: |
