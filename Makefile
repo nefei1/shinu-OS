@@ -62,7 +62,7 @@ USERLAND_NORMAL_BIN_DIR := $(USERLAND_NORMAL_TARGET_DIR)/$(RUST_TARGET)/release
 USERLAND_TEST_TARGET_DIR_ABS := $(abspath $(USERLAND_TEST_TARGET_DIR))
 USERLAND_TEST_BIN_DIR := $(USERLAND_TEST_TARGET_DIR_ABS)/$(RUST_TARGET)/release
 
-.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image exception-test-image virtio-fault-test-image qemu-disk install-disk run run-disk clean
+.PHONY: all kernel userland userland-test validate-userland limine image smp-timeout-test-image power-test-image exception-test-image virtio-fault-test-image qemu-disk install-disk run run-bios run-disk clean
 
 all: image
 
