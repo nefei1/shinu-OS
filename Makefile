@@ -18,6 +18,7 @@ LIMINE_READELF_FOR_TARGET ?= $(shell if command -v llvm-readelf >/dev/null 2>&1;
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
 QEMU_CPUS ?= 1
+QEMU_DISPLAY ?= default
 QEMU_DISK_IMAGE ?= .local/shinu-qemu-disk.img
 QEMU_DISK_SIZE_GIB ?= 8
 QEMU_ESP_SIZE_MIB ?= 512
