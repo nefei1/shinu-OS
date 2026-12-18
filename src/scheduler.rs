@@ -369,13 +369,13 @@ fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
 }
 
-fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize {
+fn choose_owner_cpu(state: &mut SchedulerState, _parent: Option<TaskId>) -> usize {
     // The initial shell is launched by the kernel bootstrap, so it has no
     // user-process parent whose per-task test placement request can be used.
     // In the dedicated TLB-timeout fixture, keep that top-level shell on the
     // BSP; the test child is explicitly placed on a remote AP afterwards.
     #[cfg(feature = "smp-test-hooks")]
-    if parent.is_none() && crate::smp::tlb_ack_timeout_test_requested() {
+    if _parent.is_none() && crate::smp::tlb_ack_timeout_test_requested() {
         let bsp = 0;
         if crate::smp::scheduler_online(bsp) && !crate::smp::cpu_failed(bsp) {
             return bsp;
@@ -383,7 +383,7 @@ fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize
     }
 
     #[cfg(feature = "smp-test-hooks")]
-    if let Some(parent_id) = parent {
+    if let Some(parent_id) = _parent {
         if parent_id.slot < state.task_count
             && state.tasks[parent_id.slot].generation == parent_id.generation
         {
@@ -669,6 +669,7 @@ fn interrupts_are_disabled() -> bool {
     flags & (1 << 9) == 0
 }
 
+#[cfg(feature = "smp-test-hooks")]
 fn task_stack_guard_intact(task: &Task) -> bool {
     task.stack_guard.0.iter().all(|byte| *byte == TASK_STACK_GUARD_BYTE)
 }
@@ -2478,12 +2479,6 @@ pub fn spawn_initial_shell_elf(
     }
 }
 
-/// Starts a child while retaining validated pipe endpoints as its stdin/stdout.
-pub fn spawn_child_elf_with_stdio(
-    bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
-) -> Result<ProcessId, SchedulerError> {
-    spawn_child_elf_with_options(bytes, argv, stdin_read_fd, stdout_write_fd, false)
-}
 
 pub fn spawn_child_elf_with_options(
     bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
