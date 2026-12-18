@@ -869,8 +869,6 @@ fn map_runtime_descriptors(
     Ok(())
 }
 
-type SetVirtualAddressMap = unsafe extern "efiapi" fn(usize, usize, u32, *mut u8) -> usize;
-
 fn prepare_virtual_map(
     bytes: &[u8],
     descriptor_size: usize,
