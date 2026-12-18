@@ -75,6 +75,7 @@ impl VirtioLifecycle {
         Ok(RequestProgress::Pending)
     }
 
+    #[cfg(test)]
     pub const fn failure(&self) -> Option<RequestFailure> {
         self.failure
     }

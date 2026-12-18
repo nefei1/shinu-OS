@@ -8,7 +8,8 @@ Shinu targets x86-64 and uses a freestanding Rust no_std kernel. Limine supplies
 
 Supported development paths:
 
-- **ISO-first:** make run builds the hybrid BIOS/UEFI development and recovery ISO, attaches the persistent QEMU disk, and selects the ISO first (-boot order=d). This remains the primary development and recovery path.
+- **ISO-first:** make run builds the hybrid BIOS/UEFI development and recovery ISO, attaches the persistent QEMU disk, and boots the ISO first under OVMF. This is the primary interactive development path and enables guest UEFI reboot/shutdown.
+- **Legacy BIOS compatibility:** make run-bios boots the same hybrid ISO under SeaBIOS. UEFI Runtime Services are absent on this path, so guest reboot/shutdown remain intentionally unsupported.
 - **Direct UEFI disk boot:** make run-disk installs the Limine EFI application, kernel, and configuration into the EFI System Partition (ESP) of the configured regular-file QEMU disk image, then starts OVMF with that disk as the only boot medium.
 
 The direct-disk boot chain is UEFI firmware → /EFI/BOOT/BOOTX64.EFI → Limine → /boot/limine/limine.conf → /boot/shinu-kernel. The Limine configuration loads the kernel through boot():/boot/shinu-kernel.
@@ -24,7 +25,7 @@ The installer in scripts/qemu_esp.py validates the disk image, GPT, ESP geometry
 
 Direct disk boot is currently supported only for UEFI x86-64 under QEMU/OVMF using the configured regular-file image. CI also boots the hybrid ISO under OVMF with a separate writable data disk. These are emulator boot paths only; physical-disk installation, direct BIOS disk boot, Secure Boot, TPM measured boot, firmware key management, and hardware validation are not provided.
 
-Startup selects one typed outcome for storage discovery, provisioning, userland bootstrap, and user-shell startup. An unavailable device, missing root, invalid partition table, failed JFS/FAT32 mount, incomplete provisioning, fatal bootstrap failure, or invalid/missing user shell returns to the kernel-owned recovery console with a stable `SHINU_RECOVERY_REASON` marker. Existing damaged volumes are not treated as blank disks and are never automatically reformatted. A user-modified bundle conflict is preserved; the existing user shell is still validated independently before it may start.
+Startup selects one typed outcome for storage discovery, provisioning, userland bootstrap, and user-shell startup. An unavailable device, missing root, invalid partition table, failed JFS/FAT32 mount, incomplete provisioning, fatal bootstrap failure, or invalid/missing user shell returns to the kernel-owned recovery console with a stable `SHINU_RECOVERY_REASON` marker. Existing damaged volumes are not treated as blank disks and are never automatically reformatted. On every normal boot with a mounted JFS root, the kernel refreshes the explicitly managed system files from the bundle embedded in the kernel image that was booted. Each changed file is staged beside its destination, read back and verified, then published through the VFS replacement state machine; the bundle manifest is published last and the completed refresh is durably flushed before startup continues. Only the fixed managed payloads and reserved bootstrap metadata/staging/recovery paths are touched; unrelated files and persistent user data remain on JFS. Edits to managed system files are intentionally replaced by the booted image. FAT32 compatibility roots do not run this bootstrap refresh. See [ADR 0017](decisions/0017-boot-time-system-bundle-refresh.md).
 
 See [ADR 0003](decisions/0003-efi-system-partition-and-jfs-root.md), [ADR 0004](decisions/0004-userland-bootstrap.md), and [ADR 0005](decisions/0005-uefi-disk-boot.md).
 

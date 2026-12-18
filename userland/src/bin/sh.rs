@@ -21,6 +21,7 @@ struct ShellBuffers {
     pipeline_arguments: [[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
     argument_counts: [usize; runtime::MAX_PIPE_COMMANDS],
     path: [u8; PATH_CAPACITY],
+    #[cfg(feature = "qemu-self-test")]
     directory_buffer: [u8; runtime::MAX_GETDENTS_BUFFER],
 }
 
@@ -32,6 +33,7 @@ impl ShellBuffers {
             pipeline_arguments: [[core::ptr::null(); MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
             argument_counts: [0; runtime::MAX_PIPE_COMMANDS],
             path: [0; PATH_CAPACITY],
+            #[cfg(feature = "qemu-self-test")]
             directory_buffer: [0; runtime::MAX_GETDENTS_BUFFER],
         }
     }
@@ -281,7 +283,9 @@ fn execute_clear() {
 }
 
 fn execute_sysinfo() {
-    let _ = runtime::write_all(STDOUT, b"Shinu OS | x86-64\nPID: ");
+    let _ = runtime::write_all(STDOUT, b"Shinu OS v");
+    let _ = runtime::write_all(STDOUT, env!("SHINU_OS_VERSION").as_bytes());
+    let _ = runtime::write_all(STDOUT, b" | x86-64\nPID: ");
     write_unsigned_to(STDOUT, runtime::getpid() as u64);
     let _ = runtime::write_all(STDOUT, b" | CPU: ");
     write_unsigned_to(STDOUT, runtime::current_cpu_id() as u64);

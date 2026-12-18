@@ -1,6 +1,6 @@
 # ADR 0004: Built-in userland bundle and first-boot JFS installation
 
-- **Status:** accepted
+- **Status:** superseded by [ADR 0017](0017-boot-time-system-bundle-refresh.md)
 - **Date:** 2026-12-13
 
 ## Context

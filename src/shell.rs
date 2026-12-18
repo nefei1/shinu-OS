@@ -2962,7 +2962,7 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
                 BootstrapStartupOutcome::Failed
             }
-            Err(crate::userland_bootstrap::InstallError::Filesystem(_)) => {
+            Err(crate::userland_bootstrap::InstallError::Filesystem) => {
                 serial_write(b"Userland bootstrap filesystem operation failed; entering kernel recovery shell.\r\n");
                 serial_write(b"SHINU_USERLAND_BOOTSTRAP_FAILED\r\n");
                 BootstrapStartupOutcome::Failed

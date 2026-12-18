@@ -78,10 +78,7 @@ pub fn reserve_slot_except<Identity: Copy>(
         .position(|(index, entry)| !excluded.contains(&index) && !entry.active)
 }
 
-pub fn any_active_entry<Identity: Copy>(entries: &[TemporaryFileEntry<Identity>]) -> bool {
-    entries.iter().any(|entry| entry.active)
-}
-
+#[cfg(test)]
 pub fn blocks_file_mutation<Identity: Copy + PartialEq>(
     entries: &[TemporaryFileEntry<Identity>],
     path: &[u8],
@@ -167,6 +164,19 @@ mod tests {
         assert!(!allows_open(&entry, 42, false, false));
         entry.quarantined = true;
         assert!(!allows_open(&entry, 42, true, false));
+    }
+
+    #[test]
+    fn kernel_owned_temporary_files_are_not_accessible_to_user_processes() {
+        let mut entry = TemporaryFileEntry::<u64>::EMPTY;
+        entry.active = true;
+        entry.owner_pid = 0;
+        entry.identity = Some(7);
+
+        assert!(allows_open(&entry, 0, true, true));
+        assert!(!allows_open(&entry, 1, true, false));
+        assert!(!allows_open(&entry, 1, true, true));
+        assert!(!allows_open(&entry, 0, false, true));
     }
 
     #[test]

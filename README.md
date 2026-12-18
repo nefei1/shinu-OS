@@ -50,11 +50,19 @@ cd shinu-OS
 make run
 ~~~
 
-This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts QEMU with the ISO selected as the first boot device. A persistent sparse raw disk image is attached as the writable storage device. By default it is an 8 GiB image at .local/shinu-qemu-disk.img with a 512 MiB FAT32 EFI System Partition; the remaining space is available for JFS root provisioning.
+This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts QEMU under **OVMF (UEFI)** with the ISO selected as the first boot device. This is the standard interactive workflow and supports guest `reboot` and `poweroff`. A persistent sparse raw disk image is attached as the writable storage device. By default it is an 8 GiB image at .local/shinu-qemu-disk.img with a 512 MiB FAT32 EFI System Partition; the remaining space is available for JFS root provisioning.
 
 On the first boot, Shinu displays the proposed JFS partition range and asks for explicit confirmation before creating the root volume. After provisioning, the JFS filesystem and installed userland persist across subsequent runs. make clean removes build outputs but preserves .local/.
 
-The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and builds it under tools/limine-12.11.3/; this generated directory is not committed. The UEFI build requires clang and lld.
+The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and builds it under tools/limine-12.11.3/; this generated directory is not committed. The UEFI build requires clang and lld. OVMF CODE/VARS firmware files are auto-discovered from the standard system directories; override them with `OVMF_CODE` and `OVMF_VARS_TEMPLATE` when needed.
+
+### Legacy BIOS compatibility boot
+
+~~~bash
+make run-bios
+~~~
+
+This explicitly starts the hybrid ISO under SeaBIOS. It is useful for BIOS compatibility checks, but UEFI Runtime Services are unavailable, so `reboot` and `poweroff` correctly report that they are unsupported on this boot path. Use `make run` or `make run-disk` when testing guest reboot and shutdown.
 
 ## Direct UEFI boot from the QEMU disk
 
@@ -62,7 +70,7 @@ The first build downloads the SHA-256-pinned Limine v12.11.3 source archive and 
 make run-disk
 ~~~
 
-make install-disk builds the normal userland and kernel, validates the configured regular-file disk image and its FAT32 ESP, then installs the Limine EFI application, kernel, and configuration into the ESP. make run-disk starts OVMF with that disk as the only boot medium; it does not attach an ISO.
+make install-disk builds the normal userland and kernel, validates the configured regular-file disk image and its FAT32 ESP, then installs the Limine EFI application, kernel, and configuration into the ESP. make run-disk starts OVMF with that disk as the only boot medium and an interactive display; it does not attach an ISO.
 
 The ESP contains firmware boot files only. Shinu's kernel provisions and mounts the separate JFS root partition; the installer does not format or modify JFS. This workflow is currently verified with QEMU/OVMF and a regular-file disk image. It is **not** a physical-disk installer.
 
@@ -87,6 +95,7 @@ The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOW
 | QEMU_ESP_SIZE_MIB | 512 | ESP size used only when creating a new image |
 | QEMU | qemu-system-x86_64 | QEMU executable |
 | QEMU_MEMORY | 512M | Guest memory |
+| QEMU_DISPLAY | default | QEMU display backend; `default` selects the host default |
 | OVMF_CODE | auto-discovered | OVMF read-only firmware image |
 | OVMF_VARS_TEMPLATE | auto-discovered | Matching OVMF variable-store template |
 | OVMF_VARS_IMAGE | .local/shinu-ovmf-vars.fd | Persistent writable OVMF variable store |

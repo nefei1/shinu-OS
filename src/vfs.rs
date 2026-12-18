@@ -989,13 +989,6 @@ pub fn mounted_info() -> Option<MountInfo> {
     volume.mount_info(&mut device).ok()
 }
 
-/// Completes all synchronous filesystem writes and requests a device durability
-/// flush whenever the root is writable or the block layer still has writes
-/// that have not been flushed. No VFS lock is held while a caller waits elsewhere.
-pub fn sync() -> Result<(), VfsError> {
-    sync_bounded(500)
-}
-
 /// Closes the VFS side of storage admission, snapshots the mount policy, then
 /// drops VFS_LOCK before waiting for the block-device lock or completion IRQ.
 pub fn sync_bounded(timeout_ticks: u64) -> Result<(), VfsError> {
@@ -1133,6 +1126,53 @@ pub fn create_temporary_for_process(
     }
     Ok(register_open_file(
         inner, identity, open_slot, owner_pid, access,
+    ))
+}
+
+/// Opens or creates a kernel-owned staging file and registers it as a temporary
+/// object. Kernel bootstrap uses PID zero, which is not available to user processes.
+pub(crate) fn open_or_create_kernel_temporary(path: &[u8]) -> Result<File, VfsError> {
+    if path.is_empty()
+        || path.len() >= TEMPORARY_PATH_CAPACITY
+        || path[0] != b'/'
+        || path.contains(&0)
+    {
+        return Err(VfsError::PermissionDenied);
+    }
+    let _guard = acquire_mutation()?;
+    if !MOUNTED.load(Ordering::Acquire) {
+        return Err(VfsError::NotMounted);
+    }
+    if find_temporary_file(path).is_some() {
+        return Err(VfsError::Busy);
+    }
+    let temporary_slot = reserve_temporary_slot().ok_or(VfsError::TemporaryRegistryFull)?;
+    let open_slot = find_free_open_file_slot()?;
+    let volume = unsafe { &mut *MOUNT.0.get() }
+        .as_mut()
+        .ok_or(VfsError::NotMounted)?;
+    let mut device = VirtioBlockDevice;
+    let inner = match volume.open(&mut device, path) {
+        Ok(file) => file,
+        Err(error) if is_not_found(error) => volume.create(&mut device, path)?,
+        Err(error) => return Err(error),
+    };
+    let identity = inner.identity(volume);
+    let mut entry = TemporaryFileEntry::EMPTY;
+    entry.active = true;
+    entry.owner_pid = 0;
+    entry.path[..path.len()].copy_from_slice(path);
+    entry.path_length = path.len();
+    entry.identity = Some(identity);
+    unsafe {
+        (&mut *TEMPORARY_FILES.0.get())[temporary_slot] = entry;
+    }
+    Ok(register_open_file(
+        inner,
+        identity,
+        open_slot,
+        0,
+        open_handle_abi::ACCESS_READ | open_handle_abi::ACCESS_WRITE,
     ))
 }
 
@@ -1450,11 +1490,32 @@ pub fn publish_temporary_file_for_process(
     target_path: &[u8],
     output: &mut crate::temporary_file_abi::TemporaryPublicationResult,
 ) -> Result<(), VfsError> {
+    if owner_pid == 0 {
+        return Err(VfsError::PermissionDenied);
+    }
+    publish_temporary_file(owner_pid, temporary_path, target_path, output)
+}
+
+/// Publishes a kernel-owned staging file. This is reserved for boot-time system
+/// installation and shares the same identity-checked publication state machine.
+pub(crate) fn publish_temporary_file_for_kernel(
+    temporary_path: &[u8],
+    target_path: &[u8],
+    output: &mut crate::temporary_file_abi::TemporaryPublicationResult,
+) -> Result<(), VfsError> {
+    publish_temporary_file(0, temporary_path, target_path, output)
+}
+
+fn publish_temporary_file(
+    owner_pid: u64,
+    temporary_path: &[u8],
+    target_path: &[u8],
+    output: &mut crate::temporary_file_abi::TemporaryPublicationResult,
+) -> Result<(), VfsError> {
     use crate::temporary_file_abi as abi;
 
     *output = abi::TemporaryPublicationResult::empty();
-    if owner_pid == 0
-        || temporary_path.is_empty()
+    if temporary_path.is_empty()
         || target_path.is_empty()
         || temporary_path.len() > 255
         || target_path.len() > 255

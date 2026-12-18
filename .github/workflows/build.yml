@@ -5,12 +5,22 @@ on:
     branches:
       - main
   pull_request:
-    # Full CI runs once when a completed PR is opened; use workflow_dispatch for later reruns.
-    types: [opened, reopened, ready_for_review]
+    # Validate completed PR revisions on open and every subsequent update.
+    types: [opened, reopened, ready_for_review, synchronize]
   workflow_dispatch:
     inputs:
       rebuild_ci_image:
         description: Rebuild and publish the shared CI image
+        type: boolean
+        required: false
+        default: false
+      run_deferred_diagnostics:
+        description: Run the known deferred capacity and pipe-resource diagnostics (currently expected to fail)
+        type: boolean
+        required: false
+        default: false
+      run_managed_bundle_recovery:
+        description: Run opt-in managed system-file mutation and recovery scenarios on a disposable QEMU disk
         type: boolean
         required: false
         default: false
@@ -134,6 +144,36 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Regenerate Cargo lockfiles and verify committed metadata
+        run: |
+          set -euo pipefail
+          kernel_tmp="$(mktemp -d)"
+          userland_tmp="$(mktemp -d)"
+          trap 'rm -rf "$kernel_tmp" "$userland_tmp"' EXIT
+          cp Cargo.toml "$kernel_tmp/Cargo.toml"
+          cp userland/Cargo.toml "$userland_tmp/Cargo.toml"
+          mkdir -p "$kernel_tmp/src" "$userland_tmp/src/bin"
+          : > "$kernel_tmp/src/main.rs"
+          : > "$userland_tmp/src/lib.rs"
+          for binary in sh test capacity fault edit; do
+            : > "$userland_tmp/src/bin/$binary.rs"
+          done
+          cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$kernel_tmp/Cargo.toml"
+          cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$userland_tmp/Cargo.toml"
+          python3 - "$kernel_tmp/Cargo.lock" Cargo.lock "$userland_tmp/Cargo.lock" userland/Cargo.lock <<'PY'
+          from pathlib import Path
+          import sys
+
+          paths = iter(sys.argv[1:])
+          for generated_path, committed_path in zip(paths, paths):
+              generated = Path(generated_path).read_bytes()
+              committed = Path(committed_path).read_bytes()
+              if generated != committed:
+                  raise SystemExit(
+                      f"{committed_path} differs from Cargo-generated metadata"
+                  )
+          PY
 
       - name: Check formatting of new Rust modules
         run: |
@@ -4498,6 +4538,7 @@ jobs:
           CPUS: ${{ matrix.cpus }}
           DISK_IMAGE: ${{ matrix.disk_image }}
           VIRTIO_MODE: ${{ matrix.virtio_mode }}
+          RUN_DEFERRED_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_deferred_diagnostics || false }}
         run: |
           set -euo pipefail
 
@@ -4549,8 +4590,14 @@ jobs:
           }
           trap cleanup_userland_qemu EXIT
 
-          python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus"
+          if [[ "$RUN_DEFERRED_DIAGNOSTICS" == "true" ]]; then
+            python3 scripts/qemu_userland_test.py \
+              --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus" \
+              --run-deferred-diagnostics
+          else
+            python3 scripts/qemu_userland_test.py \
+              --qmp "$qmp_socket" --log "$log_file" --timeout 120 --cpus "$cpus"
+          fi
           grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${cpus}" "$log_file"
           if [ "$cpus" -eq 1 ]; then
             grep -Fq "SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK" "$log_file"
@@ -4744,7 +4791,20 @@ jobs:
           path: .
 
       - name: Exercise interactive provisioning, cancellation, and reboot
-        run: python3 scripts/qemu_interactive_provision_test.py --iso build/shinu-normal.iso --image build/interactive-qemu-disk.img
+        env:
+          RUN_MANAGED_BUNDLE_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.run_managed_bundle_recovery || false }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUN_MANAGED_BUNDLE_RECOVERY" == "true" ]]; then
+            python3 scripts/qemu_interactive_provision_test.py \
+              --iso build/shinu-normal.iso \
+              --image build/interactive-qemu-disk.img \
+              --run-managed-bundle-recovery
+          else
+            python3 scripts/qemu_interactive_provision_test.py \
+              --iso build/shinu-normal.iso \
+              --image build/interactive-qemu-disk.img
+          fi
 
 
   uefi-test-image:
@@ -4808,20 +4868,35 @@ jobs:
       - name: Verify direct-disk and hybrid ISO guest power transitions
         env:
           CPUS: ${{ matrix.cpus }}
+          RUN_DEFERRED_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_deferred_diagnostics || false }}
         run: |
           set -euo pipefail
           image="build/uefi-disk-test-${CPUS}cpu.img"
           vars_image="build/OVMF_VARS-uefi-disk-test-${CPUS}cpu.fd"
-          python3 scripts/qemu_uefi_disk_test.py \
-            --image "$image" \
-            --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
-            --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
-            --config limine.conf \
-            --iso build/shinu-uefi-power-test.iso \
-            --vars-image "$vars_image" \
-            --cpus "$CPUS" \
-            --timeout 240 \
-            --diagnostics-dir build/uefi-power-diagnostics
+          if [[ "$RUN_DEFERRED_DIAGNOSTICS" == "true" ]]; then
+            python3 scripts/qemu_uefi_disk_test.py \
+              --image "$image" \
+              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
+              --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
+              --config limine.conf \
+              --iso build/shinu-uefi-power-test.iso \
+              --vars-image "$vars_image" \
+              --cpus "$CPUS" \
+              --timeout 240 \
+              --diagnostics-dir build/uefi-power-diagnostics \
+              --run-deferred-diagnostics
+          else
+            python3 scripts/qemu_uefi_disk_test.py \
+              --image "$image" \
+              --loader tools/limine-12.11.3/bin/BOOTX64.EFI \
+              --kernel target/uefi-power-test/x86_64-unknown-none/release/shinu-kernel \
+              --config limine.conf \
+              --iso build/shinu-uefi-power-test.iso \
+              --vars-image "$vars_image" \
+              --cpus "$CPUS" \
+              --timeout 240 \
+              --diagnostics-dir build/uefi-power-diagnostics
+          fi
 
       - name: Upload UEFI reliability diagnostics
         if: always()

@@ -104,7 +104,8 @@ def prepare_vars(template: Path, writable: Path) -> None:
 def build_command(
     qemu: str, disk: Path, code: Path, vars_image: Path, memory: str,
     serial: str = "stdio", qmp: Path | None = None, cpus: int = 1,
-    iso: Path | None = None,
+    iso: Path | None = None, display: str = "none",
+    allow_guest_reboot: bool = False,
 ) -> list[str]:
     if not 1 <= cpus <= 16:
         raise FirmwareError("CPU count must be between 1 and 16")
@@ -124,8 +125,10 @@ def build_command(
         "-drive", f"if=pflash,format=raw,file={vars_image}",
         "-serial", serial,
         "-monitor", "none",
-        "-display", "none",
     ]
+    # 'default' means let QEMU select the host's available display backend.
+    if display != "default":
+        command.extend(["-display", display])
     if iso is None:
         command.extend(["-boot", "order=c,strict=on"])
     else:
@@ -134,7 +137,9 @@ def build_command(
         # QMP power-transition tests must allow genuine guest resets and keep
         # QEMU alive after guest shutdown so the harness can inspect both events.
         command.extend(["-qmp", f"unix:{qmp},server=on,wait=off", "-no-shutdown"])
-    else:
+    elif not allow_guest_reboot:
+        # Keep unattended/diagnostic launches from exiting into an automatic
+        # guest reboot. Interactive workflows opt in to a real QEMU restart.
         command.append("-no-reboot")
     return command
 
@@ -149,6 +154,14 @@ def main() -> int:
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--memory", default="512M")
     parser.add_argument("--cpus", type=int, default=1)
+    parser.add_argument(
+        "--display", default="none",
+        help="QEMU display backend, or 'default' to select the host default",
+    )
+    parser.add_argument(
+        "--allow-guest-reboot", action="store_true",
+        help="allow guest ResetSystem requests to restart the QEMU VM",
+    )
     args = parser.parse_args()
     try:
         if args.disk.is_symlink() or not args.disk.is_file():
@@ -166,7 +179,8 @@ def main() -> int:
     try:
         command = build_command(
             args.qemu, args.disk, code, args.vars_image, args.memory,
-            cpus=args.cpus, iso=args.iso,
+            cpus=args.cpus, iso=args.iso, display=args.display,
+            allow_guest_reboot=args.allow_guest_reboot,
         )
     except FirmwareError as error:
         parser.exit(2, f"UEFI QEMU: {error}\n")

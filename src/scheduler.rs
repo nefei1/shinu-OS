@@ -369,13 +369,13 @@ fn current_cpu_index() -> usize {
     crate::smp::current_cpu_index().unwrap_or(0).min(crate::smp::MAX_CPUS - 1)
 }
 
-fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize {
+fn choose_owner_cpu(state: &mut SchedulerState, _parent: Option<TaskId>) -> usize {
     // The initial shell is launched by the kernel bootstrap, so it has no
     // user-process parent whose per-task test placement request can be used.
     // In the dedicated TLB-timeout fixture, keep that top-level shell on the
     // BSP; the test child is explicitly placed on a remote AP afterwards.
     #[cfg(feature = "smp-test-hooks")]
-    if parent.is_none() && crate::smp::tlb_ack_timeout_test_requested() {
+    if _parent.is_none() && crate::smp::tlb_ack_timeout_test_requested() {
         let bsp = 0;
         if crate::smp::scheduler_online(bsp) && !crate::smp::cpu_failed(bsp) {
             return bsp;
@@ -383,7 +383,7 @@ fn choose_owner_cpu(state: &mut SchedulerState, parent: Option<TaskId>) -> usize
     }
 
     #[cfg(feature = "smp-test-hooks")]
-    if let Some(parent_id) = parent {
+    if let Some(parent_id) = _parent {
         if parent_id.slot < state.task_count
             && state.tasks[parent_id.slot].generation == parent_id.generation
         {
@@ -669,6 +669,7 @@ fn interrupts_are_disabled() -> bool {
     flags & (1 << 9) == 0
 }
 
+#[cfg(feature = "smp-test-hooks")]
 fn task_stack_guard_intact(task: &Task) -> bool {
     task.stack_guard.0.iter().all(|byte| *byte == TASK_STACK_GUARD_BYTE)
 }
@@ -2478,13 +2479,6 @@ pub fn spawn_initial_shell_elf(
     }
 }
 
-/// Starts a child while retaining validated pipe endpoints as its stdin/stdout.
-pub fn spawn_child_elf_with_stdio(
-    bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
-) -> Result<ProcessId, SchedulerError> {
-    spawn_child_elf_with_options(bytes, argv, stdin_read_fd, stdout_write_fd, false)
-}
-
 pub fn spawn_child_elf_with_options(
     bytes: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
@@ -2684,7 +2678,8 @@ pub fn change_directory(input: &[u8]) -> Result<(), CwdError> {
         open_handle_abi::ACCESS_READ,
     ).map_err(|error| match error {
         vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)
-        | vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory) => CwdError::NotDirectory,
+        | vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory)
+        | vfs::VfsError::Jfs(crate::jfs::Error::NotDirectory) => CwdError::NotDirectory,
         other => CwdError::Vfs(other),
     })?;
     drop(directory);
@@ -2817,7 +2812,8 @@ pub fn rename_user_path(source: &[u8], destination: &[u8]) -> Result<(), UserFil
 
     let is_directory = match vfs::directory_identity(from) {
         Ok(_) => true,
-        Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => false,
+        Err(vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory))
+        | Err(vfs::VfsError::Jfs(crate::jfs::Error::NotDirectory)) => false,
         Err(error) => return Err(UserFileError::Vfs(error)),
     };
     if is_directory {
@@ -3410,33 +3406,6 @@ pub fn wake_task_bounded(task_id: TaskId, timeout_ticks: u64) -> bool {
             let _ = crate::smp::send_reschedule_ipi(cpu);
         }
     }
-    valid
-}
-
-/// Makes a task runnable without changing its CPU affinity. A stale generation
-/// cannot wake a task slot that has since been reused.
-pub fn wake_task(task_id: TaskId) -> bool {
-    let guard = match crate::kernel_lock::acquire_if_needed() { Ok(guard) => guard, Err(_) => return false };
-    let restore_interrupts = !interrupts_are_disabled();
-    unsafe { asm!("cli", options(nostack)); }
-    let mut target_cpu = None;
-    let valid = {
-        let state = unsafe { &mut *SCHEDULER.0.get() };
-        if task_id.slot >= state.task_count || state.tasks[task_id.slot].generation != task_id.generation
-            || matches!(state.tasks[task_id.slot].state, TaskState::Empty | TaskState::Terminated) {
-            false
-        } else {
-            let task = &mut state.tasks[task_id.slot];
-            if task.state != TaskState::Ready && task.state != TaskState::Running {
-                task.state = TaskState::Ready;
-                target_cpu = Some(task.owner_cpu);
-            }
-            true
-        }
-    };
-    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
-    drop(guard);
-    if let Some(cpu) = target_cpu { if cpu != current_cpu_index() { let _ = crate::smp::send_reschedule_ipi(cpu); } }
     valid
 }
 

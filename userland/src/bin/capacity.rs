@@ -5,6 +5,39 @@ use shinu_userland::{spawn, spawn_with_options, wait, write_all, STDERR, STDOUT}
 
 const MAX_CHILDREN: usize = 8;
 
+fn write_debug_i64(label: &[u8], value: i64) {
+    let mut buffer = [0u8; 64];
+    let mut length = 0usize;
+    for byte in label {
+        if length == buffer.len() { break; }
+        buffer[length] = *byte;
+        length += 1;
+    }
+    let mut magnitude = value.unsigned_abs();
+    if value < 0 && length < buffer.len() {
+        buffer[length] = b'-';
+        length += 1;
+    }
+    let mut reverse = [0u8; 20];
+    let mut digits = 0usize;
+    loop {
+        reverse[digits] = b'0' + (magnitude % 10) as u8;
+        digits += 1;
+        magnitude /= 10;
+        if magnitude == 0 { break; }
+    }
+    for index in 0..digits {
+        if length == buffer.len() { break; }
+        buffer[length] = reverse[digits - index - 1];
+        length += 1;
+    }
+    if length < buffer.len() {
+        buffer[length] = b'\n';
+        length += 1;
+    }
+    let _ = write_all(STDERR, &buffer[..length]);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     let argv0 = b"test\0";
@@ -16,7 +49,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     let mut capacity_reached = false;
 
     for _ in 0..MAX_CHILDREN {
-        let process_id = spawn(b"/BIN/TEST.ELF", &arguments);
+        let process_id = spawn(b"/bin/test.elf", &arguments);
         if process_id > 0 {
             process_ids[child_count] = process_id as u64;
             child_count += 1;
@@ -26,7 +59,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             capacity_reached = true;
             break;
         }
-        let _ = write_all(STDERR, b"capacity: spawn failed for an unexpected reason\n");
+        write_debug_i64(b"capacity: spawn errno=", process_id);
         return 90;
     }
 
@@ -52,7 +85,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
 
     for _ in 0..MAX_CHILDREN {
         let process_id = spawn_with_options(
-            b"/BIN/TEST.ELF",
+            b"/bin/test.elf",
             &arguments,
             None,
             None,
@@ -67,7 +100,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             option_capacity_reached = true;
             break;
         }
-        let _ = write_all(STDERR, b"capacity: spawn-options failed for an unexpected reason\n");
+        write_debug_i64(b"capacity: spawn-options errno=", process_id);
         return 93;
     }
 
@@ -86,7 +119,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     }
 
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CAPACITY_OPTIONS_LIMIT_OK\n");
-    let reused = spawn_with_options(b"/BIN/TEST.ELF", &arguments, None, None, true);
+    let reused = spawn_with_options(b"/bin/test.elf", &arguments, None, None, true);
     if reused <= 0 {
         let _ = write_all(STDERR, b"capacity: task slot was not reusable after wait\n");
         return 96;

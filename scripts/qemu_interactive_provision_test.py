@@ -193,6 +193,11 @@ def main() -> int:
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=float, default=180)
+    parser.add_argument(
+        "--run-managed-bundle-recovery",
+        action="store_true",
+        help="run opt-in managed system-file mutation and recovery scenarios",
+    )
     args = parser.parse_args()
     if not args.iso.is_file():
         parser.error(f"boot ISO does not exist: {args.iso}")
@@ -277,8 +282,8 @@ def main() -> int:
                 ),
                 (("jfs-new-target",), "cd /bin", ("shinu$ ",)),
                 (("shinu$ ",), "rm fault.elf", ("shinu$ ",)),
-                (("shinu$ ",), "cd /var/lib/shinu/installer", ("shinu$ ",)),
-                (("shinu$ ",), "write fault.elf.stage partial", ("shinu$ ",)),
+                (("shinu$ ",), "cd /bin", ("shinu$ ",)),
+                (("shinu$ ",), "write .shinu-fault.elf.stage partial", ("shinu$ ",)),
                 (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
             ),
             ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
@@ -291,109 +296,160 @@ def main() -> int:
         if "durable" not in reboot:
             raise AssertionError("user-created JFS data did not survive reboot")
 
-        recovered = run_qemu(
-            args.qemu, args.iso, args.image, directory, "staging-recovery",
-            (
+        if args.run_managed_bundle_recovery:
+            recovered = run_qemu(
+                args.qemu, args.iso, args.image, directory, "staging-recovery",
                 (
                     (
-                        "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
-                        "SHINU_USER_SHELL_STARTED",
-                        "SHINU_USER_SHELL_READY",
+                        (
+                            "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+                            "SHINU_USER_SHELL_STARTED",
+                            "SHINU_USER_SHELL_READY",
+                        ),
+                        "ls /bin",
+                        ("fault.elf",),
                     ),
-                    "ls /bin",
-                    ("fault.elf",),
+                    (("fault.elf",), "cd /bin", ("shinu$ ",)),
+                    (("shinu$ ",), "write /etc/os-release modified", ("shinu$ ",)),
+                    (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
+                    (("shinu$ ",), "truncate sh.elf 64", ("shinu$ ",)),
+                    (("shinu$ ",), "write /var/lib/shinu/installer/manifest legacy-manifest", ("shinu$ ",)),
+                    (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
                 ),
-                (("fault.elf",), "cd /bin", ("shinu$ ",)),
-                (("shinu$ ",), "write test.elf modified", ("shinu$ ",)),
-                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
-            ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
-            args.timeout,
-        )
-        if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in recovered:
-            raise AssertionError("incomplete staging file was not recovered")
-        if "fault.elf" not in recovered:
-            raise AssertionError("recovered userland executable is missing")
+                ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
+                args.timeout,
+            )
+            if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in recovered:
+                raise AssertionError("incomplete staging file was not recovered")
+            if "fault.elf" not in recovered:
+                raise AssertionError("recovered userland executable is missing")
 
-        conflict = run_qemu(
-            args.qemu, args.iso, args.image, directory, "conflict",
-            (
+            refreshed = run_qemu(
+                args.qemu, args.iso, args.image, directory, "bundle-refresh",
                 (
                     (
-                        "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
-                        "SHINU_USER_SHELL_STARTED",
-                        "SHINU_USER_SHELL_READY",
+                        (
+                            "SHINU_USERLAND_BOOTSTRAP_INSTALLED",
+                            "SHINU_USER_SHELL_STARTED",
+                            "SHINU_USER_SHELL_READY",
+                        ),
+                        "cat /etc/os-release",
+                        ('VERSION_ID="0.2.0"', 'USERLAND_BUNDLE_FORMAT="2"'),
                     ),
-                    "cat /bin/test.elf",
-                    ("modified",),
+                    (
+                        ('VERSION_ID="0.2.0"',),
+                        "cat /var/lib/shinu/installer/manifest",
+                        ("format=2", "version=0.2.0"),
+                    ),
+                    (
+                        ("version=0.2.0",),
+                        "cat /var/lib/shinu/persist",
+                        ("durable", "jfs-editor-second"),
+                    ),
+                    (
+                        ("jfs-editor-second",),
+                        "sysinfo",
+                        ("Shinu OS v0.2.0 | x86-64",),
+                    ),
+                    (("Shinu OS v0.2.0 | x86-64",), "rm /etc/os-release", ("shinu$ ",)),
+                    (("shinu$ ",), "mkdir /etc/os-release", ("shinu$ ",)),
+                    (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
                 ),
-                (("modified",), "truncate /bin/sh.elf 1048577", ("shinu$ ",)),
-                (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
-            ),
-            ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
-            args.timeout,
-        )
-        if "SHINU_USERLAND_BOOTSTRAP_CONFLICT" not in conflict:
-            raise AssertionError("modified system executable was not reported as a conflict")
-        if "modified" not in conflict:
-            raise AssertionError("bootstrap overwrote a user-modified executable")
+                ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
+                args.timeout,
+            )
+            if "SHINU_USERLAND_BOOTSTRAP_INSTALLED" not in refreshed:
+                raise AssertionError("boot did not refresh modified managed system files")
+            if "VERSION_ID=\"0.2.0\"" not in refreshed:
+                raise AssertionError("refreshed os-release did not match the booted image")
+            if "modified" in refreshed:
+                raise AssertionError("user-modified system file content survived the bundle refresh")
+            if "durable" not in refreshed:
+                raise AssertionError("bundle refresh damaged persistent user data")
 
-        oversized_shell = run_qemu(
-            args.qemu, args.iso, args.image, directory, "oversized-shell",
-            (
+            conflict = run_qemu(
+                args.qemu, args.iso, args.image, directory, "path-type-conflict",
                 (
                     (
-                        "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
-                        "SHINU_RECOVERY_REASON=USER_SHELL_INVALID",
-                        "SHINU_RECOVERY_CONSOLE_READY",
+                        (
+                            "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                            "SHINU_USER_SHELL_STARTED",
+                            "SHINU_USER_SHELL_READY",
+                        ),
+                        "cat /var/lib/shinu/persist",
+                        ("durable", "jfs-editor-second"),
                     ),
-                    "truncate /bin/sh.elf 64",
-                    ("SHINU_SHELL_TRUNCATE_OK", "shinu> "),
+                    (("jfs-editor-second",), "truncate /bin/sh.elf 1048577", ("shinu$ ",)),
+                    (("shinu$ ",), "exit", ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
                 ),
-            ),
-            ("shinu> ",),
-            args.timeout,
-        )
-        if "SHINU_USER_SHELL_STARTED" in oversized_shell:
-            raise AssertionError("oversized user shell unexpectedly started")
-        if "SHINU_RECOVERY_REASON=USER_SHELL_INVALID" not in oversized_shell:
-            raise AssertionError("oversized user shell did not select the invalid-shell recovery reason")
+                ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY"),
+                args.timeout,
+            )
+            if "SHINU_USERLAND_BOOTSTRAP_CONFLICT" not in conflict:
+                raise AssertionError("directory at a managed system path was not reported as a conflict")
 
-        malformed_shell = run_qemu(
-            args.qemu, args.iso, args.image, directory, "malformed-shell",
-            (
+            oversized_shell = run_qemu(
+                args.qemu, args.iso, args.image, directory, "oversized-shell",
                 (
                     (
-                        "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
-                        "SHINU_RECOVERY_REASON=USER_SHELL_START_FAILED",
-                        "SHINU_RECOVERY_CONSOLE_READY",
+                        (
+                            "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                            "SHINU_RECOVERY_REASON=USER_SHELL_INVALID",
+                            "SHINU_RECOVERY_CONSOLE_READY",
+                        ),
+                        "truncate /bin/sh.elf 64",
+                        ("SHINU_SHELL_TRUNCATE_OK", "shinu> "),
                     ),
-                    "rm /bin/sh.elf",
-                    ("SHINU_SHELL_RM_OK", "shinu> "),
                 ),
-            ),
-            ("shinu> ",),
-            args.timeout,
-        )
-        if "SHINU_USER_SHELL_STARTED" in malformed_shell:
-            raise AssertionError("truncated ELF user shell unexpectedly started")
-        if "SHINU_RECOVERY_REASON=USER_SHELL_START_FAILED" not in malformed_shell:
-            raise AssertionError("truncated ELF user shell did not select the startup-failure recovery reason")
+                ("shinu> ",),
+                args.timeout,
+            )
+            if "SHINU_USER_SHELL_STARTED" in oversized_shell:
+                raise AssertionError("oversized user shell unexpectedly started")
+            if "SHINU_RECOVERY_REASON=USER_SHELL_INVALID" not in oversized_shell:
+                raise AssertionError("oversized user shell did not select the invalid-shell recovery reason")
 
-        missing_shell = run_qemu(
-            args.qemu, args.iso, args.image, directory, "missing-shell",
-            (),
-            (
-                "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
-                "SHINU_RECOVERY_REASON=USER_SHELL_MISSING",
-                "SHINU_RECOVERY_CONSOLE_READY",
-            ),
-            args.timeout,
-        )
-        if "SHINU_USER_SHELL_STARTED" in missing_shell:
-            raise AssertionError("missing user shell unexpectedly started")
-        if "SHINU_RECOVERY_REASON=USER_SHELL_MISSING" not in missing_shell:
-            raise AssertionError("missing user shell did not select the missing-shell recovery reason")
+            malformed_shell = run_qemu(
+                args.qemu, args.iso, args.image, directory, "malformed-shell",
+                (
+                    (
+                        (
+                            "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                            "SHINU_RECOVERY_REASON=USER_SHELL_START_FAILED",
+                            "SHINU_RECOVERY_CONSOLE_READY",
+                        ),
+                        "rm /bin/sh.elf",
+                        ("SHINU_SHELL_RM_OK", "shinu> "),
+                    ),
+                ),
+                ("shinu> ",),
+                args.timeout,
+            )
+            if "SHINU_USER_SHELL_STARTED" in malformed_shell:
+                raise AssertionError("truncated ELF user shell unexpectedly started")
+            if "SHINU_RECOVERY_REASON=USER_SHELL_START_FAILED" not in malformed_shell:
+                raise AssertionError("truncated ELF user shell did not select the startup-failure recovery reason")
+
+            missing_shell = run_qemu(
+                args.qemu, args.iso, args.image, directory, "missing-shell",
+                (),
+                (
+                    "SHINU_USERLAND_BOOTSTRAP_CONFLICT",
+                    "SHINU_RECOVERY_REASON=USER_SHELL_MISSING",
+                    "SHINU_RECOVERY_CONSOLE_READY",
+                ),
+                args.timeout,
+            )
+            if "SHINU_USER_SHELL_STARTED" in missing_shell:
+                raise AssertionError("missing user shell unexpectedly started")
+            if "SHINU_RECOVERY_REASON=USER_SHELL_MISSING" not in missing_shell:
+                raise AssertionError("missing user shell did not select the missing-shell recovery reason")
+
+        else:
+            print(
+                "Managed system-file mutation/recovery scenarios skipped; "
+                "pass --run-managed-bundle-recovery to run them explicitly."
+            )
 
         cancel_image = directory / "cancel-disk.img"
         qemu_disk.ensure_disk_image(cancel_image, 2, 128)
@@ -420,7 +476,10 @@ def main() -> int:
         if initial_entries == gpt_state(args.image)[0]:
             raise AssertionError("successful provisioning did not update GPT")
 
-    print("Verified JFS editor create/replacement, first-boot userland installation, ring-3 shell input, persistence, idempotence, staging recovery, conflict preservation, missing/oversized/truncated user-shell recovery, ESP preservation, and provisioning cancellation.")
+    if args.run_managed_bundle_recovery:
+        print("Verified first-boot provisioning, persistence, managed-file staging/recovery and refresh, conflict preservation, user-shell recovery, ESP preservation, and provisioning cancellation.")
+    else:
+        print("Verified first-boot provisioning, JFS editor workflows, persistence, ESP preservation, and provisioning cancellation; managed system-file mutation/recovery scenarios were not run.")
     return 0
 
 

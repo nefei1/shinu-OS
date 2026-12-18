@@ -43,14 +43,6 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
     }
 }
 
-/// Loads and starts a child with optional pipe-backed standard streams. A
-/// descriptor sentinel preserves the existing TTY/console binding.
-pub fn spawn_with_stdio(
-    path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
-) -> Result<ProcessId, ProcessError> {
-    spawn_with_options(path, argv, stdin_read_fd, stdout_write_fd, false)
-}
-
 pub fn spawn_with_options(
     path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
