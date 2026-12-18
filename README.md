@@ -50,7 +50,7 @@ cd shinu-OS
 make run
 ~~~
 
-This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts QEMU with the ISO selected as the first boot device. A persistent sparse raw disk image is attached as the writable storage device. By default it is an 8 GiB image at .local/shinu-qemu-disk.img with a 512 MiB FAT32 EFI System Partition; the remaining space is available for JFS root provisioning.
+This builds the normal userland bundle, kernel, and hybrid boot ISO, then starts QEMU under **OVMF (UEFI)** with the ISO selected as the first boot device. This is the standard interactive workflow and supports guest `reboot` and `poweroff`. A persistent sparse raw disk image is attached as the writable storage device. By default it is an 8 GiB image at .local/shinu-qemu-disk.img with a 512 MiB FAT32 EFI System Partition; the remaining space is available for JFS root provisioning.
 
 On the first boot, Shinu displays the proposed JFS partition range and asks for explicit confirmation before creating the root volume. After provisioning, the JFS filesystem and installed userland persist across subsequent runs. make clean removes build outputs but preserves .local/.
 
