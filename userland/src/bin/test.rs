@@ -3466,6 +3466,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"virtio-io-worker") {
+            return virtio_io_worker();
+        }
+        if argument_equals(arguments[1], b"virtio-io-stress") {
+            return virtio_io_stress_self_test();
+        }
         if argument_equals(arguments[1], b"power-probe-child") {
             return power_probe_child();
         }
