@@ -1484,7 +1484,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                     parent_cpu_to_wake = Some(owner_cpu);
                     #[cfg(feature = "smp-test-hooks")]
                     if recovered_empty_state && crate::smp::tlb_ack_timeout_test_requested() {
-                        crate::serial_write_raw(b"SHINU_TLB_PARENT_EMPTY_RECOVERED\\r\\n");
+                        crate::serial_write_raw(b"SHINU_TLB_PARENT_EMPTY_RECOVERED\r\n");
                     }
                 }
             }
