@@ -78,10 +78,7 @@ pub fn reserve_slot_except<Identity: Copy>(
         .position(|(index, entry)| !excluded.contains(&index) && !entry.active)
 }
 
-pub fn any_active_entry<Identity: Copy>(entries: &[TemporaryFileEntry<Identity>]) -> bool {
-    entries.iter().any(|entry| entry.active)
-}
-
+#[cfg(test)]
 pub fn blocks_file_mutation<Identity: Copy + PartialEq>(
     entries: &[TemporaryFileEntry<Identity>],
     path: &[u8],
