@@ -18,7 +18,7 @@ const RELEASE_FILE: &[u8] = concat!(
     "VERSION_ID=\"",
     env!("CARGO_PKG_VERSION"),
     "\"\n",
-    "USERLAND_BUNDLE_FORMAT=\"1\"\n",
+    "USERLAND_BUNDLE_FORMAT=\"2\"\n",
 )
 .as_bytes();
 
