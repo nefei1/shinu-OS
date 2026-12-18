@@ -1601,6 +1601,14 @@ pub extern "C" fn kernel_main() -> ! {
         }
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    if virtio_blk::info().is_some() {
+        if !virtio_blk::request_fault_injection_self_test() {
+            fail(b"VirtIO notification/completion fault-injection self-test failed");
+        }
+        serial_write(b"SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK\\r\\n");
+    }
+
     run_keyboard_self_test(keyboard_ready);
     run_mouse_self_test(mouse_ready, mouse_route_ready);
 
