@@ -37,6 +37,16 @@ class DeferredQemuSelectionTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn(command, source)
 
+    def test_virtio_fault_injection_isolated_to_dedicated_fixture(self) -> None:
+        repository = SCRIPTS.parent
+        dedicated_config = (repository / "limine-virtio-blk-test.conf").read_text()
+        normal_config = (repository / "limine.conf").read_text()
+        main_source = (repository / "src" / "main.rs").read_text()
+
+        self.assertIn("shinu.virtio-fault-injection-test=1", dedicated_config)
+        self.assertNotIn("shinu.virtio-fault-injection-test=1", normal_config)
+        self.assertIn("virtio_request_fault_injection_test_requested()", main_source)
+
     def test_managed_bundle_recovery_is_explicitly_opt_in(self) -> None:
         self.assert_cli_option(
             "qemu_interactive_provision_test.py",
