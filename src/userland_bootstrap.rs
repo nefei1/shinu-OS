@@ -22,7 +22,20 @@ const RELEASE_FILE: &[u8] = concat!(
 )
 .as_bytes();
 
-const BUNDLE_MANIFEST: &[u8] = b"SHINU-USERLAND-BUNDLE\nformat=1\n/etc/os-release\n/bin/sh.elf\n/bin/test.elf\n/bin/capacity.elf\n/bin/fault.elf\n/bin/edit.elf\n";
+const BUNDLE_MANIFEST: &[u8] = concat!(
+    "SHINU-USERLAND-BUNDLE\n",
+    "format=2\n",
+    "version=",
+    env!("CARGO_PKG_VERSION"),
+    "\n",
+    "/etc/os-release\n",
+    "/bin/sh.elf\n",
+    "/bin/test.elf\n",
+    "/bin/capacity.elf\n",
+    "/bin/fault.elf\n",
+    "/bin/edit.elf\n",
+)
+.as_bytes();
 
 struct BundleFile {
     path: &'static [u8],
@@ -45,37 +58,37 @@ pub fn shell_binary_for_test() -> &'static [u8] {
 const SYSTEM_FILES: [BundleFile; 6] = [
     BundleFile {
         path: b"/etc/os-release",
-        stage_path: b"/var/lib/shinu/installer/os-release.stage",
+        stage_path: b"/etc/.shinu-os-release.stage",
         contents: RELEASE_FILE,
         expected_len: RELEASE_FILE.len(),
     },
     BundleFile {
         path: b"/bin/sh.elf",
-        stage_path: b"/var/lib/shinu/installer/sh.elf.stage",
+        stage_path: b"/bin/.shinu-sh.elf.stage",
         contents: SH,
         expected_len: SH.len(),
     },
     BundleFile {
         path: b"/bin/test.elf",
-        stage_path: b"/var/lib/shinu/installer/test.elf.stage",
+        stage_path: b"/bin/.shinu-test.elf.stage",
         contents: TEST,
         expected_len: TEST.len(),
     },
     BundleFile {
         path: b"/bin/capacity.elf",
-        stage_path: b"/var/lib/shinu/installer/capacity.elf.stage",
+        stage_path: b"/bin/.shinu-capacity.elf.stage",
         contents: CAPACITY,
         expected_len: CAPACITY.len(),
     },
     BundleFile {
         path: b"/bin/fault.elf",
-        stage_path: b"/var/lib/shinu/installer/fault.elf.stage",
+        stage_path: b"/bin/.shinu-fault.elf.stage",
         contents: FAULT,
         expected_len: FAULT.len(),
     },
     BundleFile {
         path: b"/bin/edit.elf",
-        stage_path: b"/var/lib/shinu/installer/edit.elf.stage",
+        stage_path: b"/bin/.shinu-edit.elf.stage",
         contents: EDIT,
         expected_len: EDIT.len(),
     },
@@ -191,17 +204,12 @@ fn install_file(entry: &BundleFile) -> Result<bool, InstallError> {
         return Err(InstallError::Verification(entry.path));
     }
 
-    match existing_file_matches(entry.path, entry.contents)? {
-        Some(true) => return Ok(false),
-        Some(false) => return Err(InstallError::Conflict(entry.path)),
-        None => {}
+    if matches!(existing_file_matches(entry.path, entry.contents)?, Some(true)) {
+        return Ok(false);
     }
 
-    let mut staging = match vfs::open(entry.stage_path) {
+    let mut staging = match vfs::open_or_create_kernel_temporary(entry.stage_path) {
         Ok(file) => file,
-        Err(error) if is_not_found(error) => {
-            vfs::create(entry.stage_path).map_err(|_| InstallError::Filesystem)?
-        }
         Err(error) if is_path_type_conflict(error) => {
             return Err(InstallError::Conflict(entry.stage_path));
         }
@@ -213,7 +221,21 @@ fn install_file(entry: &BundleFile) -> Result<bool, InstallError> {
     }
     drop(staging);
 
-    vfs::rename(entry.stage_path, entry.path).map_err(|_| InstallError::Filesystem)?;
+    let mut publication = crate::temporary_file_abi::TemporaryPublicationResult::empty();
+    vfs::publish_temporary_file_for_kernel(
+        entry.stage_path,
+        entry.path,
+        &mut publication,
+    )
+    .map_err(|_| InstallError::Filesystem)?;
+    match publication.outcome {
+        crate::temporary_file_abi::PUBLICATION_PUBLISHED
+        | crate::temporary_file_abi::PUBLICATION_PUBLISHED_WITH_BACKUP => {}
+        crate::temporary_file_abi::PUBLICATION_NOT_PUBLISHED => {
+            return Err(InstallError::WriteFailed(entry.path));
+        }
+        _ => return Err(InstallError::Filesystem),
+    }
 
     let mut installed = vfs::open(entry.path).map_err(|_| InstallError::Filesystem)?;
     if !file_matches(&mut installed, entry.contents)? {
@@ -238,30 +260,24 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
     // Validate the persistent state and every existing destination before making
     // any changes. A conflict therefore cannot cause earlier bundle files to be
     // installed as a side effect.
-    match existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)? {
-        Some(true) | None => {}
-        Some(false) => return Err(InstallError::Conflict(STATE_PATH)),
-    }
+    let state_needs_update =
+        !matches!(existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)?, Some(true));
 
     let mut missing_directories = [false; DIRECTORIES.len()];
     for (index, path) in DIRECTORIES.iter().enumerate() {
         missing_directories[index] = !directory_exists(path)?;
     }
 
-    let mut missing_files = [false; SYSTEM_FILES.len()];
+    let mut files_need_update = [false; SYSTEM_FILES.len()];
     for (index, entry) in SYSTEM_FILES.iter().enumerate() {
-        match existing_file_matches(entry.path, entry.contents)? {
-            Some(true) => {}
-            Some(false) => return Err(InstallError::Conflict(entry.path)),
-            None => {
-                missing_files[index] = true;
-                staging_path_is_file_or_missing(entry.stage_path)?;
-            }
+        files_need_update[index] =
+            !matches!(existing_file_matches(entry.path, entry.contents)?, Some(true));
+        if files_need_update[index] {
+            staging_path_is_file_or_missing(entry.stage_path)?;
         }
     }
 
-    let state_missing = existing_file_matches(STATE_PATH, BUNDLE_MANIFEST)?.is_none();
-    if state_missing {
+    if state_needs_update {
         staging_path_is_file_or_missing(STATE_STAGE_PATH)?;
     }
 
@@ -273,13 +289,13 @@ pub fn install() -> Result<InstallOutcome, InstallError> {
     }
 
     for (index, entry) in SYSTEM_FILES.iter().enumerate() {
-        if missing_files[index] {
+        if files_need_update[index] {
             changed |= install_file(entry)?;
         }
     }
 
     // The state manifest is deliberately published last.
-    if state_missing {
+    if state_needs_update {
         let state = BundleFile {
             path: STATE_PATH,
             stage_path: STATE_STAGE_PATH,
