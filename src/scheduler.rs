@@ -3408,32 +3408,6 @@ pub fn wake_task_bounded(task_id: TaskId, timeout_ticks: u64) -> bool {
     valid
 }
 
-/// Makes a task runnable without changing its CPU affinity. A stale generation
-/// cannot wake a task slot that has since been reused.
-pub fn wake_task(task_id: TaskId) -> bool {
-    let guard = match crate::kernel_lock::acquire_if_needed() { Ok(guard) => guard, Err(_) => return false };
-    let restore_interrupts = !interrupts_are_disabled();
-    unsafe { asm!("cli", options(nostack)); }
-    let mut target_cpu = None;
-    let valid = {
-        let state = unsafe { &mut *SCHEDULER.0.get() };
-        if task_id.slot >= state.task_count || state.tasks[task_id.slot].generation != task_id.generation
-            || matches!(state.tasks[task_id.slot].state, TaskState::Empty | TaskState::Terminated) {
-            false
-        } else {
-            let task = &mut state.tasks[task_id.slot];
-            if task.state != TaskState::Ready && task.state != TaskState::Running {
-                task.state = TaskState::Ready;
-                target_cpu = Some(task.owner_cpu);
-            }
-            true
-        }
-    };
-    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
-    drop(guard);
-    if let Some(cpu) = target_cpu { if cpu != current_cpu_index() { let _ = crate::smp::send_reschedule_ipi(cpu); } }
-    valid
-}
 
 /// Returns the generation-safe identity of the current running scheduler task,
 /// including privileged kernel threads such as the recovery shell.
