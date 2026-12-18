@@ -49,6 +49,7 @@ The booted kernel image is the source of truth. Booting an older kernel image in
 ## Consequences
 
 - A persistent JFS root converges to the userland embedded in the kernel image on every successful boot.
+- The bundle is updated one file at a time, not as one all-or-nothing multi-file transaction. Every boot compares every managed file independently, so a later boot repairs any partial refresh left by an interrupted boot.
 - Locally modified files at managed system paths are intentionally overwritten. Users must keep personal data outside the managed bundle paths.
 - Byte-identical files are not rewritten, so ordinary boots avoid unnecessary filesystem mutations.
 - A changed bundle is not reported as successfully installed until its manifest and payload writes pass the bounded durability flush.
