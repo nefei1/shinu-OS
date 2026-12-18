@@ -304,18 +304,35 @@ def run_user_power_scenario(
     qemu: str, image: Path, code: Path, vars_image: Path, directory: Path,
     name: str, cpus: int, timeout: float, iso: Path | None = None,
 ) -> str:
+    rename_source = f"/var/lib/shinu/{name}-rename-source.txt"
+    rename_target = f"/var/lib/shinu/{name}-rename-target.txt"
     steps = (
         (("Enter size in whole GiB",), "1",
          ("Type 'yes' to commit partition metadata and format",)),
         (("Type 'yes' to commit partition metadata and format",), "yes",
          ("SHINU_USER_SHELL_READY",)),
-        (("SHINU_USER_SHELL_READY",), f"write /var/lib/shinu/{name}-persistent durable",
+        (("SHINU_USER_SHELL_READY",), "cd /bin/sh.elf",
+         ("cd: unable to change directory (errno -20)", "shinu$ ")),
+        (("shinu$ ",), "test pipe-resource-selftest",
+         ("SHINU_PIPE_RESOURCE_SELFTEST_OK", "exit status: 0")),
+        (("shinu$ ",), "capacity",
+         ("SHINU_USERLAND_CAPACITY_LIMIT_OK",
+          "SHINU_USERLAND_CAPACITY_OPTIONS_LIMIT_OK",
+          "SHINU_USERLAND_CAPACITY_SLOT_REUSE_OK", "exit status: 0")),
+        (("shinu$ ",), f"touch {rename_source}", ("shinu$ ",)),
+        (("shinu$ ",), f"write {rename_source} rename-payload", ("shinu$ ",)),
+        (("shinu$ ",), f"mv {rename_source} {rename_target}", ("shinu$ ",)),
+        (("shinu$ ",), f"cat {rename_target}",
+         ("rename-payload", "SHINU_SHELL_CAT_OK")),
+        (("shinu$ ",), f"write /var/lib/shinu/{name}-persistent durable",
          ("shinu$ ",)),
         (("shinu$ ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY")),
         (("SHINU_USER_SHELL_READY",), f"cat /var/lib/shinu/{name}-persistent",
          ("durable",)),
-        (("durable",), "poweroff", ()),
+        (("shinu$ ",), f"cat {rename_target}",
+         ("rename-payload", "SHINU_SHELL_CAT_OK")),
+        (("shinu$ ",), "poweroff", ()),
     )
     log = run_boot(
         qemu, image, code, vars_image, directory, name, steps, (), timeout, cpus,
@@ -329,6 +346,10 @@ def run_user_power_scenario(
     if "durableshinu$ " not in log:
         raise AssertionError(
             f"{name} did not preserve the exact user-file bytes across guest reset"
+        )
+    if log.count("rename-payload") < 2:
+        raise AssertionError(
+            f"{name} did not preserve the renamed JFS file across guest reset"
         )
     if log.count("SHINU_VFS_JFS_PROVISIONED") != 1:
         raise AssertionError(f"{name} repeated first-run provisioning after guest reset")
