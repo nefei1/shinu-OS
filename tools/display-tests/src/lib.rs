@@ -59,10 +59,15 @@ mod graphics {
         }
     }
 
+    pub(crate) struct Damage {
+        pub(crate) bounds: Option<Rect>,
+    }
+
     pub(crate) struct Surface {
         width: usize,
         height: usize,
         pixels: Vec<u32>,
+        pub(crate) damage: Damage,
     }
 
     impl Surface {
@@ -82,12 +87,34 @@ mod graphics {
                 width,
                 height,
                 pixels,
+                damage: Damage { bounds: None },
             })
+        }
+
+        fn mark(&mut self, left: usize, top: usize, right: usize, bottom: usize) {
+            if left >= right || top >= bottom {
+                return;
+            }
+            self.damage.bounds = Some(match self.damage.bounds {
+                Some(old) => Rect {
+                    left: old.left.min(left),
+                    top: old.top.min(top),
+                    right: old.right.max(right),
+                    bottom: old.bottom.max(bottom),
+                },
+                None => Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+            });
         }
 
         pub(crate) fn put_pixel(&mut self, x: usize, y: usize, pixel: u32) {
             if x < self.width && y < self.height {
                 self.pixels[y * self.width + x] = pixel;
+                self.mark(x, y, x + 1, y + 1);
             }
         }
 
@@ -103,9 +130,10 @@ mod graphics {
             let bottom = y.saturating_add(height).min(self.height);
             for row in y.min(self.height)..bottom {
                 for column in x.min(self.width)..right {
-                    self.put_pixel(column, row, pixel);
+                    self.pixels[row * self.width + column] = pixel;
                 }
             }
+            self.mark(x.min(self.width), y.min(self.height), right, bottom);
         }
 
         pub(crate) fn pixel(&self, x: usize, y: usize) -> u32 {
@@ -122,6 +150,7 @@ mod graphics {
             let end = (source_y + rows) * self.width;
             let destination = destination_y * self.width;
             self.pixels.copy_within(start..end, destination);
+            self.mark(0, destination_y, self.width, destination_y + rows);
         }
     }
 
