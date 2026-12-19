@@ -329,10 +329,9 @@ pub fn set_focus(owner: u64) -> bool {
     };
     FOCUS_OWNER.store(owner, Ordering::Relaxed);
     FOCUS_GENERATION.store(current_generation.saturating_add(1), Ordering::Relaxed);
-    FOCUS_SEQUENCE.store(sequence.wrapping_add(2), Ordering::Release);
-
     KEY_DROPPED_BASELINE.store(KEY_EVENTS.dropped(), Ordering::Release);
     POINTER_DROPPED_BASELINE.store(POINTER_EVENTS.dropped(), Ordering::Release);
+    FOCUS_SEQUENCE.store(sequence.wrapping_add(2), Ordering::Release);
     #[cfg(target_os = "none")]
     crate::scheduler::notify_input_ready();
     true
@@ -419,6 +418,7 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NextQueuedEvent {
     Key(QueuedKeyEvent),
     Pointer(QueuedPointerEvent),
