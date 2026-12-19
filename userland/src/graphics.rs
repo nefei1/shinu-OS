@@ -125,10 +125,6 @@ impl Canvas {
         }
     }
 
-    fn take_damage(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.damage.take().map(|(left, top, right, bottom)|
-            (left as u32, top as u32, (right - left) as u32, (bottom - top) as u32))
-    }
 }
 
 /// Owns a client buffer and a kernel surface. Kernel process teardown remains authoritative.
