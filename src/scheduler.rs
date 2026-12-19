@@ -209,6 +209,7 @@ struct Task {
     wake_at_tick: u64,
     generation: u64,
     waiting_for: Option<TaskId>,
+    input_wait_predicate: Option<fn() -> bool>,
     waiting_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
@@ -252,6 +253,7 @@ impl Task {
             wake_at_tick: 0,
             generation: 0,
             waiting_for: None,
+            input_wait_predicate: None,
             waiting_pipe: None,
             stdin_pipe: None,
             stdout_pipe: None,
@@ -1825,6 +1827,7 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             } else if input_available() {
                 Ok(None)
             } else {
+                state.tasks[current].input_wait_predicate = Some(input_available);
                 state.tasks[current].state = TaskState::WaitingInput;
                 Ok(Some(current))
             }
@@ -1873,6 +1876,7 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
                 // The IRQ may have marked this task Ready before the timer
                 // switched away from it. It is still the executing context.
                 state.tasks[current].state = TaskState::Running;
+                state.tasks[current].input_wait_predicate = None;
                 true
             } else {
                 // A timer can return to this context when no other task is
@@ -5427,8 +5431,11 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
 
     if INPUT_PENDING.swap(false, Ordering::AcqRel) {
         for task in state.tasks.iter_mut().take(state.task_count) {
-            if task.state == TaskState::WaitingInput {
+            if task.state == TaskState::WaitingInput
+                && task.input_wait_predicate.is_some_and(|predicate| predicate())
+            {
                 task.state = TaskState::Ready;
+                task.input_wait_predicate = None;
                 if task.owner_cpu != cpu { let _ = crate::smp::send_reschedule_ipi(task.owner_cpu); }
             }
         }
