@@ -65,9 +65,7 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= N {
-            let _ = self.dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_add(1))
-            });
+            self.record_drop();
             return false;
         }
         // SAFETY: the single producer owns the unpublished slot until head is
@@ -102,6 +100,12 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
 
     pub fn is_empty(&self) -> bool {
         self.tail.load(Ordering::Acquire) == self.head.load(Ordering::Acquire)
+    }
+
+    pub fn record_drop(&self) {
+        let _ = self.dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            Some(value.saturating_add(1))
+        });
     }
 
     pub fn dropped(&self) -> usize {
@@ -344,6 +348,25 @@ pub fn process_exited(process_id: u64, parent_process_id: Option<u64>) {
     if process_id != 0 && focus_snapshot().0 == process_id {
         set_focus(parent_process_id.unwrap_or(0));
     }
+}
+
+/// Resets the keyboard snapshot after transport corruption and reports a
+/// lost input update so the focused client can resynchronize through input_info.
+pub fn reset_keyboard_state() {
+    KEY_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    KEY_DOWN[0].store(0, Ordering::Relaxed);
+    KEY_DOWN[1].store(0, Ordering::Relaxed);
+    MODIFIER_STATE.store(0, Ordering::Relaxed);
+    KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
+    KEY_EVENTS.record_drop();
+}
+
+/// A corrupt mouse packet invalidates the current button snapshot.
+pub fn reset_pointer_state() {
+    POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    POINTER_BUTTONS.store(0, Ordering::Relaxed);
+    POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
+    POINTER_EVENTS.record_drop();
 }
 
 pub fn set_keyboard_available(available: bool) {
