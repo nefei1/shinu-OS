@@ -4027,6 +4027,24 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
     {
         return 317;
     }
+    let mut resume = [0u8; 5];
+    let mut resume_sender = 0u64;
+    if shinu_userland::ipc_receive(&mut resume, Some(&mut resume_sender), 0) != 5
+        || resume_sender != parent_pid
+        || &resume != b"again"
+    {
+        return 318;
+    }
+    let info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 319,
+    };
+    if info.flags & shinu_userland::input::INPUT_INFO_FOCUSED == 0
+        || input::read_event(true) != Err(-11)
+        || shinu_userland::ipc_send(parent_pid, b"exit") != 4
+    {
+        return 320;
+    }
     0
 }
 
@@ -4124,6 +4142,25 @@ fn run_input_focus_switch_self_test() -> bool {
         return false;
     }
 
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 7
+        || sender != child_two as u64
+        || &message[..7] != b"revoked"
+        || shinu_userland::input::set_focus(child_two as u64) != 0
+        || shinu_userland::ipc_send(child_two as u64, b"again") != 5
+    {
+        return false;
+    }
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 4
+        || sender != child_two as u64
+        || &message[..4] != b"exit"
+    {
+        return false;
+    }
+
     let mut child_two_status = -1i64;
     if shinu_userland::wait(child_two as u64, &mut child_two_status) != 0
         || child_two_status != 0
@@ -4137,31 +4174,19 @@ fn run_input_focus_switch_self_test() -> bool {
         return false;
     }
 
-    let mut child_two_revoked = false;
-    let mut child_one_revoked = false;
-    for _ in 0..2 {
-        let mut message = [0u8; 16];
-        let mut sender = 0u64;
-        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-        if sender == child_two as u64 && length == 7
-            && &message[..7] == b"revoked"
-        {
-            child_two_revoked = true;
-        } else if sender == child_one as u64 && length == 7
-            && &message[..7] == b"revoked"
-        {
-            child_one_revoked = true;
-        } else {
-            return false;
-        }
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 7
+        || sender != child_one as u64
+        || &message[..7] != b"revoked"
+    {
+        return false;
     }
     let info = match shinu_userland::input::info() {
         Ok(info) => info,
         Err(_) => return false,
     };
     child_two_generation > child_one_generation
-        && child_two_revoked
-        && child_one_revoked
         && info.flags & shinu_userland::input::INPUT_INFO_FOCUSED != 0
 }
 
