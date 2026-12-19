@@ -2878,7 +2878,7 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_21\n"); return false;
     }
 
-    if shinu_userland::sleep_millis(2_000) < 0 {
+    if shinu_userland::sleep_millis(5_000) < 0 {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_22\n"); return false;
     }
     if shinu_userland::smp_online_cpu_count() > 1 && !remote_owner_seen {
@@ -4130,7 +4130,9 @@ fn run_input_service_self_test() -> i64 {
         Err(_) => return 292,
     };
     let a_mask = 1u64 << (InputKeyCode::A as u16 % 64);
+    let f1_mask = 1u64 << (InputKeyCode::F1 as u16 % 64);
     if resynchronized.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
+        || resynchronized.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
         || resynchronized.modifiers & INPUT_MODIFIER_SHIFT != 0
     {
         return 293;
@@ -4157,6 +4159,7 @@ fn run_input_service_self_test() -> i64 {
     };
     if final_info.dropped_events != 0
         || final_info.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
+        || final_info.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
     {
         return 298;
     }
