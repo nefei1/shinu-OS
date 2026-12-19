@@ -767,6 +767,16 @@ mod tests {
     }
 
     #[test]
+    fn try_push_defers_drop_accounting_to_publisher() {
+        let queue = SpscQueue::<u64, 1>::new();
+        assert!(queue.try_push(1));
+        assert!(!queue.try_push(2));
+        assert_eq!(queue.dropped(), 0);
+        queue.record_drop();
+        assert_eq!(queue.dropped(), 1);
+    }
+
+    #[test]
     fn discard_through_sequence_preserves_newer_publications() {
         let queue = SpscQueue::<u64, 4>::new();
         assert!(queue.push(10));
