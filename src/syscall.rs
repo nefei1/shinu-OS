@@ -55,9 +55,6 @@ const SYSCALL_DISPLAY_INFO: u64 = 44;
 const SYSCALL_SURFACE_CREATE: u64 = 45;
 const SYSCALL_SURFACE_PRESENT: u64 = 46;
 const SYSCALL_SURFACE_DESTROY: u64 = 47;
-const SYSCALL_INPUT_INFO: u64 = 48;
-const SYSCALL_INPUT_READ_EVENT: u64 = 49;
-const SYSCALL_INPUT_SET_FOCUS: u64 = 50;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -458,17 +455,17 @@ pub extern "C" fn dispatch(frame: *const u64) {
             let result = destroy_display_surface(first_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
-        SYSCALL_INPUT_INFO => {
+        crate::input_abi::SYSCALL_INPUT_INFO => {
             let result = input_info(first_argument, second_argument, third_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
-        SYSCALL_INPUT_READ_EVENT => {
+        crate::input_abi::SYSCALL_INPUT_READ_EVENT => {
             let result = input_read_event(
                 first_argument, second_argument, third_argument, fourth_argument,
             );
             unsafe { frame.add(14).write_volatile(result); }
         }
-        SYSCALL_INPUT_SET_FOCUS => {
+        crate::input_abi::SYSCALL_INPUT_SET_FOCUS => {
             let result = input_set_focus(first_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
