@@ -409,6 +409,8 @@ def main() -> int:
         assert_screen_pixel(damage_path, 75, 105, (0, 0, 255))
         assert_screen_pixel(damage_path, 132, 142, (255, 0, 0))
         assert_screen_pixel(damage_path, 140, 150, (0, 255, 0))
+        assert_screen_pixel(damage_path, 111, 110, (255, 255, 255))
+        assert_screen_pixel(damage_path, 90, 130, (255, 255, 255))
         wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_OVERLAP",), args.timeout)
         overlap_path = args.log.parent / "display-overlap.ppm"
         capture_screen(stream, overlap_path)
