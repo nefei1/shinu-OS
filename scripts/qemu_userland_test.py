@@ -439,6 +439,15 @@ def main() -> int:
         capture_screen(stream, termination_restored_path)
         assert_screen_pixel(termination_restored_path, width - 16, height - 16, (11, 16, 30))
 
+        wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_VISIBLE",), args.timeout)
+        exit_visible_path = args.log.parent / "display-exit-visible.ppm"
+        capture_screen(stream, exit_visible_path)
+        assert_screen_pixel(exit_visible_path, width - 16, height - 16, (255, 255, 0))
+        wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
+        exit_restored_path = args.log.parent / "display-exit-restored.ppm"
+        capture_screen(stream, exit_restored_path)
+        assert_screen_pixel(exit_restored_path, width - 16, height - 16, (11, 16, 30))
+
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
         fault_visible_path = args.log.parent / "display-fault-visible.ppm"
         capture_screen(stream, fault_visible_path)
