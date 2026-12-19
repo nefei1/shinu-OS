@@ -47,6 +47,12 @@ mod tests {
         assert_eq!(core::mem::size_of::<DisplayInfo>(), 40);
         assert_eq!(core::mem::size_of::<SurfacePresentRequest>(), 48);
         assert_eq!(core::mem::align_of::<SurfacePresentRequest>(), 8);
+        assert_eq!(core::mem::offset_of!(DisplayInfo, width), 8);
+        assert_eq!(core::mem::offset_of!(DisplayInfo, max_committed_bytes_system), 36);
+        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, handle), 8);
+        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, buffer_ptr), 16);
+        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damage_x), 32);
+        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damage_height), 44);
     }
 
     #[test]
