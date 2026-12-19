@@ -4427,18 +4427,28 @@ pub fn authorize_input_focus(
         let caller = &state.tasks[current];
         let caller_process_id = caller.process_id;
         let caller_task = TaskId { slot: current, generation: caller.generation };
-        let owner_is_self_or_child = current_owner_process_id == 0
-            || current_owner_process_id == caller_process_id
-            || state.tasks.iter().take(state.task_count).any(|task| {
-                task.user_mode
-                    && task.process_id == current_owner_process_id
-                    && task.parent == Some(caller_task)
-                    && task.state != TaskState::Empty
-            });
-        if !owner_is_self_or_child {
+        let owner_is_self = current_owner_process_id == caller_process_id;
+        let owner_is_child = state.tasks.iter().take(state.task_count).any(|task| {
+            task.user_mode
+                && task.process_id == current_owner_process_id
+                && task.parent == Some(caller_task)
+                && task.state != TaskState::Empty
+        });
+        let root_can_initialize = current_owner_process_id == 0 && caller.parent.is_none();
+        if !(owner_is_self || owner_is_child || root_can_initialize) {
             Err(InputFocusError::PermissionDenied)
-        } else if target_process_id == 0 || target_process_id == caller_process_id {
-            Ok(())
+        } else if target_process_id == 0 {
+            if owner_is_child || root_can_initialize {
+                Ok(())
+            } else {
+                Err(InputFocusError::PermissionDenied)
+            }
+        } else if target_process_id == caller_process_id {
+            if owner_is_self || owner_is_child || root_can_initialize {
+                Ok(())
+            } else {
+                Err(InputFocusError::PermissionDenied)
+            }
         } else {
             let target = state.tasks.iter().take(state.task_count).find(|task| {
                 task.user_mode
