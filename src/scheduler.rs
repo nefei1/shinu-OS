@@ -1025,7 +1025,22 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
 }
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
-    if let Some(owner) = ProcessId::from_raw(state.tasks[slot].process_id) {
+    let process_id = state.tasks[slot].process_id;
+    if process_id != 0 {
+        let parent_process_id = state.tasks[slot].parent.and_then(|parent_id| {
+            if parent_id.slot >= state.task_count {
+                return None;
+            }
+            let parent = &state.tasks[parent_id.slot];
+            (parent.generation == parent_id.generation
+                && parent.user_mode
+                && parent.process_id != 0
+                && !matches!(parent.state, TaskState::Empty | TaskState::Terminated))
+                .then_some(parent.process_id)
+        });
+        crate::input::process_exited(process_id, parent_process_id);
+    }
+    if let Some(owner) = ProcessId::from_raw(process_id) {
         crate::display::cleanup_process(owner);
     }
     close_terminated_user_io(state, slot);
@@ -1897,10 +1912,10 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
     }
 }
 
-/// Wakes the single task waiting for canonical keyboard input, if any.
+/// Announces a keyboard, pointer, or focus transition to blocked input readers.
 ///
-/// The input producer must publish the character before calling this method.
-/// This function is intended for the IRQ path and performs no allocation.
+/// The producer publishes the event before calling this method. IRQ callers
+/// only set an atomic predicate; scheduler state is updated in process context.
 pub fn notify_input_ready() {
     // IRQ context only publishes an atomic event. Scheduler state is changed
     // later by the process-context/timer path under kernel serialization.
@@ -4381,6 +4396,69 @@ pub fn current_process_id() -> Option<ProcessId> {
     result
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputFocusError {
+    NotUserTask,
+    InvalidProcessId,
+    NoSuchProcess,
+    PermissionDenied,
+}
+
+/// Validates the current process's authority to transfer or revoke input focus.
+/// Only the caller itself or one of its live direct children can be a target.
+pub fn authorize_input_focus(
+    target_process_id: u64,
+    current_owner_process_id: u64,
+) -> Result<(), InputFocusError> {
+    if target_process_id > i64::MAX as u64 {
+        return Err(InputFocusError::InvalidProcessId);
+    }
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let result = if current >= state.task_count
+        || !state.tasks[current].user_mode
+        || state.tasks[current].process_id == 0
+        || state.tasks[current].state != TaskState::Running
+    {
+        Err(InputFocusError::NotUserTask)
+    } else {
+        let caller = &state.tasks[current];
+        let caller_process_id = caller.process_id;
+        let caller_task = TaskId { slot: current, generation: caller.generation };
+        let owner_is_self_or_child = current_owner_process_id == 0
+            || current_owner_process_id == caller_process_id
+            || state.tasks.iter().take(state.task_count).any(|task| {
+                task.user_mode
+                    && task.process_id == current_owner_process_id
+                    && task.parent == Some(caller_task)
+                    && task.state != TaskState::Empty
+            });
+        if !owner_is_self_or_child {
+            Err(InputFocusError::PermissionDenied)
+        } else if target_process_id == 0 || target_process_id == caller_process_id {
+            Ok(())
+        } else {
+            let target = state.tasks.iter().take(state.task_count).find(|task| {
+                task.user_mode
+                    && task.process_id == target_process_id
+                    && !matches!(task.state, TaskState::Empty | TaskState::Terminated)
+            });
+            match target {
+                Some(task) if task.parent == Some(caller_task) => Ok(()),
+                Some(_) => Err(InputFocusError::PermissionDenied),
+                None => Err(InputFocusError::NoSuchProcess),
+            }
+        }
+    };
+    if restore_interrupts {
+        unsafe { asm!("sti", options(nostack)); }
+    }
+    result
+}
+
+
 
 pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
     if payload.is_empty() || payload.len() > crate::ipc::MAX_MESSAGE_LENGTH {
@@ -5347,9 +5425,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         state.idle_fx_states[cpu] = *saved_fx_state;
     }
 
-    if INPUT_PENDING.swap(false, Ordering::AcqRel)
-        && crate::keyboard::has_pending_tty_event()
-    {
+    if INPUT_PENDING.swap(false, Ordering::AcqRel) {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.state == TaskState::WaitingInput {
                 task.state = TaskState::Ready;
