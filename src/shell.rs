@@ -192,7 +192,10 @@ fn print_pci_devices() {
 
     let summary = pci::summary();
     let mut output = alloc::string::String::new();
-    let reserve_bytes = summary.device_count.saturating_mul(1024).saturating_add(128);
+    let reserve_bytes = summary
+        .device_count
+        .saturating_mul(1024)
+        .saturating_add(128);
     if output.try_reserve_exact(reserve_bytes).is_err() {
         serial_write(b"PCI inventory output unavailable: insufficient memory\r\n");
         return;
