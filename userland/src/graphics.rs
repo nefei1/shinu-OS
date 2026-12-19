@@ -201,3 +201,49 @@ fn glyph(character: u8) -> [u8; 7] {
         _ => [14,17,1,2,4,0,4],
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_rect_clips_negative_origin_and_large_extent() {
+        let mut canvas = Canvas::new(4, 3, 48).unwrap();
+        canvas.fill_rect(-2, -1, u32::MAX, u32::MAX, 0x12AB_CDEF);
+        assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x00AB_CDEF));
+        assert_eq!(canvas.damage, Some((0, 0, 4, 3)));
+    }
+
+    #[test]
+    fn line_clips_extreme_endpoints_without_overflow() {
+        let mut canvas = Canvas::new(10, 10, 400).unwrap();
+        canvas.line(i32::MIN, i32::MIN, i32::MAX, i32::MAX, 0x00FF_0000);
+        for coordinate in 0..10 {
+            assert_eq!(canvas.pixels[coordinate * 10 + coordinate], 0x00FF_0000);
+        }
+        assert_eq!(canvas.damage, Some((0, 0, 10, 10)));
+    }
+
+    #[test]
+    fn text_draws_ascii_and_tracks_damage() {
+        let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
+        canvas.draw_text(1, 1, "A\\nB", 0x00FF_FFFF);
+        assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
+        let (left, top, right, bottom) = canvas.damage.unwrap();
+        assert_eq!((left, top), (1, 1));
+        assert!(right > left && bottom > 8);
+    }
+
+    #[test]
+    fn damage_is_the_union_of_mutations_and_clear_marks_full_canvas() {
+        let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
+        canvas.put_pixel(2, 3, 0x0000_FF00);
+        canvas.fill_rect(8, 1, 2, 2, 0x0000_00FF);
+        assert_eq!(canvas.damage, Some((2, 1, 10, 4)));
+        canvas.damage = None;
+        canvas.clear(0x0012_3456);
+        assert_eq!(canvas.damage, Some((0, 0, 12, 8)));
+        assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x0012_3456));
+    }
+}
