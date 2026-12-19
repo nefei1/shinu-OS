@@ -3704,6 +3704,19 @@ fn display_self_test() -> i64 {
     if raw_syscall4(46, &inaccessible_buffer as *const _ as u64, 0, 0, 0) != -14 {
         return 282;
     }
+    let page = match shinu_userland::vm_map(4096, 3) {
+        Ok(page) => page,
+        Err(error) => return error,
+    };
+    let crossing_page = MalformedPresentRequest {
+        buffer_ptr: page.as_ptr() as u64 + 4090,
+        damage_width: 1,
+        ..valid_initial_commit
+    };
+    let crossing_result = raw_syscall4(46, &crossing_page as *const _ as u64, 0, 0, 0);
+    if shinu_userland::vm_unmap(page, 4096).is_err() || crossing_result != -14 {
+        return 302;
+    }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_INVALID_UPDATE_REJECTED\n");
     if shinu_userland::sleep_millis(1_000) != 0 { return 301; }
     let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
