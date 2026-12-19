@@ -188,113 +188,108 @@ fn print_uptime() {
 }
 
 fn print_pci_devices() {
+    use core::fmt::Write as _;
+
     let summary = pci::summary();
-    serial_write(b"PCIe devices: ");
-    serial_write_u64(summary.device_count as u64);
-    serial_write(b", bridges: ");
-    serial_write_u64(summary.bridge_count as u64);
-    serial_write(b", buses scanned: ");
-    serial_write_u64(summary.bus_count as u64);
-    serial_write(b"\r\n");
+    let mut output = alloc::string::String::new();
+    let reserve_bytes = summary.device_count.saturating_mul(1024).saturating_add(128);
+    if output.try_reserve_exact(reserve_bytes).is_err() {
+        serial_write(b"PCI inventory output unavailable: insufficient memory\r\n");
+        return;
+    }
+
+    let _ = write!(
+        &mut output,
+        "PCIe devices: {}, bridges: {}, buses scanned: {}\r\n",
+        summary.device_count, summary.bridge_count, summary.bus_count
+    );
 
     for index in 0..summary.device_count {
         let Some(device) = pci::device(index) else {
             continue;
         };
-        serial_write(b"  ");
-        serial_write_u64(device.segment_group as u64);
-        serial_write(b":");
-        serial_write_u64(device.bus as u64);
-        serial_write(b":");
-        serial_write_u64(device.device as u64);
-        serial_write(b".");
-        serial_write_u64(device.function as u64);
-        serial_write(b" vendor=0x");
-        serial_write_hex(device.vendor_id as u64);
-        serial_write(b" device=0x");
-        serial_write_hex(device.device_id as u64);
-        serial_write(b" class=0x");
-        serial_write_hex(
-            ((device.class_code as u64) << 16)
-                | ((device.subclass as u64) << 8)
-                | device.programming_interface as u64,
+        let class_code = ((device.class_code as u64) << 16)
+            | ((device.subclass as u64) << 8)
+            | device.programming_interface as u64;
+        let _ = writeln!(
+            &mut output,
+            "  {}:{}:{}.{} vendor=0x{:016X} device=0x{:016X} class=0x{:016X}",
+            device.segment_group,
+            device.bus,
+            device.device,
+            device.function,
+            device.vendor_id,
+            device.device_id,
+            class_code
         );
-        serial_write(b"\r\n");
 
         if device.capabilities.count > 0 {
-            serial_write(b"    Capabilities: ");
-            serial_write_u64(device.capabilities.count as u64);
-            serial_write(b" (PM ");
-            serial_write_u64(device.capabilities.power_management_count as u64);
-            serial_write(b", PCIe ");
-            serial_write_u64(device.capabilities.pcie_count as u64);
-            serial_write(b", MSI ");
-            serial_write_u64(device.capabilities.msi_count as u64);
-            serial_write(b", MSI-X ");
-            serial_write_u64(device.capabilities.msix_count as u64);
-            serial_write(b")");
+            let _ = write!(
+                &mut output,
+                "    Capabilities: {} (PM {}, PCIe {}, MSI {}, MSI-X {})",
+                device.capabilities.count,
+                device.capabilities.power_management_count,
+                device.capabilities.pcie_count,
+                device.capabilities.msi_count,
+                device.capabilities.msix_count
+            );
             if !device.capabilities.chain_valid {
-                serial_write(b" [malformed chain]");
+                output.push_str(" [malformed chain]");
             }
-            serial_write(b"\r\n");
+            output.push_str("\r\n");
         }
 
         if device.extended_capabilities.count > 0 {
-            serial_write(b"    Extended capabilities: ");
-            serial_write_u64(device.extended_capabilities.count as u64);
-            serial_write(b" (AER ");
-            serial_write_u64(device.extended_capabilities.aer_count as u64);
-            serial_write(b", DSN ");
-            serial_write_u64(device.extended_capabilities.dsn_count as u64);
-            serial_write(b", ACS ");
-            serial_write_u64(device.extended_capabilities.acs_count as u64);
-            serial_write(b", ARI ");
-            serial_write_u64(device.extended_capabilities.ari_count as u64);
-            serial_write(b", ATS ");
-            serial_write_u64(device.extended_capabilities.ats_count as u64);
-            serial_write(b", SR-IOV ");
-            serial_write_u64(device.extended_capabilities.sriov_count as u64);
-            serial_write(b", ReBAR ");
-            serial_write_u64(device.extended_capabilities.resizable_bar_count as u64);
-            serial_write(b", LTR ");
-            serial_write_u64(device.extended_capabilities.ltr_count as u64);
-            serial_write(b")");
+            let _ = write!(
+                &mut output,
+                "    Extended capabilities: {} (AER {}, DSN {}, ACS {}, ARI {}, ATS {}, SR-IOV {}, ReBAR {}, LTR {})",
+                device.extended_capabilities.count,
+                device.extended_capabilities.aer_count,
+                device.extended_capabilities.dsn_count,
+                device.extended_capabilities.acs_count,
+                device.extended_capabilities.ari_count,
+                device.extended_capabilities.ats_count,
+                device.extended_capabilities.sriov_count,
+                device.extended_capabilities.resizable_bar_count,
+                device.extended_capabilities.ltr_count
+            );
             if !device.extended_capabilities.chain_valid {
-                serial_write(b" [malformed chain]");
+                output.push_str(" [malformed chain]");
             }
-            serial_write(b"\r\n");
+            output.push_str("\r\n");
         }
 
         for bar in device.bars.iter().flatten() {
-            serial_write(b"    BAR");
-            serial_write_u64(bar.index as u64);
-            serial_write(b" ");
             let kind: &[u8] = match bar.kind {
                 pci::PciBarKind::Io => b"I/O",
                 pci::PciBarKind::Memory32 => b"memory32",
                 pci::PciBarKind::MemoryBelow1M => b"memory<1MiB",
                 pci::PciBarKind::Memory64 => b"memory64",
             };
-            serial_write(kind);
-            serial_write(b" base=0x");
-            serial_write_hex(bar.base_address);
+            let kind = core::str::from_utf8(kind).unwrap_or("unknown");
+            let _ = write!(
+                &mut output,
+                "    BAR{} {} base=0x{:016X}",
+                bar.index, kind, bar.base_address
+            );
             if bar.prefetchable {
-                serial_write(b" prefetchable");
+                output.push_str(" prefetchable");
             }
-            serial_write(b"\r\n");
+            output.push_str("\r\n");
         }
     }
 
     if summary.capability_count > 0 {
-        serial_write(b"SHINU_SHELL_PCI_CAP_OK\r\n");
+        output.push_str("SHINU_SHELL_PCI_CAP_OK\r\n");
     }
     if summary.extended_capability_count > 0 {
-        serial_write(b"SHINU_SHELL_PCI_EXT_CAP_OK\r\n");
+        output.push_str("SHINU_SHELL_PCI_EXT_CAP_OK\r\n");
     }
     if summary.nonzero_bar_count > 0 {
-        serial_write(b"SHINU_SHELL_PCI_BAR_OK\r\n");
+        output.push_str("SHINU_SHELL_PCI_BAR_OK\r\n");
     }
-    serial_write(b"SHINU_SHELL_PCI_OK\r\n");
+    output.push_str("SHINU_SHELL_PCI_OK\r\n");
+    serial_write(output.as_bytes());
 }
 
 fn print_block_info() {
