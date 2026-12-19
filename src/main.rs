@@ -590,10 +590,10 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         && !(saw_motion && saw_button && saw_release)
     {
         while let Some(event) = input::POINTER_EVENTS.pop() {
-            if event.delta_x != 0 || event.delta_y != 0 {
+            if event.event.delta_x != 0 || event.event.delta_y != 0 {
                 saw_motion = true;
             }
-            if event.buttons & 1 != 0 {
+            if event.event.buttons & 1 != 0 {
                 saw_button = true;
             } else if saw_button {
                 saw_release = true;
