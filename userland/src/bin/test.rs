@@ -3642,7 +3642,7 @@ fn display_self_test() -> i64 {
     if let Err(error) = quota_recovery.present() { return error; }
     if let Err(error) = quota_recovery.destroy() { return error; }
 
-    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\\n");
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\n");
     if shinu_userland::sleep_millis(1200) != 0 { return 261; }
 
     if let Err(error) = top.destroy() { return error; }
