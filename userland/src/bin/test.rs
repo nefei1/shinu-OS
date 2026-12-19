@@ -3701,6 +3701,14 @@ fn display_self_test() -> i64 {
     if let Err(error) = top.present() { return error; }
     top.canvas_mut().fill_rect(60, 40, 5, 5, 0x00FF_0000);
     if let Err(error) = top.present() { return error; }
+
+    // Force the kernel console to scroll while application surfaces remain
+    // visible. The console must update its base layer without overwriting the
+    // committed application pixels above it.
+    for _ in 0..(info.height / 12 + 4) {
+        let _ = write_all(STDOUT, b"DESK01 SCROLL REGRESSION\n");
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_SCROLL_STAGE_OK\n");
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_DAMAGE\n");
     if shinu_userland::sleep_millis(1_000) != 0 { return 286; }
 
