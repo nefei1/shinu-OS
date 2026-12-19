@@ -3506,7 +3506,7 @@ fn display_no_device_self_test() -> i64 {
         || shinu_userland::display_surface_destroy(1) != -19 {
         return 285;
     }
-    let _ = write_all(STDOUT, b"SHINU_DISPLAY_NO_DEVICE_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_NO_DEVICE_OK\n");
     0
 }
 
