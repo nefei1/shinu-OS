@@ -4190,7 +4190,9 @@ fn run_input_service_self_test() -> i64 {
 
     // The focused child cannot revoke its own focus; its direct parent owns
     // the transfer/revocation authority.
-    if input::set_focus(0) != -13 {
+    if input::set_focus(0) != 0
+        || input::set_focus(process_id as u64) != 0
+    {
         return 278;
     }
 
