@@ -93,13 +93,9 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         let head = self.head.load(Ordering::Acquire);
         let count = head.wrapping_sub(tail).min(N);
         for _ in 0..count {
-            let Some(value) = self.pop() else { break; };
-            if !predicate(value) {
-                // The queue is SPSC and the only consumer is this caller. The
-                // predicate is monotonic by sequence, so this path is unused
-                // by sequence-based callers; keep the API conservative.
-                break;
-            }
+            let Some(value) = self.peek() else { break; };
+            if !predicate(value) { break; }
+            let _ = self.pop();
         }
     }
 
@@ -382,8 +378,8 @@ pub fn reset_keyboard_state() {
     KEY_DOWN[1].store(0, Ordering::Relaxed);
     MODIFIER_STATE.store(0, Ordering::Relaxed);
     KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
-    KEY_EVENTS.record_drop();
     note_dropped_sequence(NEXT_SEQUENCE.load(Ordering::Acquire).saturating_sub(1));
+    KEY_EVENTS.record_drop();
 }
 
 /// A corrupt mouse packet invalidates the current button snapshot.
@@ -391,8 +387,8 @@ pub fn reset_pointer_state() {
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     POINTER_BUTTONS.store(0, Ordering::Relaxed);
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
-    POINTER_EVENTS.record_drop();
     note_dropped_sequence(NEXT_SEQUENCE.load(Ordering::Acquire).saturating_sub(1));
+    POINTER_EVENTS.record_drop();
 }
 
 pub fn set_keyboard_available(available: bool) {
@@ -465,15 +461,13 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
     KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
-    let published = KEY_EVENTS.push(QueuedKeyEvent {
+    // Publish the cutoff before the queue's drop counter becomes observable.
+    note_dropped_sequence(sequence);
+    KEY_EVENTS.push(QueuedKeyEvent {
         event,
         sequence,
         focus_generation,
-    });
-    if !published {
-        note_dropped_sequence(sequence);
-    }
-    published
+    })
 }
 
 /// Applies normalized screen-space deltas and publishes one pointer event.
@@ -496,15 +490,13 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
 
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
-    let published = POINTER_EVENTS.push(QueuedPointerEvent {
+    // Publish the cutoff before the queue's drop counter becomes observable.
+    note_dropped_sequence(sequence);
+    POINTER_EVENTS.push(QueuedPointerEvent {
         event: PointerEvent { delta_x, delta_y, x, y, buttons: buttons & 0x07 },
         sequence,
         focus_generation,
-    });
-    if !published {
-        note_dropped_sequence(sequence);
-    }
-    published
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
