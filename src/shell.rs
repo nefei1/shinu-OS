@@ -260,13 +260,12 @@ fn print_pci_devices() {
         }
 
         for bar in device.bars.iter().flatten() {
-            let kind: &[u8] = match bar.kind {
-                pci::PciBarKind::Io => b"I/O",
-                pci::PciBarKind::Memory32 => b"memory32",
-                pci::PciBarKind::MemoryBelow1M => b"memory<1MiB",
-                pci::PciBarKind::Memory64 => b"memory64",
+            let kind = match bar.kind {
+                pci::PciBarKind::Io => "I/O",
+                pci::PciBarKind::Memory32 => "memory32",
+                pci::PciBarKind::MemoryBelow1M => "memory<1MiB",
+                pci::PciBarKind::Memory64 => "memory64",
             };
-            let kind = core::str::from_utf8(kind).unwrap_or("unknown");
             let _ = write!(
                 &mut output,
                 "    BAR{} {} base=0x{:016X}",
@@ -289,7 +288,12 @@ fn print_pci_devices() {
         output.push_str("SHINU_SHELL_PCI_BAR_OK\r\n");
     }
     output.push_str("SHINU_SHELL_PCI_OK\r\n");
-    serial_write(output.as_bytes());
+
+    // Render the complete inventory in one compositor update. Emit the serial
+    // completion marker only after the terminal has finished presenting it.
+    let _preemption = scheduler::PreemptionGuard::new();
+    terminal::write_bytes(output.as_bytes());
+    crate::serial_write_raw(output.as_bytes());
 }
 
 fn print_block_info() {
