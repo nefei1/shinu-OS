@@ -1011,9 +1011,10 @@ def main() -> int:
         time.sleep(0.05)
         send_key_event(stream, "a", True)
         time.sleep(0.05)
-        # Hold the key long enough for the emulated PS/2 controller to emit repeat
-        # make codes; the kernel parser must normalize them as repeat events.
-        time.sleep(0.75)
+        # QMP key-down events do not guarantee host typematic synthesis. Send
+        # a second make while A remains held to exercise repeat normalization.
+        send_key_event(stream, "a", True)
+        time.sleep(0.05)
         send_key_event(stream, "a", False)
         time.sleep(0.05)
         send_key_event(stream, "shift", False)
