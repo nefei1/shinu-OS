@@ -3590,7 +3590,8 @@ fn display_self_test() -> i64 {
         return 260;
     }
     let mut info_buffer = info;
-    if raw_syscall(44, &mut info_buffer as *mut _ as u64, 39) != -22 {
+    if raw_syscall(44, &mut info_buffer as *mut _ as u64, 39) != -22
+        || raw_syscall(44, &mut info_buffer as *mut _ as u64, 41) != -22 {
         return 277;
     }
     #[repr(C)]
@@ -3621,7 +3622,9 @@ fn display_self_test() -> i64 {
         return 278;
     }
     let malformed_size = MalformedPresentRequest { size: 47, version: 1, ..malformed_version };
-    if raw_syscall4(46, &malformed_size as *const _ as u64, 0, 0, 0) != -22 {
+    let oversized_size = MalformedPresentRequest { size: 49, ..malformed_size };
+    if raw_syscall4(46, &malformed_size as *const _ as u64, 0, 0, 0) != -22
+        || raw_syscall4(46, &oversized_size as *const _ as u64, 0, 0, 0) != -22 {
         return 279;
     }
     if !matches!(shinu_userland::display_surface_create(0, 1, 0, 0), Err(-22))
