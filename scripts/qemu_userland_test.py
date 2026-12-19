@@ -408,6 +408,15 @@ def main() -> int:
         console_path = args.log.parent / "display-console.ppm"
         capture_screen(stream, console_path)
         assert_screen_pixel(console_path, width - 16, height - 16, (11, 16, 30))
+
+        wait_for_log(args.log, ("SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE",), args.timeout)
+        termination_visible_path = args.log.parent / "display-termination-visible.ppm"
+        capture_screen(stream, termination_visible_path)
+        assert_screen_pixel(termination_visible_path, 155, 135, (0, 0, 255))
+        wait_for_log(args.log, ("SHINU_DISPLAY_TERMINATION_STAGE_RESTORED",), args.timeout)
+        termination_restored_path = args.log.parent / "display-termination-restored.ppm"
+        capture_screen(stream, termination_restored_path)
+        assert_screen_pixel(termination_restored_path, 155, 135, (11, 16, 30))
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
