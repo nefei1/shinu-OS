@@ -3572,6 +3572,28 @@ fn display_self_test() -> i64 {
     let foreign_handle = match shinu_userland::display_surface_create(2, 2, 0, 0) {
         Ok(handle) => handle, Err(error) => return error,
     };
+    let invalid_damage = MalformedPresentRequest {
+        version: 1,
+        size: 48,
+        handle: foreign_handle,
+        buffer_ptr: client_pixels.as_ptr() as u64,
+        buffer_length: 16,
+        damage_x: 0,
+        damage_y: 0,
+        damage_width: 0,
+        damage_height: 1,
+    };
+    if raw_syscall4(46, &invalid_damage as *const _ as u64, 0, 0, 0) != -22 {
+        return 281;
+    }
+    let inaccessible_buffer = MalformedPresentRequest {
+        buffer_ptr: 0x0000_7FFF_FFFF_F000,
+        damage_width: 1,
+        ..invalid_damage
+    };
+    if raw_syscall4(46, &inaccessible_buffer as *const _ as u64, 0, 0, 0) != -14 {
+        return 282;
+    }
     let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
         Ok(surface) => surface, Err(error) => return error,
     };
