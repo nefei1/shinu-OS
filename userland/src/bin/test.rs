@@ -3561,20 +3561,20 @@ fn display_self_test() -> i64 {
 
     let parent_pid = shinu_userland::getpid() as u64;
     let child = process_supervision_spawn(
-        b"display-surface-child\\0", Some(parent_pid), None, None,
+        b"display-surface-child\0", Some(parent_pid), None, None,
     );
     if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
         || !process_supervision_wait_marker(child as u64, b'D') {
         if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
         return 272;
     }
-    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE\\n");
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE\n");
     if shinu_userland::terminate_child(child as u64) != 0 { return 273; }
     let mut child_status = 0i64;
     if shinu_userland::wait(child as u64, &mut child_status) != 0 || child_status != -125 {
         return 274;
     }
-    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\\n");
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\n");
     0
 }
 
