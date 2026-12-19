@@ -3461,6 +3461,46 @@ fn power_probe_child() -> i64 {
     0
 }
 
+fn display_self_test() -> i64 {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => {
+            let _ = write_all(STDERR, b"SHINU_DISPLAY_INFO_FAILED\n");
+            return error;
+        }
+    };
+    if info.width < 200 || info.height < 180
+        || info.pixel_format != 1
+        || info.version != 1 {
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_INFO_INVALID\n");
+        return 260;
+    }
+    let mut bottom = match shinu_userland::graphics::Surface::create(80, 60, 40, 80) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    bottom.canvas_mut().clear(0x00FF_0000);
+    if let Err(error) = bottom.present() { return error; }
+
+    let mut top = match shinu_userland::graphics::Surface::create(80, 60, 70, 100) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    top.canvas_mut().clear(0x0000_FF00);
+    top.canvas_mut().draw_text(4, 4, "SHINU", 0x00FF_FFFF);
+    if let Err(error) = top.present() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\n");
+    if shinu_userland::sleep_millis(1200) != 0 { return 261; }
+
+    if let Err(error) = top.destroy() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_RESTORED\n");
+    if shinu_userland::sleep_millis(1200) != 0 { return 262; }
+
+    if let Err(error) = bottom.destroy() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_CONSOLE\n");
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -3473,6 +3513,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
         if argument_equals(arguments[1], b"virtio-io-worker") {
             return virtio_io_worker();
         }
