@@ -4104,7 +4104,7 @@ fn run_input_service_self_test() -> i64 {
     }
 
     let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\\n");
-    if info.capabilities & INPUT_CAPABILITY_POINTER != 0 && !pointer_moved {
+    if pointer_expected && !pointer_moved {
         return 287;
     }
 
