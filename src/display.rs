@@ -9,11 +9,11 @@ use crate::{
 #[path = "../abi/display.rs"]
 mod abi;
 
-pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
 use abi::{
     DISPLAY_ABI_VERSION, DISPLAY_PIXEL_FORMAT_XRGB8888, MAX_COMMITTED_BYTES_SYSTEM,
     MAX_PROCESS_BYTES, MAX_SURFACE_BYTES, MAX_SURFACES_PER_PROCESS, MAX_SURFACES_SYSTEM,
 };
+pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
 
 const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
 
@@ -83,16 +83,24 @@ enum OutputBackend {
 
 impl ScanoutBackend for OutputBackend {
     fn width(&self) -> usize {
-        match self { Self::Gop(output) => output.width() }
+        match self {
+            Self::Gop(output) => output.width(),
+        }
     }
     fn height(&self) -> usize {
-        match self { Self::Gop(output) => output.height() }
+        match self {
+            Self::Gop(output) => output.height(),
+        }
     }
     fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
-        match self { Self::Gop(output) => output.put_xrgb_pixel(x, y, pixel) }
+        match self {
+            Self::Gop(output) => output.put_xrgb_pixel(x, y, pixel),
+        }
     }
     fn present(&mut self) {
-        match self { Self::Gop(output) => output.present() }
+        match self {
+            Self::Gop(output) => output.present(),
+        }
     }
 }
 
@@ -115,8 +123,7 @@ trait RenderingBackend {
 
 const RENDER_CAP_OPAQUE_XRGB8888: u32 = 1 << 0;
 const RENDER_CAP_DAMAGE_COMPOSITION: u32 = 1 << 1;
-const SOFTWARE_RENDERER_REQUIRED: u32 =
-    RENDER_CAP_OPAQUE_XRGB8888 | RENDER_CAP_DAMAGE_COMPOSITION;
+const SOFTWARE_RENDERER_REQUIRED: u32 = RENDER_CAP_OPAQUE_XRGB8888 | RENDER_CAP_DAMAGE_COMPOSITION;
 
 /// Reference renderer and complete software fallback for DESK-01.
 struct SoftwareRenderer;
@@ -146,7 +153,9 @@ impl RenderingBackend for SoftwareRenderer {
         let mut order = [usize::MAX; SURFACE_COUNT];
         let mut count = 0usize;
         for (index, entry) in surfaces.iter().enumerate() {
-            if !entry.active { continue; }
+            if !entry.active {
+                continue;
+            }
             let mut insert = count;
             while insert > 0 && surfaces[order[insert - 1]].sequence > entry.sequence {
                 order[insert] = order[insert - 1];
@@ -163,7 +172,8 @@ impl RenderingBackend for SoftwareRenderer {
                     let entry = &surfaces[index];
                     let local_x = x as i64 - entry.x as i64;
                     let local_y = y as i64 - entry.y as i64;
-                    if local_x >= 0 && local_y >= 0
+                    if local_x >= 0
+                        && local_y >= 0
                         && local_x < entry.width as i64
                         && local_y < entry.height as i64
                     {
@@ -186,7 +196,9 @@ enum RendererBackendKind {
 
 impl RenderingBackend for RendererBackendKind {
     fn capabilities(&self) -> u32 {
-        match self { Self::Software(renderer) => renderer.capabilities() }
+        match self {
+            Self::Software(renderer) => renderer.capabilities(),
+        }
     }
     fn surface_registered(&mut self, handle: u64, width: usize, height: usize) {
         match self {
@@ -194,10 +206,14 @@ impl RenderingBackend for RendererBackendKind {
         }
     }
     fn surface_updated(&mut self, handle: u64, damage: Rect) {
-        match self { Self::Software(renderer) => renderer.surface_updated(handle, damage) }
+        match self {
+            Self::Software(renderer) => renderer.surface_updated(handle, damage),
+        }
     }
     fn surface_removed(&mut self, handle: u64) {
-        match self { Self::Software(renderer) => renderer.surface_removed(handle) }
+        match self {
+            Self::Software(renderer) => renderer.surface_removed(handle),
+        }
     }
     fn compose(
         &mut self,
@@ -211,7 +227,9 @@ impl RenderingBackend for RendererBackendKind {
         }
     }
     fn shutdown(&mut self) {
-        match self { Self::Software(renderer) => renderer.shutdown() }
+        match self {
+            Self::Software(renderer) => renderer.shutdown(),
+        }
     }
 }
 
@@ -268,7 +286,9 @@ pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoE
         committed_bytes: 0,
         next_sequence: 1,
     };
-    unsafe { *DISPLAY.0.get() = Some(coordinator); }
+    unsafe {
+        *DISPLAY.0.get() = Some(coordinator);
+    }
     Ok((width, height))
 }
 
@@ -317,12 +337,19 @@ pub(crate) fn info() -> Result<DisplayInfo, DisplayError> {
         max_surfaces_per_process: MAX_SURFACES_PER_PROCESS,
         max_surfaces_system: MAX_SURFACES_SYSTEM,
         max_committed_bytes_system: MAX_COMMITTED_BYTES_SYSTEM,
-    }).ok_or(DisplayError::Unavailable)
+    })
+    .ok_or(DisplayError::Unavailable)
 }
 
-fn clipped_screen_rect(x: i32, y: i32, width: usize, height: usize,
-                       damage: (usize, usize, usize, usize),
-                       screen_width: usize, screen_height: usize) -> Option<ScreenRect> {
+fn clipped_screen_rect(
+    x: i32,
+    y: i32,
+    width: usize,
+    height: usize,
+    damage: (usize, usize, usize, usize),
+    screen_width: usize,
+    screen_height: usize,
+) -> Option<ScreenRect> {
     let (dx, dy, dw, dh) = damage;
     let left = (x as i64).checked_add(dx as i64)?;
     let top = (y as i64).checked_add(dy as i64)?;
@@ -332,14 +359,26 @@ fn clipped_screen_rect(x: i32, y: i32, width: usize, height: usize,
     let top = top.max(0).min(screen_height as i64);
     let right = right.max(0).min(screen_width as i64);
     let bottom = bottom.max(0).min(screen_height as i64);
-    if right <= left || bottom <= top { return None; }
+    if right <= left || bottom <= top {
+        return None;
+    }
     let _ = (width, height);
-    Some(ScreenRect { left: left as usize, top: top as usize,
-        right: right as usize, bottom: bottom as usize })
+    Some(ScreenRect {
+        left: left as usize,
+        top: top as usize,
+        right: right as usize,
+        bottom: bottom as usize,
+    })
 }
 
 fn compose(display: &mut DisplayCoordinator, damage: Rect) {
-    let DisplayCoordinator { renderer, console, surfaces, output, .. } = display;
+    let DisplayCoordinator {
+        renderer,
+        console,
+        surfaces,
+        output,
+        ..
+    } = display;
     renderer.compose(console, surfaces, output, damage);
 }
 
@@ -353,9 +392,11 @@ fn check_surface_quotas(
         return Err(DisplayError::InvalidArgument);
     }
     if owned_count >= MAX_SURFACES_PER_PROCESS as usize
-        || owned_bytes.checked_add(requested_bytes)
+        || owned_bytes
+            .checked_add(requested_bytes)
             .is_none_or(|value| value > MAX_PROCESS_BYTES as usize)
-        || committed_bytes.checked_add(requested_bytes)
+        || committed_bytes
+            .checked_add(requested_bytes)
             .is_none_or(|value| value > MAX_COMMITTED_BYTES_SYSTEM as usize)
     {
         return Err(DisplayError::NoSpace);
@@ -374,7 +415,9 @@ fn allocate_surface_buffer_with(
 }
 
 fn next_generation(generation: u32) -> Option<u32> {
-    generation.checked_add(1).filter(|value| *value <= i32::MAX as u32)
+    generation
+        .checked_add(1)
+        .filter(|value| *value <= i32::MAX as u32)
 }
 
 fn decode_handle(handle: u64) -> Option<(usize, u32)> {
@@ -383,26 +426,46 @@ fn decode_handle(handle: u64) -> Option<(usize, u32)> {
     (slot < SURFACE_COUNT && generation != 0).then_some((slot, generation))
 }
 
-pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
-    -> Result<u64, DisplayError> {
+pub(crate) fn create(
+    owner: ProcessId,
+    width: u64,
+    height: u64,
+    x: i64,
+    y: i64,
+) -> Result<u64, DisplayError> {
     with_display(|display| {
         let width = usize::try_from(width).map_err(|_| DisplayError::InvalidArgument)?;
         let height = usize::try_from(height).map_err(|_| DisplayError::InvalidArgument)?;
         let x = i32::try_from(x).map_err(|_| DisplayError::InvalidArgument)?;
         let y = i32::try_from(y).map_err(|_| DisplayError::InvalidArgument)?;
-        if width == 0 || height == 0 { return Err(DisplayError::InvalidArgument); }
-        let pixels = width.checked_mul(height).ok_or(DisplayError::InvalidArgument)?;
+        if width == 0 || height == 0 {
+            return Err(DisplayError::InvalidArgument);
+        }
+        let pixels = width
+            .checked_mul(height)
+            .ok_or(DisplayError::InvalidArgument)?;
         let bytes = pixels.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
         let mut owned_bytes = 0usize;
         let mut owned_count = 0usize;
-        for entry in display.surfaces.iter().filter(|entry| entry.active && entry.owner == Some(owner)) {
-            owned_bytes = owned_bytes.checked_add(entry.pixels.len() * 4).ok_or(DisplayError::NoSpace)?;
+        for entry in display
+            .surfaces
+            .iter()
+            .filter(|entry| entry.active && entry.owner == Some(owner))
+        {
+            owned_bytes = owned_bytes
+                .checked_add(entry.pixels.len() * 4)
+                .ok_or(DisplayError::NoSpace)?;
             owned_count += 1;
         }
         check_surface_quotas(owned_bytes, owned_count, display.committed_bytes, bytes)?;
-        let slot = display.surfaces.iter().position(|entry| !entry.active && !entry.quarantined)
+        let slot = display
+            .surfaces
+            .iter()
+            .position(|entry| !entry.active && !entry.quarantined)
             .ok_or(DisplayError::NoSpace)?;
-        if display.next_sequence == u64::MAX { return Err(DisplayError::TokenExhausted); }
+        if display.next_sequence == u64::MAX {
+            return Err(DisplayError::TokenExhausted);
+        }
         let generation = display.surfaces[slot].generation;
         // Allocation is the final fallible step. Registry ownership, sequence
         // numbers, and quota accounting remain untouched until it succeeds.
@@ -422,29 +485,64 @@ pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
         display.committed_bytes += bytes;
         let handle = ((generation as u64) << 32) | (slot as u64 + 1);
         display.renderer.surface_registered(handle, width, height);
-        if let Some(bounds) = clipped_screen_rect(x, y, width, height,
-            (0, 0, width, height), display.output.width(), display.output.height()) {
-            compose(display, Rect { left: bounds.left, top: bounds.top,
-                right: bounds.right, bottom: bounds.bottom });
+        if let Some(bounds) = clipped_screen_rect(
+            x,
+            y,
+            width,
+            height,
+            (0, 0, width, height),
+            display.output.width(),
+            display.output.height(),
+        ) {
+            compose(
+                display,
+                Rect {
+                    left: bounds.left,
+                    top: bounds.top,
+                    right: bounds.right,
+                    bottom: bounds.bottom,
+                },
+            );
+                Rect {
+                    left: bounds.left,
+                    top: bounds.top,
+                    right: bounds.right,
+                    bottom: bounds.bottom,
+                },
+            );
         }
         Ok(handle)
-    }).ok_or(DisplayError::Unavailable)?
+    })
+    .ok_or(DisplayError::Unavailable)?
+    .ok_or(DisplayError::Unavailable)?
+    .ok_or(DisplayError::Unavailable)?
 }
 
-pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Result<(), DisplayError> {
+pub(crate) fn present(
+    owner: ProcessId,
+    request: SurfacePresentRequest,
+) -> Result<(), DisplayError> {
     with_display(|display| {
         if request.version != DISPLAY_ABI_VERSION
-            || request.size as usize != core::mem::size_of::<SurfacePresentRequest>() {
+            || request.size as usize != core::mem::size_of::<SurfacePresentRequest>()
+        {
             return Err(DisplayError::InvalidArgument);
         }
-        let (slot, generation) = decode_handle(request.handle).ok_or(DisplayError::InvalidHandle)?;
+        let (slot, generation) =
+            decode_handle(request.handle).ok_or(DisplayError::InvalidHandle)?;
         let (x, y, width, height) = {
             let entry = &display.surfaces[slot];
-            if !entry.active || entry.generation != generation { return Err(DisplayError::InvalidHandle); }
-            if entry.owner != Some(owner) { return Err(DisplayError::PermissionDenied); }
+            if !entry.active || entry.generation != generation {
+                return Err(DisplayError::InvalidHandle);
+            }
+            if entry.owner != Some(owner) {
+                return Err(DisplayError::PermissionDenied);
+            }
             (entry.x, entry.y, entry.width, entry.height)
         };
-        let expected = width.checked_mul(height).and_then(|n| n.checked_mul(4))
+        let expected = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(4))
             .ok_or(DisplayError::InvalidArgument)?;
         if request.buffer_length != expected as u64 || request.buffer_ptr == 0 {
             return Err(DisplayError::InvalidArgument);
@@ -453,9 +551,11 @@ pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Resul
         let dy = request.damage_y as usize;
         let dw = request.damage_width as usize;
         let dh = request.damage_height as usize;
-        if dw == 0 || dh == 0
+        if dw == 0
+            || dh == 0
             || dx.checked_add(dw).is_none_or(|end| end > width)
-            || dy.checked_add(dh).is_none_or(|end| end > height) {
+            || dy.checked_add(dh).is_none_or(|end| end > height)
+        {
             return Err(DisplayError::InvalidArgument);
         }
         if !crate::paging::current_user_range_accessible(request.buffer_ptr, expected) {
@@ -463,22 +563,47 @@ pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Resul
         }
         let entry = &mut display.surfaces[slot];
         for row in dy..dy + dh {
-            let offset = row.checked_mul(width).and_then(|n| n.checked_add(dx))
-                .and_then(|n| n.checked_mul(4)).ok_or(DisplayError::InvalidArgument)?;
+            let offset = row
+                .checked_mul(width)
+                .and_then(|n| n.checked_add(dx))
+                .and_then(|n| n.checked_mul(4))
+                .ok_or(DisplayError::InvalidArgument)?;
             let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
             unsafe {
-                ptr::copy_nonoverlapping((request.buffer_ptr as *const u8).add(offset),
-                    (entry.pixels.as_mut_ptr() as *mut u8).add(offset), bytes);
+                ptr::copy_nonoverlapping(
+                    (request.buffer_ptr as *const u8).add(offset),
+                    (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
+                    bytes,
+                );
             }
         }
         display.renderer.surface_updated(
             request.handle,
-            Rect { left: dx, top: dy, right: dx + dw, bottom: dy + dh },
+            Rect {
+                left: dx,
+                top: dy,
+                right: dx + dw,
+                bottom: dy + dh,
+            },
         );
-        if let Some(bounds) = clipped_screen_rect(x, y, width, height,
-            (dx, dy, dw, dh), display.output.width(), display.output.height()) {
-            compose(display, Rect { left: bounds.left, top: bounds.top,
-                right: bounds.right, bottom: bounds.bottom });
+        if let Some(bounds) = clipped_screen_rect(
+            x,
+            y,
+            width,
+            height,
+            (dx, dy, dw, dh),
+            display.output.width(),
+            display.output.height(),
+        ) {
+            compose(
+                display,
+                Rect {
+                    left: bounds.left,
+                    top: bounds.top,
+                    right: bounds.right,
+                    bottom: bounds.bottom,
+                },
+            );
         }
         Ok(())
     }).ok_or(DisplayError::Unavailable)?
@@ -487,13 +612,19 @@ pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Resul
 fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRect> {
     let (handle, bounds, bytes, generation) = {
         let entry = &display.surfaces[slot];
-        if !entry.active { return None; }
+        if !entry.active {
+            return None;
+        }
         (
             ((entry.generation as u64) << 32) | (slot as u64 + 1),
             clipped_screen_rect(
-                entry.x, entry.y, entry.width, entry.height,
+                entry.x,
+                entry.y,
+                entry.width,
+                entry.height,
                 (0, 0, entry.width, entry.height),
-                display.output.width(), display.output.height(),
+                display.output.width(),
+                display.output.height(),
             ),
             entry.pixels.len() * 4,
             entry.generation,
@@ -519,8 +650,12 @@ pub(crate) fn destroy(owner: ProcessId, handle: u64) -> Result<(), DisplayError>
     with_display(|display| {
         let (slot, generation) = decode_handle(handle).ok_or(DisplayError::InvalidHandle)?;
         let entry = &display.surfaces[slot];
-        if !entry.active || entry.generation != generation { return Err(DisplayError::InvalidHandle); }
-        if entry.owner != Some(owner) { return Err(DisplayError::PermissionDenied); }
+        if !entry.active || entry.generation != generation {
+            return Err(DisplayError::InvalidHandle);
+        }
+        if entry.owner != Some(owner) {
+            return Err(DisplayError::PermissionDenied);
+        }
         if let Some(bounds) = remove_slot(display, slot) {
             compose(display, Rect { left: bounds.left, top: bounds.top,
                 right: bounds.right, bottom: bounds.bottom });
@@ -533,8 +668,15 @@ fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
     for slot in 0..display.surfaces.len() {
         if display.surfaces[slot].active && display.surfaces[slot].owner == Some(owner) {
             if let Some(bounds) = remove_slot(display, slot) {
-                compose(display, Rect { left: bounds.left, top: bounds.top,
-                    right: bounds.right, bottom: bounds.bottom });
+                compose(
+                    display,
+                    Rect {
+                        left: bounds.left,
+                        top: bounds.top,
+                        right: bounds.right,
+                        bottom: bounds.bottom,
+                    },
+                );
             }
         }
     }
@@ -551,12 +693,7 @@ mod tests {
     #[test]
     fn surface_quota_checks_allow_exact_limits_and_reject_overflow() {
         assert_eq!(
-            check_surface_quotas(
-                4 * 1024 * 1024,
-                3,
-                12 * 1024 * 1024,
-                4 * 1024 * 1024,
-            ),
+            check_surface_quotas(4 * 1024 * 1024, 3, 12 * 1024 * 1024, 4 * 1024 * 1024,),
             Ok(())
         );
         assert_eq!(
@@ -593,7 +730,8 @@ mod tests {
 
         let successful = allocate_surface_buffer_with(16, |buffer, count| {
             buffer.try_reserve_exact(count).map_err(|_| ())
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(successful.len(), 16);
         assert!(successful.iter().all(|pixel| *pixel == 0));
     }
@@ -654,16 +792,28 @@ mod tests {
     }
 
     impl ScanoutBackend for TestScanout {
-        fn width(&self) -> usize { self.width }
-        fn height(&self) -> usize { self.height }
+        fn width(&self) -> usize {
+            self.width
+        }
+        fn height(&self) -> usize {
+            self.height
+        }
         fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
             self.pixels[y * self.width + x] = pixel;
         }
-        fn present(&mut self) { self.presents += 1; }
+        fn present(&mut self) {
+            self.presents += 1;
+        }
     }
 
-    fn test_entry(x: i32, y: i32, width: usize, height: usize,
-                  sequence: u64, pixel: u32) -> SurfaceEntry {
+    fn test_entry(
+        x: i32,
+        y: i32,
+        width: usize,
+        height: usize,
+        sequence: u64,
+        pixel: u32,
+    ) -> SurfaceEntry {
         let mut entry = SurfaceEntry::empty();
         entry.active = true;
         entry.owner = Some(ProcessId::from_raw(1).unwrap());
@@ -690,7 +840,12 @@ mod tests {
             &console,
             &surfaces,
             &mut output,
-            Rect { left: 0, top: 0, right: 8, bottom: 8 },
+            Rect {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 8,
+            },
         );
 
         assert_eq!(output.pixels[1 * 8 + 1], 0x00FF_0000);
@@ -707,7 +862,12 @@ mod tests {
             &console,
             &surfaces,
             &mut output,
-            Rect { left: 3, top: 3, right: 6, bottom: 6 },
+            Rect {
+                left: 3,
+                top: 3,
+                right: 6,
+                bottom: 6,
+            },
         );
         assert_eq!(output.pixels[3 * 8 + 3], 0x00FF_0000);
         assert_eq!(output.pixels[4 * 8 + 4], 0x00FF_0000);
@@ -728,7 +888,12 @@ mod tests {
             &console,
             &[surface],
             &mut output,
-            Rect { left: 1, top: 1, right: 3, bottom: 3 },
+            Rect {
+                left: 1,
+                top: 1,
+                right: 3,
+                bottom: 3,
+            },
         );
 
         assert_eq!(output.pixels[0], 0x00AA_AAAA);
@@ -744,9 +909,19 @@ mod tests {
         let mut scanout = [0u32; 16];
         let framebuffer = FramebufferInfo::new(
             scanout.as_mut_ptr().cast::<u8>(),
-            4, 4, 16, 32, crate::graphics::FRAMEBUFFER_RGB,
-            8, 16, 8, 8, 8, 0,
-        ).unwrap();
+            4,
+            4,
+            16,
+            32,
+            crate::graphics::FRAMEBUFFER_RGB,
+            8,
+            16,
+            8,
+            8,
+            8,
+            0,
+        )
+        .unwrap();
         let graphics = Graphics::new(framebuffer).unwrap();
         let mut console = Surface::new(4, 4).unwrap();
         console.fill_rect(0, 0, 4, 4, 0x0000_0011);
@@ -764,7 +939,15 @@ mod tests {
             next_sequence: 3,
         };
 
-        compose(&mut display, Rect { left: 0, top: 0, right: 4, bottom: 4 });
+        compose(
+            &mut display,
+            Rect {
+                left: 0,
+                top: 0,
+                right: 4,
+                bottom: 4,
+            },
+        );
         assert_eq!(scanout[0], 0x00FF_0000);
         assert_eq!(scanout[5], 0x0000_FF00);
 
