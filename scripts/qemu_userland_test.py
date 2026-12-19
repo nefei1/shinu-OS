@@ -1098,20 +1098,20 @@ def main() -> int:
     wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
 
     # Two sibling processes exercise parent-mediated focus transfer. The
-    # intermediate D event is queued for child one and must be discarded by
-    # child two after the generation changes.
+    # Intermediate F3 events are queued for child one and must be discarded
+    # by child two after the generation changes.
     wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD1_READY",), args.timeout)
-    send_key_event(stream, "b", True)
+    send_key_event(stream, "f2", True)
     time.sleep(0.05)
-    send_key_event(stream, "b", False)
+    send_key_event(stream, "f2", False)
     wait_for_log(args.log, ("SHINU_INPUT_FOCUS_STALE_READY",), args.timeout)
-    send_key_event(stream, "d", True)
+    send_key_event(stream, "f3", True)
     time.sleep(0.05)
-    send_key_event(stream, "d", False)
+    send_key_event(stream, "f3", False)
     wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD2_READY",), args.timeout)
-    send_key_event(stream, "c", True)
+    send_key_event(stream, "f4", True)
     time.sleep(0.05)
-    send_key_event(stream, "c", False)
+    send_key_event(stream, "f4", False)
     wait_for_log(args.log, ("SHINU_INPUT_FOCUS_SWITCH_OK",), args.timeout)
 
     wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
