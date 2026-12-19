@@ -25,8 +25,8 @@ struct Terminal {
 
 struct TerminalSlot(UnsafeCell<Option<Terminal>>);
 
-// Console rendering is serialized by the existing single-CPU preemption
-// discipline. IRQ, NMI, and exception handlers never draw or allocate.
+// Console rendering is serialized by the process-context kernel lock.
+// IRQ, NMI, and exception handlers never draw or allocate.
 unsafe impl Sync for TerminalSlot {}
 
 static TERMINAL: TerminalSlot = TerminalSlot(UnsafeCell::new(None));
