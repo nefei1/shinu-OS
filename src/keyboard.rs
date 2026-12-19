@@ -511,12 +511,6 @@ pub fn is_initialized() -> bool {
     INITIALIZED.load(Ordering::Acquire)
 }
 
-/// Pops any normalized keyboard event for future graphical consumers.
-#[allow(dead_code)]
-pub fn pop_event() -> Option<KeyEvent> {
-    input::KEY_EVENTS.pop().map(|queued| queued.event)
-}
-
 /// Pops character and history-navigation presses for the canonical TTY.
 pub fn pop_tty_event() -> Option<KeyEvent> {
     let event = input::TTY_EVENTS.pop();
