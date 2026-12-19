@@ -7,10 +7,10 @@ mod graphics {
 
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Rect {
-        pub(crate) x: usize,
-        pub(crate) y: usize,
-        pub(crate) width: usize,
-        pub(crate) height: usize,
+        pub(crate) left: usize,
+        pub(crate) top: usize,
+        pub(crate) right: usize,
+        pub(crate) bottom: usize,
     }
 
     #[derive(Clone, Copy, Debug)]
