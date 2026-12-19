@@ -2268,28 +2268,127 @@ fn pipe_resource_self_test() -> i64 {
         if result != -9 || shinu_userland::close(write_fd) != 0 { return 221; }
     }
 
-    let mut file_descriptors = [0u64; 8];
+    // Reserve two descriptor slots for a pipe, then use the remaining slots
+    // for regular files. Some launch paths already have descriptors in the
+    // process table, so fill dynamically rather than assuming all eight slots
+    // are initially free.
+    let pressure_pipe = match shinu_userland::pipe_create() {
+        Ok(pair) => pair,
+        Err(error) => {
+            write_debug_i64(b"pipe-selftest descriptor-pressure pipe=", error);
+            return 223;
+        }
+    };
+    let mut file_descriptors = [0u64; 6];
+    let mut file_count = 0usize;
+    let mut open_error = 0i64;
     for descriptor in &mut file_descriptors {
         let opened = shinu_userland::open(b"/readme.txt", shinu_userland::OPEN_READ);
         if opened < 3 {
-            for opened in file_descriptors.iter().copied() {
-                if opened >= 3 { let _ = shinu_userland::close(opened); }
-            }
-            return 223;
+            open_error = opened;
+            break;
         }
         *descriptor = opened as u64;
+        file_count += 1;
     }
-    if shinu_userland::pipe_create() != Err(-12) {
-        for descriptor in file_descriptors.iter().copied() {
+    if file_count == 0 || (open_error < 0 && open_error != -24) {
+        write_debug_i64(b"pipe-selftest descriptor-pressure open=", open_error);
+        for descriptor in file_descriptors.iter().copied().take(file_count) {
             let _ = shinu_userland::close(descriptor);
         }
+        let _ = shinu_userland::close(pressure_pipe.0);
+        let _ = shinu_userland::close(pressure_pipe.1);
         return 224;
     }
-    for descriptor in file_descriptors {
-        if shinu_userland::close(descriptor) != 0 { return 225; }
+
+    let extra_pipe = shinu_userland::pipe_create();
+    if extra_pipe != Err(-12) {
+        if let Ok((read_fd, write_fd)) = extra_pipe {
+            let _ = shinu_userland::close(read_fd);
+            let _ = shinu_userland::close(write_fd);
+        }
+        for descriptor in file_descriptors.iter().copied().take(file_count) {
+            let _ = shinu_userland::close(descriptor);
+        }
+        let _ = shinu_userland::close(pressure_pipe.0);
+        let _ = shinu_userland::close(pressure_pipe.1);
+        return 225;
+    }
+
+    for descriptor in file_descriptors.iter().copied().take(file_count) {
+        if shinu_userland::close(descriptor) != 0 {
+            return 226;
+        }
+    }
+    if shinu_userland::close(pressure_pipe.0) != 0
+        || shinu_userland::close(pressure_pipe.1) != 0
+    {
+        return 227;
     }
 
     let _ = write_all(STDOUT, b"SHINU_PIPE_RESOURCE_SELFTEST_OK\n");
+    0
+}
+
+/// Repeated read-only VFS requests from separate processes exercise the
+/// serialized VirtIO request path while timer and completion IRQs remain live.
+fn virtio_io_worker() -> i64 {
+    let mut buffer = [0u8; 128];
+    for _ in 0..16 {
+        let descriptor = shinu_userland::open(
+            b"/readme.txt",
+            shinu_userland::OPEN_READ,
+        );
+        if descriptor < 3 {
+            return 241;
+        }
+        let read = shinu_userland::read(descriptor as u64, &mut buffer);
+        let close = shinu_userland::close(descriptor as u64);
+        if read <= 0 {
+            return 242;
+        }
+        if close != 0 {
+            return 243;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return 244;
+        }
+    }
+    0
+}
+
+fn virtio_io_stress_self_test() -> i64 {
+    const MAX_WORKERS: usize = 3;
+    let worker_count = if shinu_userland::smp_online_cpu_count() > 1 {
+        MAX_WORKERS
+    } else {
+        2
+    };
+    let argv = [b"test.elf\0".as_ptr(), b"virtio-io-worker\0".as_ptr()];
+    let mut process_ids = [0i64; MAX_WORKERS];
+
+    for index in 0..worker_count {
+        let process_id = shinu_userland::spawn(b"/bin/test.elf", &argv);
+        if process_id <= 0 {
+            for previous in process_ids.iter().copied().take(index) {
+                let mut status = -1i64;
+                let _ = shinu_userland::wait(previous as u64, &mut status);
+            }
+            return 245;
+        }
+        process_ids[index] = process_id;
+    }
+
+    for process_id in process_ids.iter().copied().take(worker_count) {
+        let mut status = -1i64;
+        let result = shinu_userland::wait(process_id as u64, &mut status);
+        if result != 0 || status != 0 {
+            let _ = write_all(STDERR, b"virtio-io-stress: worker wait/status mismatch\n");
+            return 246;
+        }
+    }
+
+    let _ = write_all(STDOUT, b"SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK\n");
     0
 }
 
@@ -3374,6 +3473,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"virtio-io-worker") {
+            return virtio_io_worker();
+        }
+        if argument_equals(arguments[1], b"virtio-io-stress") {
+            return virtio_io_stress_self_test();
+        }
         if argument_equals(arguments[1], b"power-probe-child") {
             return power_probe_child();
         }

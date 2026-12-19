@@ -1531,50 +1531,55 @@ pub fn allocation_failure_self_test() -> bool {
         return false;
     }
 
-    let mut address_space = match AddressSpace::new() {
-        Ok(address_space) => address_space,
-        Err(_) => return false,
-    };
-    let mut owners = [None, None];
-    // One backing page and the three intermediate tables for the first
-    // mapping succeed. The next backing-page allocation then fails.
-    memory::set_allocation_failure_after_for_test(4);
-    let mapping = map_transaction(
-        &mut owners,
-        0,
-        2,
-        || memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory),
-        |operation, offset, owner| {
-            let virtual_address = TEST_VIRTUAL_BASE + offset as u64 * PAGE_SIZE;
-            match operation {
-                MapOperation::Map => {
-                    let page = owner.ok_or(PagingError::VerificationFailed)?;
-                    let physical = (page.as_ptr() as u64)
-                        .checked_sub(memory::hhdm_offset())
-                        .ok_or(PagingError::AddressOverflow)?;
-                    address_space.map_user_page(virtual_address, physical)
+    // Fail after one, two, and three complete page mappings. The first
+    // mapping allocates three intermediate tables; subsequent adjacent pages
+    // reuse that tree, so each failure lands on a distinct backing-page
+    // allocation after a progressively larger partial mapping.
+    for failure_after in 4..=6 {
+        let mut address_space = match AddressSpace::new() {
+            Ok(address_space) => address_space,
+            Err(_) => return false,
+        };
+        let mut owners = [None; 4];
+        memory::set_allocation_failure_after_for_test(failure_after);
+        let mapping = map_transaction(
+            &mut owners,
+            0,
+            4,
+            || memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory),
+            |operation, offset, owner| {
+                let virtual_address = TEST_VIRTUAL_BASE + offset as u64 * PAGE_SIZE;
+                match operation {
+                    MapOperation::Map => {
+                        let page = owner.ok_or(PagingError::VerificationFailed)?;
+                        let physical = (page.as_ptr() as u64)
+                            .checked_sub(memory::hhdm_offset())
+                            .ok_or(PagingError::AddressOverflow)?;
+                        address_space.map_user_page(virtual_address, physical)
+                    }
+                    MapOperation::Unmap => address_space.unmap_user_page(virtual_address),
                 }
-                MapOperation::Unmap => address_space.unmap_user_page(virtual_address),
-            }
-        },
-        |page| unsafe { memory::free_page(page) }.map_err(|_| page),
-    );
-    memory::set_allocation_failure_after_for_test(usize::MAX);
+            },
+            |page| unsafe { memory::free_page(page) }.map_err(|_| page),
+        );
+        memory::set_allocation_failure_after_for_test(usize::MAX);
 
-    let Ok(mapping) = mapping else {
-        return false;
-    };
-    let rollback_passed = mapping.failure
-        == Some(MapFailure::Allocation(PagingError::OutOfMemory))
-        && mapping.allocated_pages == 1
-        && mapping.mapped_pages == 1
-        && mapping.released_pages == 1
-        && mapping.retained_pages == 0
-        && !mapping.quarantined
-        && owners.iter().all(Option::is_none);
-    drop(address_space);
-    if !rollback_passed || memory::allocated_page_count() != baseline {
-        return false;
+        let Ok(mapping) = mapping else {
+            return false;
+        };
+        let expected_mapped = failure_after - 3;
+        let rollback_passed = mapping.failure
+            == Some(MapFailure::Allocation(PagingError::OutOfMemory))
+            && mapping.allocated_pages == expected_mapped
+            && mapping.mapped_pages == expected_mapped
+            && mapping.released_pages == expected_mapped
+            && mapping.retained_pages == 0
+            && !mapping.quarantined
+            && owners.iter().all(Option::is_none);
+        drop(address_space);
+        if !rollback_passed || memory::allocated_page_count() != baseline {
+            return false;
+        }
     }
 
     let mut address_space = match AddressSpace::new() {

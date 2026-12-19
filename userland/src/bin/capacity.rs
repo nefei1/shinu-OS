@@ -72,6 +72,9 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         let mut status = 0i64;
         let result = wait(*process_id, &mut status);
         if result != 0 || status != 23 {
+            write_debug_i64(b"capacity: child pid=", *process_id as i64);
+            write_debug_i64(b"capacity: wait result=", result);
+            write_debug_i64(b"capacity: child status=", status);
             let _ = write_all(STDERR, b"capacity: child wait/status mismatch\n");
             return 92;
         }
@@ -113,6 +116,9 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         let mut status = 0i64;
         let result = wait(*process_id, &mut status);
         if result != 0 || status != 23 {
+            write_debug_i64(b"capacity: spawn-options child pid=", *process_id as i64);
+            write_debug_i64(b"capacity: spawn-options wait result=", result);
+            write_debug_i64(b"capacity: spawn-options child status=", status);
             let _ = write_all(STDERR, b"capacity: spawn-options child wait/status mismatch\n");
             return 95;
         }

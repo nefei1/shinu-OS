@@ -2428,28 +2428,107 @@ fn allocation_test_resource_counts() -> (usize, usize, usize, usize) {
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn elf_allocation_failure_self_test(program: &[u8]) -> bool {
-    if elf::parse(program).is_err() {
+    let image = match elf::parse(program) {
+        Ok(image) => image,
+        Err(_) => return false,
+    };
+
+    let mut pml4_keys = [0u64; MAX_USER_PAGES];
+    let mut pdpt_keys = [0u64; MAX_USER_PAGES];
+    let mut pd_keys = [0u64; MAX_USER_PAGES];
+    let mut pml4_count = 0usize;
+    let mut pdpt_count = 0usize;
+    let mut pd_count = 0usize;
+    let mut add_page_table_path = |virtual_address: u64| -> bool {
+        let pml4_key = (virtual_address >> 39) & 0x1FF;
+        let pdpt_key = (pml4_key << 9) | ((virtual_address >> 30) & 0x1FF);
+        let pd_key = (pdpt_key << 9) | ((virtual_address >> 21) & 0x1FF);
+
+        if !pml4_keys[..pml4_count].contains(&pml4_key) {
+            if pml4_count == MAX_USER_PAGES {
+                return false;
+            }
+            pml4_keys[pml4_count] = pml4_key;
+            pml4_count += 1;
+        }
+        if !pdpt_keys[..pdpt_count].contains(&pdpt_key) {
+            if pdpt_count == MAX_USER_PAGES {
+                return false;
+            }
+            pdpt_keys[pdpt_count] = pdpt_key;
+            pdpt_count += 1;
+        }
+        if !pd_keys[..pd_count].contains(&pd_key) {
+            if pd_count == MAX_USER_PAGES {
+                return false;
+            }
+            pd_keys[pd_count] = pd_key;
+            pd_count += 1;
+        }
+        true
+    };
+
+    for segment in &image.segments {
+        let mut virtual_page = segment.page_start;
+        while virtual_page < segment.page_end {
+            if !add_page_table_path(virtual_page) {
+                return false;
+            }
+            let Some(next_page) = virtual_page.checked_add(memory::PAGE_SIZE) else {
+                return false;
+            };
+            virtual_page = next_page;
+        }
+    }
+    if !add_page_table_path(USER_STACK_BASE) {
+        return false;
+    }
+    drop(add_page_table_path);
+
+    let table_page_count = pml4_count + pdpt_count + pd_count;
+    let allocation_count = 1usize
+        .saturating_add(image.page_count)
+        .saturating_add(table_page_count)
+        .saturating_add(1); // initial user stack backing page
+    if allocation_count == 0 {
         return false;
     }
 
     let pages_before = memory::allocated_page_count();
-    let tasks_before = task_counts();
-    let resources_before = allocation_test_resource_counts();
-    memory::set_allocation_failure_after_for_test(2);
-    let result = spawn_elf(program, &[]);
-    memory::set_allocation_failure_after_for_test(usize::MAX);
 
-    let probe = memory::allocate_zeroed_page();
-    let probe_released = probe.is_some_and(|page| unsafe {
-        memory::free_page(page).is_ok()
-    });
-    matches!(
-        result,
-        Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
-    ) && probe_released
-        && memory::allocated_page_count() == pages_before
-        && task_counts() == tasks_before
-        && allocation_test_resource_counts() == resources_before
+    // Fail each physical allocation before enqueue: the root page, every ELF
+    // segment frame and intermediate page-table page, then the initial stack
+    // frame and its page-table path. No successful probe may publish a task.
+    for failure_after in 0..allocation_count {
+        let tasks_before = task_counts();
+        let resources_before = allocation_test_resource_counts();
+
+        memory::set_allocation_failure_after_for_test(failure_after);
+        let result = spawn_elf(program, &[b"elf-allocation-failure-self-test"]);
+        memory::set_allocation_failure_after_for_test(usize::MAX);
+
+        if !matches!(
+            result,
+            Err(SchedulerError::OutOfMemory)
+                | Err(SchedulerError::Paging(paging::PagingError::OutOfMemory))
+        ) || memory::allocated_page_count() != pages_before
+            || task_counts() != tasks_before
+            || allocation_test_resource_counts() != resources_before
+        {
+            return false;
+        }
+
+        // Prove the allocator remains usable after every partial loader unwind.
+        let probe = memory::allocate_zeroed_page();
+        let probe_released = probe.is_some_and(|page| unsafe {
+            memory::free_page(page).is_ok()
+        });
+        if !probe_released || memory::allocated_page_count() != pages_before {
+            return false;
+        }
+    }
+
+    true
 }
 
 pub fn spawn_elf(bytes: &[u8], argv: &[&[u8]]) -> Result<TaskId, SchedulerError> {
