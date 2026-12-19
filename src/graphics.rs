@@ -206,7 +206,13 @@ impl Surface {
         })
     }
 
-    pub(crate) fn clip_rect(&self, x: usize, y: usize, width: usize, height: usize) -> Option<Rect> {
+    pub(crate) fn clip_rect(
+        &self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+    ) -> Option<Rect> {
         if width == 0 || height == 0 || x >= self.width || y >= self.height {
             return None;
         }
@@ -237,7 +243,14 @@ impl Surface {
         });
     }
 
-    pub(crate) fn fill_rect(&mut self, x: usize, y: usize, width: usize, height: usize, pixel: u32) {
+    pub(crate) fn fill_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        pixel: u32,
+    ) {
         let Some(rect) = self.clip_rect(x, y, width, height) else {
             return;
         };
@@ -360,7 +373,8 @@ impl Graphics {
         let red = ((pixel >> 16) & 0xFF) as u8;
         let green = ((pixel >> 8) & 0xFF) as u8;
         let blue = (pixel & 0xFF) as u8;
-        self.surface.put_pixel(x, y, self.format.pack((red, green, blue)));
+        self.surface
+            .put_pixel(x, y, self.format.pack((red, green, blue)));
     }
 
     /// Copies rows within the off-screen surface using memmove semantics.
