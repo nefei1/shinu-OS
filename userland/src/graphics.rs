@@ -62,30 +62,56 @@ impl Canvas {
     }
 
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
-        let (mut x, mut y) = (x0 as i64, y0 as i64);
-        let (end_x, end_y) = (x1 as i64, y1 as i64);
-        let dx = (end_x - x).abs();
-        let sx = if x < end_x { 1 } else { -1 };
-        let dy = -(end_y - y).abs();
-        let sy = if y < end_y { 1 } else { -1 };
+        let max_x = self.width as i64 - 1;
+        let max_y = self.height as i64 - 1;
+        let (mut x0, mut y0, mut x1, mut y1) =
+            (x0 as i64, y0 as i64, x1 as i64, y1 as i64);
+        let outcode = |x: i64, y: i64| -> u8 {
+            (if x < 0 { 1 } else if x > max_x { 2 } else { 0 })
+                | (if y < 0 { 4 } else if y > max_y { 8 } else { 0 })
+        };
+        loop {
+            let a = outcode(x0, y0);
+            let b = outcode(x1, y1);
+            if a | b == 0 { break; }
+            if a & b != 0 { return; }
+            let code = if a != 0 { a } else { b };
+            let (x, y) = if code & 8 != 0 {
+                if y1 == y0 { return; }
+                (x0 + (x1 - x0) * (max_y - y0) / (y1 - y0), max_y)
+            } else if code & 4 != 0 {
+                if y1 == y0 { return; }
+                (x0 + (x1 - x0) * (0 - y0) / (y1 - y0), 0)
+            } else if code & 2 != 0 {
+                if x1 == x0 { return; }
+                (max_x, y0 + (y1 - y0) * (max_x - x0) / (x1 - x0))
+            } else {
+                if x1 == x0 { return; }
+                (0, y0 + (y1 - y0) * (0 - x0) / (x1 - x0))
+            };
+            if code == a { x0 = x; y0 = y; } else { x1 = x; y1 = y; }
+        }
+
+        let (mut x, mut y) = (x0, y0);
+        let dx = (x1 - x).abs();
+        let sx = if x < x1 { 1 } else { -1 };
+        let dy = -(y1 - y).abs();
+        let sy = if y < y1 { 1 } else { -1 };
         let mut error = dx + dy;
         loop {
-            if x >= i32::MIN as i64 && x <= i32::MAX as i64
-                && y >= i32::MIN as i64 && y <= i32::MAX as i64 {
-                self.put_pixel(x as i32, y as i32, color);
-            }
-            if x == end_x && y == end_y { break; }
-            let twice = error.saturating_mul(2);
+            self.put_pixel(x as i32, y as i32, color);
+            if x == x1 && y == y1 { break; }
+            let twice = error * 2;
             if twice >= dy { error += dy; x += sx; }
             if twice <= dx { error += dx; y += sy; }
         }
     }
 
     /// Draws printable ASCII using a compact built-in 5x7 bitmap font.
-    pub fn draw_text(&mut self, mut x: i32, y: i32, text: &str, color: u32) {
+    pub fn draw_text(&mut self, mut x: i32, mut y: i32, text: &str, color: u32) {
         let origin_x = x;
         for byte in text.bytes() {
-            if byte == b'\n' { x = origin_x; continue; }
+            if byte == b'\n' { x = origin_x; y = y.saturating_add(8); continue; }
             let rows = glyph(byte.to_ascii_uppercase());
             for (row, bits) in rows.iter().enumerate() {
                 for column in 0..5 {
