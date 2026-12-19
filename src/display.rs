@@ -88,6 +88,9 @@ impl ScanoutBackend for Graphics {
 /// bounded scanout interface, never a user pointer or physical address.
 trait RenderingBackend {
     fn capabilities(&self) -> u32;
+    fn surface_registered(&mut self, _handle: u64, _width: usize, _height: usize) {}
+    fn surface_updated(&mut self, _handle: u64, _damage: Rect) {}
+    fn surface_removed(&mut self, _handle: u64) {}
     fn compose(
         &mut self,
         console: &Surface,
@@ -360,6 +363,7 @@ pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
         display.next_sequence += 1;
         display.committed_bytes += bytes;
         let handle = ((generation as u64) << 32) | (slot as u64 + 1);
+        display.renderer.surface_registered(handle, width, height);
         if let Some(bounds) = clipped_screen_rect(x, y, width, height,
             (0, 0, width, height), display.output.width(), display.output.height()) {
             compose(display, Rect { left: bounds.left, top: bounds.top,
@@ -409,6 +413,10 @@ pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Resul
                     (entry.pixels.as_mut_ptr() as *mut u8).add(offset), bytes);
             }
         }
+        display.renderer.surface_updated(
+            request.handle,
+            Rect { left: dx, top: dy, right: dx + dw, bottom: dy + dh },
+        );
         if let Some(bounds) = clipped_screen_rect(x, y, width, height,
             (dx, dy, dw, dh), display.output.width(), display.output.height()) {
             compose(display, Rect { left: bounds.left, top: bounds.top,
@@ -419,15 +427,27 @@ pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Resul
 }
 
 fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRect> {
+    let (handle, bounds, bytes, generation) = {
+        let entry = &display.surfaces[slot];
+        if !entry.active { return None; }
+        (
+            ((entry.generation as u64) << 32) | (slot as u64 + 1),
+            clipped_screen_rect(
+                entry.x, entry.y, entry.width, entry.height,
+                (0, 0, entry.width, entry.height),
+                display.output.width(), display.output.height(),
+            ),
+            entry.pixels.len() * 4,
+            entry.generation,
+        )
+    };
+    display.renderer.surface_removed(handle);
+    display.committed_bytes = display.committed_bytes.saturating_sub(bytes);
     let entry = &mut display.surfaces[slot];
-    if !entry.active { return None; }
-    let bounds = clipped_screen_rect(entry.x, entry.y, entry.width, entry.height,
-        (0, 0, entry.width, entry.height), display.output.width(), display.output.height());
-    display.committed_bytes = display.committed_bytes.saturating_sub(entry.pixels.len() * 4);
     entry.active = false;
     entry.owner = None;
     entry.pixels = Vec::new();
-    if let Some(next) = next_generation(entry.generation) {
+    if let Some(next) = next_generation(generation) {
         entry.generation = next;
     } else {
         // Syscall return values use signed errno; never create a handle with
