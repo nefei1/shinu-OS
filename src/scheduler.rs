@@ -1205,6 +1205,7 @@ pub fn reap_terminated_tasks() {
         }
 
         let owner_failed = crate::smp::cpu_failed(state.tasks[slot].owner_cpu);
+        close_terminated_user_io(state, slot);
         if owner_failed {
             // A failed owner CPU may still be executing against its address space;
             // retain its display resources until quiescence can be established.
@@ -1213,7 +1214,6 @@ pub fn reap_terminated_tasks() {
         if let Some(owner) = ProcessId::from_raw(state.tasks[slot].process_id) {
             crate::display::cleanup_process(owner);
         }
-        close_terminated_user_io(state, slot);
         if owner_failed {
             // Preserve all task-owned resources when the owner CPU is failed;
             // its execution state cannot be proven quiescent.
