@@ -4022,6 +4022,11 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
         return 316;
     }
+    if input::read_event(false) != Err(-13)
+        || shinu_userland::ipc_send(parent_pid, b"revoked") != 7
+    {
+        return 317;
+    }
     0
 }
 
@@ -4103,6 +4108,22 @@ fn run_input_focus_switch_self_test() -> bool {
         return false;
     }
 
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 8
+        || sender != child_two as u64
+    {
+        return false;
+    }
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(&message[..8]);
+    let child_two_generation = u64::from_le_bytes(raw);
+    if child_two_generation <= child_one_generation
+        || shinu_userland::input::set_focus(parent_pid as u64) != 0
+    {
+        return false;
+    }
+
     let mut child_two_status = -1i64;
     if shinu_userland::wait(child_two as u64, &mut child_two_status) != 0
         || child_two_status != 0
@@ -4116,16 +4137,16 @@ fn run_input_focus_switch_self_test() -> bool {
         return false;
     }
 
-    let mut child_two_generation = None;
+    let mut child_two_revoked = false;
     let mut child_one_revoked = false;
     for _ in 0..2 {
         let mut message = [0u8; 16];
         let mut sender = 0u64;
         let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-        if sender == child_two as u64 && length == 8 {
-            let mut raw = [0u8; 8];
-            raw.copy_from_slice(&message[..8]);
-            child_two_generation = Some(u64::from_le_bytes(raw));
+        if sender == child_two as u64 && length == 7
+            && &message[..7] == b"revoked"
+        {
+            child_two_revoked = true;
         } else if sender == child_one as u64 && length == 7
             && &message[..7] == b"revoked"
         {
@@ -4134,14 +4155,12 @@ fn run_input_focus_switch_self_test() -> bool {
             return false;
         }
     }
-    let Some(child_two_generation) = child_two_generation else {
-        return false;
-    };
     let info = match shinu_userland::input::info() {
         Ok(info) => info,
         Err(_) => return false,
     };
     child_two_generation > child_one_generation
+        && child_two_revoked
         && child_one_revoked
         && info.flags & shinu_userland::input::INPUT_INFO_FOCUSED != 0
 }
