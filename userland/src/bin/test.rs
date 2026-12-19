@@ -3569,6 +3569,7 @@ fn display_self_test() -> i64 {
         return 272;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE\n");
+    if shinu_userland::sleep_millis(1_500) != 0 { return 276; }
     if shinu_userland::terminate_child(child as u64) != 0 { return 273; }
     let mut child_status = 0i64;
     if shinu_userland::wait(child as u64, &mut child_status) != 0 || child_status != -125 {
