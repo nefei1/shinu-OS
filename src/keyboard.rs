@@ -494,6 +494,7 @@ fn translate_scancode(scan: u8, extended: bool, modifiers: Modifiers) -> Option<
 
 pub fn initialize() -> Result<(), InitError> {
     INITIALIZED.store(false, Ordering::Release);
+    input::set_keyboard_available(false);
     i8042::send_device_command(false, 0xF4).map_err(|error| match error {
         i8042::ControllerError::DeviceRejected => InitError::DeviceRejected,
         i8042::ControllerError::UnexpectedResponse(value) => InitError::UnexpectedResponse(value),
@@ -503,6 +504,7 @@ pub fn initialize() -> Result<(), InitError> {
         *PARSER.0.get() = KeyboardParser::new();
     }
     INITIALIZED.store(true, Ordering::Release);
+    input::set_keyboard_available(true);
     Ok(())
 }
 
@@ -513,7 +515,7 @@ pub fn is_initialized() -> bool {
 /// Pops any normalized keyboard event for future graphical consumers.
 #[allow(dead_code)]
 pub fn pop_event() -> Option<KeyEvent> {
-    input::KEY_EVENTS.pop()
+    input::KEY_EVENTS.pop().map(|queued| queued.event)
 }
 
 /// Pops character and history-navigation presses for the canonical TTY.
@@ -538,18 +540,21 @@ pub fn pop_char() -> Option<u8> {
 
 /// Feeds one translated set-1 byte. Kept public for deterministic host tests.
 pub fn handle_scancode(byte: u8) -> bool {
-    let event = unsafe { (&mut *PARSER.0.get()).feed(byte) };
+    let (event, key_down, modifiers) = unsafe {
+        let parser = &mut *PARSER.0.get();
+        let event = parser.feed(byte);
+        (event, parser.held, parser.modifiers())
+    };
     let Some(event) = event else {
         return false;
     };
-    let _ = input::KEY_EVENTS.push(event);
+    let _ = input::publish_key_event(event, key_down, modifiers);
     let tty_input = event.state == KeyState::Pressed
         && (event.character.is_some() || matches!(event.code, KeyCode::Up | KeyCode::Down));
     if tty_input {
-        input::TTY_EVENTS.push(event)
-    } else {
-        false
+        let _ = input::TTY_EVENTS.push(event);
     }
+    true
 }
 
 /// IRQ1 handler body. It reads one byte and publishes a normalized key event.
