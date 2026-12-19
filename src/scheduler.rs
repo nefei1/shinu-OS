@@ -1025,6 +1025,9 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
 }
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
+    if let Some(owner) = ProcessId::from_raw(state.tasks[slot].process_id) {
+        crate::display::cleanup_process(owner);
+    }
     close_terminated_user_io(state, slot);
     if !vfs::cleanup_temporary_files_for_process(state.tasks[slot].process_id) {
         state.tasks[slot].completion_consumed = true;
@@ -1202,6 +1205,14 @@ pub fn reap_terminated_tasks() {
         }
 
         let owner_failed = crate::smp::cpu_failed(state.tasks[slot].owner_cpu);
+        if owner_failed {
+            // A failed owner CPU may still be executing against its address space;
+            // retain its display resources until quiescence can be established.
+            continue;
+        }
+        if let Some(owner) = ProcessId::from_raw(state.tasks[slot].process_id) {
+            crate::display::cleanup_process(owner);
+        }
         close_terminated_user_io(state, slot);
         if owner_failed {
             // Preserve all task-owned resources when the owner CPU is failed;
