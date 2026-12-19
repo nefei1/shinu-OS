@@ -99,6 +99,10 @@ static AP_LOCK_TEST_DEFERRED: AtomicBool = AtomicBool::new(false);
 static AP_LOCK_TEST_RELEASE: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_FAILED: AtomicBool = AtomicBool::new(false);
+static AP_LOCK_TEST_ERROR: AtomicU8 = AtomicU8::new(0);
+static AP_LOCK_TEST_OWNER: AtomicUsize = AtomicUsize::new(usize::MAX);
+static AP_LOCK_TEST_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static AP_LOCK_TEST_INTERRUPT_CONTEXT: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_TASK_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
 #[cfg(feature = "smp-test-hooks")]
@@ -134,6 +138,10 @@ pub fn set_test_fault(fault: PowerTestFault) {
     AP_LOCK_TEST_DEFERRED.store(false, Ordering::Release);
     AP_LOCK_TEST_RELEASE.store(false, Ordering::Release);
     AP_LOCK_TEST_FAILED.store(false, Ordering::Release);
+    AP_LOCK_TEST_ERROR.store(0, Ordering::Release);
+    AP_LOCK_TEST_OWNER.store(usize::MAX, Ordering::Release);
+    AP_LOCK_TEST_CPU.store(usize::MAX, Ordering::Release);
+    AP_LOCK_TEST_INTERRUPT_CONTEXT.store(false, Ordering::Release);
     AP_LOCK_TEST_TASK_SLOT.store(usize::MAX, Ordering::Release);
     AP_LOCK_TEST_TASK_GENERATION.store(0, Ordering::Release);
     AP_NESTED_TEST_ARMED.store(false, Ordering::Release);
@@ -365,7 +373,15 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
         }
         let guard = match crate::kernel_lock::acquire_bounded(AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
             Ok(guard) => guard,
-            Err(_) => {
+            Err(error) => {
+                AP_LOCK_TEST_ERROR.store(match error {
+                    crate::kernel_lock::LockError::InterruptContext => 1,
+                    crate::kernel_lock::LockError::RecursiveAcquisition => 2,
+                    crate::kernel_lock::LockError::Timeout => 3,
+                }, Ordering::Release);
+                AP_LOCK_TEST_OWNER.store(crate::kernel_lock::owner_cpu().unwrap_or(usize::MAX), Ordering::Release);
+                AP_LOCK_TEST_CPU.store(smp::current_cpu_index().unwrap_or(usize::MAX), Ordering::Release);
+                AP_LOCK_TEST_INTERRUPT_CONTEXT.store(crate::interrupts::in_interrupt_context(), Ordering::Release);
                 AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
                 AP_LOCK_TEST_READY.store(true, Ordering::Release);
                 AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
@@ -520,6 +536,29 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
     } else {
         if failed.load(Ordering::Acquire) {
             crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_LOCK_FAILED=1\r\n");
+            match AP_LOCK_TEST_ERROR.load(Ordering::Acquire) {
+                1 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=INTERRUPT_CONTEXT\r\n"),
+                2 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=RECURSIVE\r\n"),
+                3 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=TIMEOUT\r\n"),
+                _ => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=UNKNOWN\r\n"),
+            }
+            match AP_LOCK_TEST_OWNER.load(Ordering::Acquire) {
+                0 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU0\r\n"),
+                1 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU1\r\n"),
+                2 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU2\r\n"),
+                3 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU3\r\n"),
+                _ => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=UNLOCKED_OR_UNKNOWN\r\n"),
+            }
+            match AP_LOCK_TEST_CPU.load(Ordering::Acquire) {
+                0 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_CPU=CPU0\r\n"),
+                1 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_CPU=CPU1\r\n"),
+                2 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_CPU=CPU2\r\n"),
+                3 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_CPU=CPU3\r\n"),
+                _ => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_CPU=UNKNOWN\r\n"),
+            }
+            if AP_LOCK_TEST_INTERRUPT_CONTEXT.load(Ordering::Acquire) {
+                crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_IN_INTERRUPT=1\r\n");
+            }
         } else {
             crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_NOT_READY=1\r\n");
         }
