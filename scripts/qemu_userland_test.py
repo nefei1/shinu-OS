@@ -173,6 +173,9 @@ def main() -> int:
             press_key(stream, "ret")
 
         required_markers = (
+            "SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK",
+            "SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK",
+            "SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK",
             "SHINU_USERLAND_CHILD_ARGS_OK",
             "SHINU_IPC_SELFTEST_OK",
             "SHINU_SHM_SELFTEST_OK",
