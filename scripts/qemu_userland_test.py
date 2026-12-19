@@ -403,6 +403,18 @@ def main() -> int:
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test display-selftest")
         press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_DAMAGE",), args.timeout)
+        damage_path = args.log.parent / "display-damage.ppm"
+        width, height = capture_screen(stream, damage_path)
+        assert_screen_pixel(damage_path, 75, 105, (0, 0, 255))
+        assert_screen_pixel(damage_path, 132, 142, (255, 0, 0))
+        assert_screen_pixel(damage_path, 140, 150, (0, 255, 0))
+        wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_OVERLAP",), args.timeout)
+        overlap_path = args.log.parent / "display-overlap.ppm"
+        capture_screen(stream, overlap_path)
+        assert_screen_pixel(overlap_path, 77, 107, (255, 255, 0))
+        assert_screen_pixel(overlap_path, 75, 105, (0, 0, 255))
+        assert_screen_pixel(overlap_path, 140, 150, (0, 255, 0))
         wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_COMPOSED",), args.timeout)
         composed_path = args.log.parent / "display-composed.ppm"
         width, height = capture_screen(stream, composed_path)
