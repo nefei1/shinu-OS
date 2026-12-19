@@ -3476,7 +3476,13 @@ fn display_foreign_child(handle: u64) -> i64 {
 }
 
 fn display_termination_child(parent_pid: u64) -> i64 {
-    let mut surface = match shinu_userland::graphics::Surface::create(16, 16, 150, 130) {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let x = info.width as i32 - 24;
+    let y = info.height as i32 - 24;
+    let mut surface = match shinu_userland::graphics::Surface::create(16, 16, x, y) {
         Ok(surface) => surface,
         Err(error) => return error,
     };
