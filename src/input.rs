@@ -294,9 +294,11 @@ static KEY_DROPPED_BASELINE: AtomicUsize = AtomicUsize::new(0);
 static POINTER_DROPPED_BASELINE: AtomicUsize = AtomicUsize::new(0);
 static KEYBOARD_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static POINTER_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static KEY_STATE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static KEY_DOWN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static MODIFIER_STATE: AtomicU8 = AtomicU8::new(0);
 
+static POINTER_STATE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static POINTER_X: AtomicI32 = AtomicI32::new(0);
 static POINTER_Y: AtomicI32 = AtomicI32::new(0);
 static DISPLAY_WIDTH: AtomicUsize = AtomicUsize::new(0);
@@ -369,10 +371,30 @@ pub fn set_display_size(width: usize, height: usize) {
 }
 
 pub fn pointer_snapshot() -> PointerSnapshot {
-    PointerSnapshot {
-        x: POINTER_X.load(Ordering::Acquire),
-        y: POINTER_Y.load(Ordering::Acquire),
-        buttons: POINTER_BUTTONS.load(Ordering::Acquire),
+    loop {
+        let before = POINTER_STATE_SEQUENCE.load(Ordering::Acquire);
+        if before & 1 != 0 { core::hint::spin_loop(); continue; }
+        let snapshot = PointerSnapshot {
+            x: POINTER_X.load(Ordering::Relaxed),
+            y: POINTER_Y.load(Ordering::Relaxed),
+            buttons: POINTER_BUTTONS.load(Ordering::Relaxed),
+        };
+        let after = POINTER_STATE_SEQUENCE.load(Ordering::Acquire);
+        if before == after { return snapshot; }
+    }
+}
+
+fn key_state_snapshot() -> ([u64; 2], u8) {
+    loop {
+        let before = KEY_STATE_SEQUENCE.load(Ordering::Acquire);
+        if before & 1 != 0 { core::hint::spin_loop(); continue; }
+        let keys = [
+            KEY_DOWN[0].load(Ordering::Relaxed),
+            KEY_DOWN[1].load(Ordering::Relaxed),
+        ];
+        let modifiers = MODIFIER_STATE.load(Ordering::Relaxed);
+        let after = KEY_STATE_SEQUENCE.load(Ordering::Acquire);
+        if before == after { return (keys, modifiers); }
     }
 }
 
@@ -383,9 +405,11 @@ fn next_sequence() -> u64 {
 /// Publishes a normalized keyboard event and updates the authoritative key
 /// snapshot before attempting bounded queue insertion, including on overflow.
 pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifiers) -> bool {
-    KEY_DOWN[0].store(key_down[0], Ordering::Release);
-    KEY_DOWN[1].store(key_down[1], Ordering::Release);
-    MODIFIER_STATE.store(modifiers.0, Ordering::Release);
+    KEY_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    KEY_DOWN[0].store(key_down[0], Ordering::Relaxed);
+    KEY_DOWN[1].store(key_down[1], Ordering::Relaxed);
+    MODIFIER_STATE.store(modifiers.0, Ordering::Relaxed);
+    KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
     let (_, focus_generation) = focus_snapshot();
     KEY_EVENTS.push(QueuedKeyEvent {
         event,
@@ -406,9 +430,11 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     if height != 0 {
         y = y.clamp(0, height.saturating_sub(1).min(i32::MAX as usize) as i32);
     }
-    POINTER_X.store(x, Ordering::Release);
-    POINTER_Y.store(y, Ordering::Release);
-    POINTER_BUTTONS.store(buttons & 0x07, Ordering::Release);
+    POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    POINTER_X.store(x, Ordering::Relaxed);
+    POINTER_Y.store(y, Ordering::Relaxed);
+    POINTER_BUTTONS.store(buttons & 0x07, Ordering::Relaxed);
+    POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
 
     let (_, focus_generation) = focus_snapshot();
     POINTER_EVENTS.push(QueuedPointerEvent {
@@ -478,6 +504,7 @@ fn pointer_event_to_abi(queued: QueuedPointerEvent) -> abi::InputEvent {
         version: abi::INPUT_ABI_VERSION,
         size: core::mem::size_of::<abi::InputEvent>() as u32,
         kind: abi::INPUT_EVENT_POINTER,
+        modifiers: MODIFIER_STATE.load(Ordering::Acquire),
         sequence: queued.sequence,
         focus_generation: queued.focus_generation,
         pointer_x: queued.event.x,
@@ -554,11 +581,9 @@ pub fn info(caller_process_id: u64) -> abi::InputInfo {
         output.pointer_x = pointer.x;
         output.pointer_y = pointer.y;
         output.pointer_buttons = pointer.buttons;
-        output.modifiers = MODIFIER_STATE.load(Ordering::Acquire);
-        output.key_down = [
-            KEY_DOWN[0].load(Ordering::Acquire),
-            KEY_DOWN[1].load(Ordering::Acquire),
-        ];
+        let (key_down, modifiers) = key_state_snapshot();
+        output.modifiers = modifiers;
+        output.key_down = key_down;
     }
     output
 }
