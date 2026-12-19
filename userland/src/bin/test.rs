@@ -3960,8 +3960,8 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
         Err(_) => return 302,
     };
     if event.kind != INPUT_EVENT_KEY
-        || event.key_code != InputKeyCode::B as u16
-        || event.ascii != b'b'
+        || event.key_code != InputKeyCode::F2 as u16
+        || event.ascii != 0
         || event.flags & INPUT_EVENT_PRESSED == 0
     {
         return 303;
@@ -4012,8 +4012,8 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
         Err(_) => return 314,
     };
     if event.kind != INPUT_EVENT_KEY
-        || event.key_code != InputKeyCode::C as u16
-        || event.ascii != b'c'
+        || event.key_code != InputKeyCode::F4 as u16
+        || event.ascii != 0
         || event.flags & INPUT_EVENT_PRESSED == 0
         || event.focus_generation <= previous_generation
     {
