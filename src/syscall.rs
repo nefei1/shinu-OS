@@ -51,6 +51,10 @@ const SYSCALL_TEMPORARY_CREATE: u64 = 40;
 const SYSCALL_TEMPORARY_PUBLISH: u64 = 41;
 const SYSCALL_TEMPORARY_DISCARD: u64 = 42;
 const SYSCALL_POWER_TRANSITION: u64 = 43;
+const SYSCALL_DISPLAY_INFO: u64 = 44;
+const SYSCALL_SURFACE_CREATE: u64 = 45;
+const SYSCALL_SURFACE_PRESENT: u64 = 46;
+const SYSCALL_SURFACE_DESTROY: u64 = 47;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -430,12 +434,77 @@ pub extern "C" fn dispatch(frame: *const u64) {
             };
             unsafe { frame.add(14).write_volatile(result); }
         }
+        SYSCALL_DISPLAY_INFO => {
+            let result = display_info(first_argument, second_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SURFACE_CREATE => {
+            let result = create_display_surface(
+                first_argument, second_argument, third_argument as i64, fourth_argument as i64,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SURFACE_PRESENT => {
+            let result = present_display_surface(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_SURFACE_DESTROY => {
+            let result = destroy_display_surface(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
     }
 }
 
+
+fn map_display_error(error: crate::display::DisplayError) -> u64 {
+    match error {
+        crate::display::DisplayError::Unavailable => ERROR_NO_DEVICE,
+        crate::display::DisplayError::InvalidArgument => ERROR_INVALID_ARGUMENT,
+        crate::display::DisplayError::InvalidHandle => ERROR_BAD_FILE_DESCRIPTOR,
+        crate::display::DisplayError::PermissionDenied => ERROR_PERMISSION_DENIED,
+        crate::display::DisplayError::BadAddress => ERROR_BAD_ADDRESS,
+        crate::display::DisplayError::NoMemory => ERROR_NO_MEMORY,
+        crate::display::DisplayError::NoSpace => ERROR_NO_SPACE,
+        crate::display::DisplayError::TokenExhausted => ERROR_TOO_MANY_TRIES,
+    }
+}
+
+fn display_info(output: u64, size: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    let expected = core::mem::size_of::<crate::display::DisplayInfo>();
+    if size as usize != expected { return ERROR_INVALID_ARGUMENT; }
+    if !paging::current_user_range_writable(output, expected) { return ERROR_BAD_ADDRESS; }
+    let info = match crate::display::info() {
+        Ok(info) => info,
+        Err(error) => return map_display_error(error),
+    };
+    unsafe { core::ptr::write_unaligned(output as *mut crate::display::DisplayInfo, info); }
+    0
+}
+
+fn create_display_surface(width: u64, height: u64, x: i64, y: i64) -> u64 {
+    let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
+    crate::display::create(owner, width, height, x, y)
+        .map_or_else(map_display_error, |handle| handle)
+}
+
+fn present_display_surface(request_address: u64) -> u64 {
+    let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
+    let size = core::mem::size_of::<crate::display::SurfacePresentRequest>();
+    if !paging::current_user_range_accessible(request_address, size) { return ERROR_BAD_ADDRESS; }
+    let request = unsafe {
+        core::ptr::read_unaligned(request_address as *const crate::display::SurfacePresentRequest)
+    };
+    crate::display::present(owner, request).map_or_else(map_display_error, |_| 0)
+}
+
+fn destroy_display_surface(handle: u64) -> u64 {
+    let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
+    crate::display::destroy(owner, handle).map_or_else(map_display_error, |_| 0)
+}
 
 fn map_user_mapping_error(error: scheduler::UserMappingError) -> u64 {
     match error {
