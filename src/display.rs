@@ -282,6 +282,28 @@ fn compose(display: &mut DisplayCoordinator, damage: Rect) {
     renderer.compose(console, surfaces, output, damage);
 }
 
+fn check_surface_quotas(
+    owned_bytes: usize,
+    owned_count: usize,
+    committed_bytes: usize,
+    requested_bytes: usize,
+) -> Result<(), DisplayError> {
+    if requested_bytes > MAX_SURFACE_BYTES as usize
+        || owned_count >= MAX_SURFACES_PER_PROCESS as usize
+        || owned_bytes.checked_add(requested_bytes)
+            .is_none_or(|value| value > MAX_PROCESS_BYTES as usize)
+        || committed_bytes.checked_add(requested_bytes)
+            .is_none_or(|value| value > MAX_COMMITTED_BYTES_SYSTEM as usize)
+    {
+        return Err(DisplayError::NoSpace);
+    }
+    Ok(())
+}
+
+fn next_generation(generation: u32) -> Option<u32> {
+    generation.checked_add(1).filter(|value| *value <= i32::MAX as u32)
+}
+
 fn decode_handle(handle: u64) -> Option<(usize, u32)> {
     let slot = (handle as u32).checked_sub(1)? as usize;
     let generation = (handle >> 32) as u32;
@@ -298,19 +320,13 @@ pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
         if width == 0 || height == 0 { return Err(DisplayError::InvalidArgument); }
         let pixels = width.checked_mul(height).ok_or(DisplayError::InvalidArgument)?;
         let bytes = pixels.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-        if bytes > MAX_SURFACE_BYTES as usize { return Err(DisplayError::InvalidArgument); }
         let mut owned_bytes = 0usize;
         let mut owned_count = 0usize;
         for entry in display.surfaces.iter().filter(|entry| entry.active && entry.owner == Some(owner)) {
             owned_bytes = owned_bytes.checked_add(entry.pixels.len() * 4).ok_or(DisplayError::NoSpace)?;
             owned_count += 1;
         }
-        if owned_count >= MAX_SURFACES_PER_PROCESS as usize
-            || owned_bytes.checked_add(bytes).is_none_or(|n| n > MAX_PROCESS_BYTES as usize)
-            || display.committed_bytes.checked_add(bytes)
-                .is_none_or(|n| n > MAX_COMMITTED_BYTES_SYSTEM as usize) {
-            return Err(DisplayError::NoSpace);
-        }
+        check_surface_quotas(owned_bytes, owned_count, display.committed_bytes, bytes)?;
         let slot = display.surfaces.iter().position(|entry| !entry.active && !entry.quarantined)
             .ok_or(DisplayError::NoSpace)?;
         if display.next_sequence == u64::MAX { return Err(DisplayError::TokenExhausted); }
@@ -397,7 +413,7 @@ fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRe
     entry.active = false;
     entry.owner = None;
     entry.pixels = Vec::new();
-    if let Some(next) = entry.generation.checked_add(1).filter(|value| *value <= i32::MAX as u32) {
+    if let Some(next) = next_generation(entry.generation) {
         entry.generation = next;
     } else {
         // Syscall return values use signed errno; never create a handle with
@@ -437,6 +453,43 @@ pub(crate) fn cleanup_process(owner: ProcessId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_quota_checks_allow_exact_limits_and_reject_overflow() {
+        assert_eq!(
+            check_surface_quotas(
+                4 * 1024 * 1024,
+                3,
+                12 * 1024 * 1024,
+                4 * 1024 * 1024,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_surface_quotas(0, 4, 0, 4),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(8 * 1024 * 1024, 0, 0, 1),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(0, 0, 16 * 1024 * 1024, 1),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(usize::MAX, 0, 0, 1),
+            Err(DisplayError::NoSpace)
+        );
+    }
+
+    #[test]
+    fn generation_exhaustion_fails_closed_before_signed_wrap() {
+        assert_eq!(next_generation(1), Some(2));
+        assert_eq!(next_generation(i32::MAX as u32 - 1), Some(i32::MAX as u32));
+        assert_eq!(next_generation(i32::MAX as u32), None);
+        assert_eq!(next_generation(u32::MAX), None);
+    }
 
     #[test]
     fn absent_framebuffer_reports_display_unavailable() {
