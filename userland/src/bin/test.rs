@@ -3942,32 +3942,45 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     use shinu_userland::input::{
         self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
     };
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || shinu_userland::ipc_send(parent_pid, b"ready") != 5
+    {
+        return 300;
+    }
+    let mut go = [0u8; 1];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut go, Some(&mut sender), 0) != 1
+        || sender != parent_pid
+        || go[0] != b'g'
+    {
+        return 301;
+    }
     let event = match input::read_event(false) {
         Ok(event) => event,
-        Err(_) => return 301,
+        Err(_) => return 302,
     };
     if event.kind != INPUT_EVENT_KEY
         || event.key_code != InputKeyCode::B as u16
         || event.ascii != b'b'
         || event.flags & INPUT_EVENT_PRESSED == 0
     {
-        return 302;
+        return 303;
     }
     if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
-        return 303;
+        return 304;
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\\n");
     if shinu_userland::ipc_send(parent_pid, b"parked") != 6 {
-        return 304;
-    }
-    if shinu_userland::sleep_millis(2_000) < 0 {
         return 305;
     }
-    if input::read_event(true) != Err(-13) {
+    if shinu_userland::sleep_millis(2_000) < 0 {
         return 306;
     }
-    if shinu_userland::ipc_send(parent_pid, b"revoked") != 7 {
+    if input::read_event(true) != Err(-13) {
         return 307;
+    }
+    if shinu_userland::ipc_send(parent_pid, b"revoked") != 7 {
+        return 308;
     }
     0
 }
@@ -4032,15 +4045,33 @@ fn run_input_focus_switch_self_test() -> bool {
     if child_one <= 0 { return false; }
     let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
     if child_two <= 0 { return false; }
-    if shinu_userland::input::set_focus(child_one as u64) != 0 {
+    let mut child_one_ready = false;
+    let mut child_two_denied = false;
+    for _ in 0..2 {
+        let mut message = [0u8; 16];
+        let mut sender = 0u64;
+        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+        if sender == child_one as u64 && length == 5 && &message[..5] == b"ready" {
+            child_one_ready = true;
+        } else if sender == child_two as u64 && length == 6
+            && &message[..6] == b"denied"
+        {
+            child_two_denied = true;
+        } else {
+            return false;
+        }
+    }
+    if !child_one_ready || !child_two_denied
+        || shinu_userland::input::set_focus(child_one as u64) != 0
+        || shinu_userland::ipc_send(child_one as u64, b"g") != 1
+    {
         return false;
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\\n");
 
     let mut child_one_generation = None;
     let mut child_one_parked = false;
-    let mut child_two_denied = false;
-    for _ in 0..3 {
+    for _ in 0..2 {
         let mut message = [0u8; 16];
         let mut sender = 0u64;
         let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
@@ -4052,10 +4083,6 @@ fn run_input_focus_switch_self_test() -> bool {
             && &message[..6] == b"parked"
         {
             child_one_parked = true;
-        } else if sender == child_two as u64 && length == 6
-            && &message[..6] == b"denied"
-        {
-            child_two_denied = true;
         } else {
             return false;
         }
@@ -4063,7 +4090,7 @@ fn run_input_focus_switch_self_test() -> bool {
     let Some(child_one_generation) = child_one_generation else {
         return false;
     };
-    if !child_one_parked || !child_two_denied {
+    if !child_one_parked {
         return false;
     }
 
