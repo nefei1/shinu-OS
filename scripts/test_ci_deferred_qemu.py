@@ -52,7 +52,8 @@ class DeferredQemuSelectionTests(unittest.TestCase):
         normal_config = (repository / "limine.conf").read_text()
         main_source = (repository / "src" / "main.rs").read_text()
 
-        self.assertIn("shinu.virtio-fault-injection-test=1", dedicated_config)
+        self.assertIn("cmdline: shinu.block-test=1 shinu.vfs-test=1 shinu.virtio-fault-injection-test=1", dedicated_config)
+        self.assertNotIn("kernel_cmdline:", dedicated_config)
         self.assertNotIn("shinu.virtio-fault-injection-test=1", timeout_config)
         self.assertIn("shinu.virtio-request-timeout-test=1", timeout_config)
         self.assertNotIn("shinu.virtio-fault-injection-test=1", normal_config)
