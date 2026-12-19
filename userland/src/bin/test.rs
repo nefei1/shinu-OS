@@ -3512,6 +3512,48 @@ fn display_self_test() -> i64 {
         let _ = write_all(STDERR, b"SHINU_DISPLAY_INFO_INVALID\n");
         return 260;
     }
+    let mut info_buffer = info;
+    if raw_syscall(44, &mut info_buffer as *mut _ as u64, 39) != -22 {
+        return 277;
+    }
+    #[repr(C)]
+    struct MalformedPresentRequest {
+        version: u32,
+        size: u32,
+        handle: u64,
+        buffer_ptr: u64,
+        buffer_length: u64,
+        damage_x: u32,
+        damage_y: u32,
+        damage_width: u32,
+        damage_height: u32,
+    }
+    let client_pixels = [0u32; 4];
+    let malformed_version = MalformedPresentRequest {
+        version: 2,
+        size: 48,
+        handle: 1,
+        buffer_ptr: client_pixels.as_ptr() as u64,
+        buffer_length: 16,
+        damage_x: 0,
+        damage_y: 0,
+        damage_width: 1,
+        damage_height: 1,
+    };
+    if raw_syscall4(46, &malformed_version as *const _ as u64, 0, 0, 0) != -22 {
+        return 278;
+    }
+    let malformed_size = MalformedPresentRequest { size: 47, version: 1, ..malformed_version };
+    if raw_syscall4(46, &malformed_size as *const _ as u64, 0, 0, 0) != -22 {
+        return 279;
+    }
+    if !matches!(shinu_userland::display_surface_create(0, 1, 0, 0), Err(-22))
+        || !matches!(
+            shinu_userland::display_surface_create(u32::MAX, u32::MAX, 0, 0),
+            Err(-22)
+        ) {
+        return 280;
+    }
     let mut bottom = match shinu_userland::graphics::Surface::create(80, 60, 40, 80) {
         Ok(surface) => surface,
         Err(error) => return error,
