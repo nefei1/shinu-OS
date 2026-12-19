@@ -58,6 +58,61 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
+def ppm_image(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    cursor = 0
+
+    def token() -> bytes:
+        nonlocal cursor
+        while cursor < len(data):
+            if data[cursor] in b" \t\r\n":
+                cursor += 1
+            elif data[cursor] == ord("#"):
+                while cursor < len(data) and data[cursor] not in b"\r\n":
+                    cursor += 1
+            else:
+                break
+        start = cursor
+        while cursor < len(data) and data[cursor] not in b" \t\r\n#":
+            cursor += 1
+        if start == cursor:
+            raise RuntimeError(f"invalid PPM header: {path}")
+        return data[start:cursor]
+
+    if token() != b"P6":
+        raise RuntimeError(f"unsupported QEMU screenshot format: {path}")
+    width, height, maximum = int(token()), int(token()), int(token())
+    if maximum != 255:
+        raise RuntimeError(f"unexpected PPM component range {maximum}")
+    if cursor >= len(data) or data[cursor] not in b" \t\r\n":
+        raise RuntimeError("missing PPM header separator")
+    if data[cursor:cursor + 2] == b"\r\n":
+        cursor += 2
+    else:
+        cursor += 1
+    pixels = data[cursor:]
+    if len(pixels) != width * height * 3:
+        raise RuntimeError(f"truncated PPM screenshot: {path}")
+    return width, height, pixels
+
+
+def assert_screen_pixel(path: Path, x: int, y: int, expected: tuple[int, int, int]) -> None:
+    width, height, pixels = ppm_image(path)
+    if not (0 <= x < width and 0 <= y < height):
+        raise RuntimeError(f"screen sample ({x}, {y}) is outside {width}x{height}")
+    offset = (y * width + x) * 3
+    actual = tuple(pixels[offset:offset + 3])
+    if actual != expected:
+        raise RuntimeError(f"framebuffer pixel ({x}, {y}) was {actual}, expected {expected}")
+
+
+def capture_screen(stream, path: Path) -> tuple[int, int]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    qmp_command(stream, "screendump", {"filename": str(path.resolve())})
+    width, height, _ = ppm_image(path)
+    return width, height
+
+
 def send_key_event(stream, key: str, down: bool) -> None:
     qmp_command(
         stream,
@@ -334,6 +389,25 @@ def main() -> int:
         type_text(stream, "test pipe-resource-selftest")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_PIPE_RESOURCE_SELFTEST_OK",), args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test display-selftest")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_COMPOSED",), args.timeout)
+        composed_path = args.log.parent / "display-composed.ppm"
+        width, height = capture_screen(stream, composed_path)
+        assert_screen_pixel(composed_path, 50, 90, (255, 0, 0))
+        assert_screen_pixel(composed_path, 80, 110, (0, 255, 0))
+        assert_screen_pixel(composed_path, 140, 150, (0, 255, 0))
+        wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_RESTORED",), args.timeout)
+        restored_path = args.log.parent / "display-restored.ppm"
+        capture_screen(stream, restored_path)
+        assert_screen_pixel(restored_path, 80, 110, (255, 0, 0))
+        wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_CONSOLE",), args.timeout)
+        console_path = args.log.parent / "display-console.ppm"
+        capture_screen(stream, console_path)
+        assert_screen_pixel(console_path, width - 16, height - 16, (11, 16, 30))
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
