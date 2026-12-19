@@ -529,17 +529,19 @@ pub(crate) fn destroy(owner: ProcessId, handle: u64) -> Result<(), DisplayError>
     }).ok_or(DisplayError::Unavailable)?
 }
 
-pub(crate) fn cleanup_process(owner: ProcessId) {
-    let _ = with_display(|display| {
-        for slot in 0..display.surfaces.len() {
-            if display.surfaces[slot].active && display.surfaces[slot].owner == Some(owner) {
-                if let Some(bounds) = remove_slot(display, slot) {
-                    compose(display, Rect { left: bounds.left, top: bounds.top,
-                        right: bounds.right, bottom: bounds.bottom });
-                }
+fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
+    for slot in 0..display.surfaces.len() {
+        if display.surfaces[slot].active && display.surfaces[slot].owner == Some(owner) {
+            if let Some(bounds) = remove_slot(display, slot) {
+                compose(display, Rect { left: bounds.left, top: bounds.top,
+                    right: bounds.right, bottom: bounds.bottom });
             }
         }
-    });
+    }
+}
+
+pub(crate) fn cleanup_process(owner: ProcessId) {
+    let _ = with_display(|display| cleanup_process_from(display, owner));
 }
 
 #[cfg(test)]
@@ -733,6 +735,55 @@ mod tests {
         assert_eq!(output.pixels[1 * 4 + 1], 0x0000_00CC);
         assert_eq!(output.pixels[2 * 4 + 2], 0x0000_00CC);
         assert_eq!(output.pixels[3 * 4 + 3], 0x00AA_AAAA);
+    }
+
+    #[test]
+    fn process_cleanup_releases_each_surface_once_and_restores_layers() {
+        let owner = ProcessId::from_raw(1).unwrap();
+        let other = ProcessId::from_raw(2).unwrap();
+        let mut scanout = [0u32; 16];
+        let framebuffer = FramebufferInfo::new(
+            scanout.as_mut_ptr().cast::<u8>(),
+            4, 4, 16, 32, crate::graphics::FRAMEBUFFER_RGB,
+            8, 16, 8, 8, 8, 0,
+        ).unwrap();
+        let graphics = Graphics::new(framebuffer).unwrap();
+        let mut console = Surface::new(4, 4).unwrap();
+        console.fill_rect(0, 0, 4, 4, 0x0000_0011);
+
+        let owned = test_entry(0, 0, 2, 2, 1, 0x00FF_0000);
+        let mut foreign = test_entry(1, 1, 2, 2, 2, 0x0000_FF00);
+        foreign.owner = Some(other);
+        let surfaces = alloc::vec![owned, foreign];
+        let mut display = DisplayCoordinator {
+            output: OutputBackend::Gop(graphics),
+            renderer: RendererBackendKind::Software(SoftwareRenderer),
+            console,
+            surfaces,
+            committed_bytes: 32,
+            next_sequence: 3,
+        };
+
+        compose(&mut display, Rect { left: 0, top: 0, right: 4, bottom: 4 });
+        assert_eq!(scanout[0], 0x00FF_0000);
+        assert_eq!(scanout[5], 0x0000_FF00);
+
+        cleanup_process_from(&mut display, owner);
+        assert_eq!(display.committed_bytes, 16);
+        assert!(!display.surfaces[0].active);
+        assert!(display.surfaces[0].pixels.is_empty());
+        assert_eq!(scanout[0], 0x0000_0011);
+        assert_eq!(scanout[5], 0x0000_FF00);
+
+        // A second teardown is a no-op and cannot release another owner's
+        // accounting or pixels.
+        cleanup_process_from(&mut display, owner);
+        assert_eq!(display.committed_bytes, 16);
+        assert_eq!(scanout[5], 0x0000_FF00);
+
+        cleanup_process_from(&mut display, other);
+        assert_eq!(display.committed_bytes, 0);
+        assert_eq!(scanout[5], 0x0000_0011);
     }
 
     #[test]
