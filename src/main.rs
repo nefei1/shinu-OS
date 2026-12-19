@@ -6,6 +6,8 @@ extern crate alloc;
 
 #[path = "../abi/directory.rs"]
 mod directory_abi;
+#[path = "../abi/input.rs"]
+mod input_abi;
 #[path = "../abi/open_handles.rs"]
 mod open_handle_abi;
 #[path = "../abi/pipe.rs"]
