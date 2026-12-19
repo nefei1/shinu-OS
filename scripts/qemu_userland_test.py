@@ -173,9 +173,6 @@ def main() -> int:
             press_key(stream, "ret")
 
         required_markers = (
-            "SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK",
-            "SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK",
-            "SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK",
             "SHINU_USERLAND_CHILD_ARGS_OK",
             "SHINU_IPC_SELFTEST_OK",
             "SHINU_SHM_SELFTEST_OK",
@@ -189,6 +186,16 @@ def main() -> int:
             "SHINU_USERLAND_SELFTEST_OK",
             "SHINU_USER_SHELL_READY",
         )
+        # The TLB-timeout boot uses a separate Limine configuration and
+        # intentionally does not enable the VirtIO fault-injection hook.
+        # Those markers are mandatory in the regular Ring-3 matrix, but not
+        # in this isolated TLB quarantine scenario.
+        if not args.tlb_timeout_test:
+            required_markers += (
+                "SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK",
+                "SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK",
+                "SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK",
+            )
         if args.cpus == 1:
             required_markers += ("SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK",)
         wait_for_log(args.log, required_markers, args.timeout)
