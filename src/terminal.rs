@@ -90,7 +90,7 @@ impl Terminal {
     }
 
     fn draw_header(&mut self) {
-        self.fill_rect(0, 0, self.graphics.width(), CONTENT_TOP - 6, PANEL);
+        self.fill_rect(0, 0, display::width(), CONTENT_TOP - 6, PANEL);
         self.fill_rect(0, CONTENT_TOP - 6, self.graphics.width(), 2, ACCENT);
         self.draw_text_at(16, 12, b"SHINU OS", FOREGROUND, PANEL);
         self.draw_text_at(104, 12, b"SYSTEM CONSOLE", MUTED, PANEL);
@@ -111,7 +111,7 @@ impl Terminal {
     }
 
     fn scroll(&mut self) {
-        if self.graphics.height() <= CONTENT_TOP + CELL_HEIGHT {
+        if display::height() <= CONTENT_TOP + CELL_HEIGHT {
             self.fill_rect(
                 0,
                 CONTENT_TOP,
@@ -201,7 +201,7 @@ impl Terminal {
 
         // Echo and serial logging can send one character at a time. Flush once
         // per public write operation, not once per glyph or pixel.
-        self.graphics.present();
+        display::console_present();
     }
 }
 
