@@ -504,7 +504,6 @@ pub fn initialize() -> Result<(), InitError> {
         *PARSER.0.get() = KeyboardParser::new();
     }
     INITIALIZED.store(true, Ordering::Release);
-    input::set_keyboard_available(true);
     Ok(())
 }
 
