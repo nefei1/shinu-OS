@@ -294,6 +294,7 @@ pub struct QueuedKeyEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueuedPointerEvent {
     pub event: PointerEvent,
+    pub modifiers: u8,
     pub sequence: u64,
     pub focus_generation: u64,
 }
@@ -497,9 +498,11 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
 
     let (_, focus_generation) = focus_snapshot();
+    let (_, modifiers) = key_state_snapshot();
     let sequence = next_sequence();
     let queued = QueuedPointerEvent {
         event: PointerEvent { delta_x, delta_y, x, y, buttons: buttons & 0x07 },
+        modifiers,
         sequence,
         focus_generation,
     };
@@ -571,7 +574,7 @@ fn pointer_event_to_abi(queued: QueuedPointerEvent) -> abi::InputEvent {
         version: abi::INPUT_ABI_VERSION,
         size: core::mem::size_of::<abi::InputEvent>() as u32,
         kind: abi::INPUT_EVENT_POINTER,
-        modifiers: MODIFIER_STATE.load(Ordering::Acquire),
+        modifiers: queued.modifiers,
         sequence: queued.sequence,
         focus_generation: queued.focus_generation,
         pointer_x: queued.event.x,
@@ -740,8 +743,8 @@ mod tests {
         let pointer = PointerEvent { delta_x: 1, delta_y: 2, x: 3, y: 4, buttons: 1 };
         assert!(keys.push(QueuedKeyEvent { event: key, sequence: 2, focus_generation: 7 }));
         assert!(keys.push(QueuedKeyEvent { event: key, sequence: 4, focus_generation: 6 }));
-        assert!(pointers.push(QueuedPointerEvent { event: pointer, sequence: 1, focus_generation: 7 }));
-        assert!(pointers.push(QueuedPointerEvent { event: pointer, sequence: 3, focus_generation: 7 }));
+        assert!(pointers.push(QueuedPointerEvent { event: pointer, modifiers: 0, sequence: 1, focus_generation: 7 }));
+        assert!(pointers.push(QueuedPointerEvent { event: pointer, modifiers: 0, sequence: 3, focus_generation: 7 }));
 
         assert!(matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Pointer(e)) if e.sequence == 1));
         assert!(matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Key(e)) if e.sequence == 2));
