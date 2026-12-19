@@ -392,10 +392,8 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
                     smp::current_cpu_index().unwrap_or(usize::MAX),
                     Ordering::Release,
                 );
-                AP_LOCK_TEST_INTERRUPT_CONTEXT.store(
-                    crate::interrupts::in_interrupt_context(),
-                    Ordering::Release,
-                );
+                AP_LOCK_TEST_INTERRUPT_CONTEXT
+                    .store(crate::interrupts::in_interrupt_context(), Ordering::Release);
                 AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
                 AP_LOCK_TEST_READY.store(true, Ordering::Release);
                 AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
@@ -551,7 +549,9 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
         if failed.load(Ordering::Acquire) {
             crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_LOCK_FAILED=1\r\n");
             match AP_LOCK_TEST_ERROR.load(Ordering::Acquire) {
-                1 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=INTERRUPT_CONTEXT\r\n"),
+                1 => crate::serial_write(
+                    b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=INTERRUPT_CONTEXT\r\n",
+                ),
                 2 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=RECURSIVE\r\n"),
                 3 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=TIMEOUT\r\n"),
                 _ => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=UNKNOWN\r\n"),
@@ -561,7 +561,9 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
                 1 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU1\r\n"),
                 2 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU2\r\n"),
                 3 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=CPU3\r\n"),
-                _ => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=UNLOCKED_OR_UNKNOWN\r\n"),
+                _ => crate::serial_write(
+                    b"SHINU_POWER_AP_SAFE_POINT_LOCK_OWNER=UNLOCKED_OR_UNKNOWN\r\n",
+                ),
             }
             match AP_LOCK_TEST_CPU.load(Ordering::Acquire) {
                 0 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_TASK_CPU=CPU0\r\n"),
