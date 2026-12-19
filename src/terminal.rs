@@ -5,7 +5,8 @@ mod cursor;
 
 use limine::framebuffer::Framebuffer;
 
-use crate::graphics::{FramebufferInfo, Graphics, VideoError};
+use crate::graphics::{FramebufferInfo, VideoError};
+use crate::display;
 
 const CELL_WIDTH: usize = 8;
 const CELL_HEIGHT: usize = 12;
@@ -18,26 +19,21 @@ const MUTED: (u8, u8, u8) = (145, 164, 189);
 const ACCENT: (u8, u8, u8) = (77, 208, 225);
 
 struct Terminal {
-    graphics: Graphics,
     cursor_x: usize,
     cursor_y: usize,
 }
 
 struct TerminalSlot(UnsafeCell<Option<Terminal>>);
 
-// Console rendering is serialized by the existing single-CPU preemption
-// discipline. IRQ, NMI, and exception handlers never draw or allocate.
+// Console rendering is serialized by the process-context kernel lock.
+// IRQ, NMI, and exception handlers never draw or allocate.
 unsafe impl Sync for TerminalSlot {}
 
 static TERMINAL: TerminalSlot = TerminalSlot(UnsafeCell::new(None));
 
 impl Terminal {
-    fn new(framebuffer: FramebufferInfo) -> Result<Self, VideoError> {
-        Ok(Self {
-            graphics: Graphics::new(framebuffer)?,
-            cursor_x: 16,
-            cursor_y: CONTENT_TOP + 8,
-        })
+    fn new() -> Self {
+        Self { cursor_x: 16, cursor_y: CONTENT_TOP + 8 }
     }
 
     fn fill_rect(
@@ -48,7 +44,8 @@ impl Terminal {
         height: usize,
         color: (u8, u8, u8),
     ) {
-        self.graphics.fill_rect(x, y, width, height, color);
+        let pixel = ((color.0 as u32) << 16) | ((color.1 as u32) << 8) | color.2 as u32;
+        display::console_fill_rect(x, y, width, height, pixel);
     }
 
     fn draw_glyph(
@@ -65,8 +62,9 @@ impl Terminal {
         for (row, bits) in rows.iter().enumerate() {
             for column in 0..5 {
                 if *bits & (1 << (4 - column)) != 0 {
-                    self.graphics
-                        .put_pixel(x + column + 1, y + row + 2, foreground);
+                    let pixel = ((foreground.0 as u32) << 16)
+                        | ((foreground.1 as u32) << 8) | foreground.2 as u32;
+                    display::console_put_pixel(x + column + 1, y + row + 2, pixel);
                 }
             }
         }
@@ -85,15 +83,15 @@ impl Terminal {
         for &character in text {
             self.draw_glyph(cursor_x, y, character, foreground, background);
             cursor_x = cursor_x.saturating_add(CELL_WIDTH);
-            if cursor_x >= self.graphics.width() {
+            if cursor_x >= display::width() {
                 break;
             }
         }
     }
 
     fn draw_header(&mut self) {
-        self.fill_rect(0, 0, self.graphics.width(), CONTENT_TOP - 6, PANEL);
-        self.fill_rect(0, CONTENT_TOP - 6, self.graphics.width(), 2, ACCENT);
+        self.fill_rect(0, 0, display::width(), CONTENT_TOP - 6, PANEL);
+        self.fill_rect(0, CONTENT_TOP - 6, display::width(), 2, ACCENT);
         self.draw_text_at(16, 12, b"SHINU OS", FOREGROUND, PANEL);
         self.draw_text_at(104, 12, b"SYSTEM CONSOLE", MUTED, PANEL);
     }
@@ -102,53 +100,52 @@ impl Terminal {
         self.fill_rect(
             0,
             0,
-            self.graphics.width(),
-            self.graphics.height(),
+            display::width(),
+            display::height(),
             BACKGROUND,
         );
         self.draw_header();
         self.cursor_x = 16;
         self.cursor_y = CONTENT_TOP + 8;
-        self.graphics.present();
+        display::console_present();
     }
 
     fn scroll(&mut self) {
-        if self.graphics.height() <= CONTENT_TOP + CELL_HEIGHT {
+        if display::height() <= CONTENT_TOP + CELL_HEIGHT {
             self.fill_rect(
                 0,
                 CONTENT_TOP,
-                self.graphics.width(),
-                self.graphics.height().saturating_sub(CONTENT_TOP),
+                display::width(),
+                display::height().saturating_sub(CONTENT_TOP),
                 BACKGROUND,
             );
             self.cursor_y = CONTENT_TOP;
             return;
         }
 
-        let rows_to_keep = self.graphics.height() - CONTENT_TOP - CELL_HEIGHT;
-        self.graphics
-            .copy_rows(CONTENT_TOP, CONTENT_TOP + CELL_HEIGHT, rows_to_keep);
+        let rows_to_keep = display::height() - CONTENT_TOP - CELL_HEIGHT;
+        display::console_copy_rows(CONTENT_TOP, CONTENT_TOP + CELL_HEIGHT, rows_to_keep);
         self.fill_rect(
             0,
-            self.graphics.height() - CELL_HEIGHT,
-            self.graphics.width(),
+            display::height() - CELL_HEIGHT,
+            display::width(),
             CELL_HEIGHT,
             BACKGROUND,
         );
-        self.cursor_y = self.graphics.height() - CELL_HEIGHT;
+        self.cursor_y = display::height() - CELL_HEIGHT;
     }
 
     fn new_line(&mut self) {
         (self.cursor_x, self.cursor_y) =
             cursor::next_line(self.cursor_y, 16, CELL_HEIGHT);
 
-        if self.cursor_y.saturating_add(CELL_HEIGHT) > self.graphics.height() {
+        if self.cursor_y.saturating_add(CELL_HEIGHT) > display::height() {
             self.scroll();
         }
     }
 
     fn put_character(&mut self, character: u8) {
-        if cursor::needs_wrap(self.cursor_x, self.graphics.width(), CELL_WIDTH) {
+        if cursor::needs_wrap(self.cursor_x, display::width(), CELL_WIDTH) {
             self.new_line();
         }
 
@@ -166,7 +163,7 @@ impl Terminal {
         let Some((cursor_x, cursor_y)) = cursor::backspace_position(
             self.cursor_x,
             self.cursor_y,
-            self.graphics.width(),
+            display::width(),
             16,
             CELL_WIDTH,
             CONTENT_TOP + 8,
@@ -204,7 +201,7 @@ impl Terminal {
 
         // Echo and serial logging can send one character at a time. Flush once
         // per public write operation, not once per glyph or pixel.
-        self.graphics.present();
+        display::console_present();
     }
 }
 
@@ -236,8 +233,8 @@ pub(crate) fn initialize(
             return Err(VideoError::AlreadyInitialized);
         }
 
-        let mut terminal = Terminal::new(framebuffer)?;
-        let resolution = (terminal.graphics.width(), terminal.graphics.height());
+        let resolution = display::initialize(framebuffer)?;
+        let mut terminal = Terminal::new();
         terminal.clear_screen();
         *slot = Some(terminal);
         Ok(resolution)
@@ -252,6 +249,7 @@ pub(crate) fn write_bytes(bytes: &[u8]) {
         return;
     }
 
+    let Ok(_kernel_lock) = crate::kernel_lock::acquire_if_needed() else { return; };
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.write_bytes(bytes);
@@ -265,7 +263,7 @@ pub(crate) fn clear() -> bool {
         return false;
     }
 
-    let _preemption = crate::scheduler::PreemptionGuard::new();
+    let Ok(_kernel_lock) = crate::kernel_lock::acquire_if_needed() else { return false; };
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.clear_screen();

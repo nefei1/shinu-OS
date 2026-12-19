@@ -1,0 +1,794 @@
+use alloc::vec::Vec;
+use core::{cell::UnsafeCell, ptr};
+
+use crate::{
+    graphics::{FramebufferInfo, Graphics, Rect, Surface, VideoError},
+    scheduler::ProcessId,
+};
+
+#[path = "../abi/display.rs"]
+mod abi;
+
+pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
+use abi::{
+    DISPLAY_ABI_VERSION, DISPLAY_PIXEL_FORMAT_XRGB8888, MAX_COMMITTED_BYTES_SYSTEM,
+    MAX_PROCESS_BYTES, MAX_SURFACE_BYTES, MAX_SURFACES_PER_PROCESS, MAX_SURFACES_SYSTEM,
+};
+
+const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DisplayError {
+    Unavailable,
+    InvalidArgument,
+    InvalidHandle,
+    PermissionDenied,
+    BadAddress,
+    NoMemory,
+    NoSpace,
+    TokenExhausted,
+}
+
+struct SurfaceEntry {
+    active: bool,
+    quarantined: bool,
+    generation: u32,
+    owner: Option<ProcessId>,
+    x: i32,
+    y: i32,
+    width: usize,
+    height: usize,
+    sequence: u64,
+    pixels: Vec<u32>,
+}
+
+impl SurfaceEntry {
+    fn empty() -> Self {
+        Self {
+            active: false,
+            quarantined: false,
+            generation: 1,
+            owner: None,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            sequence: 0,
+            pixels: Vec::new(),
+        }
+    }
+}
+
+struct ScreenRect {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+/// Output devices own the final write to physical scanout.
+trait ScanoutBackend {
+    fn width(&self) -> usize;
+    fn height(&self) -> usize;
+    fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32);
+    fn present(&mut self);
+    fn shutdown(&mut self) {}
+}
+
+/// Selected physical output. Future output paths are added here without
+/// changing the rendering or application-facing surface contracts.
+enum OutputBackend {
+    Gop(Graphics),
+}
+
+impl ScanoutBackend for OutputBackend {
+    fn width(&self) -> usize {
+        match self { Self::Gop(output) => output.width() }
+    }
+    fn height(&self) -> usize {
+        match self { Self::Gop(output) => output.height() }
+    }
+    fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+        match self { Self::Gop(output) => output.put_xrgb_pixel(x, y, pixel) }
+    }
+    fn present(&mut self) {
+        match self { Self::Gop(output) => output.present() }
+    }
+}
+
+/// Internal renderer contract. It sees only kernel-owned surfaces and a
+/// bounded scanout interface, never a user pointer or physical address.
+trait RenderingBackend {
+    fn capabilities(&self) -> u32;
+    fn surface_registered(&mut self, _handle: u64, _width: usize, _height: usize) {}
+    fn surface_updated(&mut self, _handle: u64, _damage: Rect) {}
+    fn surface_removed(&mut self, _handle: u64) {}
+    fn compose(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damage: Rect,
+    );
+    fn shutdown(&mut self) {}
+}
+
+const RENDER_CAP_OPAQUE_XRGB8888: u32 = 1 << 0;
+const RENDER_CAP_DAMAGE_COMPOSITION: u32 = 1 << 1;
+const SOFTWARE_RENDERER_REQUIRED: u32 =
+    RENDER_CAP_OPAQUE_XRGB8888 | RENDER_CAP_DAMAGE_COMPOSITION;
+
+/// Reference renderer and complete software fallback for DESK-01.
+struct SoftwareRenderer;
+
+impl RenderingBackend for SoftwareRenderer {
+    fn capabilities(&self) -> u32 {
+        RENDER_CAP_OPAQUE_XRGB8888 | RENDER_CAP_DAMAGE_COMPOSITION
+    }
+
+    fn compose(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damage: Rect,
+    ) {
+        let bounds = ScreenRect {
+            left: damage.left,
+            top: damage.top,
+            right: damage.right.min(output.width()),
+            bottom: damage.bottom.min(output.height()),
+        };
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return;
+        }
+
+        let mut order = [usize::MAX; SURFACE_COUNT];
+        let mut count = 0usize;
+        for (index, entry) in surfaces.iter().enumerate() {
+            if !entry.active { continue; }
+            let mut insert = count;
+            while insert > 0 && surfaces[order[insert - 1]].sequence > entry.sequence {
+                order[insert] = order[insert - 1];
+                insert -= 1;
+            }
+            order[insert] = index;
+            count += 1;
+        }
+
+        for y in bounds.top..bounds.bottom {
+            for x in bounds.left..bounds.right {
+                let mut pixel = console.pixel(x, y);
+                for &index in order[..count].iter() {
+                    let entry = &surfaces[index];
+                    let local_x = x as i64 - entry.x as i64;
+                    let local_y = y as i64 - entry.y as i64;
+                    if local_x >= 0 && local_y >= 0
+                        && local_x < entry.width as i64
+                        && local_y < entry.height as i64
+                    {
+                        pixel = entry.pixels[local_y as usize * entry.width + local_x as usize];
+                    }
+                }
+                output.put_xrgb_pixel(x, y, pixel);
+            }
+        }
+        output.present();
+    }
+}
+
+/// Internal backend selection. DESK-01 deliberately selects the mandatory
+/// software renderer; later optional implementations can be added as variants
+/// and must pass the same capability and lifecycle contract.
+enum RendererBackendKind {
+    Software(SoftwareRenderer),
+}
+
+impl RenderingBackend for RendererBackendKind {
+    fn capabilities(&self) -> u32 {
+        match self { Self::Software(renderer) => renderer.capabilities() }
+    }
+    fn surface_registered(&mut self, handle: u64, width: usize, height: usize) {
+        match self {
+            Self::Software(renderer) => renderer.surface_registered(handle, width, height),
+        }
+    }
+    fn surface_updated(&mut self, handle: u64, damage: Rect) {
+        match self { Self::Software(renderer) => renderer.surface_updated(handle, damage) }
+    }
+    fn surface_removed(&mut self, handle: u64) {
+        match self { Self::Software(renderer) => renderer.surface_removed(handle) }
+    }
+    fn compose(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damage: Rect,
+    ) {
+        match self {
+            Self::Software(renderer) => renderer.compose(console, surfaces, output, damage),
+        }
+    }
+    fn shutdown(&mut self) {
+        match self { Self::Software(renderer) => renderer.shutdown() }
+    }
+}
+
+struct DisplayCoordinator {
+    output: OutputBackend,
+    renderer: RendererBackendKind,
+    console: Surface,
+    surfaces: Vec<SurfaceEntry>,
+    committed_bytes: usize,
+    next_sequence: u64,
+}
+
+impl Drop for DisplayCoordinator {
+    fn drop(&mut self) {
+        self.renderer.shutdown();
+        self.output.shutdown();
+    }
+}
+
+struct DisplaySlot(UnsafeCell<Option<DisplayCoordinator>>);
+unsafe impl Sync for DisplaySlot {}
+static DISPLAY: DisplaySlot = DisplaySlot(UnsafeCell::new(None));
+
+pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoError> {
+    unsafe {
+        if (&*DISPLAY.0.get()).is_some() {
+            return Err(VideoError::AlreadyInitialized);
+        }
+    }
+    let graphics = Graphics::new(info)?;
+    let width = graphics.width();
+    let height = graphics.height();
+    if width > u32::MAX as usize || height > u32::MAX as usize {
+        return Err(VideoError::InvalidDimensions);
+    }
+    let output = OutputBackend::Gop(graphics);
+    let console = Surface::new(width, height)?;
+    let mut surfaces = Vec::new();
+    surfaces
+        .try_reserve_exact(SURFACE_COUNT)
+        .map_err(|_| VideoError::AllocationFailed)?;
+    for _ in 0..SURFACE_COUNT {
+        surfaces.push(SurfaceEntry::empty());
+    }
+    let renderer = RendererBackendKind::Software(SoftwareRenderer);
+    if renderer.capabilities() & SOFTWARE_RENDERER_REQUIRED != SOFTWARE_RENDERER_REQUIRED {
+        return Err(VideoError::UnsupportedPixelFormat);
+    }
+    let coordinator = DisplayCoordinator {
+        output,
+        renderer,
+        console,
+        surfaces,
+        committed_bytes: 0,
+        next_sequence: 1,
+    };
+    unsafe { *DISPLAY.0.get() = Some(coordinator); }
+    Ok((width, height))
+}
+
+fn with_display<R>(f: impl FnOnce(&mut DisplayCoordinator) -> R) -> Option<R> {
+    unsafe { (&mut *DISPLAY.0.get()).as_mut().map(f) }
+}
+
+pub(crate) fn width() -> usize {
+    with_display(|display| display.output.width()).unwrap_or(0)
+}
+
+pub(crate) fn height() -> usize {
+    with_display(|display| display.output.height()).unwrap_or(0)
+}
+
+pub(crate) fn console_put_pixel(x: usize, y: usize, pixel: u32) {
+    let _ = with_display(|display| display.console.put_pixel(x, y, pixel));
+}
+
+pub(crate) fn console_fill_rect(x: usize, y: usize, width: usize, height: usize, pixel: u32) {
+    let _ = with_display(|display| display.console.fill_rect(x, y, width, height, pixel));
+}
+
+pub(crate) fn console_copy_rows(destination_y: usize, source_y: usize, rows: usize) {
+    let _ = with_display(|display| display.console.copy_rows(destination_y, source_y, rows));
+}
+
+pub(crate) fn console_present() {
+    let _ = with_display(|display| {
+        if let Some(damage) = display.console.damage.bounds {
+            display.console.damage.bounds = None;
+            compose(display, damage);
+        }
+    });
+}
+
+pub(crate) fn info() -> Result<DisplayInfo, DisplayError> {
+    with_display(|display| DisplayInfo {
+        version: DISPLAY_ABI_VERSION,
+        size: core::mem::size_of::<DisplayInfo>() as u32,
+        width: display.output.width() as u32,
+        height: display.output.height() as u32,
+        pixel_format: DISPLAY_PIXEL_FORMAT_XRGB8888,
+        max_surface_bytes: MAX_SURFACE_BYTES,
+        max_process_bytes: MAX_PROCESS_BYTES,
+        max_surfaces_per_process: MAX_SURFACES_PER_PROCESS,
+        max_surfaces_system: MAX_SURFACES_SYSTEM,
+        max_committed_bytes_system: MAX_COMMITTED_BYTES_SYSTEM,
+    }).ok_or(DisplayError::Unavailable)
+}
+
+fn clipped_screen_rect(x: i32, y: i32, width: usize, height: usize,
+                       damage: (usize, usize, usize, usize),
+                       screen_width: usize, screen_height: usize) -> Option<ScreenRect> {
+    let (dx, dy, dw, dh) = damage;
+    let left = (x as i64).checked_add(dx as i64)?;
+    let top = (y as i64).checked_add(dy as i64)?;
+    let right = left.checked_add(dw as i64)?;
+    let bottom = top.checked_add(dh as i64)?;
+    let left = left.max(0).min(screen_width as i64);
+    let top = top.max(0).min(screen_height as i64);
+    let right = right.max(0).min(screen_width as i64);
+    let bottom = bottom.max(0).min(screen_height as i64);
+    if right <= left || bottom <= top { return None; }
+    let _ = (width, height);
+    Some(ScreenRect { left: left as usize, top: top as usize,
+        right: right as usize, bottom: bottom as usize })
+}
+
+fn compose(display: &mut DisplayCoordinator, damage: Rect) {
+    let DisplayCoordinator { renderer, console, surfaces, output, .. } = display;
+    renderer.compose(console, surfaces, output, damage);
+}
+
+fn check_surface_quotas(
+    owned_bytes: usize,
+    owned_count: usize,
+    committed_bytes: usize,
+    requested_bytes: usize,
+) -> Result<(), DisplayError> {
+    if requested_bytes > MAX_SURFACE_BYTES as usize {
+        return Err(DisplayError::InvalidArgument);
+    }
+    if owned_count >= MAX_SURFACES_PER_PROCESS as usize
+        || owned_bytes.checked_add(requested_bytes)
+            .is_none_or(|value| value > MAX_PROCESS_BYTES as usize)
+        || committed_bytes.checked_add(requested_bytes)
+            .is_none_or(|value| value > MAX_COMMITTED_BYTES_SYSTEM as usize)
+    {
+        return Err(DisplayError::NoSpace);
+    }
+    Ok(())
+}
+
+fn allocate_surface_buffer_with(
+    pixels: usize,
+    reserve: impl FnOnce(&mut Vec<u32>, usize) -> Result<(), ()>,
+) -> Result<Vec<u32>, DisplayError> {
+    let mut buffer = Vec::new();
+    reserve(&mut buffer, pixels).map_err(|_| DisplayError::NoMemory)?;
+    buffer.resize(pixels, 0);
+    Ok(buffer)
+}
+
+fn next_generation(generation: u32) -> Option<u32> {
+    generation.checked_add(1).filter(|value| *value <= i32::MAX as u32)
+}
+
+fn decode_handle(handle: u64) -> Option<(usize, u32)> {
+    let slot = (handle as u32).checked_sub(1)? as usize;
+    let generation = (handle >> 32) as u32;
+    (slot < SURFACE_COUNT && generation != 0).then_some((slot, generation))
+}
+
+pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
+    -> Result<u64, DisplayError> {
+    with_display(|display| {
+        let width = usize::try_from(width).map_err(|_| DisplayError::InvalidArgument)?;
+        let height = usize::try_from(height).map_err(|_| DisplayError::InvalidArgument)?;
+        let x = i32::try_from(x).map_err(|_| DisplayError::InvalidArgument)?;
+        let y = i32::try_from(y).map_err(|_| DisplayError::InvalidArgument)?;
+        if width == 0 || height == 0 { return Err(DisplayError::InvalidArgument); }
+        let pixels = width.checked_mul(height).ok_or(DisplayError::InvalidArgument)?;
+        let bytes = pixels.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+        let mut owned_bytes = 0usize;
+        let mut owned_count = 0usize;
+        for entry in display.surfaces.iter().filter(|entry| entry.active && entry.owner == Some(owner)) {
+            owned_bytes = owned_bytes.checked_add(entry.pixels.len() * 4).ok_or(DisplayError::NoSpace)?;
+            owned_count += 1;
+        }
+        check_surface_quotas(owned_bytes, owned_count, display.committed_bytes, bytes)?;
+        let slot = display.surfaces.iter().position(|entry| !entry.active && !entry.quarantined)
+            .ok_or(DisplayError::NoSpace)?;
+        if display.next_sequence == u64::MAX { return Err(DisplayError::TokenExhausted); }
+        let generation = display.surfaces[slot].generation;
+        // Allocation is the final fallible step. Registry ownership, sequence
+        // numbers, and quota accounting remain untouched until it succeeds.
+        let buffer = allocate_surface_buffer_with(pixels, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })?;
+        let entry = &mut display.surfaces[slot];
+        entry.active = true;
+        entry.owner = Some(owner);
+        entry.x = x;
+        entry.y = y;
+        entry.width = width;
+        entry.height = height;
+        entry.sequence = display.next_sequence;
+        entry.pixels = buffer;
+        display.next_sequence += 1;
+        display.committed_bytes += bytes;
+        let handle = ((generation as u64) << 32) | (slot as u64 + 1);
+        display.renderer.surface_registered(handle, width, height);
+        if let Some(bounds) = clipped_screen_rect(x, y, width, height,
+            (0, 0, width, height), display.output.width(), display.output.height()) {
+            compose(display, Rect { left: bounds.left, top: bounds.top,
+                right: bounds.right, bottom: bounds.bottom });
+        }
+        Ok(handle)
+    }).ok_or(DisplayError::Unavailable)?
+}
+
+pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Result<(), DisplayError> {
+    with_display(|display| {
+        if request.version != DISPLAY_ABI_VERSION
+            || request.size as usize != core::mem::size_of::<SurfacePresentRequest>() {
+            return Err(DisplayError::InvalidArgument);
+        }
+        let (slot, generation) = decode_handle(request.handle).ok_or(DisplayError::InvalidHandle)?;
+        let (x, y, width, height) = {
+            let entry = &display.surfaces[slot];
+            if !entry.active || entry.generation != generation { return Err(DisplayError::InvalidHandle); }
+            if entry.owner != Some(owner) { return Err(DisplayError::PermissionDenied); }
+            (entry.x, entry.y, entry.width, entry.height)
+        };
+        let expected = width.checked_mul(height).and_then(|n| n.checked_mul(4))
+            .ok_or(DisplayError::InvalidArgument)?;
+        if request.buffer_length != expected as u64 || request.buffer_ptr == 0 {
+            return Err(DisplayError::InvalidArgument);
+        }
+        let dx = request.damage_x as usize;
+        let dy = request.damage_y as usize;
+        let dw = request.damage_width as usize;
+        let dh = request.damage_height as usize;
+        if dw == 0 || dh == 0
+            || dx.checked_add(dw).is_none_or(|end| end > width)
+            || dy.checked_add(dh).is_none_or(|end| end > height) {
+            return Err(DisplayError::InvalidArgument);
+        }
+        if !crate::paging::current_user_range_accessible(request.buffer_ptr, expected) {
+            return Err(DisplayError::BadAddress);
+        }
+        let entry = &mut display.surfaces[slot];
+        for row in dy..dy + dh {
+            let offset = row.checked_mul(width).and_then(|n| n.checked_add(dx))
+                .and_then(|n| n.checked_mul(4)).ok_or(DisplayError::InvalidArgument)?;
+            let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+            unsafe {
+                ptr::copy_nonoverlapping((request.buffer_ptr as *const u8).add(offset),
+                    (entry.pixels.as_mut_ptr() as *mut u8).add(offset), bytes);
+            }
+        }
+        display.renderer.surface_updated(
+            request.handle,
+            Rect { left: dx, top: dy, right: dx + dw, bottom: dy + dh },
+        );
+        if let Some(bounds) = clipped_screen_rect(x, y, width, height,
+            (dx, dy, dw, dh), display.output.width(), display.output.height()) {
+            compose(display, Rect { left: bounds.left, top: bounds.top,
+                right: bounds.right, bottom: bounds.bottom });
+        }
+        Ok(())
+    }).ok_or(DisplayError::Unavailable)?
+}
+
+fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRect> {
+    let (handle, bounds, bytes, generation) = {
+        let entry = &display.surfaces[slot];
+        if !entry.active { return None; }
+        (
+            ((entry.generation as u64) << 32) | (slot as u64 + 1),
+            clipped_screen_rect(
+                entry.x, entry.y, entry.width, entry.height,
+                (0, 0, entry.width, entry.height),
+                display.output.width(), display.output.height(),
+            ),
+            entry.pixels.len() * 4,
+            entry.generation,
+        )
+    };
+    display.renderer.surface_removed(handle);
+    display.committed_bytes = display.committed_bytes.saturating_sub(bytes);
+    let entry = &mut display.surfaces[slot];
+    entry.active = false;
+    entry.owner = None;
+    entry.pixels = Vec::new();
+    if let Some(next) = next_generation(generation) {
+        entry.generation = next;
+    } else {
+        // Syscall return values use signed errno; never create a handle with
+        // the sign bit set or let it alias a negative error result.
+        entry.quarantined = true;
+    }
+    bounds
+}
+
+pub(crate) fn destroy(owner: ProcessId, handle: u64) -> Result<(), DisplayError> {
+    with_display(|display| {
+        let (slot, generation) = decode_handle(handle).ok_or(DisplayError::InvalidHandle)?;
+        let entry = &display.surfaces[slot];
+        if !entry.active || entry.generation != generation { return Err(DisplayError::InvalidHandle); }
+        if entry.owner != Some(owner) { return Err(DisplayError::PermissionDenied); }
+        if let Some(bounds) = remove_slot(display, slot) {
+            compose(display, Rect { left: bounds.left, top: bounds.top,
+                right: bounds.right, bottom: bounds.bottom });
+        }
+        Ok(())
+    }).ok_or(DisplayError::Unavailable)?
+}
+
+fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
+    for slot in 0..display.surfaces.len() {
+        if display.surfaces[slot].active && display.surfaces[slot].owner == Some(owner) {
+            if let Some(bounds) = remove_slot(display, slot) {
+                compose(display, Rect { left: bounds.left, top: bounds.top,
+                    right: bounds.right, bottom: bounds.bottom });
+            }
+        }
+    }
+}
+
+pub(crate) fn cleanup_process(owner: ProcessId) {
+    let _ = with_display(|display| cleanup_process_from(display, owner));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_quota_checks_allow_exact_limits_and_reject_overflow() {
+        assert_eq!(
+            check_surface_quotas(
+                4 * 1024 * 1024,
+                3,
+                12 * 1024 * 1024,
+                4 * 1024 * 1024,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_surface_quotas(0, 0, 0, 4 * 1024 * 1024 + 1),
+            Err(DisplayError::InvalidArgument)
+        );
+        assert_eq!(
+            check_surface_quotas(0, 4, 0, 4),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(8 * 1024 * 1024, 0, 0, 1),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(0, 0, 16 * 1024 * 1024, 1),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(usize::MAX, 0, 0, 1),
+            Err(DisplayError::NoSpace)
+        );
+    }
+
+    #[test]
+    fn failed_surface_allocation_does_not_publish_or_charge_a_buffer() {
+        let mut allocator_called = false;
+        let failed = allocate_surface_buffer_with(16, |buffer, _| {
+            allocator_called = true;
+            buffer.try_reserve_exact(usize::MAX).map_err(|_| ())
+        });
+        assert!(allocator_called);
+        assert_eq!(failed, Err(DisplayError::NoMemory));
+
+        let successful = allocate_surface_buffer_with(16, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        }).unwrap();
+        assert_eq!(successful.len(), 16);
+        assert!(successful.iter().all(|pixel| *pixel == 0));
+    }
+
+    #[test]
+    fn generation_exhaustion_fails_closed_before_signed_wrap() {
+        assert_eq!(next_generation(1), Some(2));
+        assert_eq!(next_generation(i32::MAX as u32 - 1), Some(i32::MAX as u32));
+        assert_eq!(next_generation(i32::MAX as u32), None);
+        assert_eq!(next_generation(u32::MAX), None);
+    }
+
+    #[test]
+    fn absent_framebuffer_reports_display_unavailable() {
+        assert_eq!(info(), Err(DisplayError::Unavailable));
+    }
+
+    #[test]
+    fn clips_negative_and_offscreen_surface_bounds() {
+        assert_eq!(
+            clipped_screen_rect(-10, -5, 100, 100, (0, 0, 100, 100), 80, 60)
+                .map(|r| (r.left, r.top, r.right, r.bottom)),
+            Some((0, 0, 80, 60))
+        );
+        assert_eq!(
+            clipped_screen_rect(90, 90, 20, 20, (0, 0, 20, 20), 100, 100)
+                .map(|r| (r.left, r.top, r.right, r.bottom)),
+            Some((90, 90, 100, 100))
+        );
+        assert!(clipped_screen_rect(-30, 0, 10, 10, (0, 0, 10, 10), 100, 100).is_none());
+    }
+
+    #[test]
+    fn surface_handles_reject_zero_and_invalid_generations() {
+        assert_eq!(decode_handle((1u64 << 32) | 1), Some((0, 1)));
+        assert_eq!(decode_handle((7u64 << 32) | 32), Some((31, 7)));
+        assert_eq!(decode_handle(0), None);
+        assert_eq!(decode_handle(1), None);
+        assert_eq!(decode_handle((1u64 << 32) | 33), None);
+    }
+
+    struct TestScanout {
+        width: usize,
+        height: usize,
+        pixels: Vec<u32>,
+        presents: usize,
+    }
+
+    impl TestScanout {
+        fn new(width: usize, height: usize, fill: u32) -> Self {
+            Self {
+                width,
+                height,
+                pixels: alloc::vec![fill; width * height],
+                presents: 0,
+            }
+        }
+    }
+
+    impl ScanoutBackend for TestScanout {
+        fn width(&self) -> usize { self.width }
+        fn height(&self) -> usize { self.height }
+        fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+            self.pixels[y * self.width + x] = pixel;
+        }
+        fn present(&mut self) { self.presents += 1; }
+    }
+
+    fn test_entry(x: i32, y: i32, width: usize, height: usize,
+                  sequence: u64, pixel: u32) -> SurfaceEntry {
+        let mut entry = SurfaceEntry::empty();
+        entry.active = true;
+        entry.owner = Some(ProcessId::from_raw(1).unwrap());
+        entry.x = x;
+        entry.y = y;
+        entry.width = width;
+        entry.height = height;
+        entry.sequence = sequence;
+        entry.pixels = alloc::vec![pixel; width * height];
+        entry
+    }
+
+    #[test]
+    fn software_renderer_composes_stable_order_and_restores_lower_layer() {
+        let mut console = Surface::new(8, 8).unwrap();
+        console.fill_rect(0, 0, 8, 8, 0x0000_0011);
+        let lower = test_entry(1, 1, 4, 4, 1, 0x00FF_0000);
+        let upper = test_entry(3, 3, 3, 3, 2, 0x0000_FF00);
+        let mut surfaces = alloc::vec![upper, lower];
+        let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(
+            &console,
+            &surfaces,
+            &mut output,
+            Rect { left: 0, top: 0, right: 8, bottom: 8 },
+        );
+
+        assert_eq!(output.pixels[1 * 8 + 1], 0x00FF_0000);
+        assert_eq!(output.pixels[3 * 8 + 3], 0x0000_FF00);
+        assert_eq!(output.pixels[5 * 8 + 5], 0x0000_FF00);
+        assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
+        assert_eq!(output.presents, 1);
+
+        // Removing the upper surface and repainting only its old bounds must
+        // reveal the lower surface and then the console without touching pixels
+        // outside the submitted damage.
+        surfaces[0].active = false;
+        renderer.compose(
+            &console,
+            &surfaces,
+            &mut output,
+            Rect { left: 3, top: 3, right: 6, bottom: 6 },
+        );
+        assert_eq!(output.pixels[3 * 8 + 3], 0x00FF_0000);
+        assert_eq!(output.pixels[4 * 8 + 4], 0x00FF_0000);
+        assert_eq!(output.pixels[5 * 8 + 5], 0x0000_0011);
+        assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
+        assert_eq!(output.presents, 2);
+    }
+
+    #[test]
+    fn software_renderer_clips_surface_to_output_and_damage() {
+        let mut console = Surface::new(4, 4).unwrap();
+        console.fill_rect(0, 0, 4, 4, 0x0000_0011);
+        let surface = test_entry(-1, -1, 4, 4, 1, 0x0000_00CC);
+        let mut output = TestScanout::new(4, 4, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(
+            &console,
+            &[surface],
+            &mut output,
+            Rect { left: 1, top: 1, right: 3, bottom: 3 },
+        );
+
+        assert_eq!(output.pixels[0], 0x00AA_AAAA);
+        assert_eq!(output.pixels[1 * 4 + 1], 0x0000_00CC);
+        assert_eq!(output.pixels[2 * 4 + 2], 0x0000_00CC);
+        assert_eq!(output.pixels[3 * 4 + 3], 0x00AA_AAAA);
+    }
+
+    #[test]
+    fn process_cleanup_releases_each_surface_once_and_restores_layers() {
+        let owner = ProcessId::from_raw(1).unwrap();
+        let other = ProcessId::from_raw(2).unwrap();
+        let mut scanout = [0u32; 16];
+        let framebuffer = FramebufferInfo::new(
+            scanout.as_mut_ptr().cast::<u8>(),
+            4, 4, 16, 32, crate::graphics::FRAMEBUFFER_RGB,
+            8, 16, 8, 8, 8, 0,
+        ).unwrap();
+        let graphics = Graphics::new(framebuffer).unwrap();
+        let mut console = Surface::new(4, 4).unwrap();
+        console.fill_rect(0, 0, 4, 4, 0x0000_0011);
+
+        let owned = test_entry(0, 0, 2, 2, 1, 0x00FF_0000);
+        let mut foreign = test_entry(1, 1, 2, 2, 2, 0x0000_FF00);
+        foreign.owner = Some(other);
+        let surfaces = alloc::vec![owned, foreign];
+        let mut display = DisplayCoordinator {
+            output: OutputBackend::Gop(graphics),
+            renderer: RendererBackendKind::Software(SoftwareRenderer),
+            console,
+            surfaces,
+            committed_bytes: 32,
+            next_sequence: 3,
+        };
+
+        compose(&mut display, Rect { left: 0, top: 0, right: 4, bottom: 4 });
+        assert_eq!(scanout[0], 0x00FF_0000);
+        assert_eq!(scanout[5], 0x0000_FF00);
+
+        cleanup_process_from(&mut display, owner);
+        assert_eq!(display.committed_bytes, 16);
+        assert!(!display.surfaces[0].active);
+        assert!(display.surfaces[0].pixels.is_empty());
+        assert_eq!(scanout[0], 0x0000_0011);
+        assert_eq!(scanout[5], 0x0000_FF00);
+
+        // A second teardown is a no-op and cannot release another owner's
+        // accounting or pixels.
+        cleanup_process_from(&mut display, owner);
+        assert_eq!(display.committed_bytes, 16);
+        assert_eq!(scanout[5], 0x0000_FF00);
+
+        cleanup_process_from(&mut display, other);
+        assert_eq!(display.committed_bytes, 0);
+        assert_eq!(scanout[5], 0x0000_0011);
+    }
+
+    #[test]
+    fn software_renderer_advertises_only_implemented_capabilities() {
+        let renderer = SoftwareRenderer;
+        assert_eq!(renderer.capabilities(), SOFTWARE_RENDERER_REQUIRED);
+    }
+}

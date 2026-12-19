@@ -45,6 +45,7 @@ mod fat32_lfn;
 mod fpu;
 mod gdt;
 mod graphics;
+mod display;
 mod heap;
 mod i8042;
 mod input;
