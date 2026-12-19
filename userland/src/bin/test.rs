@@ -2891,6 +2891,22 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
+    if argc == 3 && argument_equals(arguments[1], b"display-byte-quota-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(317); };
+        return Some(display_byte_quota_child(parent_pid));
+    }
+    if argc == 3 && argument_equals(arguments[1], b"display-surface-exit-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(296); };
+        return Some(display_normal_exit_child(parent_pid));
+    }
+    if argc == 3 && argument_equals(arguments[1], b"display-surface-fault-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(291); };
+        return Some(display_fault_child(parent_pid));
+    }
+    if argc == 3 && argument_equals(arguments[1], b"display-surface-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(275); };
+        return Some(display_termination_child(parent_pid));
+    }
     if argc == 2 && argument_equals(arguments[1], b"background-quick") {
         let _ = write_all(STDOUT, b"SHINU_BACKGROUND_QUICK_OK\n");
         let _ = write_all(STDERR, b"SHINU_BACKGROUND_STDERR_OK\n");
@@ -3461,6 +3477,467 @@ fn power_probe_child() -> i64 {
     0
 }
 
+fn display_foreign_child(handle: u64) -> i64 {
+    // The parent already owns its per-process maximum. A different process
+    // must still be able to use its own independent quota.
+    let owned = match shinu_userland::display_surface_create(1, 1, 0, 0) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if shinu_userland::display_surface_destroy(owned) != 0 {
+        return 299;
+    }
+    if shinu_userland::display_surface_destroy(handle) == -13 {
+        let _ = write_all(STDOUT, b"SHINU_DISPLAY_FOREIGN_HANDLE_DENIED\n");
+        0
+    } else {
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_FOREIGN_HANDLE_ACCEPTED\n");
+        263
+    }
+}
+
+fn display_byte_quota_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 304;
+    }
+    let first = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    let second = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if !matches!(
+        shinu_userland::display_surface_create(1, 1, 0, 0),
+        Err(-28)
+    ) {
+        return 305;
+    }
+    if !process_supervision_notify_parent(parent_pid, b"Q") {
+        return 306;
+    }
+
+    let mut release = [0u8; 7];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 7
+        || release != *b"release"
+        || sender != parent_pid
+    {
+        return 307;
+    }
+    if shinu_userland::display_surface_destroy(first) != 0
+        || shinu_userland::display_surface_destroy(second) != 0
+    {
+        return 308;
+    }
+    0
+}
+
+fn display_termination_child(parent_pid: u64) -> i64 {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let x = info.width as i32 - 24;
+    let y = info.height as i32 - 24;
+    let mut surface = match shinu_userland::graphics::Surface::create(16, 16, x, y) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    surface.canvas_mut().clear(0x0000_00FF);
+    if let Err(error) = surface.present() { return error; }
+    if !process_supervision_notify_parent(parent_pid, b"D") { return 270; }
+    loop {
+        if shinu_userland::sleep_millis(1_000) < 0 { return 271; }
+    }
+}
+
+fn display_normal_exit_child(parent_pid: u64) -> i64 {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let mut surface = match shinu_userland::graphics::Surface::create(
+        16, 16, info.width as i32 - 24, info.height as i32 - 24,
+    ) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    surface.canvas_mut().clear(0x00FF_FF00);
+    if let Err(error) = surface.present() { return error; }
+    // Prove normal process teardown is authoritative even when Drop cannot
+    // release the kernel-owned surface.
+    core::mem::forget(surface);
+    if !process_supervision_notify_parent(parent_pid, b"N") { return 294; }
+    if shinu_userland::sleep_millis(1_500) != 0 { return 295; }
+    0
+}
+
+fn display_fault_child(parent_pid: u64) -> i64 {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let mut surface = match shinu_userland::graphics::Surface::create(
+        16, 16, info.width as i32 - 24, info.height as i32 - 24,
+    ) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    surface.canvas_mut().clear(0x00FF_00FF);
+    if let Err(error) = surface.present() { return error; }
+    if !process_supervision_notify_parent(parent_pid, b"F") { return 288; }
+    if shinu_userland::sleep_millis(1_500) != 0 { return 289; }
+    // Deliberately fault this ring-3 task after its surface is committed. The
+    // kernel must reclaim the surface without relying on Rust Drop.
+    unsafe {
+        let _ = core::ptr::read_volatile(0x0000_7FFF_FFFF_F000usize as *const u8);
+    }
+    290
+}
+
+fn display_no_device_self_test() -> i64 {
+    if !matches!(shinu_userland::display_info(), Err(-19)) {
+        return 283;
+    }
+    if !matches!(shinu_userland::display_surface_create(1, 1, 0, 0), Err(-19)) {
+        return 284;
+    }
+    let pixels = [0u32; 1];
+    if shinu_userland::display_surface_present(1, &pixels, (0, 0, 1, 1)) != -19
+        || shinu_userland::display_surface_destroy(1) != -19 {
+        return 285;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_NO_DEVICE_OK\n");
+    0
+}
+
+fn display_self_test() -> i64 {
+    if raw_syscall(44, 0, 40) != -14 || raw_syscall(46, 0, 0) != -14 {
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_INVALID_POINTER_ACCEPTED\n");
+        return 264;
+    }
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => {
+            let _ = write_all(STDERR, b"SHINU_DISPLAY_INFO_FAILED\n");
+            return error;
+        }
+    };
+    if info.width < 200 || info.height < 180
+        || info.pixel_format != 1
+        || info.version != 1 {
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_INFO_INVALID\n");
+        return 260;
+    }
+    let mut info_buffer = info;
+    if raw_syscall(44, &mut info_buffer as *mut _ as u64, 39) != -22
+        || raw_syscall(44, &mut info_buffer as *mut _ as u64, 41) != -22 {
+        return 277;
+    }
+    #[repr(C)]
+    struct MalformedPresentRequest {
+        version: u32,
+        size: u32,
+        handle: u64,
+        buffer_ptr: u64,
+        buffer_length: u64,
+        damage_x: u32,
+        damage_y: u32,
+        damage_width: u32,
+        damage_height: u32,
+    }
+    let client_pixels = [0u32; 4];
+    let malformed_version = MalformedPresentRequest {
+        version: 2,
+        size: 48,
+        handle: 1,
+        buffer_ptr: client_pixels.as_ptr() as u64,
+        buffer_length: 16,
+        damage_x: 0,
+        damage_y: 0,
+        damage_width: 1,
+        damage_height: 1,
+    };
+    if raw_syscall4(46, &malformed_version as *const _ as u64, 0, 0, 0) != -22 {
+        return 278;
+    }
+    let malformed_size = MalformedPresentRequest { size: 47, version: 1, ..malformed_version };
+    let oversized_size = MalformedPresentRequest { size: 49, ..malformed_size };
+    if raw_syscall4(46, &malformed_size as *const _ as u64, 0, 0, 0) != -22
+        || raw_syscall4(46, &oversized_size as *const _ as u64, 0, 0, 0) != -22 {
+        return 279;
+    }
+    if !matches!(shinu_userland::display_surface_create(0, 1, 0, 0), Err(-22))
+        || !matches!(
+            shinu_userland::display_surface_create(u32::MAX, u32::MAX, 0, 0),
+            Err(-22)
+        ) {
+        return 280;
+    }
+    let mut bottom = match shinu_userland::graphics::Surface::create(80, 60, 40, 80) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    bottom.canvas_mut().clear(0x00FF_0000);
+    if let Err(error) = bottom.present() { return error; }
+
+    let mut top = match shinu_userland::graphics::Surface::create(80, 60, 70, 100) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    top.canvas_mut().clear(0x0000_FF00);
+    top.canvas_mut().draw_text(40, 10, "SHINU", 0x00FF_FFFF);
+    top.canvas_mut().line(i32::MIN, i32::MIN, i32::MAX, i32::MAX, 0x00FF_FFFF);
+    if let Err(error) = top.present() { return error; }
+
+    // Two disjoint commits must preserve pixels outside each submitted region.
+    top.canvas_mut().fill_rect(4, 4, 8, 8, 0x0000_00FF);
+    if let Err(error) = top.present() { return error; }
+    top.canvas_mut().fill_rect(60, 40, 5, 5, 0x00FF_0000);
+    if let Err(error) = top.present() { return error; }
+
+    // Force the kernel console to scroll while application surfaces remain
+    // visible. The console must update its base layer without overwriting the
+    // committed application pixels above it.
+    for _ in 0..(info.height / 12 + 4) {
+        let _ = write_all(STDOUT, b"DESK01 SCROLL REGRESSION\n");
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_SCROLL_STAGE_OK\n");
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_DAMAGE\n");
+    if shinu_userland::sleep_millis(1_000) != 0 { return 286; }
+
+    // A later overlapping commit must replace only its own subregion.
+    top.canvas_mut().fill_rect(6, 6, 4, 4, 0x00FF_FF00);
+    if let Err(error) = top.present() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_OVERLAP\n");
+    if shinu_userland::sleep_millis(1_000) != 0 { return 287; }
+
+    let foreign_handle = match shinu_userland::display_surface_create(2, 2, 160, 100) {
+        Ok(handle) => handle, Err(error) => return error,
+    };
+    let committed_pixels = [0x0000_00FFu32; 4];
+    let valid_initial_commit = MalformedPresentRequest {
+        version: 1,
+        size: 48,
+        handle: foreign_handle,
+        buffer_ptr: committed_pixels.as_ptr() as u64,
+        buffer_length: 16,
+        damage_x: 0,
+        damage_y: 0,
+        damage_width: 2,
+        damage_height: 2,
+    };
+    if raw_syscall4(46, &valid_initial_commit as *const _ as u64, 0, 0, 0) != 0 {
+        return 300;
+    }
+    let invalid_damage = MalformedPresentRequest {
+        version: 1,
+        size: 48,
+        handle: foreign_handle,
+        buffer_ptr: client_pixels.as_ptr() as u64,
+        buffer_length: 16,
+        damage_x: 0,
+        damage_y: 0,
+        damage_width: 0,
+        damage_height: 1,
+    };
+    if raw_syscall4(46, &invalid_damage as *const _ as u64, 0, 0, 0) != -22 {
+        return 281;
+    }
+    let inaccessible_buffer = MalformedPresentRequest {
+        buffer_ptr: 0x0000_7FFF_FFFF_F000,
+        damage_width: 1,
+        ..invalid_damage
+    };
+    if raw_syscall4(46, &inaccessible_buffer as *const _ as u64, 0, 0, 0) != -14 {
+        return 282;
+    }
+    // Reserve and release two adjacent pages first so the one-page
+    // mapping below has a guaranteed unmapped successor.
+    let guard = match shinu_userland::vm_map(8192, 3) {
+        Ok(guard) => guard,
+        Err(error) => return error,
+    };
+    if shinu_userland::vm_unmap(guard, 8192).is_err() { return 303; }
+    let page = match shinu_userland::vm_map(4096, 3) {
+        Ok(page) => page,
+        Err(error) => return error,
+    };
+    let crossing_page = MalformedPresentRequest {
+        buffer_ptr: page.as_ptr() as u64 + 4090,
+        damage_width: 1,
+        ..valid_initial_commit
+    };
+    let crossing_result = raw_syscall4(46, &crossing_page as *const _ as u64, 0, 0, 0);
+    if shinu_userland::vm_unmap(page, 4096).is_err() || crossing_result != -14 {
+        return 302;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_INVALID_UPDATE_REJECTED\n");
+    if shinu_userland::sleep_millis(1_000) != 0 { return 301; }
+    let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
+        Ok(surface) => surface, Err(error) => return error,
+    };
+    if !matches!(shinu_userland::graphics::Surface::create(1, 1, 0, 0), Err(-28)) {
+        return 265;
+    }
+    let mut handle_argument = [0u8; 21];
+    write_pid_argument(foreign_handle, &mut handle_argument);
+    let child_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"display-foreign-child\0".as_ptr(),
+        handle_argument.as_ptr(),
+    ];
+    let child = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
+    if child <= 0 { return 267; }
+    let mut child_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut child_status) != 0 || child_status != 0 {
+        return 268;
+    }
+    if shinu_userland::display_surface_destroy(foreign_handle) != 0
+        || shinu_userland::display_surface_destroy(foreign_handle) != -9 {
+        return 269;
+    }
+    drop(extra);
+    let mut quota_recovery = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    quota_recovery.canvas_mut().put_pixel(0, 0, 0x0000_FFFF);
+    if let Err(error) = quota_recovery.present() { return error; }
+    if let Err(error) = quota_recovery.destroy() { return error; }
+
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\n");
+    if shinu_userland::sleep_millis(1200) != 0 { return 261; }
+
+    if let Err(error) = top.destroy() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_RESTORED\n");
+    if shinu_userland::sleep_millis(1200) != 0 { return 262; }
+
+    if let Err(error) = bottom.destroy() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_CONSOLE\n");
+
+    let parent_pid = shinu_userland::getpid() as u64;
+    let child = process_supervision_spawn(
+        b"display-surface-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'D') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 272;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE\n");
+    if shinu_userland::sleep_millis(1_500) != 0 { return 276; }
+    if shinu_userland::terminate_child(child as u64) != 0 { return 273; }
+    let mut child_status = 0i64;
+    if shinu_userland::wait(child as u64, &mut child_status) != 0 || child_status != -125 {
+        return 274;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\n");
+
+    let child = process_supervision_spawn(
+        b"display-surface-exit-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'N') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 297;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_VISIBLE\n");
+    let mut exit_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut exit_status) != 0 || exit_status != 0 {
+        return 298;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_RESTORED\n");
+
+    let child = process_supervision_spawn(
+        b"display-surface-fault-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'F') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 292;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_VISIBLE\n");
+    let mut fault_status = 0i64;
+    if shinu_userland::wait(child as u64, &mut fault_status) != 0 || fault_status >= 0 {
+        return 293;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_RESTORED\n");
+
+    // Exercise the actual syscall/registry path at the documented byte limits.
+    if !matches!(
+        shinu_userland::display_surface_create(1025, 1024, i32::MAX as i32, i32::MAX as i32),
+        Err(-22)
+    ) {
+        return 309;
+    }
+    let large_first = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    let large_second = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if !matches!(
+        shinu_userland::display_surface_create(1, 1, 0, 0),
+        Err(-28)
+    ) {
+        return 310;
+    }
+
+    let child = process_supervision_spawn(
+        b"display-byte-quota-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'Q') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 311;
+    }
+    // The parent and child now each own 8 MiB. The next allocation must fail
+    // at the 16 MiB system cap, then succeed after the child releases its quota.
+    if !matches!(
+        shinu_userland::display_surface_create(1, 1, 0, 0),
+        Err(-28)
+    ) {
+        let _ = shinu_userland::ipc_send(child as u64, b"release");
+        let _ = process_supervision_cancel_and_wait(child as u64);
+        return 312;
+    }
+    if shinu_userland::ipc_send(child as u64, b"release") != 7 {
+        let _ = process_supervision_cancel_and_wait(child as u64);
+        return 313;
+    }
+    let mut quota_child_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut quota_child_status) != 0
+        || quota_child_status != 0 {
+        return 314;
+    }
+    if shinu_userland::display_surface_destroy(large_first) != 0
+        || shinu_userland::display_surface_destroy(large_second) != 0 {
+        return 315;
+    }
+    let recovered = match shinu_userland::display_surface_create(1, 1, 0, 0) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if shinu_userland::display_surface_destroy(recovered) != 0 {
+        return 316;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_QUOTAS_OK\n");
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -3473,6 +3950,10 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
+        if argument_equals(arguments[1], b"display-no-device-selftest") {
+            return display_no_device_self_test();
+        }
         if argument_equals(arguments[1], b"virtio-io-worker") {
             return virtio_io_worker();
         }
@@ -3538,6 +4019,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         }
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
+    }
+    if argc == 3 && argument_equals(arguments[1], b"display-foreign-child") {
+        return parse_pid_argument(arguments[2]).map_or(263, display_foreign_child);
     }
     if argc == 3 && argument_equals(arguments[1], b"heap-child") {
         return parse_pid_argument(arguments[2]).map_or(173, |address| heap_child_process(address as usize));

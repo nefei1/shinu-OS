@@ -143,16 +143,16 @@ impl FramebufferInfo {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Rect {
-    left: usize,
-    top: usize,
-    right: usize,
-    bottom: usize,
+pub(crate) struct Rect {
+    pub(crate) left: usize,
+    pub(crate) top: usize,
+    pub(crate) right: usize,
+    pub(crate) bottom: usize,
 }
 
 #[derive(Default)]
-struct Damage {
-    bounds: Option<Rect>,
+pub(crate) struct Damage {
+    pub(crate) bounds: Option<Rect>,
 }
 
 impl Damage {
@@ -173,15 +173,15 @@ impl Damage {
     }
 }
 
-struct Surface {
-    width: usize,
-    height: usize,
-    pixels: Vec<u32>,
-    damage: Damage,
+pub(crate) struct Surface {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) pixels: Vec<u32>,
+    pub(crate) damage: Damage,
 }
 
 impl Surface {
-    fn new(width: usize, height: usize) -> Result<Self, VideoError> {
+    pub(crate) fn new(width: usize, height: usize) -> Result<Self, VideoError> {
         let pixel_count = width
             .checked_mul(height)
             .ok_or(VideoError::InvalidDimensions)?;
@@ -206,7 +206,13 @@ impl Surface {
         })
     }
 
-    fn clip_rect(&self, x: usize, y: usize, width: usize, height: usize) -> Option<Rect> {
+    pub(crate) fn clip_rect(
+        &self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+    ) -> Option<Rect> {
         if width == 0 || height == 0 || x >= self.width || y >= self.height {
             return None;
         }
@@ -222,7 +228,7 @@ impl Surface {
         })
     }
 
-    fn put_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+    pub(crate) fn put_pixel(&mut self, x: usize, y: usize, pixel: u32) {
         if x >= self.width || y >= self.height {
             return;
         }
@@ -237,7 +243,14 @@ impl Surface {
         });
     }
 
-    fn fill_rect(&mut self, x: usize, y: usize, width: usize, height: usize, pixel: u32) {
+    pub(crate) fn fill_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        pixel: u32,
+    ) {
         let Some(rect) = self.clip_rect(x, y, width, height) else {
             return;
         };
@@ -251,7 +264,11 @@ impl Surface {
         self.damage.mark(rect);
     }
 
-    fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
+    pub(crate) fn pixel(&self, x: usize, y: usize) -> u32 {
+        self.pixels[y * self.width + x]
+    }
+
+    pub(crate) fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
         if source_y >= self.height || destination_y >= self.height || row_count == 0 {
             return;
         }
@@ -349,6 +366,15 @@ impl Graphics {
     ) {
         self.surface
             .fill_rect(x, y, width, height, self.format.pack(color));
+    }
+
+    /// Writes an opaque XRGB8888 pixel after converting it to the validated GOP masks.
+    pub(crate) fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+        let red = ((pixel >> 16) & 0xFF) as u8;
+        let green = ((pixel >> 8) & 0xFF) as u8;
+        let blue = (pixel & 0xFF) as u8;
+        self.surface
+            .put_pixel(x, y, self.format.pack((red, green, blue)));
     }
 
     /// Copies rows within the off-screen surface using memmove semantics.

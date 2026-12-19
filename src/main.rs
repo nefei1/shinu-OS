@@ -39,6 +39,7 @@ mod apic;
 mod block;
 mod clock;
 mod cpu;
+mod display;
 mod elf;
 mod fat32;
 mod fat32_lfn;

@@ -23,6 +23,11 @@ mod process_abi;
 mod shell_pipeline_abi;
 #[path = "../../abi/temporary_file.rs"]
 mod temporary_file_abi;
+#[path = "../../abi/display.rs"]
+mod display_abi;
+
+pub mod graphics;
+pub use display_abi::DisplayInfo;
 pub use shell_pipeline_abi::{
     split as split_pipeline, split_background, SplitError as PipelineSplitError,
 };
@@ -117,6 +122,49 @@ pub extern "C" fn __shinu_start(stack: *const u64) -> ! {
 
     let status = unsafe { shinu_main(argc, argv) };
     exit(status);
+}
+
+
+/// Queries the active display mode without exposing the physical scanout mapping.
+pub fn display_info() -> Result<DisplayInfo, i64> {
+    let mut info = DisplayInfo::default();
+    let result = syscall4(44, &mut info as *mut DisplayInfo as u64,
+        core::mem::size_of::<DisplayInfo>() as u64, 0, 0);
+    if result < 0 { Err(result) } else { Ok(info) }
+}
+
+/// Creates an opaque process-owned XRGB8888 surface.
+pub fn display_surface_create(width: u32, height: u32, x: i32, y: i32) -> Result<u64, i64> {
+    let result = syscall4(45, width as u64, height as u64, x as i64 as u64, y as i64 as u64);
+    if result < 0 { Err(result) } else if result == 0 { Err(-5) } else { Ok(result as u64) }
+}
+
+/// Commits only the declared damage rectangle; the kernel copies the data before returning.
+pub fn display_surface_present(
+    handle: u64,
+    pixels: &[u32],
+    damage: (u32, u32, u32, u32),
+) -> i64 {
+    let Some(byte_length) = pixels.len().checked_mul(core::mem::size_of::<u32>()) else {
+        return -22;
+    };
+    let request = display_abi::SurfacePresentRequest {
+        version: display_abi::DISPLAY_ABI_VERSION,
+        size: core::mem::size_of::<display_abi::SurfacePresentRequest>() as u32,
+        handle,
+        buffer_ptr: pixels.as_ptr() as u64,
+        buffer_length: byte_length as u64,
+        damage_x: damage.0,
+        damage_y: damage.1,
+        damage_width: damage.2,
+        damage_height: damage.3,
+    };
+    syscall4(46, &request as *const _ as u64, 0, 0, 0)
+}
+
+/// Destroys one surface owned by the current process.
+pub fn display_surface_destroy(handle: u64) -> i64 {
+    syscall4(47, handle, 0, 0, 0)
 }
 
 pub const STDIN: u64 = 0;

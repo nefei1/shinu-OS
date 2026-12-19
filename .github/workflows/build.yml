@@ -25,6 +25,12 @@ on:
         required: false
         default: false
 
+# Keep only the newest pull-request revision running the full CI matrix.
+# Main-branch and manual runs use their own ref-scoped concurrency group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: read
@@ -178,7 +184,7 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/main.rs src/power.rs src/storage_sync_policy.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+            src/path.rs src/graphics.rs src/main.rs src/display.rs abi/display.rs userland/src/graphics.rs tools/display-tests/src/lib.rs src/power.rs src/storage_sync_policy.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
@@ -206,6 +212,9 @@ jobs:
 
       - name: Test framebuffer graphics primitives
         run: cargo +nightly-2026-06-07 test --manifest-path tools/graphics-tests/Cargo.toml
+
+      - name: Test kernel display coordinator, composition, quotas, and teardown
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/display-tests/Cargo.toml
 
       - name: Test normalized input subsystem
         run: cargo +nightly-2026-06-07 test --manifest-path tools/input-tests/Cargo.toml
@@ -4506,6 +4515,11 @@ jobs:
             disk_image: build/virtio-userland-modern-disk.img
             virtio_mode: disable-legacy=on
           - transport: modern
+            variant: no-framebuffer
+            cpus: 1
+            disk_image: build/virtio-userland-modern-disk.img
+            virtio_mode: disable-legacy=on
+          - transport: modern
             variant: modern-smp
             cpus: 2
             disk_image: build/virtio-userland-modern-disk.img
@@ -4562,10 +4576,17 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" "$vars_file"
           rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
+          video_args=()
+          test_args=()
+          if [ "$variant" = "no-framebuffer" ]; then
+            video_args=(-vga none)
+            test_args+=(--no-framebuffer)
+          fi
 
           qemu-system-x86_64 \
             -machine q35 \
             -smp "$cpus" \
+            "${video_args[@]}" \
             -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
             -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
@@ -4595,7 +4616,10 @@ jobs:
           trap cleanup_userland_qemu EXIT
 
           python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus"
+            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus" "${test_args[@]}"
+          if [ "$variant" = "no-framebuffer" ]; then
+            grep -Fq "SHINU_DISPLAY_NO_DEVICE_OK" "$log_file"
+          fi
           if [ "$transport" = "modern" ]; then
             grep -Fq "SHINU_VIRTIO_MSIX_READY" "$log_file"
           fi
