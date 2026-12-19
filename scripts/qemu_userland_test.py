@@ -1110,9 +1110,8 @@ def main() -> int:
     send_key_event(stream, "f3", False)
     wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD2_READY",), args.timeout)
     send_key_event(stream, "f4", True)
-    time.sleep(0.05)
-    send_key_event(stream, "f4", False)
     wait_for_log(args.log, ("SHINU_INPUT_FOCUS_SWITCH_OK",), args.timeout)
+    send_key_event(stream, "f4", False)
 
     wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
     wait_for_log(args.log, ("shinu$ ",), args.timeout)
