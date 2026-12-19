@@ -174,6 +174,13 @@ struct DisplayCoordinator {
     next_sequence: u64,
 }
 
+impl Drop for DisplayCoordinator {
+    fn drop(&mut self) {
+        self.renderer.shutdown();
+        self.output.shutdown();
+    }
+}
+
 struct DisplaySlot(UnsafeCell<Option<DisplayCoordinator>>);
 unsafe impl Sync for DisplaySlot {}
 static DISPLAY: DisplaySlot = DisplaySlot(UnsafeCell::new(None));
