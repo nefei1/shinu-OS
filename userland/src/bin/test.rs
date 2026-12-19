@@ -2891,6 +2891,10 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
+    if argc == 3 && argument_equals(arguments[1], b"display-surface-exit-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(296); };
+        return Some(display_normal_exit_child(parent_pid));
+    }
     if argc == 3 && argument_equals(arguments[1], b"display-surface-fault-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(291); };
         return Some(display_fault_child(parent_pid));
@@ -3498,6 +3502,27 @@ fn display_termination_child(parent_pid: u64) -> i64 {
     }
 }
 
+fn display_normal_exit_child(parent_pid: u64) -> i64 {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let mut surface = match shinu_userland::graphics::Surface::create(
+        16, 16, info.width as i32 - 24, info.height as i32 - 24,
+    ) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    surface.canvas_mut().clear(0x00FF_FF00);
+    if let Err(error) = surface.present() { return error; }
+    // Prove normal process teardown is authoritative even when Drop cannot
+    // release the kernel-owned surface.
+    core::mem::forget(surface);
+    if !process_supervision_notify_parent(parent_pid, b"N") { return 294; }
+    if shinu_userland::sleep_millis(1_500) != 0 { return 295; }
+    0
+}
+
 fn display_fault_child(parent_pid: u64) -> i64 {
     let info = match shinu_userland::display_info() {
         Ok(info) => info,
@@ -3710,6 +3735,21 @@ fn display_self_test() -> i64 {
         return 274;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\n");
+
+    let child = process_supervision_spawn(
+        b"display-surface-exit-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'N') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 297;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_VISIBLE\n");
+    let mut exit_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut exit_status) != 0 || exit_status != 0 {
+        return 298;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_RESTORED\n");
 
     let child = process_supervision_spawn(
         b"display-surface-fault-child\0", Some(parent_pid), None, None,
