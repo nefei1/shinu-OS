@@ -331,13 +331,13 @@ static DISPLAY_WIDTH: AtomicUsize = AtomicUsize::new(0);
 static DISPLAY_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 static POINTER_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
-/// Returns a consistent owner/generation pair. IRQ readers never take a lock.
 /// Encodes the physical xAPIC destination field used to pin both PS/2
 /// ingress IRQs to the bootstrap CPU, preserving one producer per SPSC queue.
 pub const fn bsp_irq_destination(local_apic_id: u8) -> u32 {
     (local_apic_id as u32) << 24
 }
 
+/// Returns a consistent owner/generation pair. IRQ readers never take a lock.
 pub fn focus_snapshot() -> (u64, u64) {
     loop {
         let before = FOCUS_SEQUENCE.load(Ordering::Acquire);
@@ -670,6 +670,17 @@ mod tests {
         assert_eq!(bsp_irq_destination(0), 0);
         assert_eq!(bsp_irq_destination(2), 0x0200_0000);
         assert_eq!(bsp_irq_destination(0x7F), 0x7F00_0000);
+    }
+
+    #[test]
+    fn discard_through_sequence_preserves_newer_publications() {
+        let queue = SpscQueue::<u64, 4>::new();
+        assert!(queue.push(10));
+        assert!(queue.push(20));
+        assert!(queue.push(30));
+        queue.discard_while(|sequence| sequence <= 20);
+        assert_eq!(queue.pop(), Some(30));
+        assert!(queue.is_empty());
     }
 
     #[test]
