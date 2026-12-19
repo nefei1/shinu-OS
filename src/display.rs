@@ -461,4 +461,112 @@ mod tests {
         assert_eq!(decode_handle(1), None);
         assert_eq!(decode_handle((1u64 << 32) | 33), None);
     }
+
+    struct TestScanout {
+        width: usize,
+        height: usize,
+        pixels: Vec<u32>,
+        presents: usize,
+    }
+
+    impl TestScanout {
+        fn new(width: usize, height: usize, fill: u32) -> Self {
+            Self {
+                width,
+                height,
+                pixels: alloc::vec![fill; width * height],
+                presents: 0,
+            }
+        }
+    }
+
+    impl ScanoutBackend for TestScanout {
+        fn width(&self) -> usize { self.width }
+        fn height(&self) -> usize { self.height }
+        fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+            self.pixels[y * self.width + x] = pixel;
+        }
+        fn present(&mut self) { self.presents += 1; }
+    }
+
+    fn test_entry(x: i32, y: i32, width: usize, height: usize,
+                  sequence: u64, pixel: u32) -> SurfaceEntry {
+        let mut entry = SurfaceEntry::empty();
+        entry.active = true;
+        entry.owner = Some(ProcessId::from_raw(1).unwrap());
+        entry.x = x;
+        entry.y = y;
+        entry.width = width;
+        entry.height = height;
+        entry.sequence = sequence;
+        entry.pixels = alloc::vec![pixel; width * height];
+        entry
+    }
+
+    #[test]
+    fn software_renderer_composes_stable_order_and_restores_lower_layer() {
+        let mut console = Surface::new(8, 8).unwrap();
+        console.fill_rect(0, 0, 8, 8, 0x0000_0011);
+        let lower = test_entry(1, 1, 4, 4, 1, 0x00FF_0000);
+        let upper = test_entry(3, 3, 3, 3, 2, 0x0000_FF00);
+        let mut surfaces = alloc::vec![upper, lower];
+        let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(
+            &console,
+            &surfaces,
+            &mut output,
+            Rect { left: 0, top: 0, right: 8, bottom: 8 },
+        );
+
+        assert_eq!(output.pixels[1 * 8 + 1], 0x00FF_0000);
+        assert_eq!(output.pixels[3 * 8 + 3], 0x0000_FF00);
+        assert_eq!(output.pixels[5 * 8 + 5], 0x0000_FF00);
+        assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
+        assert_eq!(output.presents, 1);
+
+        // Removing the upper surface and repainting only its old bounds must
+        // reveal the lower surface and then the console without touching pixels
+        // outside the submitted damage.
+        surfaces[0].active = false;
+        renderer.compose(
+            &console,
+            &surfaces,
+            &mut output,
+            Rect { left: 3, top: 3, right: 6, bottom: 6 },
+        );
+        assert_eq!(output.pixels[3 * 8 + 3], 0x00FF_0000);
+        assert_eq!(output.pixels[4 * 8 + 4], 0x00FF_0000);
+        assert_eq!(output.pixels[5 * 8 + 5], 0x0000_0011);
+        assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
+        assert_eq!(output.presents, 2);
+    }
+
+    #[test]
+    fn software_renderer_clips_surface_to_output_and_damage() {
+        let mut console = Surface::new(4, 4).unwrap();
+        console.fill_rect(0, 0, 4, 4, 0x0000_0011);
+        let surface = test_entry(-1, -1, 4, 4, 1, 0x0000_00CC);
+        let mut output = TestScanout::new(4, 4, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(
+            &console,
+            &[surface],
+            &mut output,
+            Rect { left: 1, top: 1, right: 3, bottom: 3 },
+        );
+
+        assert_eq!(output.pixels[0], 0x00AA_AAAA);
+        assert_eq!(output.pixels[1 * 4 + 1], 0x0000_00CC);
+        assert_eq!(output.pixels[2 * 4 + 2], 0x0000_00CC);
+        assert_eq!(output.pixels[3 * 4 + 3], 0x00AA_AAAA);
+    }
+
+    #[test]
+    fn software_renderer_advertises_only_implemented_capabilities() {
+        let renderer = SoftwareRenderer;
+        assert_eq!(renderer.capabilities(), SOFTWARE_RENDERER_REQUIRED);
+    }
 }
