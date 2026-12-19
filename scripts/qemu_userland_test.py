@@ -189,6 +189,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--tlb-timeout-test", action="store_true")
+    parser.add_argument("--no-framebuffer", action="store_true")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -257,6 +258,14 @@ def main() -> int:
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
         # Let the shell park in TTY input wait before injecting the first key.
         time.sleep(0.1)
+
+        if args.no_framebuffer:
+            status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            type_text(stream, "test display-no-device-selftest")
+            press_key(stream, "ret")
+            wait_for_log(args.log, ("SHINU_DISPLAY_NO_DEVICE_OK",), args.timeout)
+            wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+            return 0
 
         if args.tlb_timeout_test:
             type_text(stream, "test tlb-timeout-selftest")
