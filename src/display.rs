@@ -426,6 +426,86 @@ fn decode_handle(handle: u64) -> Option<(usize, u32)> {
     (slot < SURFACE_COUNT && generation != 0).then_some((slot, generation))
 }
 
+fn create_in(
+    display: &mut DisplayCoordinator,
+    owner: ProcessId,
+    width: u64,
+    height: u64,
+    x: i64,
+    y: i64,
+    reserve: impl FnOnce(&mut Vec<u32>, usize) -> Result<(), ()>,
+) -> Result<u64, DisplayError> {
+    let width = usize::try_from(width).map_err(|_| DisplayError::InvalidArgument)?;
+    let height = usize::try_from(height).map_err(|_| DisplayError::InvalidArgument)?;
+    let x = i32::try_from(x).map_err(|_| DisplayError::InvalidArgument)?;
+    let y = i32::try_from(y).map_err(|_| DisplayError::InvalidArgument)?;
+    if width == 0 || height == 0 {
+        return Err(DisplayError::InvalidArgument);
+    }
+    let pixels = width
+        .checked_mul(height)
+        .ok_or(DisplayError::InvalidArgument)?;
+    let bytes = pixels.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+    let mut owned_bytes = 0usize;
+    let mut owned_count = 0usize;
+    for entry in display
+        .surfaces
+        .iter()
+        .filter(|entry| entry.active && entry.owner == Some(owner))
+    {
+        owned_bytes = owned_bytes
+            .checked_add(entry.pixels.len() * 4)
+            .ok_or(DisplayError::NoSpace)?;
+        owned_count += 1;
+    }
+    check_surface_quotas(owned_bytes, owned_count, display.committed_bytes, bytes)?;
+    let slot = display
+        .surfaces
+        .iter()
+        .position(|entry| !entry.active && !entry.quarantined)
+        .ok_or(DisplayError::NoSpace)?;
+    if display.next_sequence == u64::MAX {
+        return Err(DisplayError::TokenExhausted);
+    }
+    let generation = display.surfaces[slot].generation;
+    // Allocation is the final fallible step. Registry ownership, sequence
+    // numbers, and quota accounting remain untouched until it succeeds.
+    let buffer = allocate_surface_buffer_with(pixels, reserve)?;
+    let entry = &mut display.surfaces[slot];
+    entry.active = true;
+    entry.owner = Some(owner);
+    entry.x = x;
+    entry.y = y;
+    entry.width = width;
+    entry.height = height;
+    entry.sequence = display.next_sequence;
+    entry.pixels = buffer;
+    display.next_sequence += 1;
+    display.committed_bytes += bytes;
+    let handle = ((generation as u64) << 32) | (slot as u64 + 1);
+    display.renderer.surface_registered(handle, width, height);
+    if let Some(bounds) = clipped_screen_rect(
+        x,
+        y,
+        width,
+        height,
+        (0, 0, width, height),
+        display.output.width(),
+        display.output.height(),
+    ) {
+        compose(
+            display,
+            Rect {
+                left: bounds.left,
+                top: bounds.top,
+                right: bounds.right,
+                bottom: bounds.bottom,
+            },
+        );
+    }
+    Ok(handle)
+}
+
 pub(crate) fn create(
     owner: ProcessId,
     width: u64,
@@ -434,77 +514,9 @@ pub(crate) fn create(
     y: i64,
 ) -> Result<u64, DisplayError> {
     with_display(|display| {
-        let width = usize::try_from(width).map_err(|_| DisplayError::InvalidArgument)?;
-        let height = usize::try_from(height).map_err(|_| DisplayError::InvalidArgument)?;
-        let x = i32::try_from(x).map_err(|_| DisplayError::InvalidArgument)?;
-        let y = i32::try_from(y).map_err(|_| DisplayError::InvalidArgument)?;
-        if width == 0 || height == 0 {
-            return Err(DisplayError::InvalidArgument);
-        }
-        let pixels = width
-            .checked_mul(height)
-            .ok_or(DisplayError::InvalidArgument)?;
-        let bytes = pixels.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-        let mut owned_bytes = 0usize;
-        let mut owned_count = 0usize;
-        for entry in display
-            .surfaces
-            .iter()
-            .filter(|entry| entry.active && entry.owner == Some(owner))
-        {
-            owned_bytes = owned_bytes
-                .checked_add(entry.pixels.len() * 4)
-                .ok_or(DisplayError::NoSpace)?;
-            owned_count += 1;
-        }
-        check_surface_quotas(owned_bytes, owned_count, display.committed_bytes, bytes)?;
-        let slot = display
-            .surfaces
-            .iter()
-            .position(|entry| !entry.active && !entry.quarantined)
-            .ok_or(DisplayError::NoSpace)?;
-        if display.next_sequence == u64::MAX {
-            return Err(DisplayError::TokenExhausted);
-        }
-        let generation = display.surfaces[slot].generation;
-        // Allocation is the final fallible step. Registry ownership, sequence
-        // numbers, and quota accounting remain untouched until it succeeds.
-        let buffer = allocate_surface_buffer_with(pixels, |buffer, count| {
+        create_in(display, owner, width, height, x, y, |buffer, count| {
             buffer.try_reserve_exact(count).map_err(|_| ())
-        })?;
-        let entry = &mut display.surfaces[slot];
-        entry.active = true;
-        entry.owner = Some(owner);
-        entry.x = x;
-        entry.y = y;
-        entry.width = width;
-        entry.height = height;
-        entry.sequence = display.next_sequence;
-        entry.pixels = buffer;
-        display.next_sequence += 1;
-        display.committed_bytes += bytes;
-        let handle = ((generation as u64) << 32) | (slot as u64 + 1);
-        display.renderer.surface_registered(handle, width, height);
-        if let Some(bounds) = clipped_screen_rect(
-            x,
-            y,
-            width,
-            height,
-            (0, 0, width, height),
-            display.output.width(),
-            display.output.height(),
-        ) {
-            compose(
-                display,
-                Rect {
-                    left: bounds.left,
-                    top: bounds.top,
-                    right: bounds.right,
-                    bottom: bounds.bottom,
-                },
-            );
-        }
-        Ok(handle)
+        })
     })
     .ok_or(DisplayError::Unavailable)?
 }
@@ -637,22 +649,36 @@ fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRe
     bounds
 }
 
+fn destroy_from(
+    display: &mut DisplayCoordinator,
+    owner: ProcessId,
+    handle: u64,
+) -> Result<(), DisplayError> {
+    let (slot, generation) = decode_handle(handle).ok_or(DisplayError::InvalidHandle)?;
+    let entry = &display.surfaces[slot];
+    if !entry.active || entry.generation != generation {
+        return Err(DisplayError::InvalidHandle);
+    }
+    if entry.owner != Some(owner) {
+        return Err(DisplayError::PermissionDenied);
+    }
+    if let Some(bounds) = remove_slot(display, slot) {
+        compose(
+            display,
+            Rect {
+                left: bounds.left,
+                top: bounds.top,
+                right: bounds.right,
+                bottom: bounds.bottom,
+            },
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn destroy(owner: ProcessId, handle: u64) -> Result<(), DisplayError> {
-    with_display(|display| {
-        let (slot, generation) = decode_handle(handle).ok_or(DisplayError::InvalidHandle)?;
-        let entry = &display.surfaces[slot];
-        if !entry.active || entry.generation != generation {
-            return Err(DisplayError::InvalidHandle);
-        }
-        if entry.owner != Some(owner) {
-            return Err(DisplayError::PermissionDenied);
-        }
-        if let Some(bounds) = remove_slot(display, slot) {
-            compose(display, Rect { left: bounds.left, top: bounds.top,
-                right: bounds.right, bottom: bounds.bottom });
-        }
-        Ok(())
-    }).ok_or(DisplayError::Unavailable)?
+    with_display(|display| destroy_from(display, owner, handle))
+        .ok_or(DisplayError::Unavailable)?
 }
 
 fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
@@ -707,6 +733,169 @@ mod tests {
             check_surface_quotas(usize::MAX, 0, 0, 1),
             Err(DisplayError::NoSpace)
         );
+    }
+
+    #[test]
+    fn create_allocation_failure_rolls_back_registry_sequence_and_quota() {
+        let owner = ProcessId::from_raw(1).unwrap();
+        let (mut display, _scanout) = test_display(4, 4);
+        let failed = create_in(&mut display, owner, 2, 2, 0, 0, |_buffer, _count| Err(()));
+        assert_eq!(failed, Err(DisplayError::NoMemory));
+        assert_eq!(display.committed_bytes, 0);
+        assert_eq!(display.next_sequence, 1);
+        assert!(display.surfaces.iter().all(|entry| !entry.active));
+        assert!(display.surfaces[0].pixels.is_empty());
+
+        let handle = create_in(&mut display, owner, 2, 2, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        assert_eq!(handle, (1u64 << 32) | 1);
+        assert_eq!(display.committed_bytes, 16);
+        assert_eq!(display.next_sequence, 2);
+        assert_eq!(display.surfaces[0].sequence, 1);
+    }
+
+    #[test]
+    fn create_enforces_surface_and_process_byte_quotas_on_registry_path() {
+        let owner = ProcessId::from_raw(1).unwrap();
+        let (mut display, _scanout) = test_display(2, 2);
+        assert_eq!(
+            create_in(&mut display, owner, 1025, 1024, 0, 0, |buffer, count| {
+                buffer.try_reserve_exact(count).map_err(|_| ())
+            }),
+            Err(DisplayError::InvalidArgument)
+        );
+
+        let first = create_in(&mut display, owner, 1024, 1024, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        let second = create_in(&mut display, owner, 1024, 1024, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        assert_eq!(display.committed_bytes, 8 * 1024 * 1024);
+        assert_eq!(
+            create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+                buffer.try_reserve_exact(count).map_err(|_| ())
+            }),
+            Err(DisplayError::NoSpace)
+        );
+        destroy_from(&mut display, owner, first).unwrap();
+        destroy_from(&mut display, owner, second).unwrap();
+        assert_eq!(display.committed_bytes, 0);
+    }
+
+    #[test]
+    fn create_enforces_system_byte_quota_and_releases_it_on_destroy() {
+        let (mut display, _scanout) = test_display(2, 2);
+        for raw_owner in 1..=4 {
+            let owner = ProcessId::from_raw(raw_owner).unwrap();
+            for _ in 0..2 {
+                create_in(&mut display, owner, 1024, 1024, 0, 0, |buffer, count| {
+                    buffer.try_reserve_exact(count).map_err(|_| ())
+                })
+                .unwrap();
+            }
+        }
+        assert_eq!(display.committed_bytes, 16 * 1024 * 1024);
+        assert_eq!(
+            create_in(
+                &mut display,
+                ProcessId::from_raw(5).unwrap(),
+                1,
+                1,
+                0,
+                0,
+                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
+            ),
+            Err(DisplayError::NoSpace)
+        );
+        let handle = ((1u64) << 32) | 1;
+        destroy_from(&mut display, ProcessId::from_raw(1).unwrap(), handle).unwrap();
+        assert_eq!(display.committed_bytes, 12 * 1024 * 1024);
+        assert!(create_in(
+            &mut display,
+            ProcessId::from_raw(5).unwrap(),
+            1,
+            1,
+            0,
+            0,
+            |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn create_enforces_system_surface_count_with_distinct_owners() {
+        let (mut display, _scanout) = test_display(2, 2);
+        for raw_owner in 1..=8 {
+            let owner = ProcessId::from_raw(raw_owner).unwrap();
+            for _ in 0..4 {
+                create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+                    buffer.try_reserve_exact(count).map_err(|_| ())
+                })
+                .unwrap();
+            }
+        }
+        assert_eq!(display.surfaces.iter().filter(|entry| entry.active).count(), 32);
+        assert_eq!(
+            create_in(
+                &mut display,
+                ProcessId::from_raw(9).unwrap(),
+                1,
+                1,
+                0,
+                0,
+                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
+            ),
+            Err(DisplayError::NoSpace)
+        );
+    }
+
+    #[test]
+    fn destroy_releases_slot_once_and_reuse_changes_generation() {
+        let owner = ProcessId::from_raw(1).unwrap();
+        let (mut display, _scanout) = test_display(4, 4);
+        let first = create_in(&mut display, owner, 2, 2, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        assert_eq!(display.committed_bytes, 16);
+        destroy_from(&mut display, owner, first).unwrap();
+        assert_eq!(display.committed_bytes, 0);
+        assert_eq!(destroy_from(&mut display, owner, first), Err(DisplayError::InvalidHandle));
+
+        let second = create_in(&mut display, owner, 2, 2, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        assert_eq!(second, (2u64 << 32) | 1);
+        assert_eq!(destroy_from(&mut display, ProcessId::from_raw(2).unwrap(), second), Err(DisplayError::PermissionDenied));
+        assert_eq!(destroy_from(&mut display, owner, second), Ok(()));
+    }
+
+    #[test]
+    fn generation_exhaustion_quarantines_the_reused_slot() {
+        let owner = ProcessId::from_raw(1).unwrap();
+        let (mut display, _scanout) = test_display(4, 4);
+        let first = create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        display.surfaces[0].generation = i32::MAX as u32;
+        let terminal_handle = ((i32::MAX as u64) << 32) | 1;
+        assert_eq!(first, (1u64 << 32) | 1);
+        destroy_from(&mut display, owner, terminal_handle).unwrap();
+        assert!(display.surfaces[0].quarantined);
+        assert_eq!(display.surfaces[0].generation, i32::MAX as u32);
+
+        let next = create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        assert_eq!(next, (1u64 << 32) | 2);
     }
 
     #[test]
@@ -795,6 +984,43 @@ mod tests {
         fn present(&mut self) {
             self.presents += 1;
         }
+    }
+
+    fn test_display(width: usize, height: usize) -> (DisplayCoordinator, Vec<u32>) {
+        let mut scanout = alloc::vec![0u32; width * height];
+        let framebuffer = FramebufferInfo::new(
+            scanout.as_mut_ptr().cast::<u8>(),
+            width as u64,
+            height as u64,
+            (width * 4) as u64,
+            32,
+            crate::graphics::FRAMEBUFFER_RGB,
+            8,
+            16,
+            8,
+            8,
+            8,
+            0,
+        )
+        .unwrap();
+        let graphics = Graphics::new(framebuffer).unwrap();
+        let console = Surface::new(width, height).unwrap();
+        let mut surfaces = Vec::new();
+        surfaces.try_reserve_exact(SURFACE_COUNT).unwrap();
+        for _ in 0..SURFACE_COUNT {
+            surfaces.push(SurfaceEntry::empty());
+        }
+        (
+            DisplayCoordinator {
+                output: OutputBackend::Gop(graphics),
+                renderer: RendererBackendKind::Software(SoftwareRenderer),
+                console,
+                surfaces,
+                committed_bytes: 0,
+                next_sequence: 1,
+            },
+            scanout,
+        )
     }
 
     fn test_entry(
