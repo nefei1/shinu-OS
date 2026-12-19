@@ -269,7 +269,7 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
 - AVX remains disabled until extended XSAVE state management is implemented; x2APIC is not enabled.
 - Input is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are absent.
-- There is no implemented desktop environment, window manager, compositor, or general-purpose graphical API. DESK-01's proposed kernel-owned display/surface contract is recorded in [ADR 0018](decisions/0018-kernel-owned-display-composition.md); it remains unimplemented pending CON-05 completion and owner acceptance.
+- The desktop environment and window manager are not yet implemented. DESK-01 is in progress: the kernel-owned display coordinator, versioned surface ABI, and userland Canvas/Surface API are being implemented on the feature branch. The architecture is recorded as proposed in [ADR 0018](decisions/0018-kernel-owned-display-composition.md) until integration and acceptance tests pass.
 
 ## Architecture decision records
 
