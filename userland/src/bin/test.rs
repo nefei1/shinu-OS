@@ -3647,7 +3647,7 @@ fn display_self_test() -> i64 {
     };
     top.canvas_mut().clear(0x0000_FF00);
     top.canvas_mut().draw_text(40, 10, "SHINU", 0x00FF_FFFF);
-    top.canvas_mut().line(10, 30, 30, 30, 0x00FF_FFFF);
+    top.canvas_mut().line(i32::MIN, i32::MIN, i32::MAX, i32::MAX, 0x00FF_FFFF);
     if let Err(error) = top.present() { return error; }
 
     // Two disjoint commits must preserve pixels outside each submitted region.
