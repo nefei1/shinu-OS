@@ -3938,6 +3938,187 @@ fn display_self_test() -> i64 {
     0
 }
 
+fn input_focus_child_one(parent_pid: u64) -> i64 {
+    use shinu_userland::input::{
+        self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
+    };
+    let event = match self::read_event(false) {
+        Ok(event) => event,
+        Err(_) => return 301,
+    };
+    if event.kind != INPUT_EVENT_KEY
+        || event.key_code != InputKeyCode::B as u16
+        || event.ascii != b'b'
+        || event.flags & INPUT_EVENT_PRESSED == 0
+    {
+        return 302;
+    }
+    if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
+        return 303;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\\n");
+    if shinu_userland::ipc_send(parent_pid, b"parked") != 6 {
+        return 304;
+    }
+    if shinu_userland::sleep_millis(2_000) < 0 {
+        return 305;
+    }
+    if self::read_event(true) != Err(-13) {
+        return 306;
+    }
+    if shinu_userland::ipc_send(parent_pid, b"revoked") != 7 {
+        return 307;
+    }
+    0
+}
+
+fn input_focus_child_two(parent_pid: u64) -> i64 {
+    use shinu_userland::input::{
+        self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
+    };
+    let process_id = shinu_userland::getpid();
+    if process_id <= 0 || shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 311;
+    }
+    if self::read_event(true) != Err(-13)
+        || shinu_userland::ipc_send(parent_pid, b"denied") != 6
+    {
+        return 312;
+    }
+    let mut previous_generation = [0u8; 8];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut previous_generation, Some(&mut sender), 0) != 8
+        || sender != parent_pid
+    {
+        return 313;
+    }
+    let previous_generation = u64::from_le_bytes(previous_generation);
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\\n");
+    let event = match self::read_event(false) {
+        Ok(event) => event,
+        Err(_) => return 314,
+    };
+    if event.kind != INPUT_EVENT_KEY
+        || event.key_code != InputKeyCode::C as u16
+        || event.ascii != b'c'
+        || event.flags & INPUT_EVENT_PRESSED == 0
+        || event.focus_generation <= previous_generation
+    {
+        return 315;
+    }
+    if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
+        return 316;
+    }
+    0
+}
+
+fn run_input_focus_switch_self_test() -> bool {
+    let parent_pid = shinu_userland::getpid();
+    if parent_pid <= 0 { return false; }
+    let mut parent_argument = [0u8; 21];
+    write_pid_argument(parent_pid as u64, &mut parent_argument);
+
+    let child_one_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"input-focus-child-one\\0".as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let child_two_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"input-focus-child-two\\0".as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let child_one = shinu_userland::spawn(b"/bin/test.elf", &child_one_arguments);
+    if child_one <= 0 { return false; }
+    let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
+    if child_two <= 0 { return false; }
+    if shinu_userland::input::set_focus(child_one as u64) != 0 {
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\\n");
+
+    let mut child_one_generation = None;
+    let mut child_one_parked = false;
+    let mut child_two_denied = false;
+    for _ in 0..3 {
+        let mut message = [0u8; 16];
+        let mut sender = 0u64;
+        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+        if sender == child_one as u64 && length == 8 {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&message[..8]);
+            child_one_generation = Some(u64::from_le_bytes(raw));
+        } else if sender == child_one as u64 && length == 6
+            && &message[..6] == b"parked"
+        {
+            child_one_parked = true;
+        } else if sender == child_two as u64 && length == 6
+            && &message[..6] == b"denied"
+        {
+            child_two_denied = true;
+        } else {
+            return false;
+        }
+    }
+    let Some(child_one_generation) = child_one_generation else {
+        return false;
+    };
+    if !child_one_parked || !child_two_denied {
+        return false;
+    }
+
+    // Child one is no longer draining its queue. Allow QMP to enqueue a stale
+    // event under its generation before the parent transfers focus to child two.
+    if shinu_userland::sleep_millis(500) < 0
+        || shinu_userland::input::set_focus(child_two as u64) != 0
+        || shinu_userland::ipc_send(child_two as u64, &child_one_generation.to_le_bytes()) != 8
+    {
+        return false;
+    }
+
+    let mut child_two_status = -1i64;
+    if shinu_userland::wait(child_two as u64, &mut child_two_status) != 0
+        || child_two_status != 0
+    {
+        return false;
+    }
+    let mut child_one_status = -1i64;
+    if shinu_userland::wait(child_one as u64, &mut child_one_status) != 0
+        || child_one_status != 0
+    {
+        return false;
+    }
+
+    let mut child_two_generation = None;
+    let mut child_one_revoked = false;
+    for _ in 0..2 {
+        let mut message = [0u8; 16];
+        let mut sender = 0u64;
+        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+        if sender == child_two as u64 && length == 8 {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&message[..8]);
+            child_two_generation = Some(u64::from_le_bytes(raw));
+        } else if sender == child_one as u64 && length == 7
+            && &message[..7] == b"revoked"
+        {
+            child_one_revoked = true;
+        } else {
+            return false;
+        }
+    }
+    let Some(child_two_generation) = child_two_generation else {
+        return false;
+    };
+    let info = match shinu_userland::input::info() {
+        Ok(info) => info,
+        Err(_) => return false,
+    };
+    child_two_generation > child_one_generation
+        && child_one_revoked
+        && info.flags & shinu_userland::input::INPUT_INFO_FOCUSED != 0
+}
+
 fn input_nonfocused_child_self_test() -> i64 {
     let process_id = shinu_userland::getpid();
     if process_id <= 0 { return 271; }
@@ -4164,6 +4345,10 @@ fn run_input_service_self_test() -> i64 {
         return 298;
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\\n");
+    if !run_input_focus_switch_self_test() {
+        return 299;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_SWITCH_OK\\n");
     0
 }
 
@@ -4299,6 +4484,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 229;
         };
         return smp_concurrency_worker(parent_pid, index);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"input-focus-child-one") {
+        return parse_pid_argument(arguments[2]).map_or(301, input_focus_child_one);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"input-focus-child-two") {
+        return parse_pid_argument(arguments[2]).map_or(311, input_focus_child_two);
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-child") {
         return parse_pid_argument(arguments[2]).map_or(129, shared_memory_child);
