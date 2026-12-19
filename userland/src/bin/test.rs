@@ -3548,6 +3548,13 @@ fn display_self_test() -> i64 {
         return 269;
     }
     drop(extra);
+    let mut quota_recovery = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    quota_recovery.canvas_mut().put_pixel(0, 0, 0x0000_FFFF);
+    if let Err(error) = quota_recovery.present() { return error; }
+    if let Err(error) = quota_recovery.destroy() { return error; }
 
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\\n");
     if shinu_userland::sleep_millis(1200) != 0 { return 261; }
