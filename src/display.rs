@@ -787,7 +787,9 @@ mod tests {
     #[test]
     fn create_enforces_system_byte_quota_and_releases_it_on_destroy() {
         let (mut display, _scanout) = test_display(2, 2);
-        for raw_owner in 1..=4 {
+        // Two owners can each commit their 8 MiB process quota, reaching
+        // the 16 MiB system quota without exceeding either process limit.
+        for raw_owner in 1..=2 {
             let owner = ProcessId::from_raw(raw_owner).unwrap();
             for _ in 0..2 {
                 create_in(&mut display, owner, 1024, 1024, 0, 0, |buffer, count| {
