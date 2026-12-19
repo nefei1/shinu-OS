@@ -4297,9 +4297,9 @@ fn run_input_service_self_test() -> i64 {
     let mut button_released = false;
     let mut previous_sequence = 0u64;
     let mut generation = None;
+    let pointer_expected = info.capabilities & INPUT_CAPABILITY_POINTER != 0;
     while !(shift_pressed && a_pressed && a_repeated && a_released && shift_released
-        && button_pressed && button_released
-        && (info.capabilities & INPUT_CAPABILITY_POINTER == 0 || pointer_moved))
+        && (!pointer_expected || (pointer_moved && button_pressed && button_released)))
     {
         let event = match input::read_event(false) {
             Ok(event) => event,
