@@ -609,7 +609,8 @@ pub(crate) fn present(
             );
         }
         Ok(())
-    }).ok_or(DisplayError::Unavailable)?
+    })
+    .ok_or(DisplayError::Unavailable)?
 }
 
 fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRect> {
@@ -677,8 +678,7 @@ fn destroy_from(
 }
 
 pub(crate) fn destroy(owner: ProcessId, handle: u64) -> Result<(), DisplayError> {
-    with_display(|display| destroy_from(display, owner, handle))
-        .ok_or(DisplayError::Unavailable)?
+    with_display(|display| destroy_from(display, owner, handle)).ok_or(DisplayError::Unavailable)?
 }
 
 fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
@@ -717,10 +717,7 @@ mod tests {
             check_surface_quotas(0, 0, 0, 4 * 1024 * 1024 + 1),
             Err(DisplayError::InvalidArgument)
         );
-        assert_eq!(
-            check_surface_quotas(0, 4, 0, 4),
-            Err(DisplayError::NoSpace)
-        );
+        assert_eq!(check_surface_quotas(0, 4, 0, 4), Err(DisplayError::NoSpace));
         assert_eq!(
             check_surface_quotas(8 * 1024 * 1024, 0, 0, 1),
             Err(DisplayError::NoSpace)
@@ -815,16 +812,18 @@ mod tests {
         let handle = ((1u64) << 32) | 1;
         destroy_from(&mut display, ProcessId::from_raw(1).unwrap(), handle).unwrap();
         assert_eq!(display.committed_bytes, 12 * 1024 * 1024);
-        assert!(create_in(
-            &mut display,
-            ProcessId::from_raw(5).unwrap(),
-            1,
-            1,
-            0,
-            0,
-            |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
-        )
-        .is_ok());
+        assert!(
+            create_in(
+                &mut display,
+                ProcessId::from_raw(5).unwrap(),
+                1,
+                1,
+                0,
+                0,
+                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -839,7 +838,10 @@ mod tests {
                 .unwrap();
             }
         }
-        assert_eq!(display.surfaces.iter().filter(|entry| entry.active).count(), 32);
+        assert_eq!(
+            display.surfaces.iter().filter(|entry| entry.active).count(),
+            32
+        );
         assert_eq!(
             create_in(
                 &mut display,
@@ -865,14 +867,20 @@ mod tests {
         assert_eq!(display.committed_bytes, 16);
         destroy_from(&mut display, owner, first).unwrap();
         assert_eq!(display.committed_bytes, 0);
-        assert_eq!(destroy_from(&mut display, owner, first), Err(DisplayError::InvalidHandle));
+        assert_eq!(
+            destroy_from(&mut display, owner, first),
+            Err(DisplayError::InvalidHandle)
+        );
 
         let second = create_in(&mut display, owner, 2, 2, 0, 0, |buffer, count| {
             buffer.try_reserve_exact(count).map_err(|_| ())
         })
         .unwrap();
         assert_eq!(second, (2u64 << 32) | 1);
-        assert_eq!(destroy_from(&mut display, ProcessId::from_raw(2).unwrap(), second), Err(DisplayError::PermissionDenied));
+        assert_eq!(
+            destroy_from(&mut display, ProcessId::from_raw(2).unwrap(), second),
+            Err(DisplayError::PermissionDenied)
+        );
         assert_eq!(destroy_from(&mut display, owner, second), Ok(()));
     }
 
