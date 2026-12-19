@@ -302,6 +302,16 @@ fn check_surface_quotas(
     Ok(())
 }
 
+fn allocate_surface_buffer_with(
+    pixels: usize,
+    reserve: impl FnOnce(&mut Vec<u32>, usize) -> Result<(), ()>,
+) -> Result<Vec<u32>, DisplayError> {
+    let mut buffer = Vec::new();
+    reserve(&mut buffer, pixels).map_err(|_| DisplayError::NoMemory)?;
+    buffer.resize(pixels, 0);
+    Ok(buffer)
+}
+
 fn next_generation(generation: u32) -> Option<u32> {
     generation.checked_add(1).filter(|value| *value <= i32::MAX as u32)
 }
@@ -333,9 +343,11 @@ pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
             .ok_or(DisplayError::NoSpace)?;
         if display.next_sequence == u64::MAX { return Err(DisplayError::TokenExhausted); }
         let generation = display.surfaces[slot].generation;
-        let mut buffer = Vec::new();
-        buffer.try_reserve_exact(pixels).map_err(|_| DisplayError::NoMemory)?;
-        buffer.resize(pixels, 0);
+        // Allocation is the final fallible step. Registry ownership, sequence
+        // numbers, and quota accounting remain untouched until it succeeds.
+        let buffer = allocate_surface_buffer_with(pixels, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })?;
         let entry = &mut display.surfaces[slot];
         entry.active = true;
         entry.owner = Some(owner);
@@ -487,6 +499,24 @@ mod tests {
             check_surface_quotas(usize::MAX, 0, 0, 1),
             Err(DisplayError::NoSpace)
         );
+    }
+
+    #[test]
+    fn failed_surface_allocation_does_not_publish_or_charge_a_buffer() {
+        let mut allocator_called = false;
+        let failed = allocate_surface_buffer_with(16, |buffer, _| {
+            allocator_called = true;
+            buffer.push(0xDEAD_BEEF);
+            Err(())
+        });
+        assert!(allocator_called);
+        assert_eq!(failed, Err(DisplayError::NoMemory));
+
+        let successful = allocate_surface_buffer_with(16, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        }).unwrap();
+        assert_eq!(successful.len(), 16);
+        assert!(successful.iter().all(|pixel| *pixel == 0));
     }
 
     #[test]
