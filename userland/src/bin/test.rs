@@ -3461,7 +3461,21 @@ fn power_probe_child() -> i64 {
     0
 }
 
+fn display_foreign_child(handle: u64) -> i64 {
+    if shinu_userland::display_surface_destroy(handle) == -13 {
+        let _ = write_all(STDOUT, b"SHINU_DISPLAY_FOREIGN_HANDLE_DENIED\n");
+        0
+    } else {
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_FOREIGN_HANDLE_ACCEPTED\n");
+        263
+    }
+}
+
 fn display_self_test() -> i64 {
+    if raw_syscall(44, 0, 40) != -14 || raw_syscall(46, 0, 0) != -14 {
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_INVALID_POINTER_ACCEPTED\n");
+        return 264;
+    }
     let info = match shinu_userland::display_info() {
         Ok(info) => info,
         Err(error) => {
@@ -3489,7 +3503,36 @@ fn display_self_test() -> i64 {
     top.canvas_mut().clear(0x0000_FF00);
     top.canvas_mut().draw_text(4, 4, "SHINU", 0x00FF_FFFF);
     if let Err(error) = top.present() { return error; }
-    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\n");
+
+    let foreign_handle = match shinu_userland::display_surface_create(2, 2, 0, 0) {
+        Ok(handle) => handle, Err(error) => return error,
+    };
+    let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
+        Ok(surface) => surface, Err(error) => return error,
+    };
+    if !matches!(shinu_userland::graphics::Surface::create(1, 1, 0, 0), Err(-28)) {
+        return 265;
+    }
+    let mut handle_argument = [0u8; 21];
+    write_pid_argument(foreign_handle, &mut handle_argument);
+    let child_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"display-foreign-child\\0".as_ptr(),
+        handle_argument.as_ptr(),
+    ];
+    let child = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
+    if child <= 0 { return 267; }
+    let mut child_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut child_status) != 0 || child_status != 0 {
+        return 268;
+    }
+    if shinu_userland::display_surface_destroy(foreign_handle) != 0
+        || shinu_userland::display_surface_destroy(foreign_handle) != -9 {
+        return 269;
+    }
+    drop(extra);
+
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_COMPOSED\\n");
     if shinu_userland::sleep_millis(1200) != 0 { return 261; }
 
     if let Err(error) = top.destroy() { return error; }
@@ -3514,6 +3557,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 2 {
         if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
+        if argument_equals(arguments[1], b"display-foreign-child") {
+            return parse_pid_argument(arguments[2]).map_or(263, display_foreign_child);
+        }
         if argument_equals(arguments[1], b"virtio-io-worker") {
             return virtio_io_worker();
         }
