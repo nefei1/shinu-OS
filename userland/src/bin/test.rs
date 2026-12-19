@@ -3557,9 +3557,6 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 2 {
         if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
-        if argument_equals(arguments[1], b"display-foreign-child") {
-            return parse_pid_argument(arguments[2]).map_or(263, display_foreign_child);
-        }
         if argument_equals(arguments[1], b"virtio-io-worker") {
             return virtio_io_worker();
         }
@@ -3625,6 +3622,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         }
         let _ = write_all(STDERR, b"test: unknown test mode\n");
         return 90;
+    }
+    if argc == 3 && argument_equals(arguments[1], b"display-foreign-child") {
+        return parse_pid_argument(arguments[2]).map_or(263, display_foreign_child);
     }
     if argc == 3 && argument_equals(arguments[1], b"heap-child") {
         return parse_pid_argument(arguments[2]).map_or(173, |address| heap_child_process(address as usize));
