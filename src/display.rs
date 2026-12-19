@@ -507,8 +507,6 @@ pub(crate) fn create(
         Ok(handle)
     })
     .ok_or(DisplayError::Unavailable)?
-    .ok_or(DisplayError::Unavailable)?
-    .ok_or(DisplayError::Unavailable)?
 }
 
 pub(crate) fn present(
