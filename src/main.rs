@@ -1597,6 +1597,10 @@ pub extern "C" fn kernel_main() -> ! {
             mouse_ready = false;
         }
     }
+    input::set_keyboard_available(keyboard_ready);
+    if !mouse_ready || !mouse_route_ready {
+        input::set_pointer_available(false);
+    }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {
         serial_write(b"VirtIO block MSI-X completion interrupts enabled\r\n");
