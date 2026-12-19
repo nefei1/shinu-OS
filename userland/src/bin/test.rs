@@ -3518,7 +3518,7 @@ fn display_byte_quota_child(parent_pid: u64) -> i64 {
     ) {
         return 305;
     }
-    if shinu_userland::ipc_send(parent_pid, b"Q") != 1 {
+    if !process_supervision_notify_parent(parent_pid, b"Q") {
         return 306;
     }
 
