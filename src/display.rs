@@ -288,8 +288,10 @@ fn check_surface_quotas(
     committed_bytes: usize,
     requested_bytes: usize,
 ) -> Result<(), DisplayError> {
-    if requested_bytes > MAX_SURFACE_BYTES as usize
-        || owned_count >= MAX_SURFACES_PER_PROCESS as usize
+    if requested_bytes > MAX_SURFACE_BYTES as usize {
+        return Err(DisplayError::InvalidArgument);
+    }
+    if owned_count >= MAX_SURFACES_PER_PROCESS as usize
         || owned_bytes.checked_add(requested_bytes)
             .is_none_or(|value| value > MAX_PROCESS_BYTES as usize)
         || committed_bytes.checked_add(requested_bytes)
@@ -464,6 +466,10 @@ mod tests {
                 4 * 1024 * 1024,
             ),
             Ok(())
+        );
+        assert_eq!(
+            check_surface_quotas(0, 0, 0, 4 * 1024 * 1024 + 1),
+            Err(DisplayError::InvalidArgument)
         );
         assert_eq!(
             check_surface_quotas(0, 4, 0, 4),
