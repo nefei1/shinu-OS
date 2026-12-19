@@ -99,9 +99,13 @@ static AP_LOCK_TEST_DEFERRED: AtomicBool = AtomicBool::new(false);
 static AP_LOCK_TEST_RELEASE: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_ERROR: AtomicU8 = AtomicU8::new(0);
+#[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_OWNER: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_INTERRUPT_CONTEXT: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "smp-test-hooks")]
 static AP_LOCK_TEST_TASK_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -374,14 +378,24 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
         let guard = match crate::kernel_lock::acquire_bounded(AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
             Ok(guard) => guard,
             Err(error) => {
-                AP_LOCK_TEST_ERROR.store(match error {
+                let error_code = match error {
                     crate::kernel_lock::LockError::InterruptContext => 1,
                     crate::kernel_lock::LockError::RecursiveAcquisition => 2,
                     crate::kernel_lock::LockError::Timeout => 3,
-                }, Ordering::Release);
-                AP_LOCK_TEST_OWNER.store(crate::kernel_lock::owner_cpu().unwrap_or(usize::MAX), Ordering::Release);
-                AP_LOCK_TEST_CPU.store(smp::current_cpu_index().unwrap_or(usize::MAX), Ordering::Release);
-                AP_LOCK_TEST_INTERRUPT_CONTEXT.store(crate::interrupts::in_interrupt_context(), Ordering::Release);
+                };
+                AP_LOCK_TEST_ERROR.store(error_code, Ordering::Release);
+                AP_LOCK_TEST_OWNER.store(
+                    crate::kernel_lock::owner_cpu().unwrap_or(usize::MAX),
+                    Ordering::Release,
+                );
+                AP_LOCK_TEST_CPU.store(
+                    smp::current_cpu_index().unwrap_or(usize::MAX),
+                    Ordering::Release,
+                );
+                AP_LOCK_TEST_INTERRUPT_CONTEXT.store(
+                    crate::interrupts::in_interrupt_context(),
+                    Ordering::Release,
+                );
                 AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
                 AP_LOCK_TEST_READY.store(true, Ordering::Release);
                 AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
