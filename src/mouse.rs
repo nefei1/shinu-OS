@@ -168,9 +168,13 @@ pub fn handle_interrupt() -> bool {
                 return true;
             }
         }
-        i8042::IrqReadResult::Corrupt => unsafe {
-            (&mut *core::ptr::addr_of_mut!(PARSER)).reset();
-        },
+        i8042::IrqReadResult::Corrupt => {
+            unsafe {
+                (&mut *core::ptr::addr_of_mut!(PARSER)).reset();
+            }
+            crate::input::reset_pointer_state();
+            return true;
+        }
         i8042::IrqReadResult::Empty => {}
     }
     false
