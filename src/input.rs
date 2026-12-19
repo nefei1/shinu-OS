@@ -469,13 +469,13 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
     KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
-    // Publish the cutoff before the queue's drop counter becomes observable.
+    let queued = QueuedKeyEvent { event, sequence, focus_generation };
+    let published = KEY_EVENTS.try_push(queued);
     note_published_sequence(sequence);
-    KEY_EVENTS.push(QueuedKeyEvent {
-        event,
-        sequence,
-        focus_generation,
-    })
+    if !published {
+        KEY_EVENTS.record_drop();
+    }
+    published
 }
 
 /// Applies normalized screen-space deltas and publishes one pointer event.
@@ -498,13 +498,17 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
 
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
-    // Publish the cutoff before the queue's drop counter becomes observable.
-    note_published_sequence(sequence);
-    POINTER_EVENTS.push(QueuedPointerEvent {
+    let queued = QueuedPointerEvent {
         event: PointerEvent { delta_x, delta_y, x, y, buttons: buttons & 0x07 },
         sequence,
         focus_generation,
-    })
+    };
+    let published = POINTER_EVENTS.try_push(queued);
+    note_published_sequence(sequence);
+    if !published {
+        POINTER_EVENTS.record_drop();
+    }
+    published
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -600,7 +604,7 @@ pub fn read_event(caller_process_id: u64) -> Result<Option<abi::InputEvent>, Inp
     let pointer_baseline = POINTER_DROPPED_BASELINE.load(Ordering::Acquire);
     if key_dropped > key_baseline || pointer_dropped > pointer_baseline {
         // The snapshot is authoritative after overflow. Discard only the
-        // prefix at or before the latest lost sequence; newer publications
+        // prefix at or before the latest published sequence; newer publications
         // remain available to the reader after it resynchronizes.
         let cutoff = LATEST_PUBLISHED_SEQUENCE.load(Ordering::Acquire);
         KEY_EVENTS.discard_while(|event| event.sequence <= cutoff);
