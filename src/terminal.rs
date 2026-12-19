@@ -91,7 +91,7 @@ impl Terminal {
 
     fn draw_header(&mut self) {
         self.fill_rect(0, 0, display::width(), CONTENT_TOP - 6, PANEL);
-        self.fill_rect(0, CONTENT_TOP - 6, self.graphics.width(), 2, ACCENT);
+        self.fill_rect(0, CONTENT_TOP - 6, display::width(), 2, ACCENT);
         self.draw_text_at(16, 12, b"SHINU OS", FOREGROUND, PANEL);
         self.draw_text_at(104, 12, b"SYSTEM CONSOLE", MUTED, PANEL);
     }
@@ -100,7 +100,7 @@ impl Terminal {
         self.fill_rect(
             0,
             0,
-            self.graphics.width(),
+            display::width(),
             display::height(),
             BACKGROUND,
         );
@@ -115,37 +115,37 @@ impl Terminal {
             self.fill_rect(
                 0,
                 CONTENT_TOP,
-                self.graphics.width(),
-                self.graphics.height().saturating_sub(CONTENT_TOP),
+                display::width(),
+                display::height().saturating_sub(CONTENT_TOP),
                 BACKGROUND,
             );
             self.cursor_y = CONTENT_TOP;
             return;
         }
 
-        let rows_to_keep = self.graphics.height() - CONTENT_TOP - CELL_HEIGHT;
+        let rows_to_keep = display::height() - CONTENT_TOP - CELL_HEIGHT;
         display::console_copy_rows(CONTENT_TOP, CONTENT_TOP + CELL_HEIGHT, rows_to_keep);
         self.fill_rect(
             0,
-            self.graphics.height() - CELL_HEIGHT,
-            self.graphics.width(),
+            display::height() - CELL_HEIGHT,
+            display::width(),
             CELL_HEIGHT,
             BACKGROUND,
         );
-        self.cursor_y = self.graphics.height() - CELL_HEIGHT;
+        self.cursor_y = display::height() - CELL_HEIGHT;
     }
 
     fn new_line(&mut self) {
         (self.cursor_x, self.cursor_y) =
             cursor::next_line(self.cursor_y, 16, CELL_HEIGHT);
 
-        if self.cursor_y.saturating_add(CELL_HEIGHT) > self.graphics.height() {
+        if self.cursor_y.saturating_add(CELL_HEIGHT) > display::height() {
             self.scroll();
         }
     }
 
     fn put_character(&mut self, character: u8) {
-        if cursor::needs_wrap(self.cursor_x, self.graphics.width(), CELL_WIDTH) {
+        if cursor::needs_wrap(self.cursor_x, display::width(), CELL_WIDTH) {
             self.new_line();
         }
 
@@ -163,7 +163,7 @@ impl Terminal {
         let Some((cursor_x, cursor_y)) = cursor::backspace_position(
             self.cursor_x,
             self.cursor_y,
-            self.graphics.width(),
+            display::width(),
             16,
             CELL_WIDTH,
             CONTENT_TOP + 8,
