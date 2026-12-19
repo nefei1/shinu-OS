@@ -439,6 +439,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn absent_framebuffer_reports_display_unavailable() {
+        assert_eq!(info(), Err(DisplayError::Unavailable));
+    }
+
+    #[test]
     fn clips_negative_and_offscreen_surface_bounds() {
         assert_eq!(
             clipped_screen_rect(-10, -5, 100, 100, (0, 0, 100, 100), 80, 60)
