@@ -991,82 +991,82 @@ def main() -> int:
         type_text(stream, f"kill {pending_pid}")
         press_key(stream, "ret")
         wait_for_log(args.log, (f"termination requested for PID {pending_pid}",), args.timeout)
-    # Exercise the ring-3 event service through real PS/2 IRQ delivery.
-    status_count = args.log.read_text(errors="replace").count("exit status: 0")
-    type_text(stream, "test input-service-selftest")
-    press_key(stream, "ret")
-    wait_for_log(args.log, ("SHINU_INPUT_EVENTS_READY",), args.timeout)
+        # Exercise the ring-3 event service through real PS/2 IRQ delivery.
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test input-service-selftest")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_INPUT_EVENTS_READY",), args.timeout)
 
-    mice = qmp_command(stream, "query-mice").get("return", [])
-    ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
-    if ps2_mice:
-        selected_mouse = next((mouse for mouse in ps2_mice if mouse.get("current")), ps2_mice[0])
+        mice = qmp_command(stream, "query-mice").get("return", [])
+        ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
+        if ps2_mice:
+            selected_mouse = next((mouse for mouse in ps2_mice if mouse.get("current")), ps2_mice[0])
+            qmp_command(
+                stream,
+                "human-monitor-command",
+                {"command-line": f"mouse_set {selected_mouse['index']}"},
+            )
+
+        send_key_event(stream, "shift", True)
+        time.sleep(0.05)
+        send_key_event(stream, "a", True)
+        time.sleep(0.05)
+        # Hold the key long enough for the emulated PS/2 controller to emit repeat
+        # make codes; the kernel parser must normalize them as repeat events.
+        time.sleep(0.75)
+        send_key_event(stream, "a", False)
+        time.sleep(0.05)
+        send_key_event(stream, "shift", False)
+
         qmp_command(
             stream,
-            "human-monitor-command",
-            {"command-line": f"mouse_set {selected_mouse['index']}"},
+            "input-send-event",
+            {
+                "events": [
+                    {"type": "rel", "data": {"axis": "x", "value": 35}},
+                    {"type": "rel", "data": {"axis": "y", "value": 18}},
+                ]
+            },
         )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+        )
+        wait_for_log(args.log, ("SHINU_INPUT_EVENTS_OK", "SHINU_INPUT_OVERFLOW_READY"), args.timeout)
 
-    send_key_event(stream, "shift", True)
-    time.sleep(0.05)
-    send_key_event(stream, "a", True)
-    time.sleep(0.05)
-    # Hold the key long enough for the emulated PS/2 controller to emit repeat
-    # make codes; the kernel parser must normalize them as repeat events.
-    time.sleep(0.75)
-    send_key_event(stream, "a", False)
-    time.sleep(0.05)
-    send_key_event(stream, "shift", False)
+        # Keep the application asleep while more events are published than the
+        # bounded queue can hold. F1 does not feed the independent canonical TTY.
+        for _ in range(80):
+            send_key_event(stream, "f1", True)
+            send_key_event(stream, "f1", False)
+        wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
 
-    qmp_command(
-        stream,
-        "input-send-event",
-        {
-            "events": [
-                {"type": "rel", "data": {"axis": "x", "value": 35}},
-                {"type": "rel", "data": {"axis": "y", "value": 18}},
-            ]
-        },
-    )
-    time.sleep(0.1)
-    qmp_command(
-        stream,
-        "input-send-event",
-        {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
-    )
-    time.sleep(0.1)
-    qmp_command(
-        stream,
-        "input-send-event",
-        {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
-    )
-    wait_for_log(args.log, ("SHINU_INPUT_EVENTS_OK", "SHINU_INPUT_OVERFLOW_READY"), args.timeout)
+        # Two sibling processes exercise parent-mediated focus transfer. The
+        # Intermediate F3 events are queued for child one and must be discarded
+        # by child two after the generation changes.
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD1_READY",), args.timeout)
+        send_key_event(stream, "f2", True)
+        time.sleep(0.05)
+        send_key_event(stream, "f2", False)
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_STALE_READY",), args.timeout)
+        send_key_event(stream, "f3", True)
+        time.sleep(0.05)
+        send_key_event(stream, "f3", False)
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD2_READY",), args.timeout)
+        send_key_event(stream, "f4", True)
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_SWITCH_OK",), args.timeout)
+        send_key_event(stream, "f4", False)
 
-    # Keep the application asleep while more events are published than the
-    # bounded queue can hold. F1 does not feed the independent canonical TTY.
-    for _ in range(80):
-        send_key_event(stream, "f1", True)
-        send_key_event(stream, "f1", False)
-    wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
-
-    # Two sibling processes exercise parent-mediated focus transfer. The
-    # Intermediate F3 events are queued for child one and must be discarded
-    # by child two after the generation changes.
-    wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD1_READY",), args.timeout)
-    send_key_event(stream, "f2", True)
-    time.sleep(0.05)
-    send_key_event(stream, "f2", False)
-    wait_for_log(args.log, ("SHINU_INPUT_FOCUS_STALE_READY",), args.timeout)
-    send_key_event(stream, "f3", True)
-    time.sleep(0.05)
-    send_key_event(stream, "f3", False)
-    wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD2_READY",), args.timeout)
-    send_key_event(stream, "f4", True)
-    wait_for_log(args.log, ("SHINU_INPUT_FOCUS_SWITCH_OK",), args.timeout)
-    send_key_event(stream, "f4", False)
-
-    wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
-    wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
 
         type_text(stream, "exit")
         press_key(stream, "ret")
