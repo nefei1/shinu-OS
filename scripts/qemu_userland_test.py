@@ -1120,7 +1120,7 @@ def main() -> int:
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
         raise RuntimeError("VFS directory registry invariant diagnostic appeared during userland exit")
 
-    print("QEMU user shell: foreground execution, pipelines, background jobs, jobs/wait/kill, stdin-at-EOF, owner-CPU cancellation, recovery-shell process supervision and filesystem regressions verified")
+    print("QEMU user shell: foreground/background process supervision, ring-3 keyboard/pointer events, focus transfer, stale-event filtering, overflow resynchronization and filesystem regressions verified")
     return 0
 
 
