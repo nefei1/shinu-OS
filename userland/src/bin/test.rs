@@ -2891,6 +2891,10 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
+    if argc == 3 && argument_equals(arguments[1], b"display-surface-fault-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(291); };
+        return Some(display_fault_child(parent_pid));
+    }
     if argc == 3 && argument_equals(arguments[1], b"display-surface-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(275); };
         return Some(display_termination_child(parent_pid));
@@ -3494,6 +3498,29 @@ fn display_termination_child(parent_pid: u64) -> i64 {
     }
 }
 
+fn display_fault_child(parent_pid: u64) -> i64 {
+    let info = match shinu_userland::display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let mut surface = match shinu_userland::graphics::Surface::create(
+        16, 16, info.width as i32 - 24, info.height as i32 - 24,
+    ) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    surface.canvas_mut().clear(0x00FF_00FF);
+    if let Err(error) = surface.present() { return error; }
+    if !process_supervision_notify_parent(parent_pid, b"F") { return 288; }
+    if shinu_userland::sleep_millis(1_500) != 0 { return 289; }
+    // Deliberately fault this ring-3 task after its surface is committed. The
+    // kernel must reclaim the surface without relying on Rust Drop.
+    unsafe {
+        let _ = core::ptr::read_volatile(0x0000_7FFF_FFFF_F000usize as *const u8);
+    }
+    290
+}
+
 fn display_no_device_self_test() -> i64 {
     if !matches!(shinu_userland::display_info(), Err(-19)) {
         return 283;
@@ -3683,6 +3710,21 @@ fn display_self_test() -> i64 {
         return 274;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\n");
+
+    let child = process_supervision_spawn(
+        b"display-surface-fault-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'F') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 292;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_VISIBLE\n");
+    let mut fault_status = 0i64;
+    if shinu_userland::wait(child as u64, &mut fault_status) != 0 || fault_status >= 0 {
+        return 293;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_RESTORED\n");
     0
 }
 
