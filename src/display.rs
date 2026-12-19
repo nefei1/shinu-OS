@@ -328,9 +328,11 @@ fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRe
     entry.active = false;
     entry.owner = None;
     entry.pixels = Vec::new();
-    if let Some(next) = entry.generation.checked_add(1) {
+    if let Some(next) = entry.generation.checked_add(1).filter(|value| *value <= i32::MAX as u32) {
         entry.generation = next;
     } else {
+        // Syscall return values use signed errno; never create a handle with
+        // the sign bit set or let it alias a negative error result.
         entry.quarantined = true;
     }
     bounds
