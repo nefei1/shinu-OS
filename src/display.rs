@@ -1,0 +1,361 @@
+use alloc::vec::Vec;
+use core::{cell::UnsafeCell, ptr};
+
+use crate::{
+    graphics::{FramebufferInfo, Graphics, Rect, Surface, VideoError},
+    scheduler::ProcessId,
+};
+
+#[path = "../abi/display.rs"]
+mod abi;
+
+pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
+use abi::{
+    DISPLAY_ABI_VERSION, DISPLAY_PIXEL_FORMAT_XRGB8888, MAX_COMMITTED_BYTES_SYSTEM,
+    MAX_PROCESS_BYTES, MAX_SURFACE_BYTES, MAX_SURFACES_PER_PROCESS, MAX_SURFACES_SYSTEM,
+};
+
+const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DisplayError {
+    Unavailable,
+    InvalidArgument,
+    InvalidHandle,
+    PermissionDenied,
+    BadAddress,
+    NoMemory,
+    NoSpace,
+    TokenExhausted,
+}
+
+struct SurfaceEntry {
+    active: bool,
+    quarantined: bool,
+    generation: u32,
+    owner: Option<ProcessId>,
+    x: i32,
+    y: i32,
+    width: usize,
+    height: usize,
+    sequence: u64,
+    pixels: Vec<u32>,
+}
+
+impl SurfaceEntry {
+    fn empty() -> Self {
+        Self {
+            active: false,
+            quarantined: false,
+            generation: 1,
+            owner: None,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            sequence: 0,
+            pixels: Vec::new(),
+        }
+    }
+}
+
+struct ScreenRect {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+struct DisplayCoordinator {
+    output: Graphics,
+    console: Surface,
+    surfaces: Vec<SurfaceEntry>,
+    committed_bytes: usize,
+    next_sequence: u64,
+}
+
+struct DisplaySlot(UnsafeCell<Option<DisplayCoordinator>>);
+unsafe impl Sync for DisplaySlot {}
+static DISPLAY: DisplaySlot = DisplaySlot(UnsafeCell::new(None));
+
+pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoError> {
+    unsafe {
+        if (&*DISPLAY.0.get()).is_some() {
+            return Err(VideoError::AlreadyInitialized);
+        }
+    }
+    let output = Graphics::new(info)?;
+    let width = output.width();
+    let height = output.height();
+    let console = Surface::new(width, height)?;
+    let mut surfaces = Vec::new();
+    surfaces
+        .try_reserve_exact(SURFACE_COUNT)
+        .map_err(|_| VideoError::AllocationFailed)?;
+    for _ in 0..SURFACE_COUNT {
+        surfaces.push(SurfaceEntry::empty());
+    }
+    let coordinator = DisplayCoordinator {
+        output,
+        console,
+        surfaces,
+        committed_bytes: 0,
+        next_sequence: 1,
+    };
+    unsafe { *DISPLAY.0.get() = Some(coordinator); }
+    Ok((width, height))
+}
+
+fn with_display<R>(f: impl FnOnce(&mut DisplayCoordinator) -> R) -> Option<R> {
+    unsafe { (&mut *DISPLAY.0.get()).as_mut().map(f) }
+}
+
+pub(crate) fn width() -> usize {
+    with_display(|display| display.output.width()).unwrap_or(0)
+}
+
+pub(crate) fn height() -> usize {
+    with_display(|display| display.output.height()).unwrap_or(0)
+}
+
+pub(crate) fn console_put_pixel(x: usize, y: usize, pixel: u32) {
+    let _ = with_display(|display| display.console.put_pixel(x, y, pixel));
+}
+
+pub(crate) fn console_fill_rect(x: usize, y: usize, width: usize, height: usize, pixel: u32) {
+    let _ = with_display(|display| display.console.fill_rect(x, y, width, height, pixel));
+}
+
+pub(crate) fn console_copy_rows(destination_y: usize, source_y: usize, rows: usize) {
+    let _ = with_display(|display| display.console.copy_rows(destination_y, source_y, rows));
+}
+
+pub(crate) fn console_present() {
+    let _ = with_display(|display| {
+        if let Some(damage) = display.console.damage.bounds {
+            display.console.damage.bounds = None;
+            compose(display, damage);
+        }
+    });
+}
+
+pub(crate) fn info() -> Result<DisplayInfo, DisplayError> {
+    with_display(|display| DisplayInfo {
+        version: DISPLAY_ABI_VERSION,
+        size: core::mem::size_of::<DisplayInfo>() as u32,
+        width: display.output.width() as u32,
+        height: display.output.height() as u32,
+        pixel_format: DISPLAY_PIXEL_FORMAT_XRGB8888,
+        max_surface_bytes: MAX_SURFACE_BYTES,
+        max_process_bytes: MAX_PROCESS_BYTES,
+        max_surfaces_per_process: MAX_SURFACES_PER_PROCESS,
+        max_surfaces_system: MAX_SURFACES_SYSTEM,
+        max_committed_bytes_system: MAX_COMMITTED_BYTES_SYSTEM,
+    }).ok_or(DisplayError::Unavailable)
+}
+
+fn clipped_screen_rect(x: i32, y: i32, width: usize, height: usize,
+                       damage: (usize, usize, usize, usize),
+                       screen_width: usize, screen_height: usize) -> Option<ScreenRect> {
+    let (dx, dy, dw, dh) = damage;
+    let left = (x as i64).checked_add(dx as i64)?;
+    let top = (y as i64).checked_add(dy as i64)?;
+    let right = left.checked_add(dw as i64)?;
+    let bottom = top.checked_add(dh as i64)?;
+    let left = left.max(0).min(screen_width as i64);
+    let top = top.max(0).min(screen_height as i64);
+    let right = right.max(0).min(screen_width as i64);
+    let bottom = bottom.max(0).min(screen_height as i64);
+    if right <= left || bottom <= top { return None; }
+    let _ = (width, height);
+    Some(ScreenRect { left: left as usize, top: top as usize,
+        right: right as usize, bottom: bottom as usize })
+}
+
+fn compose(display: &mut DisplayCoordinator, damage: Rect) {
+    let bounds = ScreenRect { left: damage.left, top: damage.top,
+        right: damage.right.min(display.output.width()),
+        bottom: damage.bottom.min(display.output.height()) };
+    if bounds.left >= bounds.right || bounds.top >= bounds.bottom { return; }
+
+    let mut order = [usize::MAX; SURFACE_COUNT];
+    let mut count = 0usize;
+    for (index, entry) in display.surfaces.iter().enumerate() {
+        if !entry.active { continue; }
+        let mut insert = count;
+        while insert > 0
+            && display.surfaces[order[insert - 1]].sequence > entry.sequence {
+            order[insert] = order[insert - 1];
+            insert -= 1;
+        }
+        order[insert] = index;
+        count += 1;
+    }
+
+    for y in bounds.top..bounds.bottom {
+        for x in bounds.left..bounds.right {
+            let mut pixel = display.console.pixel(x, y);
+            for &index in order[..count].iter() {
+                let entry = &display.surfaces[index];
+                let local_x = x as i64 - entry.x as i64;
+                let local_y = y as i64 - entry.y as i64;
+                if local_x >= 0 && local_y >= 0
+                    && local_x < entry.width as i64 && local_y < entry.height as i64 {
+                    pixel = entry.pixels[local_y as usize * entry.width + local_x as usize];
+                }
+            }
+            display.output.put_xrgb_pixel(x, y, pixel);
+        }
+    }
+    display.output.present();
+}
+
+fn decode_handle(handle: u64) -> Option<(usize, u32)> {
+    let slot = (handle as u32).checked_sub(1)? as usize;
+    let generation = (handle >> 32) as u32;
+    (slot < SURFACE_COUNT && generation != 0).then_some((slot, generation))
+}
+
+pub(crate) fn create(owner: ProcessId, width: u64, height: u64, x: i64, y: i64)
+    -> Result<u64, DisplayError> {
+    with_display(|display| {
+        let width = usize::try_from(width).map_err(|_| DisplayError::InvalidArgument)?;
+        let height = usize::try_from(height).map_err(|_| DisplayError::InvalidArgument)?;
+        let x = i32::try_from(x).map_err(|_| DisplayError::InvalidArgument)?;
+        let y = i32::try_from(y).map_err(|_| DisplayError::InvalidArgument)?;
+        if width == 0 || height == 0 { return Err(DisplayError::InvalidArgument); }
+        let pixels = width.checked_mul(height).ok_or(DisplayError::InvalidArgument)?;
+        let bytes = pixels.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+        if bytes > MAX_SURFACE_BYTES as usize { return Err(DisplayError::InvalidArgument); }
+        let mut owned_bytes = 0usize;
+        let mut owned_count = 0usize;
+        for entry in display.surfaces.iter().filter(|entry| entry.active && entry.owner == Some(owner)) {
+            owned_bytes = owned_bytes.checked_add(entry.pixels.len() * 4).ok_or(DisplayError::NoSpace)?;
+            owned_count += 1;
+        }
+        if owned_count >= MAX_SURFACES_PER_PROCESS as usize
+            || owned_bytes.checked_add(bytes).is_none_or(|n| n > MAX_PROCESS_BYTES as usize)
+            || display.committed_bytes.checked_add(bytes)
+                .is_none_or(|n| n > MAX_COMMITTED_BYTES_SYSTEM as usize) {
+            return Err(DisplayError::NoSpace);
+        }
+        let slot = display.surfaces.iter().position(|entry| !entry.active && !entry.quarantined)
+            .ok_or(DisplayError::NoSpace)?;
+        if display.next_sequence == u64::MAX { return Err(DisplayError::TokenExhausted); }
+        let generation = display.surfaces[slot].generation;
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(pixels).map_err(|_| DisplayError::NoMemory)?;
+        buffer.resize(pixels, 0);
+        let entry = &mut display.surfaces[slot];
+        entry.active = true;
+        entry.owner = Some(owner);
+        entry.x = x;
+        entry.y = y;
+        entry.width = width;
+        entry.height = height;
+        entry.sequence = display.next_sequence;
+        entry.pixels = buffer;
+        display.next_sequence += 1;
+        display.committed_bytes += bytes;
+        let handle = ((generation as u64) << 32) | (slot as u64 + 1);
+        if let Some(bounds) = clipped_screen_rect(x, y, width, height,
+            (0, 0, width, height), display.output.width(), display.output.height()) {
+            compose(display, Rect { left: bounds.left, top: bounds.top,
+                right: bounds.right, bottom: bounds.bottom });
+        }
+        Ok(handle)
+    }).ok_or(DisplayError::Unavailable)?
+}
+
+pub(crate) fn present(owner: ProcessId, request: SurfacePresentRequest) -> Result<(), DisplayError> {
+    with_display(|display| {
+        if request.version != DISPLAY_ABI_VERSION
+            || request.size as usize != core::mem::size_of::<SurfacePresentRequest>() {
+            return Err(DisplayError::InvalidArgument);
+        }
+        let (slot, generation) = decode_handle(request.handle).ok_or(DisplayError::InvalidHandle)?;
+        let (x, y, width, height) = {
+            let entry = &display.surfaces[slot];
+            if !entry.active || entry.generation != generation { return Err(DisplayError::InvalidHandle); }
+            if entry.owner != Some(owner) { return Err(DisplayError::PermissionDenied); }
+            (entry.x, entry.y, entry.width, entry.height)
+        };
+        let expected = width.checked_mul(height).and_then(|n| n.checked_mul(4))
+            .ok_or(DisplayError::InvalidArgument)?;
+        if request.buffer_length != expected as u64 || request.buffer_ptr == 0 {
+            return Err(DisplayError::InvalidArgument);
+        }
+        let dx = request.damage_x as usize;
+        let dy = request.damage_y as usize;
+        let dw = request.damage_width as usize;
+        let dh = request.damage_height as usize;
+        if dw == 0 || dh == 0
+            || dx.checked_add(dw).is_none_or(|end| end > width)
+            || dy.checked_add(dh).is_none_or(|end| end > height) {
+            return Err(DisplayError::InvalidArgument);
+        }
+        if !crate::paging::current_user_range_accessible(request.buffer_ptr, expected) {
+            return Err(DisplayError::BadAddress);
+        }
+        let entry = &mut display.surfaces[slot];
+        for row in dy..dy + dh {
+            let offset = row.checked_mul(width).and_then(|n| n.checked_add(dx))
+                .and_then(|n| n.checked_mul(4)).ok_or(DisplayError::InvalidArgument)?;
+            let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+            unsafe {
+                ptr::copy_nonoverlapping((request.buffer_ptr as *const u8).add(offset),
+                    (entry.pixels.as_mut_ptr() as *mut u8).add(offset), bytes);
+            }
+        }
+        if let Some(bounds) = clipped_screen_rect(x, y, width, height,
+            (dx, dy, dw, dh), display.output.width(), display.output.height()) {
+            compose(display, Rect { left: bounds.left, top: bounds.top,
+                right: bounds.right, bottom: bounds.bottom });
+        }
+        Ok(())
+    }).ok_or(DisplayError::Unavailable)?
+}
+
+fn remove_slot(display: &mut DisplayCoordinator, slot: usize) -> Option<ScreenRect> {
+    let entry = &mut display.surfaces[slot];
+    if !entry.active { return None; }
+    let bounds = clipped_screen_rect(entry.x, entry.y, entry.width, entry.height,
+        (0, 0, entry.width, entry.height), display.output.width(), display.output.height());
+    display.committed_bytes = display.committed_bytes.saturating_sub(entry.pixels.len() * 4);
+    entry.active = false;
+    entry.owner = None;
+    entry.pixels = Vec::new();
+    if let Some(next) = entry.generation.checked_add(1) {
+        entry.generation = next;
+    } else {
+        entry.quarantined = true;
+    }
+    bounds
+}
+
+pub(crate) fn destroy(owner: ProcessId, handle: u64) -> Result<(), DisplayError> {
+    with_display(|display| {
+        let (slot, generation) = decode_handle(handle).ok_or(DisplayError::InvalidHandle)?;
+        let entry = &display.surfaces[slot];
+        if !entry.active || entry.generation != generation { return Err(DisplayError::InvalidHandle); }
+        if entry.owner != Some(owner) { return Err(DisplayError::PermissionDenied); }
+        if let Some(bounds) = remove_slot(display, slot) {
+            compose(display, Rect { left: bounds.left, top: bounds.top,
+                right: bounds.right, bottom: bounds.bottom });
+        }
+        Ok(())
+    }).ok_or(DisplayError::Unavailable)?
+}
+
+pub(crate) fn cleanup_process(owner: ProcessId) {
+    let _ = with_display(|display| {
+        for slot in 0..display.surfaces.len() {
+            if display.surfaces[slot].active && display.surfaces[slot].owner == Some(owner) {
+                if let Some(bounds) = remove_slot(display, slot) {
+                    compose(display, Rect { left: bounds.left, top: bounds.top,
+                        right: bounds.right, bottom: bounds.bottom });
+                }
+            }
+        }
+    });
+}
