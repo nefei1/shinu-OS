@@ -2891,6 +2891,10 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
+    if argc == 3 && argument_equals(arguments[1], b"display-byte-quota-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(317); };
+        return Some(display_byte_quota_child(parent_pid));
+    }
     if argc == 3 && argument_equals(arguments[1], b"display-surface-exit-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(296); };
         return Some(display_normal_exit_child(parent_pid));
@@ -3492,6 +3496,48 @@ fn display_foreign_child(handle: u64) -> i64 {
     }
 }
 
+fn display_byte_quota_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 304;
+    }
+    let first = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    let second = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if !matches!(
+        shinu_userland::display_surface_create(1, 1, 0, 0),
+        Err(-28)
+    ) {
+        return 305;
+    }
+    if shinu_userland::ipc_send(parent_pid, b"Q") != 1 {
+        return 306;
+    }
+
+    let mut release = [0u8; 7];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 7
+        || release != *b"release"
+        || sender != parent_pid
+    {
+        return 307;
+    }
+    if shinu_userland::display_surface_destroy(first) != 0
+        || shinu_userland::display_surface_destroy(second) != 0
+    {
+        return 308;
+    }
+    0
+}
+
 fn display_termination_child(parent_pid: u64) -> i64 {
     let info = match shinu_userland::display_info() {
         Ok(info) => info,
@@ -3815,6 +3861,72 @@ fn display_self_test() -> i64 {
         return 293;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_RESTORED\n");
+
+    // Exercise the actual syscall/registry path at the documented byte limits.
+    if !matches!(
+        shinu_userland::display_surface_create(1025, 1024, i32::MAX as i32, i32::MAX as i32),
+        Err(-22)
+    ) {
+        return 309;
+    }
+    let large_first = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    let large_second = match shinu_userland::display_surface_create(
+        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if !matches!(
+        shinu_userland::display_surface_create(1, 1, 0, 0),
+        Err(-28)
+    ) {
+        return 310;
+    }
+
+    let child = process_supervision_spawn(
+        b"display-byte-quota-child\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'Q') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 311;
+    }
+    // The parent and child now each own 8 MiB. The next allocation must fail
+    // at the 16 MiB system cap, then succeed after the child releases its quota.
+    if !matches!(
+        shinu_userland::display_surface_create(1, 1, 0, 0),
+        Err(-28)
+    ) {
+        let _ = shinu_userland::ipc_send(child as u64, b"release");
+        let _ = process_supervision_cancel_and_wait(child as u64);
+        return 312;
+    }
+    if shinu_userland::ipc_send(child as u64, b"release") != 7 {
+        let _ = process_supervision_cancel_and_wait(child as u64);
+        return 313;
+    }
+    let mut quota_child_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut quota_child_status) != 0
+        || quota_child_status != 0 {
+        return 314;
+    }
+    if shinu_userland::display_surface_destroy(large_first) != 0
+        || shinu_userland::display_surface_destroy(large_second) != 0 {
+        return 315;
+    }
+    let recovered = match shinu_userland::display_surface_create(1, 1, 0, 0) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if shinu_userland::display_surface_destroy(recovered) != 0 {
+        return 316;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_QUOTAS_OK\n");
     0
 }
 
