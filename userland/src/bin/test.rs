@@ -3661,9 +3661,24 @@ fn display_self_test() -> i64 {
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_OVERLAP\n");
     if shinu_userland::sleep_millis(1_000) != 0 { return 287; }
 
-    let foreign_handle = match shinu_userland::display_surface_create(2, 2, 0, 0) {
+    let foreign_handle = match shinu_userland::display_surface_create(2, 2, 160, 100) {
         Ok(handle) => handle, Err(error) => return error,
     };
+    let committed_pixels = [0x0000_00FFu32; 4];
+    let valid_initial_commit = MalformedPresentRequest {
+        version: 1,
+        size: 48,
+        handle: foreign_handle,
+        buffer_ptr: committed_pixels.as_ptr() as u64,
+        buffer_length: 16,
+        damage_x: 0,
+        damage_y: 0,
+        damage_width: 2,
+        damage_height: 2,
+    };
+    if raw_syscall4(46, &valid_initial_commit as *const _ as u64, 0, 0, 0) != 0 {
+        return 300;
+    }
     let invalid_damage = MalformedPresentRequest {
         version: 1,
         size: 48,
@@ -3686,6 +3701,8 @@ fn display_self_test() -> i64 {
     if raw_syscall4(46, &inaccessible_buffer as *const _ as u64, 0, 0, 0) != -14 {
         return 282;
     }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_INVALID_UPDATE_REJECTED\n");
+    if shinu_userland::sleep_millis(1_000) != 0 { return 301; }
     let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
         Ok(surface) => surface, Err(error) => return error,
     };
