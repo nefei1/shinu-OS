@@ -4320,11 +4320,13 @@ fn run_input_service_self_test() -> i64 {
                 && event.flags & INPUT_EVENT_PRESSED != 0
             {
                 shift_pressed = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_SHIFT_PRESS\n");
             }
             if event.key_code == InputKeyCode::LeftShift as u16
                 && event.flags & INPUT_EVENT_RELEASED != 0
             {
                 shift_released = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_SHIFT_RELEASE\n");
             }
             if event.key_code == InputKeyCode::A as u16
                 && event.flags & INPUT_EVENT_PRESSED != 0
@@ -4332,25 +4334,31 @@ fn run_input_service_self_test() -> i64 {
                 && event.ascii == b'A'
             {
                 a_pressed = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_A_PRESS\n");
             }
             if event.key_code == InputKeyCode::A as u16
                 && event.flags & INPUT_EVENT_REPEAT != 0
             {
                 a_repeated = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_A_REPEAT\n");
             }
             if event.key_code == InputKeyCode::A as u16
                 && event.flags & INPUT_EVENT_RELEASED != 0
             {
                 a_released = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_A_RELEASE\n");
             }
         } else if event.kind == INPUT_EVENT_POINTER {
             if event.delta_x != 0 || event.delta_y != 0 {
                 pointer_moved = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_POINTER_MOVE\n");
             }
             if event.buttons & 1 != 0 {
                 button_pressed = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_BUTTON_PRESS\n");
             } else if button_pressed {
                 button_released = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_BUTTON_RELEASE\n");
             }
         } else {
             return 286;
