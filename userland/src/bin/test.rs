@@ -3735,8 +3735,8 @@ fn display_self_test() -> i64 {
     let mut handle_argument = [0u8; 21];
     write_pid_argument(foreign_handle, &mut handle_argument);
     let child_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"display-foreign-child\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"display-foreign-child\0".as_ptr(),
         handle_argument.as_ptr(),
     ];
     let child = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
