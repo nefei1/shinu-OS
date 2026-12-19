@@ -2,6 +2,10 @@
 
 pub const INPUT_ABI_VERSION: u32 = 1;
 
+pub const SYSCALL_INPUT_INFO: u64 = 48;
+pub const SYSCALL_INPUT_READ_EVENT: u64 = 49;
+pub const SYSCALL_INPUT_SET_FOCUS: u64 = 50;
+
 pub const INPUT_CAPABILITY_KEYBOARD: u32 = 1 << 0;
 pub const INPUT_CAPABILITY_POINTER: u32 = 1 << 1;
 
