@@ -567,7 +567,8 @@ pub fn handle_interrupt() -> bool {
             unsafe {
                 (&mut *PARSER.0.get()).reset_after_transport_error();
             }
-            false
+            input::reset_keyboard_state();
+            true
         }
         i8042::IrqReadResult::Empty => false,
     }
