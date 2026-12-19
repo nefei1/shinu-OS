@@ -176,6 +176,10 @@ impl Drop for Surface {
     }
 }
 
+// Kept private to userland: this compact glyph table is a Canvas convenience,
+// not part of the stable display ABI. Sharing the kernel TTY font would couple
+// application rendering to terminal policy; the small bitmap data is duplicated
+// intentionally until a separately versioned font resource contract is needed.
 fn glyph(character: u8) -> [u8; 7] {
     match character {
         b'A' => [14,17,17,31,17,17,17], b'B' => [30,17,17,30,17,17,30],
