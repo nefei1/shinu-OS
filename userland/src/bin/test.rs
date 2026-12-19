@@ -3585,6 +3585,20 @@ fn display_self_test() -> i64 {
     top.canvas_mut().draw_text(4, 4, "SHINU", 0x00FF_FFFF);
     if let Err(error) = top.present() { return error; }
 
+    // Two disjoint commits must preserve pixels outside each submitted region.
+    top.canvas_mut().fill_rect(4, 4, 8, 8, 0x0000_00FF);
+    if let Err(error) = top.present() { return error; }
+    top.canvas_mut().fill_rect(60, 40, 5, 5, 0x00FF_0000);
+    if let Err(error) = top.present() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_DAMAGE\\n");
+    if shinu_userland::sleep_millis(1_000) != 0 { return 286; }
+
+    // A later overlapping commit must replace only its own subregion.
+    top.canvas_mut().fill_rect(6, 6, 4, 4, 0x00FF_FF00);
+    if let Err(error) = top.present() { return error; }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_OVERLAP\\n");
+    if shinu_userland::sleep_millis(1_000) != 0 { return 287; }
+
     let foreign_handle = match shinu_userland::display_surface_create(2, 2, 0, 0) {
         Ok(handle) => handle, Err(error) => return error,
     };
