@@ -3704,6 +3704,13 @@ fn display_self_test() -> i64 {
     if raw_syscall4(46, &inaccessible_buffer as *const _ as u64, 0, 0, 0) != -14 {
         return 282;
     }
+    // Reserve and release two adjacent pages first so the one-page
+    // mapping below has a guaranteed unmapped successor.
+    let guard = match shinu_userland::vm_map(8192, 3) {
+        Ok(guard) => guard,
+        Err(error) => return error,
+    };
+    if shinu_userland::vm_unmap(guard, 8192).is_err() { return 303; }
     let page = match shinu_userland::vm_map(4096, 3) {
         Ok(page) => page,
         Err(error) => return error,
