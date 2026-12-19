@@ -87,6 +87,9 @@ pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoE
     let output = Graphics::new(info)?;
     let width = output.width();
     let height = output.height();
+    if width > u32::MAX as usize || height > u32::MAX as usize {
+        return Err(VideoError::InvalidDimensions);
+    }
     let console = Surface::new(width, height)?;
     let mut surfaces = Vec::new();
     surfaces
