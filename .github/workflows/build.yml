@@ -4186,6 +4186,9 @@ jobs:
             --marker SHINU_VIRTIO_REQUEST_TIMEOUT_FAIL_CLOSED_OK \
             --marker SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK \
             --marker SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK \
+            --marker SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK \
+            --marker SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK \
+            --marker SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK \
             -- qemu-system-x86_64 \
               -machine q35 \
               -drive id=blockdisk,file=build/virtio-modern-disk.img,if=none,format=raw \
@@ -4228,6 +4231,9 @@ jobs:
             --marker SHINU_VIRTIO_REQUEST_TIMEOUT_FAIL_CLOSED_OK \
             --marker SHINU_VIRTIO_RESET_ACK_DMA_RELEASE_OK \
             --marker SHINU_VIRTIO_RESET_TIMEOUT_DMA_QUARANTINE_OK \
+            --marker SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK \
+            --marker SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK \
+            --marker SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK \
             -- qemu-system-x86_64 \
               -machine q35 \
               -drive id=blockdisk,file=build/virtio-userland-transitional-disk.img,if=none,format=raw \
