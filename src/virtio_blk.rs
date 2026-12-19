@@ -1074,12 +1074,20 @@ fn wait_for_timer_tick_after_completion_for_test() -> bool {
     if !WAIT_FOR_TIMER_TICK_AFTER_COMPLETION_FOR_TEST.swap(false, Ordering::AcqRel) {
         return true;
     }
+
+    // The request owner deliberately holds DEVICE_LOCK and disables task
+    // preemption here, but timer interrupts must still be able to advance the
+    // global clock. Halt between checks instead of monopolizing a vCPU with a
+    // long spin loop; this also avoids starving the virtual timer under SMP
+    // QEMU when both guest CPUs are busy.
     let start_tick = clock::ticks();
-    for _ in 0..100_000_000 {
+    for _ in 0..1_000_000 {
         if clock::ticks() != start_tick {
             return true;
         }
-        core::hint::spin_loop();
+        unsafe {
+            asm!("sti; hlt", options(nomem, nostack));
+        }
     }
     false
 }
