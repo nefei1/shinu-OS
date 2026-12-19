@@ -362,3 +362,32 @@ pub(crate) fn cleanup_process(owner: ProcessId) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clips_negative_and_offscreen_surface_bounds() {
+        assert_eq!(
+            clipped_screen_rect(-10, -5, 100, 100, (0, 0, 100, 100), 80, 60)
+                .map(|r| (r.left, r.top, r.right, r.bottom)),
+            Some((0, 0, 80, 60))
+        );
+        assert_eq!(
+            clipped_screen_rect(90, 90, 20, 20, (0, 0, 20, 20), 100, 100)
+                .map(|r| (r.left, r.top, r.right, r.bottom)),
+            Some((90, 90, 100, 100))
+        );
+        assert!(clipped_screen_rect(-30, 0, 10, 10, (0, 0, 10, 10), 100, 100).is_none());
+    }
+
+    #[test]
+    fn surface_handles_reject_zero_and_invalid_generations() {
+        assert_eq!(decode_handle((1u64 << 32) | 1), Some((0, 1)));
+        assert_eq!(decode_handle((7u64 << 32) | 32), Some((31, 7)));
+        assert_eq!(decode_handle(0), None);
+        assert_eq!(decode_handle(1), None);
+        assert_eq!(decode_handle((1u64 << 32) | 33), None);
+    }
+}
