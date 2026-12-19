@@ -36,6 +36,7 @@ class DeferredQemuSelectionTests(unittest.TestCase):
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, source)
+        self.assertIn("if not args.tlb_timeout_test:", source)
 
         for command in (
             'type_text(stream, "capacity")',
