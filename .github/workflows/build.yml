@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - input-event-service-design
   pull_request:
     # Validate completed PR revisions on open and every subsequent update.
     types: [opened, reopened, ready_for_review, synchronize]
