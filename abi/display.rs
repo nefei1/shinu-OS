@@ -1,0 +1,58 @@
+//! Stable, fixed-width userland display ABI shared by the kernel and applications.
+
+pub const DISPLAY_ABI_VERSION: u32 = 1;
+pub const DISPLAY_PIXEL_FORMAT_XRGB8888: u32 = 1;
+
+pub const MAX_SURFACE_BYTES: u32 = 4 * 1024 * 1024;
+pub const MAX_PROCESS_BYTES: u32 = 8 * 1024 * 1024;
+pub const MAX_SURFACES_PER_PROCESS: u32 = 4;
+pub const MAX_SURFACES_SYSTEM: u32 = 32;
+pub const MAX_COMMITTED_BYTES_SYSTEM: u32 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct DisplayInfo {
+    pub version: u32,
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pixel_format: u32,
+    pub max_surface_bytes: u32,
+    pub max_process_bytes: u32,
+    pub max_surfaces_per_process: u32,
+    pub max_surfaces_system: u32,
+    pub max_committed_bytes_system: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct SurfacePresentRequest {
+    pub version: u32,
+    pub size: u32,
+    pub handle: u64,
+    pub buffer_ptr: u64,
+    pub buffer_length: u64,
+    pub damage_x: u32,
+    pub damage_y: u32,
+    pub damage_width: u32,
+    pub damage_height: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_layout_is_fixed() {
+        assert_eq!(core::mem::size_of::<DisplayInfo>(), 40);
+        assert_eq!(core::mem::size_of::<SurfacePresentRequest>(), 48);
+        assert_eq!(core::mem::align_of::<SurfacePresentRequest>(), 8);
+    }
+
+    #[test]
+    fn quota_constants_are_consistent() {
+        assert!(MAX_SURFACE_BYTES <= MAX_PROCESS_BYTES);
+        assert!(MAX_PROCESS_BYTES <= MAX_COMMITTED_BYTES_SYSTEM);
+        assert!(MAX_SURFACES_PER_PROCESS <= MAX_SURFACES_SYSTEM);
+    }
+}
