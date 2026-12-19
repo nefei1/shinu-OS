@@ -154,6 +154,13 @@ pub fn acquire_bounded(timeout_ticks: u64) -> Result<KernelLockGuard, LockError>
 pub fn is_locked() -> bool {
     OWNER.load(Ordering::Acquire) != UNLOCKED
 }
+
+/// Returns the logical CPU currently owning the global kernel lock.
+/// Intended for bounded diagnostics and scheduler/power test assertions.
+pub(crate) fn owner_cpu() -> Option<usize> {
+    let owner = OWNER.load(Ordering::Acquire);
+    (owner != UNLOCKED).then_some(owner)
+}
 pub fn is_owned_by_current_cpu() -> bool {
     OWNER.load(Ordering::Acquire) == current_owner()
 }
