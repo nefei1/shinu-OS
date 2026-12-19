@@ -462,6 +462,7 @@ def main() -> int:
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
         capture_screen(stream, fault_restored_path)
         assert_screen_pixel(fault_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_log(args.log, ("SHINU_DISPLAY_QUOTAS_OK",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
