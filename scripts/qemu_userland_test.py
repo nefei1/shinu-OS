@@ -991,54 +991,6 @@ def main() -> int:
         type_text(stream, f"kill {pending_pid}")
         press_key(stream, "ret")
         wait_for_log(args.log, (f"termination requested for PID {pending_pid}",), args.timeout)
-        type_text(stream, "exit")
-        press_key(stream, "ret")
-        wait_for_log(
-            args.log,
-            (
-                "SHINU_USER_SHELL_EXIT_STATUS=0",
-                "SHINU_IPC_WAIT_WAKEUP_OK",
-                "SHINU_TTY_UNRELATED_WAKE_OK",
-                "SHINU_SHELL_READY",
-            ),
-            args.timeout,
-        )
-
-        def read_recovery_tasks() -> str:
-            count = args.log.read_text(errors="replace").count("SHINU_SHELL_TASKS_END")
-            type_text(stream, "tasks")
-            press_key(stream, "ret")
-            wait_for_occurrences(args.log, "SHINU_SHELL_TASKS_END", count + 1, args.timeout)
-            return latest_task_table(args.log)
-
-        task_table = ""
-        for _ in range(30):
-            task_table = read_recovery_tasks()
-            pending_visible = f"PID {pending_pid}" in task_table
-            orphan_visible = f"PID {orphan_pid}" in task_table
-            kernel_visible = "KERNEL" in task_table
-            if not pending_visible and orphan_visible and kernel_visible:
-                break
-            time.sleep(0.1)
-        else:
-            raise RuntimeError(
-                "recovery shell task table did not converge: "
-                f"pending PID {pending_pid} visible={pending_visible}, "
-                f"orphan PID {orphan_pid} visible={orphan_visible}, "
-                f"kernel tasks visible={kernel_visible}; table={task_table!r}"
-            )
-
-        type_text(stream, f"kill {orphan_pid}")
-        press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_SHELL_KILL_OK",), args.timeout)
-        for _ in range(30):
-            task_table = read_recovery_tasks()
-            if f"PID {orphan_pid}" not in task_table:
-                break
-            time.sleep(0.1)
-        else:
-            raise RuntimeError("recovery shell termination did not reap the detached user process")
-
     # Exercise the ring-3 event service through real PS/2 IRQ delivery.
     status_count = args.log.read_text(errors="replace").count("exit status: 0")
     type_text(stream, "test input-service-selftest")
@@ -1115,6 +1067,55 @@ def main() -> int:
 
     wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
     wait_for_log(args.log, ("shinu$ ",), args.timeout)
+
+        type_text(stream, "exit")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_USER_SHELL_EXIT_STATUS=0",
+                "SHINU_IPC_WAIT_WAKEUP_OK",
+                "SHINU_TTY_UNRELATED_WAKE_OK",
+                "SHINU_SHELL_READY",
+            ),
+            args.timeout,
+        )
+
+        def read_recovery_tasks() -> str:
+            count = args.log.read_text(errors="replace").count("SHINU_SHELL_TASKS_END")
+            type_text(stream, "tasks")
+            press_key(stream, "ret")
+            wait_for_occurrences(args.log, "SHINU_SHELL_TASKS_END", count + 1, args.timeout)
+            return latest_task_table(args.log)
+
+        task_table = ""
+        for _ in range(30):
+            task_table = read_recovery_tasks()
+            pending_visible = f"PID {pending_pid}" in task_table
+            orphan_visible = f"PID {orphan_pid}" in task_table
+            kernel_visible = "KERNEL" in task_table
+            if not pending_visible and orphan_visible and kernel_visible:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(
+                "recovery shell task table did not converge: "
+                f"pending PID {pending_pid} visible={pending_visible}, "
+                f"orphan PID {orphan_pid} visible={orphan_visible}, "
+                f"kernel tasks visible={kernel_visible}; table={task_table!r}"
+            )
+
+        type_text(stream, f"kill {orphan_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_SHELL_KILL_OK",), args.timeout)
+        for _ in range(30):
+            task_table = read_recovery_tasks()
+            if f"PID {orphan_pid}" not in task_table:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("recovery shell termination did not reap the detached user process")
+
 
     final_log = args.log.read_text(errors="replace")
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
