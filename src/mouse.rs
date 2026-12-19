@@ -162,9 +162,8 @@ pub fn handle_interrupt() -> bool {
             let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
             if let PacketResult::Complete(packet) = result {
                 PACKET_COUNT.fetch_add(1, Ordering::Relaxed);
-                let _ = crate::input::publish_pointer(
-                    packet.delta_x, packet.delta_y, packet.buttons,
-                );
+                let _ =
+                    crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
                 return true;
             }
         }
