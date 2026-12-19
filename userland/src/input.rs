@@ -15,7 +15,7 @@ pub use input_abi::{
 pub fn info() -> Result<InputInfo, i64> {
     let mut output = InputInfo::default();
     let result = syscall4(
-        48,
+        input_abi::SYSCALL_INPUT_INFO,
         &mut output as *mut InputInfo as u64,
         core::mem::size_of::<InputInfo>() as u64,
         INPUT_ABI_VERSION as u64,
@@ -38,7 +38,7 @@ pub fn read_event(nonblocking: bool) -> Result<InputEvent, i64> {
     let mut output = InputEvent::default();
     let flags = if nonblocking { INPUT_READ_NONBLOCK } else { 0 };
     let result = syscall4(
-        49,
+        input_abi::SYSCALL_INPUT_READ_EVENT,
         &mut output as *mut InputEvent as u64,
         core::mem::size_of::<InputEvent>() as u64,
         flags,
@@ -58,5 +58,5 @@ pub fn read_event(nonblocking: bool) -> Result<InputEvent, i64> {
 /// Transfers focus to the caller itself or one of its live direct children.
 /// Passing zero revokes application focus and returns input to the TTY.
 pub fn set_focus(process_id: u64) -> i64 {
-    syscall4(50, process_id, 0, 0, 0)
+    syscall4(input_abi::SYSCALL_INPUT_SET_FOCUS, process_id, 0, 0, 0)
 }
