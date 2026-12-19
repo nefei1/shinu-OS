@@ -18,7 +18,9 @@ impl QueueCriticalSection {
         unsafe {
             core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags);
         }
-        Self { restore_interrupts: flags & (1 << 9) != 0 }
+        Self {
+            restore_interrupts: flags & (1 << 9) != 0,
+        }
     }
 }
 
@@ -26,7 +28,9 @@ impl QueueCriticalSection {
 impl Drop for QueueCriticalSection {
     fn drop(&mut self) {
         if self.restore_interrupts {
-            unsafe { core::arch::asm!("sti", options(nomem, nostack)); }
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
         }
     }
 }
@@ -36,7 +40,9 @@ struct QueueCriticalSection;
 
 #[cfg(not(target_os = "none"))]
 impl QueueCriticalSection {
-    fn new() -> Self { Self }
+    fn new() -> Self {
+        Self
+    }
 }
 
 /// A fixed-capacity SPSC queue. Each device queue has one BSP IRQ producer and
@@ -69,7 +75,9 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         }
         // SAFETY: the single producer owns the unpublished slot until head is
         // advanced with Release ordering.
-        unsafe { (*self.slots.get())[head % N].write(value); }
+        unsafe {
+            (*self.slots.get())[head % N].write(value);
+        }
         self.head.store(head.wrapping_add(1), Ordering::Release);
         true
     }
@@ -88,7 +96,9 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         let _critical_section = QueueCriticalSection::new();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail == head { return None; }
+        if tail == head {
+            return None;
+        }
         // SAFETY: Acquire observes an initialized slot. T: Copy and the
         // unchanged tail prevents the producer from reusing this slot.
         Some(unsafe { (*self.slots.get())[tail % N].assume_init() })
@@ -101,8 +111,12 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         let head = self.head.load(Ordering::Acquire);
         let count = head.wrapping_sub(tail).min(N);
         for _ in 0..count {
-            let Some(value) = self.peek() else { break; };
-            if !predicate(value) { break; }
+            let Some(value) = self.peek() else {
+                break;
+            };
+            if !predicate(value) {
+                break;
+            }
             let _ = self.pop();
         }
     }
@@ -111,7 +125,9 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         let _critical_section = QueueCriticalSection::new();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail == head { return None; }
+        if tail == head {
+            return None;
+        }
         // SAFETY: Acquire observes the producer's initialized slot; this is
         // the only consumer and advances tail after copying it.
         let value = unsafe { (*self.slots.get())[tail % N].assume_init_read() };
@@ -124,9 +140,11 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
     }
 
     pub fn record_drop(&self) {
-        let _ = self.dropped.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-            Some(value.saturating_add(1))
-        });
+        let _ = self
+            .dropped
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                Some(value.saturating_add(1))
+            });
     }
 
     pub fn dropped(&self) -> usize {
@@ -239,7 +257,6 @@ pub enum KeyCode {
     Delete,
 }
 
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyState {
     Pressed,
@@ -255,7 +272,9 @@ impl Modifiers {
     pub const ALT: u8 = abi::INPUT_MODIFIER_ALT;
     pub const CAPS_LOCK: u8 = abi::INPUT_MODIFIER_CAPS_LOCK;
 
-    pub const fn contains(self, flag: u8) -> bool { self.0 & flag != 0 }
+    pub const fn contains(self, flag: u8) -> bool {
+        self.0 & flag != 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -342,11 +361,16 @@ pub const fn bsp_irq_destination(local_apic_id: u8) -> u32 {
 pub fn focus_snapshot() -> (u64, u64) {
     loop {
         let before = FOCUS_SEQUENCE.load(Ordering::Acquire);
-        if before & 1 != 0 { core::hint::spin_loop(); continue; }
+        if before & 1 != 0 {
+            core::hint::spin_loop();
+            continue;
+        }
         let owner = FOCUS_OWNER.load(Ordering::Relaxed);
         let generation = FOCUS_GENERATION.load(Ordering::Relaxed);
         let after = FOCUS_SEQUENCE.load(Ordering::Acquire);
-        if before == after { return (owner, generation); }
+        if before == after {
+            return (owner, generation);
+        }
     }
 }
 
@@ -354,13 +378,27 @@ pub fn focus_snapshot() -> (u64, u64) {
 /// the kernel lock; the sequence counter protects BSP IRQ publication snapshots.
 pub fn set_focus(owner: u64) -> bool {
     let (current_owner, current_generation) = focus_snapshot();
-    if current_owner == owner { return false; }
+    if current_owner == owner {
+        return false;
+    }
 
     let sequence = loop {
         let value = FOCUS_SEQUENCE.load(Ordering::Acquire);
-        if value & 1 != 0 { core::hint::spin_loop(); continue; }
-        if FOCUS_SEQUENCE.compare_exchange(value, value.wrapping_add(1),
-            Ordering::AcqRel, Ordering::Acquire).is_ok() { break value; }
+        if value & 1 != 0 {
+            core::hint::spin_loop();
+            continue;
+        }
+        if FOCUS_SEQUENCE
+            .compare_exchange(
+                value,
+                value.wrapping_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            break value;
+        }
     };
     FOCUS_OWNER.store(owner, Ordering::Relaxed);
     FOCUS_GENERATION.store(current_generation.saturating_add(1), Ordering::Relaxed);
@@ -417,38 +455,53 @@ pub fn pointer_available() -> bool {
 }
 
 pub fn set_display_size(width: usize, height: usize) {
-    if width == 0 || height == 0 { return; }
+    if width == 0 || height == 0 {
+        return;
+    }
     DISPLAY_WIDTH.store(width, Ordering::Release);
     DISPLAY_HEIGHT.store(height, Ordering::Release);
     POINTER_X.store((width / 2).min(i32::MAX as usize) as i32, Ordering::Release);
-    POINTER_Y.store((height / 2).min(i32::MAX as usize) as i32, Ordering::Release);
+    POINTER_Y.store(
+        (height / 2).min(i32::MAX as usize) as i32,
+        Ordering::Release,
+    );
 }
 
 pub fn pointer_snapshot() -> PointerSnapshot {
     loop {
         let before = POINTER_STATE_SEQUENCE.load(Ordering::Acquire);
-        if before & 1 != 0 { core::hint::spin_loop(); continue; }
+        if before & 1 != 0 {
+            core::hint::spin_loop();
+            continue;
+        }
         let snapshot = PointerSnapshot {
             x: POINTER_X.load(Ordering::Relaxed),
             y: POINTER_Y.load(Ordering::Relaxed),
             buttons: POINTER_BUTTONS.load(Ordering::Relaxed),
         };
         let after = POINTER_STATE_SEQUENCE.load(Ordering::Acquire);
-        if before == after { return snapshot; }
+        if before == after {
+            return snapshot;
+        }
     }
 }
 
 fn key_state_snapshot() -> ([u64; 2], u8) {
     loop {
         let before = KEY_STATE_SEQUENCE.load(Ordering::Acquire);
-        if before & 1 != 0 { core::hint::spin_loop(); continue; }
+        if before & 1 != 0 {
+            core::hint::spin_loop();
+            continue;
+        }
         let keys = [
             KEY_DOWN[0].load(Ordering::Relaxed),
             KEY_DOWN[1].load(Ordering::Relaxed),
         ];
         let modifiers = MODIFIER_STATE.load(Ordering::Relaxed);
         let after = KEY_STATE_SEQUENCE.load(Ordering::Acquire);
-        if before == after { return (keys, modifiers); }
+        if before == after {
+            return (keys, modifiers);
+        }
     }
 }
 
@@ -470,7 +523,11 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
     KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
-    let queued = QueuedKeyEvent { event, sequence, focus_generation };
+    let queued = QueuedKeyEvent {
+        event,
+        sequence,
+        focus_generation,
+    };
     let published = KEY_EVENTS.try_push(queued);
     note_published_sequence(sequence);
     if !published {
@@ -483,8 +540,12 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
 pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     let width = DISPLAY_WIDTH.load(Ordering::Acquire);
     let height = DISPLAY_HEIGHT.load(Ordering::Acquire);
-    let mut x = POINTER_X.load(Ordering::Relaxed).saturating_add(i32::from(delta_x));
-    let mut y = POINTER_Y.load(Ordering::Relaxed).saturating_add(i32::from(delta_y));
+    let mut x = POINTER_X
+        .load(Ordering::Relaxed)
+        .saturating_add(i32::from(delta_x));
+    let mut y = POINTER_Y
+        .load(Ordering::Relaxed)
+        .saturating_add(i32::from(delta_y));
     if width != 0 {
         x = x.clamp(0, width.saturating_sub(1).min(i32::MAX as usize) as i32);
     }
@@ -501,7 +562,13 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     let (_, modifiers) = key_state_snapshot();
     let sequence = next_sequence();
     let queued = QueuedPointerEvent {
-        event: PointerEvent { delta_x, delta_y, x, y, buttons: buttons & 0x07 },
+        event: PointerEvent {
+            delta_x,
+            delta_y,
+            x,
+            y,
+            buttons: buttons & 0x07,
+        },
         modifiers,
         sequence,
         focus_generation,
@@ -541,7 +608,9 @@ fn pop_next_event<const K: usize, const P: usize>(
             NextQueuedEvent::Key(event) => event.focus_generation,
             NextQueuedEvent::Pointer(event) => event.focus_generation,
         };
-        if generation == current_generation { return Some(next); }
+        if generation == current_generation {
+            return Some(next);
+        }
     }
 }
 
@@ -550,7 +619,9 @@ fn key_event_to_abi(queued: QueuedKeyEvent) -> abi::InputEvent {
         KeyState::Pressed => abi::INPUT_EVENT_PRESSED,
         KeyState::Released => abi::INPUT_EVENT_RELEASED,
     };
-    if queued.event.repeat { flags |= abi::INPUT_EVENT_REPEAT; }
+    if queued.event.repeat {
+        flags |= abi::INPUT_EVENT_REPEAT;
+    }
     let pointer = pointer_snapshot();
     abi::InputEvent {
         version: abi::INPUT_ABI_VERSION,
@@ -587,9 +658,14 @@ fn pointer_event_to_abi(queued: QueuedPointerEvent) -> abi::InputEvent {
 }
 
 fn dropped_since_baseline() -> usize {
-    KEY_EVENTS.dropped().saturating_sub(KEY_DROPPED_BASELINE.load(Ordering::Acquire))
-        .saturating_add(POINTER_EVENTS.dropped()
-            .saturating_sub(POINTER_DROPPED_BASELINE.load(Ordering::Acquire)))
+    KEY_EVENTS
+        .dropped()
+        .saturating_sub(KEY_DROPPED_BASELINE.load(Ordering::Acquire))
+        .saturating_add(
+            POINTER_EVENTS
+                .dropped()
+                .saturating_sub(POINTER_DROPPED_BASELINE.load(Ordering::Acquire)),
+        )
 }
 
 pub fn read_event(caller_process_id: u64) -> Result<Option<abi::InputEvent>, InputReadError> {
@@ -617,25 +693,33 @@ pub fn read_event(caller_process_id: u64) -> Result<Option<abi::InputEvent>, Inp
         return Err(InputReadError::Overflow);
     }
 
-    Ok(match pop_next_event(&KEY_EVENTS, &POINTER_EVENTS, generation) {
-        Some(NextQueuedEvent::Key(event)) => Some(key_event_to_abi(event)),
-        Some(NextQueuedEvent::Pointer(event)) => Some(pointer_event_to_abi(event)),
-        None => None,
-    })
+    Ok(
+        match pop_next_event(&KEY_EVENTS, &POINTER_EVENTS, generation) {
+            Some(NextQueuedEvent::Key(event)) => Some(key_event_to_abi(event)),
+            Some(NextQueuedEvent::Pointer(event)) => Some(pointer_event_to_abi(event)),
+            None => None,
+        },
+    )
 }
 
 /// Predicate used by the scheduler's lost-wakeup-safe input wait protocol.
 pub fn read_ready(caller_process_id: u64) -> bool {
     let (owner, generation) = focus_snapshot();
-    if caller_process_id == 0 || owner != caller_process_id
+    if caller_process_id == 0
+        || owner != caller_process_id
         || (!keyboard_available() && !pointer_available())
         || dropped_since_baseline() != 0
     {
         return true;
     }
-    KEY_EVENTS.peek().is_some_and(|event| event.focus_generation == generation)
-        || POINTER_EVENTS.peek().is_some_and(|event| event.focus_generation == generation)
-        || !KEY_EVENTS.is_empty() || !POINTER_EVENTS.is_empty()
+    KEY_EVENTS
+        .peek()
+        .is_some_and(|event| event.focus_generation == generation)
+        || POINTER_EVENTS
+            .peek()
+            .is_some_and(|event| event.focus_generation == generation)
+        || !KEY_EVENTS.is_empty()
+        || !POINTER_EVENTS.is_empty()
 }
 
 /// Non-focused processes receive capability flags only; global key/pointer
@@ -646,8 +730,15 @@ pub fn info(caller_process_id: u64) -> abi::InputInfo {
     let mut output = abi::InputInfo {
         version: abi::INPUT_ABI_VERSION,
         size: core::mem::size_of::<abi::InputInfo>() as u32,
-        capabilities: (if keyboard_available() { abi::INPUT_CAPABILITY_KEYBOARD } else { 0 })
-            | (if pointer_available() { abi::INPUT_CAPABILITY_POINTER } else { 0 }),
+        capabilities: (if keyboard_available() {
+            abi::INPUT_CAPABILITY_KEYBOARD
+        } else {
+            0
+        }) | (if pointer_available() {
+            abi::INPUT_CAPABILITY_POINTER
+        } else {
+            0
+        }),
         ..abi::InputInfo::default()
     };
     if focused {
@@ -705,7 +796,10 @@ mod tests {
 
     #[test]
     fn queue_readiness_tracks_cross_cpu_publication_and_consumption() {
-        use std::{sync::{Arc, atomic::AtomicBool}, thread};
+        use std::{
+            sync::{Arc, atomic::AtomicBool},
+            thread,
+        };
         const EVENTS: usize = 50_000;
         let queue = Arc::new(SpscQueue::<usize, 8>::new());
         let producer_done = Arc::new(AtomicBool::new(false));
@@ -713,14 +807,18 @@ mod tests {
         let producer_done_flag = Arc::clone(&producer_done);
         let producer = thread::spawn(move || {
             for event in 0..EVENTS {
-                while !producer_queue.push(event) { thread::yield_now(); }
+                while !producer_queue.push(event) {
+                    thread::yield_now();
+                }
             }
             producer_done_flag.store(true, Ordering::Release);
         });
         let mut expected = 0;
         loop {
             if queue.is_empty() {
-                if producer_done.load(Ordering::Acquire) { break; }
+                if producer_done.load(Ordering::Acquire) {
+                    break;
+                }
                 thread::yield_now();
                 continue;
             }
@@ -737,18 +835,51 @@ mod tests {
         let keys = SpscQueue::<QueuedKeyEvent, 4>::new();
         let pointers = SpscQueue::<QueuedPointerEvent, 4>::new();
         let key = KeyEvent {
-            code: KeyCode::A, state: KeyState::Pressed, modifiers: Modifiers(0),
-            character: Some(b'a'), repeat: false,
+            code: KeyCode::A,
+            state: KeyState::Pressed,
+            modifiers: Modifiers(0),
+            character: Some(b'a'),
+            repeat: false,
         };
-        let pointer = PointerEvent { delta_x: 1, delta_y: 2, x: 3, y: 4, buttons: 1 };
-        assert!(keys.push(QueuedKeyEvent { event: key, sequence: 2, focus_generation: 7 }));
-        assert!(keys.push(QueuedKeyEvent { event: key, sequence: 4, focus_generation: 6 }));
-        assert!(pointers.push(QueuedPointerEvent { event: pointer, modifiers: 0, sequence: 1, focus_generation: 7 }));
-        assert!(pointers.push(QueuedPointerEvent { event: pointer, modifiers: 0, sequence: 3, focus_generation: 7 }));
+        let pointer = PointerEvent {
+            delta_x: 1,
+            delta_y: 2,
+            x: 3,
+            y: 4,
+            buttons: 1,
+        };
+        assert!(keys.push(QueuedKeyEvent {
+            event: key,
+            sequence: 2,
+            focus_generation: 7
+        }));
+        assert!(keys.push(QueuedKeyEvent {
+            event: key,
+            sequence: 4,
+            focus_generation: 6
+        }));
+        assert!(pointers.push(QueuedPointerEvent {
+            event: pointer,
+            modifiers: 0,
+            sequence: 1,
+            focus_generation: 7
+        }));
+        assert!(pointers.push(QueuedPointerEvent {
+            event: pointer,
+            modifiers: 0,
+            sequence: 3,
+            focus_generation: 7
+        }));
 
-        assert!(matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Pointer(e)) if e.sequence == 1));
-        assert!(matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Key(e)) if e.sequence == 2));
-        assert!(matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Pointer(e)) if e.sequence == 3));
+        assert!(
+            matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Pointer(e)) if e.sequence == 1)
+        );
+        assert!(
+            matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Key(e)) if e.sequence == 2)
+        );
+        assert!(
+            matches!(pop_next_event(&keys, &pointers, 7), Some(NextQueuedEvent::Pointer(e)) if e.sequence == 3)
+        );
         assert_eq!(pop_next_event(&keys, &pointers, 7), None);
         assert!(keys.is_empty());
     }
@@ -757,14 +888,21 @@ mod tests {
     fn keyboard_state_and_event_flags_are_represented_in_the_abi() {
         let queued = QueuedKeyEvent {
             event: KeyEvent {
-                code: KeyCode::A, state: KeyState::Pressed, modifiers: Modifiers(Modifiers::SHIFT),
-                character: Some(b'A'), repeat: true,
+                code: KeyCode::A,
+                state: KeyState::Pressed,
+                modifiers: Modifiers(Modifiers::SHIFT),
+                character: Some(b'A'),
+                repeat: true,
             },
-            sequence: 42, focus_generation: 9,
+            sequence: 42,
+            focus_generation: 9,
         };
         let event = key_event_to_abi(queued);
         assert_eq!(event.kind, abi::INPUT_EVENT_KEY);
-        assert_eq!(event.flags, abi::INPUT_EVENT_PRESSED | abi::INPUT_EVENT_REPEAT);
+        assert_eq!(
+            event.flags,
+            abi::INPUT_EVENT_PRESSED | abi::INPUT_EVENT_REPEAT
+        );
         assert_eq!(event.key_code, KeyCode::A as u16);
         assert_eq!(event.ascii, b'A');
         assert_eq!(event.sequence, 42);
