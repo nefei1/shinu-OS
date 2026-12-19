@@ -3942,7 +3942,7 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     use shinu_userland::input::{
         self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
     };
-    let event = match self::read_event(false) {
+    let event = match input::read_event(false) {
         Ok(event) => event,
         Err(_) => return 301,
     };
@@ -3963,7 +3963,7 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     if shinu_userland::sleep_millis(2_000) < 0 {
         return 305;
     }
-    if self::read_event(true) != Err(-13) {
+    if input::read_event(true) != Err(-13) {
         return 306;
     }
     if shinu_userland::ipc_send(parent_pid, b"revoked") != 7 {
@@ -3980,7 +3980,7 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
     if process_id <= 0 || shinu_userland::ipc_allow(parent_pid) != 0 {
         return 311;
     }
-    if self::read_event(true) != Err(-13)
+    if input::read_event(true) != Err(-13)
         || shinu_userland::ipc_send(parent_pid, b"denied") != 6
     {
         return 312;
@@ -3994,7 +3994,7 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
     }
     let previous_generation = u64::from_le_bytes(previous_generation);
     let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\\n");
-    let event = match self::read_event(false) {
+    let event = match input::read_event(false) {
         Ok(event) => event,
         Err(_) => return 314,
     };
