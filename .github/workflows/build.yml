@@ -178,7 +178,7 @@ jobs:
       - name: Check formatting of new Rust modules
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
-            src/path.rs src/graphics.rs src/main.rs src/display.rs abi/display.rs userland/src/graphics.rs \
+            src/path.rs src/graphics.rs src/main.rs src/display.rs abi/display.rs userland/src/graphics.rs tools/display-tests/src/lib.rs \
             src/power.rs src/storage_sync_policy.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
             src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
@@ -207,6 +207,9 @@ jobs:
 
       - name: Test framebuffer graphics primitives
         run: cargo +nightly-2026-06-07 test --manifest-path tools/graphics-tests/Cargo.toml
+
+      - name: Test kernel display coordinator, composition, quotas, and teardown
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/display-tests/Cargo.toml
 
       - name: Test normalized input subsystem
         run: cargo +nightly-2026-06-07 test --manifest-path tools/input-tests/Cargo.toml
