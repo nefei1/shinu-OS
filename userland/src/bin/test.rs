@@ -4055,13 +4055,13 @@ fn run_input_focus_switch_self_test() -> bool {
     write_pid_argument(parent_pid as u64, &mut parent_argument);
 
     let child_one_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"input-focus-child-one\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"input-focus-child-one\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let child_two_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"input-focus-child-two\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"input-focus-child-two\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let child_one = shinu_userland::spawn(b"/bin/test.elf", &child_one_arguments);
@@ -4241,8 +4241,8 @@ fn run_input_service_self_test() -> i64 {
     }
 
     let child_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"input-nonfocused-child\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"input-nonfocused-child\0".as_ptr(),
     ];
     let child_pid = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
     if child_pid <= 0 { return 279; }
