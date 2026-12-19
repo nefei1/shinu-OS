@@ -3474,11 +3474,20 @@ fn power_probe_child() -> i64 {
 }
 
 fn display_foreign_child(handle: u64) -> i64 {
+    // The parent already owns its per-process maximum. A different process
+    // must still be able to use its own independent quota.
+    let owned = match shinu_userland::display_surface_create(1, 1, 0, 0) {
+        Ok(handle) => handle,
+        Err(error) => return error,
+    };
+    if shinu_userland::display_surface_destroy(owned) != 0 {
+        return 299;
+    }
     if shinu_userland::display_surface_destroy(handle) == -13 {
-        let _ = write_all(STDOUT, b"SHINU_DISPLAY_FOREIGN_HANDLE_DENIED\n");
+        let _ = write_all(STDOUT, b"SHINU_DISPLAY_FOREIGN_HANDLE_DENIED\\n");
         0
     } else {
-        let _ = write_all(STDERR, b"SHINU_DISPLAY_FOREIGN_HANDLE_ACCEPTED\n");
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_FOREIGN_HANDLE_ACCEPTED\\n");
         263
     }
 }
