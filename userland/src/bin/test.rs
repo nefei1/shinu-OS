@@ -2891,6 +2891,10 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
+    if argc == 3 && argument_equals(arguments[1], b"display-surface-child") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(275); };
+        return Some(display_termination_child(parent_pid));
+    }
     if argc == 2 && argument_equals(arguments[1], b"background-quick") {
         let _ = write_all(STDOUT, b"SHINU_BACKGROUND_QUICK_OK\n");
         let _ = write_all(STDERR, b"SHINU_BACKGROUND_STDERR_OK\n");
@@ -3471,6 +3475,19 @@ fn display_foreign_child(handle: u64) -> i64 {
     }
 }
 
+fn display_termination_child(parent_pid: u64) -> i64 {
+    let mut surface = match shinu_userland::graphics::Surface::create(16, 16, 150, 130) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    surface.canvas_mut().clear(0x0000_00FF);
+    if let Err(error) = surface.present() { return error; }
+    if !process_supervision_notify_parent(parent_pid, b"D") { return 270; }
+    loop {
+        if shinu_userland::sleep_millis(1_000) < 0 { return 271; }
+    }
+}
+
 fn display_self_test() -> i64 {
     if raw_syscall(44, 0, 40) != -14 || raw_syscall(46, 0, 0) != -14 {
         let _ = write_all(STDERR, b"SHINU_DISPLAY_INVALID_POINTER_ACCEPTED\n");
@@ -3541,6 +3558,23 @@ fn display_self_test() -> i64 {
 
     if let Err(error) = bottom.destroy() { return error; }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_CONSOLE\n");
+
+    let parent_pid = shinu_userland::getpid() as u64;
+    let child = process_supervision_spawn(
+        b"display-surface-child\\0", Some(parent_pid), None, None,
+    );
+    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
+        || !process_supervision_wait_marker(child as u64, b'D') {
+        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
+        return 272;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE\\n");
+    if shinu_userland::terminate_child(child as u64) != 0 { return 273; }
+    let mut child_status = 0i64;
+    if shinu_userland::wait(child as u64, &mut child_status) != 0 || child_status != -125 {
+        return 274;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\\n");
     0
 }
 
