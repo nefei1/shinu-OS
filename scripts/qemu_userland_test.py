@@ -438,6 +438,15 @@ def main() -> int:
         termination_restored_path = args.log.parent / "display-termination-restored.ppm"
         capture_screen(stream, termination_restored_path)
         assert_screen_pixel(termination_restored_path, width - 16, height - 16, (11, 16, 30))
+
+        wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
+        fault_visible_path = args.log.parent / "display-fault-visible.ppm"
+        capture_screen(stream, fault_visible_path)
+        assert_screen_pixel(fault_visible_path, width - 16, height - 16, (255, 0, 255))
+        wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
+        fault_restored_path = args.log.parent / "display-fault-restored.ppm"
+        capture_screen(stream, fault_restored_path)
+        assert_screen_pixel(fault_restored_path, width - 16, height - 16, (11, 16, 30))
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
