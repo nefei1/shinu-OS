@@ -75,6 +75,10 @@ If no supported input device is available, event reads return `-ENODEV`. Pointer
 - The BSP/SPSC producer invariant becomes an explicit architectural constraint that must be verified.
 - The first ABI is ASCII-oriented and PS/2-backed in implementation; it does not promise Unicode input, international layouts, USB HID, touch, or window-level focus.
 
+## Implementation status
+
+Implementation is in progress on feature branch `input-event-service-design`. The branch now contains the versioned ABI, kernel event ingress and focus policy, syscalls, userland wrappers, foreground-shell focus handoff, and QEMU integration coverage for keyboard/pointer delivery, queue overflow, sibling focus transfer, stale-generation filtering, blocked-reader wakeup, and focus restoration. The acceptance status remains **proposed** until the host and QEMU/OVMF suites run successfully and the resulting evidence is reviewed.
+
 ## Verification required before acceptance
 
 - Host tests for ABI layout, event sequence merge, focus-generation snapshots, stale-event rejection, direct-child authorization, process-exit restoration, overflow reporting/state recovery, key/modifier snapshots, pointer state, and absent devices.
