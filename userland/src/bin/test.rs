@@ -3938,6 +3938,232 @@ fn display_self_test() -> i64 {
     0
 }
 
+fn input_nonfocused_child_self_test() -> i64 {
+    let process_id = shinu_userland::getpid();
+    if process_id <= 0 { return 271; }
+    let info = match shinu_userland::input::info() {
+        Ok(info) => info,
+        Err(_) => return 272,
+    };
+    if info.flags & shinu_userland::input::INPUT_INFO_FOCUSED != 0
+        || info.key_down != [0; 2]
+        || info.pointer_x != 0
+        || info.pointer_y != 0
+    {
+        return 273;
+    }
+    if shinu_userland::input::read_event(true) != Err(-13)
+        || shinu_userland::input::set_focus(0) != -13
+        || shinu_userland::input::set_focus(process_id as u64) != -13
+    {
+        return 274;
+    }
+    0
+}
+
+fn run_input_service_self_test() -> i64 {
+    use shinu_userland::input::{
+        self, InputKeyCode, INPUT_CAPABILITY_KEYBOARD, INPUT_CAPABILITY_POINTER,
+        INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_RELEASED,
+        INPUT_EVENT_REPEAT, INPUT_INFO_FOCUSED, INPUT_MODIFIER_SHIFT,
+    };
+
+    let process_id = shinu_userland::getpid();
+    if process_id <= 0 { return 275; }
+    let info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 276,
+    };
+    if info.flags & INPUT_INFO_FOCUSED == 0
+        || info.capabilities & INPUT_CAPABILITY_KEYBOARD == 0
+    {
+        return 277;
+    }
+
+    // The focused child cannot revoke its own focus; its direct parent owns
+    // the transfer/revocation authority.
+    if input::set_focus(0) != -13 {
+        return 278;
+    }
+
+    let child_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"input-nonfocused-child\\0".as_ptr(),
+    ];
+    let child_pid = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
+    if child_pid <= 0 { return 279; }
+    let mut child_status = -1i64;
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != 0 {
+        return 280;
+    }
+
+    let bad_user_address = 0x0000_7FFF_FFFF_D000u64;
+    let mut info_output = shinu_userland::input::InputInfo::default();
+    let mut event_output = shinu_userland::input::InputEvent::default();
+    if raw_syscall4(
+        48, bad_user_address, core::mem::size_of_val(&info_output) as u64,
+        1, 0,
+    ) != -14
+        || raw_syscall4(
+            48, &mut info_output as *mut _ as u64,
+            (core::mem::size_of_val(&info_output) - 1) as u64, 1, 0,
+        ) != -22
+        || raw_syscall4(
+            48, &mut info_output as *mut _ as u64,
+            core::mem::size_of_val(&info_output) as u64, 2, 0,
+        ) != -22
+        || raw_syscall4(
+            49, bad_user_address, core::mem::size_of_val(&event_output) as u64,
+            1, 1,
+        ) != -14
+        || raw_syscall4(
+            49, &mut event_output as *mut _ as u64,
+            (core::mem::size_of_val(&event_output) - 1) as u64, 1, 1,
+        ) != -22
+        || raw_syscall4(
+            49, &mut event_output as *mut _ as u64,
+            core::mem::size_of_val(&event_output) as u64, 1, 2,
+        ) != -22
+    {
+        return 281;
+    }
+
+    if input::read_event(true) != Err(-11) {
+        return 282;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\\n");
+
+    let mut shift_pressed = false;
+    let mut a_pressed = false;
+    let mut a_repeated = false;
+    let mut a_released = false;
+    let mut shift_released = false;
+    let mut pointer_moved = false;
+    let mut button_pressed = false;
+    let mut button_released = false;
+    let mut previous_sequence = 0u64;
+    let mut generation = None;
+    while !(shift_pressed && a_pressed && a_repeated && a_released && shift_released
+        && button_pressed && button_released
+        && (info.capabilities & INPUT_CAPABILITY_POINTER == 0 || pointer_moved))
+    {
+        let event = match input::read_event(false) {
+            Ok(event) => event,
+            Err(_) => return 283,
+        };
+        if event.sequence <= previous_sequence {
+            return 284;
+        }
+        previous_sequence = event.sequence;
+        if let Some(expected) = generation {
+            if event.focus_generation != expected { return 285; }
+        } else {
+            generation = Some(event.focus_generation);
+        }
+
+        if event.kind == INPUT_EVENT_KEY {
+            if event.key_code == InputKeyCode::LeftShift as u16
+                && event.flags & INPUT_EVENT_PRESSED != 0
+            {
+                shift_pressed = true;
+            }
+            if event.key_code == InputKeyCode::LeftShift as u16
+                && event.flags & INPUT_EVENT_RELEASED != 0
+            {
+                shift_released = true;
+            }
+            if event.key_code == InputKeyCode::A as u16
+                && event.flags & INPUT_EVENT_PRESSED != 0
+                && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                && event.ascii == b'A'
+            {
+                a_pressed = true;
+            }
+            if event.key_code == InputKeyCode::A as u16
+                && event.flags & INPUT_EVENT_REPEAT != 0
+            {
+                a_repeated = true;
+            }
+            if event.key_code == InputKeyCode::A as u16
+                && event.flags & INPUT_EVENT_RELEASED != 0
+            {
+                a_released = true;
+            }
+        } else if event.kind == INPUT_EVENT_POINTER {
+            if event.delta_x != 0 || event.delta_y != 0 {
+                pointer_moved = true;
+            }
+            if event.buttons & 1 != 0 {
+                button_pressed = true;
+            } else if button_pressed {
+                button_released = true;
+            }
+        } else {
+            return 286;
+        }
+    }
+
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\\n");
+    if info.capabilities & INPUT_CAPABILITY_POINTER != 0 && !pointer_moved {
+        return 287;
+    }
+
+    // Leave the focused process asleep while QMP fills the bounded event
+    // queues. The key snapshot must still reflect the final release even if
+    // that release itself is dropped from the queue.
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\\n");
+    if shinu_userland::sleep_millis(2_000) < 0 {
+        return 288;
+    }
+    let overflow_info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 289,
+    };
+    if overflow_info.dropped_events == 0 {
+        return 290;
+    }
+    if input::read_event(true) != Err(-75) {
+        return 291;
+    }
+    let resynchronized = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 292,
+    };
+    let a_mask = 1u64 << (InputKeyCode::A as u16 % 64);
+    if resynchronized.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
+        || resynchronized.modifiers & INPUT_MODIFIER_SHIFT != 0
+    {
+        return 293;
+    }
+
+    let mut drained = 0usize;
+    loop {
+        match input::read_event(true) {
+            Ok(event) => {
+                if event.sequence <= previous_sequence {
+                    return 294;
+                }
+                previous_sequence = event.sequence;
+                drained += 1;
+                if drained > 128 { return 295; }
+            }
+            Err(-11) => break,
+            _ => return 296,
+        }
+    }
+    let final_info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 297,
+    };
+    if final_info.dropped_events != 0
+        || final_info.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
+    {
+        return 298;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\\n");
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -3950,6 +4176,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"input-service-selftest") {
+            return run_input_service_self_test();
+        }
+        if argument_equals(arguments[1], b"input-nonfocused-child") {
+            return input_nonfocused_child_self_test();
+        }
         if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
         if argument_equals(arguments[1], b"display-no-device-selftest") {
             return display_no_device_self_test();
