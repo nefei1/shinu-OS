@@ -3484,10 +3484,10 @@ fn display_foreign_child(handle: u64) -> i64 {
         return 299;
     }
     if shinu_userland::display_surface_destroy(handle) == -13 {
-        let _ = write_all(STDOUT, b"SHINU_DISPLAY_FOREIGN_HANDLE_DENIED\\n");
+        let _ = write_all(STDOUT, b"SHINU_DISPLAY_FOREIGN_HANDLE_DENIED\n");
         0
     } else {
-        let _ = write_all(STDERR, b"SHINU_DISPLAY_FOREIGN_HANDLE_ACCEPTED\\n");
+        let _ = write_all(STDERR, b"SHINU_DISPLAY_FOREIGN_HANDLE_ACCEPTED\n");
         263
     }
 }
