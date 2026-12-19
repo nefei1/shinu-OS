@@ -3,7 +3,7 @@ extern crate alloc;
 mod graphics {
     use alloc::vec::Vec;
 
-    pub(crate) const FRAMEBUFFER_RGB: u32 = 1;
+    pub(crate) const FRAMEBUFFER_RGB: u8 = 1;
 
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Rect {
@@ -30,21 +30,23 @@ mod graphics {
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn new(
             address: *mut u8,
-            width: usize,
-            height: usize,
-            _pitch: usize,
-            _bits_per_pixel: u8,
-            _format: u32,
-            _red_position: u8,
+            width: u64,
+            height: u64,
+            _pitch: u64,
+            _bits_per_pixel: u16,
+            _format: u8,
             _red_size: u8,
-            _green_position: u8,
+            _red_position: u8,
             _green_size: u8,
-            _blue_position: u8,
+            _green_position: u8,
             _blue_size: u8,
+            _blue_position: u8,
         ) -> Result<Self, VideoError> {
             if address.is_null() || width == 0 || height == 0 {
                 return Err(VideoError::InvalidDimensions);
             }
+            let width = usize::try_from(width).map_err(|_| VideoError::InvalidDimensions)?;
+            let height = usize::try_from(height).map_err(|_| VideoError::InvalidDimensions)?;
             Ok(Self { address, width, height })
         }
     }
