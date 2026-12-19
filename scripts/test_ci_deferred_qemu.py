@@ -29,6 +29,14 @@ class DeferredQemuSelectionTests(unittest.TestCase):
         self.assertNotIn("--run-deferred-diagnostics", result.stdout)
 
         source = (SCRIPTS / "qemu_userland_test.py").read_text()
+        for marker in (
+            "SHINU_VIRTIO_NOTIFICATION_FAILURE_RESET_RELEASE_OK",
+            "SHINU_VIRTIO_INVALID_COMPLETION_RESET_RELEASE_OK",
+            "SHINU_VIRTIO_REQUEST_FAULT_INJECTION_OK",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+
         for command in (
             'type_text(stream, "capacity")',
             'type_text(stream, "test pipe-resource-selftest")',
@@ -40,10 +48,13 @@ class DeferredQemuSelectionTests(unittest.TestCase):
     def test_virtio_fault_injection_isolated_to_dedicated_fixture(self) -> None:
         repository = SCRIPTS.parent
         dedicated_config = (repository / "limine-virtio-blk-test.conf").read_text()
+        timeout_config = (repository / "limine-virtio-fault-test.conf").read_text()
         normal_config = (repository / "limine.conf").read_text()
         main_source = (repository / "src" / "main.rs").read_text()
 
         self.assertIn("shinu.virtio-fault-injection-test=1", dedicated_config)
+        self.assertNotIn("shinu.virtio-fault-injection-test=1", timeout_config)
+        self.assertIn("shinu.virtio-request-timeout-test=1", timeout_config)
         self.assertNotIn("shinu.virtio-fault-injection-test=1", normal_config)
         self.assertIn("virtio_request_fault_injection_test_requested()", main_source)
 
