@@ -60,12 +60,11 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         }
     }
 
-    pub fn push(&self, value: T) -> bool {
+    pub fn try_push(&self, value: T) -> bool {
         let _critical_section = QueueCriticalSection::new();
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= N {
-            self.record_drop();
             return false;
         }
         // SAFETY: the single producer owns the unpublished slot until head is
@@ -73,6 +72,15 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
         unsafe { (*self.slots.get())[head % N].write(value); }
         self.head.store(head.wrapping_add(1), Ordering::Release);
         true
+    }
+
+    pub fn push(&self, value: T) -> bool {
+        if self.try_push(value) {
+            true
+        } else {
+            self.record_drop();
+            false
+        }
     }
 
     /// Copies the oldest published entry without advancing the consumer index.
@@ -116,13 +124,13 @@ impl<T: Copy, const N: usize> SpscQueue<T, N> {
     }
 
     pub fn record_drop(&self) {
-        let _ = self.dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        let _ = self.dropped.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
             Some(value.saturating_add(1))
         });
     }
 
     pub fn dropped(&self) -> usize {
-        self.dropped.load(Ordering::Relaxed)
+        self.dropped.load(Ordering::Acquire)
     }
 }
 
@@ -304,7 +312,7 @@ pub static TTY_EVENTS: SpscQueue<KeyEvent, 128> = SpscQueue::new();
 pub static POINTER_EVENTS: SpscQueue<QueuedPointerEvent, 128> = SpscQueue::new();
 
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-static DROPPED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static LATEST_PUBLISHED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static FOCUS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static FOCUS_OWNER: AtomicU64 = AtomicU64::new(0);
 static FOCUS_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -378,7 +386,7 @@ pub fn reset_keyboard_state() {
     KEY_DOWN[1].store(0, Ordering::Relaxed);
     MODIFIER_STATE.store(0, Ordering::Relaxed);
     KEY_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
-    note_dropped_sequence(NEXT_SEQUENCE.load(Ordering::Acquire).saturating_sub(1));
+    note_published_sequence(NEXT_SEQUENCE.load(Ordering::Acquire).saturating_sub(1));
     KEY_EVENTS.record_drop();
 }
 
@@ -387,7 +395,7 @@ pub fn reset_pointer_state() {
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     POINTER_BUTTONS.store(0, Ordering::Relaxed);
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
-    note_dropped_sequence(NEXT_SEQUENCE.load(Ordering::Acquire).saturating_sub(1));
+    note_published_sequence(NEXT_SEQUENCE.load(Ordering::Acquire).saturating_sub(1));
     POINTER_EVENTS.record_drop();
 }
 
@@ -447,8 +455,8 @@ fn next_sequence() -> u64 {
     NEXT_SEQUENCE.fetch_add(1, Ordering::AcqRel)
 }
 
-fn note_dropped_sequence(sequence: u64) {
-    DROPPED_SEQUENCE.fetch_max(sequence, Ordering::AcqRel);
+fn note_published_sequence(sequence: u64) {
+    LATEST_PUBLISHED_SEQUENCE.fetch_max(sequence, Ordering::AcqRel);
 }
 
 /// Publishes a normalized keyboard event and updates the authoritative key
@@ -462,7 +470,7 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
     // Publish the cutoff before the queue's drop counter becomes observable.
-    note_dropped_sequence(sequence);
+    note_published_sequence(sequence);
     KEY_EVENTS.push(QueuedKeyEvent {
         event,
         sequence,
@@ -491,7 +499,7 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     let (_, focus_generation) = focus_snapshot();
     let sequence = next_sequence();
     // Publish the cutoff before the queue's drop counter becomes observable.
-    note_dropped_sequence(sequence);
+    note_published_sequence(sequence);
     POINTER_EVENTS.push(QueuedPointerEvent {
         event: PointerEvent { delta_x, delta_y, x, y, buttons: buttons & 0x07 },
         sequence,
@@ -594,7 +602,7 @@ pub fn read_event(caller_process_id: u64) -> Result<Option<abi::InputEvent>, Inp
         // The snapshot is authoritative after overflow. Discard only the
         // prefix at or before the latest lost sequence; newer publications
         // remain available to the reader after it resynchronizes.
-        let cutoff = DROPPED_SEQUENCE.load(Ordering::Acquire);
+        let cutoff = LATEST_PUBLISHED_SEQUENCE.load(Ordering::Acquire);
         KEY_EVENTS.discard_while(|event| event.sequence <= cutoff);
         POINTER_EVENTS.discard_while(|event| event.sequence <= cutoff);
         KEY_DROPPED_BASELINE.store(key_dropped, Ordering::Release);
