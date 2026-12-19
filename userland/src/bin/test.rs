@@ -3494,6 +3494,22 @@ fn display_termination_child(parent_pid: u64) -> i64 {
     }
 }
 
+fn display_no_device_self_test() -> i64 {
+    if !matches!(shinu_userland::display_info(), Err(-19)) {
+        return 283;
+    }
+    if !matches!(shinu_userland::display_surface_create(1, 1, 0, 0), Err(-19)) {
+        return 284;
+    }
+    let pixels = [0u32; 1];
+    if shinu_userland::display_surface_present(1, &pixels, (0, 0, 1, 1)) != -19
+        || shinu_userland::display_surface_destroy(1) != -19 {
+        return 285;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_NO_DEVICE_OK\\n");
+    0
+}
+
 fn display_self_test() -> i64 {
     if raw_syscall(44, 0, 40) != -14 || raw_syscall(46, 0, 0) != -14 {
         let _ = write_all(STDERR, b"SHINU_DISPLAY_INVALID_POINTER_ACCEPTED\n");
@@ -3669,6 +3685,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     if argc == 2 {
         if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
+        if argument_equals(arguments[1], b"display-no-device-selftest") {
+            return display_no_device_self_test();
+        }
         if argument_equals(arguments[1], b"virtio-io-worker") {
             return virtio_io_worker();
         }
