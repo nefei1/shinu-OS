@@ -269,7 +269,7 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
 - AVX remains disabled until extended XSAVE state management is implemented; x2APIC is not enabled.
 - Input is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are absent.
-- There is no desktop environment, window manager, compositor, general-purpose graphical API, package manager, or userland upgrade mechanism.
+- There is no implemented desktop environment, window manager, compositor, or general-purpose graphical API. DESK-01's proposed kernel-owned display/surface contract is recorded in [ADR 0018](decisions/0018-kernel-owned-display-composition.md); it remains unimplemented pending CON-05 completion and owner acceptance.
 
 ## Architecture decision records
 
@@ -288,6 +288,7 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0013: Process-owned temporary files and VFS publication](decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [ADR 0014: Gated guest reset and shutdown](decisions/0014-gated-guest-reset-and-shutdown.md)
 - [ADR 0016: Safe UEFI power-transition lifecycle](decisions/0016-safe-uefi-power-transition-lifecycle.md)
+- [ADR 0018: Kernel-owned display composition and synchronous surface commits (proposed)](decisions/0018-kernel-owned-display-composition.md)
 - [Technical debt register](technical-debt.md)
 
 
