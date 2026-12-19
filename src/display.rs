@@ -506,8 +506,7 @@ mod tests {
         let mut allocator_called = false;
         let failed = allocate_surface_buffer_with(16, |buffer, _| {
             allocator_called = true;
-            buffer.push(0xDEAD_BEEF);
-            Err(())
+            buffer.try_reserve_exact(usize::MAX).map_err(|_| ())
         });
         assert!(allocator_called);
         assert_eq!(failed, Err(DisplayError::NoMemory));
