@@ -425,7 +425,7 @@ def main() -> int:
         composed_path = args.log.parent / "display-composed.ppm"
         width, height = capture_screen(stream, composed_path)
         assert_screen_pixel(composed_path, 50, 90, (255, 0, 0))
-        assert_screen_pixel(composed_path, 80, 110, (0, 255, 0))
+        assert_screen_pixel(composed_path, 80, 110, (0, 0, 255))
         assert_screen_pixel(composed_path, 140, 150, (0, 255, 0))
         wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_RESTORED",), args.timeout)
         restored_path = args.log.parent / "display-restored.ppm"
