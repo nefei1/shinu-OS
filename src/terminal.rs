@@ -5,7 +5,8 @@ mod cursor;
 
 use limine::framebuffer::Framebuffer;
 
-use crate::graphics::{FramebufferInfo, Graphics, VideoError};
+use crate::graphics::{FramebufferInfo, VideoError};
+use crate::display;
 
 const CELL_WIDTH: usize = 8;
 const CELL_HEIGHT: usize = 12;
@@ -18,7 +19,6 @@ const MUTED: (u8, u8, u8) = (145, 164, 189);
 const ACCENT: (u8, u8, u8) = (77, 208, 225);
 
 struct Terminal {
-    graphics: Graphics,
     cursor_x: usize,
     cursor_y: usize,
 }
@@ -32,12 +32,8 @@ unsafe impl Sync for TerminalSlot {}
 static TERMINAL: TerminalSlot = TerminalSlot(UnsafeCell::new(None));
 
 impl Terminal {
-    fn new(framebuffer: FramebufferInfo) -> Result<Self, VideoError> {
-        Ok(Self {
-            graphics: Graphics::new(framebuffer)?,
-            cursor_x: 16,
-            cursor_y: CONTENT_TOP + 8,
-        })
+    fn new() -> Self {
+        Self { cursor_x: 16, cursor_y: CONTENT_TOP + 8 }
     }
 
     fn fill_rect(
@@ -48,7 +44,8 @@ impl Terminal {
         height: usize,
         color: (u8, u8, u8),
     ) {
-        self.graphics.fill_rect(x, y, width, height, color);
+        let pixel = ((color.0 as u32) << 16) | ((color.1 as u32) << 8) | color.2 as u32;
+        display::console_fill_rect(x, y, width, height, pixel);
     }
 
     fn draw_glyph(
@@ -65,8 +62,9 @@ impl Terminal {
         for (row, bits) in rows.iter().enumerate() {
             for column in 0..5 {
                 if *bits & (1 << (4 - column)) != 0 {
-                    self.graphics
-                        .put_pixel(x + column + 1, y + row + 2, foreground);
+                    let pixel = ((foreground.0 as u32) << 16)
+                        | ((foreground.1 as u32) << 8) | foreground.2 as u32;
+                    display::console_put_pixel(x + column + 1, y + row + 2, pixel);
                 }
             }
         }
@@ -85,7 +83,7 @@ impl Terminal {
         for &character in text {
             self.draw_glyph(cursor_x, y, character, foreground, background);
             cursor_x = cursor_x.saturating_add(CELL_WIDTH);
-            if cursor_x >= self.graphics.width() {
+            if cursor_x >= display::width() {
                 break;
             }
         }
@@ -103,13 +101,13 @@ impl Terminal {
             0,
             0,
             self.graphics.width(),
-            self.graphics.height(),
+            display::height(),
             BACKGROUND,
         );
         self.draw_header();
         self.cursor_x = 16;
         self.cursor_y = CONTENT_TOP + 8;
-        self.graphics.present();
+        display::console_present();
     }
 
     fn scroll(&mut self) {
@@ -126,8 +124,7 @@ impl Terminal {
         }
 
         let rows_to_keep = self.graphics.height() - CONTENT_TOP - CELL_HEIGHT;
-        self.graphics
-            .copy_rows(CONTENT_TOP, CONTENT_TOP + CELL_HEIGHT, rows_to_keep);
+        display::console_copy_rows(CONTENT_TOP, CONTENT_TOP + CELL_HEIGHT, rows_to_keep);
         self.fill_rect(
             0,
             self.graphics.height() - CELL_HEIGHT,
@@ -236,8 +233,8 @@ pub(crate) fn initialize(
             return Err(VideoError::AlreadyInitialized);
         }
 
-        let mut terminal = Terminal::new(framebuffer)?;
-        let resolution = (terminal.graphics.width(), terminal.graphics.height());
+        let resolution = display::initialize(framebuffer)?;
+        let mut terminal = Terminal::new();
         terminal.clear_screen();
         *slot = Some(terminal);
         Ok(resolution)
@@ -252,6 +249,7 @@ pub(crate) fn write_bytes(bytes: &[u8]) {
         return;
     }
 
+    let Ok(_kernel_lock) = crate::kernel_lock::acquire_if_needed() else { return; };
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.write_bytes(bytes);
@@ -265,7 +263,7 @@ pub(crate) fn clear() -> bool {
         return false;
     }
 
-    let _preemption = crate::scheduler::PreemptionGuard::new();
+    let Ok(_kernel_lock) = crate::kernel_lock::acquire_if_needed() else { return false; };
     unsafe {
         if let Some(terminal) = (&mut *TERMINAL.0.get()).as_mut() {
             terminal.clear_screen();
