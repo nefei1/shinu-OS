@@ -66,8 +66,105 @@ struct ScreenRect {
     bottom: usize,
 }
 
+/// Output devices own the final write to physical scanout.
+trait ScanoutBackend {
+    fn width(&self) -> usize;
+    fn height(&self) -> usize;
+    fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32);
+    fn present(&mut self);
+    fn shutdown(&mut self) {}
+}
+
+impl ScanoutBackend for Graphics {
+    fn width(&self) -> usize { Graphics::width(self) }
+    fn height(&self) -> usize { Graphics::height(self) }
+    fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+        Graphics::put_xrgb_pixel(self, x, y, pixel);
+    }
+    fn present(&mut self) { Graphics::present(self); }
+}
+
+/// Internal renderer contract. It sees only kernel-owned surfaces and a
+/// bounded scanout interface, never a user pointer or physical address.
+trait RenderingBackend {
+    fn capabilities(&self) -> u32;
+    fn compose(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damage: Rect,
+    );
+    fn shutdown(&mut self) {}
+}
+
+const RENDER_CAP_OPAQUE_XRGB8888: u32 = 1 << 0;
+const RENDER_CAP_DAMAGE_COMPOSITION: u32 = 1 << 1;
+const SOFTWARE_RENDERER_REQUIRED: u32 =
+    RENDER_CAP_OPAQUE_XRGB8888 | RENDER_CAP_DAMAGE_COMPOSITION;
+
+/// Reference renderer and complete software fallback for DESK-01.
+struct SoftwareRenderer;
+
+impl RenderingBackend for SoftwareRenderer {
+    fn capabilities(&self) -> u32 {
+        RENDER_CAP_OPAQUE_XRGB8888 | RENDER_CAP_DAMAGE_COMPOSITION
+    }
+
+    fn compose(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damage: Rect,
+    ) {
+        let bounds = ScreenRect {
+            left: damage.left,
+            top: damage.top,
+            right: damage.right.min(output.width()),
+            bottom: damage.bottom.min(output.height()),
+        };
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return;
+        }
+
+        let mut order = [usize::MAX; SURFACE_COUNT];
+        let mut count = 0usize;
+        for (index, entry) in surfaces.iter().enumerate() {
+            if !entry.active { continue; }
+            let mut insert = count;
+            while insert > 0 && surfaces[order[insert - 1]].sequence > entry.sequence {
+                order[insert] = order[insert - 1];
+                insert -= 1;
+            }
+            order[insert] = index;
+            count += 1;
+        }
+
+        for y in bounds.top..bounds.bottom {
+            for x in bounds.left..bounds.right {
+                let mut pixel = console.pixel(x, y);
+                for &index in order[..count].iter() {
+                    let entry = &surfaces[index];
+                    let local_x = x as i64 - entry.x as i64;
+                    let local_y = y as i64 - entry.y as i64;
+                    if local_x >= 0 && local_y >= 0
+                        && local_x < entry.width as i64
+                        && local_y < entry.height as i64
+                    {
+                        pixel = entry.pixels[local_y as usize * entry.width + local_x as usize];
+                    }
+                }
+                output.put_xrgb_pixel(x, y, pixel);
+            }
+        }
+        output.present();
+    }
+}
+
 struct DisplayCoordinator {
     output: Graphics,
+    renderer: SoftwareRenderer,
     console: Surface,
     surfaces: Vec<SurfaceEntry>,
     committed_bytes: usize,
@@ -98,8 +195,13 @@ pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoE
     for _ in 0..SURFACE_COUNT {
         surfaces.push(SurfaceEntry::empty());
     }
+    let renderer = SoftwareRenderer;
+    if renderer.capabilities() & SOFTWARE_RENDERER_REQUIRED != SOFTWARE_RENDERER_REQUIRED {
+        return Err(VideoError::UnsupportedPixelFormat);
+    }
     let coordinator = DisplayCoordinator {
         output,
+        renderer,
         console,
         surfaces,
         committed_bytes: 0,
@@ -176,41 +278,8 @@ fn clipped_screen_rect(x: i32, y: i32, width: usize, height: usize,
 }
 
 fn compose(display: &mut DisplayCoordinator, damage: Rect) {
-    let bounds = ScreenRect { left: damage.left, top: damage.top,
-        right: damage.right.min(display.output.width()),
-        bottom: damage.bottom.min(display.output.height()) };
-    if bounds.left >= bounds.right || bounds.top >= bounds.bottom { return; }
-
-    let mut order = [usize::MAX; SURFACE_COUNT];
-    let mut count = 0usize;
-    for (index, entry) in display.surfaces.iter().enumerate() {
-        if !entry.active { continue; }
-        let mut insert = count;
-        while insert > 0
-            && display.surfaces[order[insert - 1]].sequence > entry.sequence {
-            order[insert] = order[insert - 1];
-            insert -= 1;
-        }
-        order[insert] = index;
-        count += 1;
-    }
-
-    for y in bounds.top..bounds.bottom {
-        for x in bounds.left..bounds.right {
-            let mut pixel = display.console.pixel(x, y);
-            for &index in order[..count].iter() {
-                let entry = &display.surfaces[index];
-                let local_x = x as i64 - entry.x as i64;
-                let local_y = y as i64 - entry.y as i64;
-                if local_x >= 0 && local_y >= 0
-                    && local_x < entry.width as i64 && local_y < entry.height as i64 {
-                    pixel = entry.pixels[local_y as usize * entry.width + local_x as usize];
-                }
-            }
-            display.output.put_xrgb_pixel(x, y, pixel);
-        }
-    }
-    display.output.present();
+    let DisplayCoordinator { renderer, console, surfaces, output, .. } = display;
+    renderer.compose(console, surfaces, output, damage);
 }
 
 fn decode_handle(handle: u64) -> Option<(usize, u32)> {
