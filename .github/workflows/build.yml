@@ -4506,6 +4506,11 @@ jobs:
             disk_image: build/virtio-userland-modern-disk.img
             virtio_mode: disable-legacy=on
           - transport: modern
+            variant: no-framebuffer
+            cpus: 1
+            disk_image: build/virtio-userland-modern-disk.img
+            virtio_mode: disable-legacy=on
+          - transport: modern
             variant: modern-smp
             cpus: 2
             disk_image: build/virtio-userland-modern-disk.img
@@ -4562,10 +4567,17 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" "$vars_file"
           rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
+          video_args=()
+          test_args=()
+          if [ "$variant" = "no-framebuffer" ]; then
+            video_args=(-vga none)
+            test_args+=(--no-framebuffer)
+          fi
 
           qemu-system-x86_64 \
             -machine q35 \
             -smp "$cpus" \
+            "${video_args[@]}" \
             -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
             -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
             -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
@@ -4595,7 +4607,10 @@ jobs:
           trap cleanup_userland_qemu EXIT
 
           python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus"
+            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus" "${test_args[@]}"
+          if [ "$variant" = "no-framebuffer" ]; then
+            grep -Fq "SHINU_DISPLAY_NO_DEVICE_OK" "$log_file"
+          fi
           if [ "$transport" = "modern" ]; then
             grep -Fq "SHINU_VIRTIO_MSIX_READY" "$log_file"
           fi
