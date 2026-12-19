@@ -73,21 +73,21 @@ impl Canvas {
         loop {
             let a = outcode(x0, y0);
             let b = outcode(x1, y1);
-            if a | b == 0 { break; }
+            if (a | b) == 0 { break; }
             if a & b != 0 { return; }
             let code = if a != 0 { a } else { b };
             let (x, y) = if code & 8 != 0 {
                 if y1 == y0 { return; }
-                (x0 + (x1 - x0) * (max_y - y0) / (y1 - y0), max_y)
+                (x0 + (((x1 - x0) as i128 * (max_y - y0) as i128) / (y1 - y0) as i128) as i64, max_y)
             } else if code & 4 != 0 {
                 if y1 == y0 { return; }
-                (x0 + (x1 - x0) * (0 - y0) / (y1 - y0), 0)
+                (x0 + (((x1 - x0) as i128 * (0 - y0) as i128) / (y1 - y0) as i128) as i64, 0)
             } else if code & 2 != 0 {
                 if x1 == x0 { return; }
-                (max_x, y0 + (y1 - y0) * (max_x - x0) / (x1 - x0))
+                (max_x, y0 + (((y1 - y0) as i128 * (max_x - x0) as i128) / (x1 - x0) as i128) as i64)
             } else {
                 if x1 == x0 { return; }
-                (0, y0 + (y1 - y0) * (0 - x0) / (x1 - x0))
+                (0, y0 + (((y1 - y0) as i128 * (0 - x0) as i128) / (x1 - x0) as i128) as i64)
             };
             if code == a { x0 = x; y0 = y; } else { x1 = x; y1 = y; }
         }
