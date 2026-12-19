@@ -503,13 +503,6 @@ pub(crate) fn create(
                     bottom: bounds.bottom,
                 },
             );
-                Rect {
-                    left: bounds.left,
-                    top: bounds.top,
-                    right: bounds.right,
-                    bottom: bounds.bottom,
-                },
-            );
         }
         Ok(handle)
     })
