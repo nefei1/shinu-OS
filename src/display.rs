@@ -75,13 +75,25 @@ trait ScanoutBackend {
     fn shutdown(&mut self) {}
 }
 
-impl ScanoutBackend for Graphics {
-    fn width(&self) -> usize { Graphics::width(self) }
-    fn height(&self) -> usize { Graphics::height(self) }
-    fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
-        Graphics::put_xrgb_pixel(self, x, y, pixel);
+/// Selected physical output. Future output paths are added here without
+/// changing the rendering or application-facing surface contracts.
+enum OutputBackend {
+    Gop(Graphics),
+}
+
+impl ScanoutBackend for OutputBackend {
+    fn width(&self) -> usize {
+        match self { Self::Gop(output) => output.width() }
     }
-    fn present(&mut self) { Graphics::present(self); }
+    fn height(&self) -> usize {
+        match self { Self::Gop(output) => output.height() }
+    }
+    fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
+        match self { Self::Gop(output) => output.put_xrgb_pixel(x, y, pixel) }
+    }
+    fn present(&mut self) {
+        match self { Self::Gop(output) => output.present() }
+    }
 }
 
 /// Internal renderer contract. It sees only kernel-owned surfaces and a
@@ -165,9 +177,47 @@ impl RenderingBackend for SoftwareRenderer {
     }
 }
 
+/// Internal backend selection. DESK-01 deliberately selects the mandatory
+/// software renderer; later optional implementations can be added as variants
+/// and must pass the same capability and lifecycle contract.
+enum RendererBackendKind {
+    Software(SoftwareRenderer),
+}
+
+impl RenderingBackend for RendererBackendKind {
+    fn capabilities(&self) -> u32 {
+        match self { Self::Software(renderer) => renderer.capabilities() }
+    }
+    fn surface_registered(&mut self, handle: u64, width: usize, height: usize) {
+        match self {
+            Self::Software(renderer) => renderer.surface_registered(handle, width, height),
+        }
+    }
+    fn surface_updated(&mut self, handle: u64, damage: Rect) {
+        match self { Self::Software(renderer) => renderer.surface_updated(handle, damage) }
+    }
+    fn surface_removed(&mut self, handle: u64) {
+        match self { Self::Software(renderer) => renderer.surface_removed(handle) }
+    }
+    fn compose(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damage: Rect,
+    ) {
+        match self {
+            Self::Software(renderer) => renderer.compose(console, surfaces, output, damage),
+        }
+    }
+    fn shutdown(&mut self) {
+        match self { Self::Software(renderer) => renderer.shutdown() }
+    }
+}
+
 struct DisplayCoordinator {
-    output: Graphics,
-    renderer: SoftwareRenderer,
+    output: OutputBackend,
+    renderer: RendererBackendKind,
     console: Surface,
     surfaces: Vec<SurfaceEntry>,
     committed_bytes: usize,
@@ -191,12 +241,13 @@ pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoE
             return Err(VideoError::AlreadyInitialized);
         }
     }
-    let output = Graphics::new(info)?;
-    let width = output.width();
-    let height = output.height();
+    let graphics = Graphics::new(info)?;
+    let width = graphics.width();
+    let height = graphics.height();
     if width > u32::MAX as usize || height > u32::MAX as usize {
         return Err(VideoError::InvalidDimensions);
     }
+    let output = OutputBackend::Gop(graphics);
     let console = Surface::new(width, height)?;
     let mut surfaces = Vec::new();
     surfaces
@@ -205,7 +256,7 @@ pub(crate) fn initialize(info: FramebufferInfo) -> Result<(usize, usize), VideoE
     for _ in 0..SURFACE_COUNT {
         surfaces.push(SurfaceEntry::empty());
     }
-    let renderer = SoftwareRenderer;
+    let renderer = RendererBackendKind::Software(SoftwareRenderer);
     if renderer.capabilities() & SOFTWARE_RENDERER_REQUIRED != SOFTWARE_RENDERER_REQUIRED {
         return Err(VideoError::UnsupportedPixelFormat);
     }
