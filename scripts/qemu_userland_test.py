@@ -417,6 +417,10 @@ def main() -> int:
         assert_screen_pixel(overlap_path, 77, 107, (255, 255, 0))
         assert_screen_pixel(overlap_path, 75, 105, (0, 0, 255))
         assert_screen_pixel(overlap_path, 140, 150, (0, 255, 0))
+        wait_for_log(args.log, ("SHINU_DISPLAY_INVALID_UPDATE_REJECTED",), args.timeout)
+        invalid_update_path = args.log.parent / "display-invalid-update.ppm"
+        capture_screen(stream, invalid_update_path)
+        assert_screen_pixel(invalid_update_path, 161, 101, (0, 0, 255))
         wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_COMPOSED",), args.timeout)
         composed_path = args.log.parent / "display-composed.ppm"
         width, height = capture_screen(stream, composed_path)
