@@ -20,6 +20,10 @@ pub const INPUT_EVENT_REPEAT: u8 = 1 << 2;
 
 pub const INPUT_READ_NONBLOCK: u64 = 1 << 0;
 
+pub const INPUT_POINTER_BUTTON_LEFT: u8 = 1 << 0;
+pub const INPUT_POINTER_BUTTON_RIGHT: u8 = 1 << 1;
+pub const INPUT_POINTER_BUTTON_MIDDLE: u8 = 1 << 2;
+
 /// Stable key identifiers used by InputEvent.key_code and InputInfo.key_down.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
