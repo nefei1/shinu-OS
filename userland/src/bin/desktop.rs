@@ -548,9 +548,21 @@ fn handle_message(
             return false;
         }
         let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
+            let _ = shm_close(token);
+            let current = clients[slot].as_mut().unwrap();
+            current.resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                current.pending_frame_ack = Some(0);
+            }
             return false;
         };
         let Some(byte_count) = pixel_count.checked_mul(4) else {
+            let _ = shm_close(token);
+            let current = clients[slot].as_mut().unwrap();
+            current.resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                current.pending_frame_ack = Some(0);
+            }
             return false;
         };
         let mut new_base = 0u64;
