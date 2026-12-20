@@ -298,9 +298,9 @@ fn render(
             0x0024_3548,
         );
         canvas.draw_text(16, overlay_y + 8, "PASTE REVIEW", 0x00FF_FFFF);
-        let mut preview_lines = paste_preview.text().split('\\n');
-        let first_line = preview_lines.next().unwrap_or("").trim_end_matches('\\r');
-        let second_line = preview_lines.next().unwrap_or("").trim_end_matches('\\r');
+        let mut preview_lines = paste_preview.text().split('\n');
+        let first_line = preview_lines.next().unwrap_or("").trim_end_matches('\r');
+        let second_line = preview_lines.next().unwrap_or("").trim_end_matches('\r');
         canvas.draw_text(16, overlay_y + 22, first_line, 0x00E1_E7EE);
         canvas.draw_text(16, overlay_y + 34, second_line, 0x00E1_E7EE);
         canvas.draw_text(
