@@ -1,13 +1,16 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::slice;
 
 use shinu_userland::{
     graphics::Canvas,
-    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT},
+    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT},
     keyboard_layout::{self, KeyboardLayout},
-    terminal::{AnsiParser, EditKey, Scrollback, TerminalAction, TerminalEditor, TerminalStyle},
+    terminal::{AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TerminalAction, TerminalEditor, TerminalStyle, TextSelection, TERMINAL_CLIPBOARD_MAX_BYTES},
     ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
     shm_grant, shm_map, shm_revoke, shm_unmap, spawn_with_stdio_v2, wait, wait_any,
     write_all, close, WindowMessage, WindowMessageKind,
@@ -29,6 +32,7 @@ struct Window {
     sequence: u64,
     local_handle: u64,
     shared_base: u64,
+    clipboard_sequence: u64,
     width: u32,
     height: u32,
     buffer_generation: u64,
