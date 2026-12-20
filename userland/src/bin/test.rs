@@ -4065,7 +4065,7 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
 }
 
 fn input_focus_test_failed(stage: u8) -> bool {
-    let digits = [b'0' + stage / 10, b'0' + stage % 10, b'\\n'];
+    let digits = [b'0' + stage / 10, b'0' + stage % 10, b'\n'];
     let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_FAIL_");
     let _ = write_all(STDOUT, &digits);
     false
