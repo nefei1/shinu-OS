@@ -4081,8 +4081,8 @@ fn run_input_focus_switch_self_test() -> bool {
     // test within that bound by running the two independent children in
     // sequence rather than requiring two additional task slots at once.
     let child_one_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"input-focus-child-one\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"input-focus-child-one\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let child_one = shinu_userland::spawn(b"/bin/test.elf", &child_one_arguments);
@@ -4159,8 +4159,8 @@ fn run_input_focus_switch_self_test() -> bool {
     // Spawn the second child only after the first has been reaped so the
     // test does not depend on spare slots beyond the scheduler's fixed bound.
     let child_two_arguments = [
-        b"test.elf\\0".as_ptr(),
-        b"input-focus-child-two\\0".as_ptr(),
+        b"test.elf\0".as_ptr(),
+        b"input-focus-child-two\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
