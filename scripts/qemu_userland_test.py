@@ -17,15 +17,29 @@ from pathlib import Path
 def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     deadline = time.monotonic() + timeout
     last = ""
+    initial_shell_prompt_count = 0
+    try:
+        initial_shell_prompt_count = path.read_text(errors="replace").count("shinu$ ")
+    except FileNotFoundError:
+        pass
     while time.monotonic() < deadline:
         try:
             last = path.read_text(errors="replace")
         except FileNotFoundError:
             pass
         if all(marker in last for marker in markers):
+            # A foreground command can print its exit status just before the
+            # shell has emitted the next prompt and resumed its input loop.
+            # Do not inject the next command during that transition.
+            if any("exit status" in marker for marker in markers):
+                if not last.endswith("shinu$ "):
+                    last = wait_for_occurrences(
+                        path, "shinu$ ", initial_shell_prompt_count + 1, timeout
+                    )
+                time.sleep(0.1)
             return last
         time.sleep(0.1)
-    raise TimeoutError(f"serial log did not contain {markers!r}; last output:\n{last}")
+    raise TimeoutError(f"serial log did not contain {markers!r}; last output:\\n{last}")
 
 
 
@@ -145,9 +159,18 @@ def press_keys(stream, keys: list[str]) -> None:
 
 def press_key(stream, key: str) -> None:
     press_keys(stream, [key])
+    if key == "ret":
+        # The shell can still be dispatching the previous command after QMP
+        # acknowledges the Enter key. Give the guest time to consume the line
+        # and restore its input wait before the next command starts arriving.
+        time.sleep(0.25)
 
 
 def type_text(stream, text: str) -> None:
+    # Completion markers can be emitted just before the shell/editor returns
+    # to its blocking input loop. Let the guest finish that transition before
+    # the first QMP key event so it cannot be dropped during the hand-off.
+    time.sleep(0.2)
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
     for character in text:
@@ -272,6 +295,84 @@ def main() -> int:
             press_key(stream, "ret")
             wait_for_log(args.log, ("SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK", "exit status: 0"), args.timeout)
             return 0
+
+        # Exercise the ring-3 event service through real PS/2 IRQ delivery.
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        type_text(stream, "test input-service-selftest")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_INPUT_EVENTS_READY",), args.timeout)
+
+        mice = qmp_command(stream, "query-mice").get("return", [])
+        ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
+        if ps2_mice:
+            selected_mouse = next((mouse for mouse in ps2_mice if mouse.get("current")), ps2_mice[0])
+            qmp_command(
+                stream,
+                "human-monitor-command",
+                {"command-line": f"mouse_set {selected_mouse['index']}"},
+            )
+
+        send_key_event(stream, "shift", True)
+        time.sleep(0.05)
+        send_key_event(stream, "a", True)
+        time.sleep(0.05)
+        # QMP key-down events do not guarantee host typematic synthesis. Send
+        # a second make while A remains held to exercise repeat normalization.
+        send_key_event(stream, "a", True)
+        time.sleep(0.05)
+        send_key_event(stream, "a", False)
+        time.sleep(0.05)
+        send_key_event(stream, "shift", False)
+
+        qmp_command(
+            stream,
+            "input-send-event",
+            {
+                "events": [
+                    {"type": "rel", "data": {"axis": "x", "value": 35}},
+                    {"type": "rel", "data": {"axis": "y", "value": 18}},
+                ]
+            },
+        )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+        )
+        wait_for_log(args.log, ("SHINU_INPUT_EVENTS_OK", "SHINU_INPUT_OVERFLOW_READY"), args.timeout)
+
+        # Keep the application asleep while more events are published than the
+        # bounded queue can hold. F1 does not feed the independent canonical TTY.
+        for _ in range(80):
+            send_key_event(stream, "f1", True)
+            send_key_event(stream, "f1", False)
+        wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
+
+        # Two direct-child processes exercise parent-mediated focus transfer. The
+        # Intermediate F3 events are queued for child one and must be discarded
+        # by child two after the generation changes.
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD1_READY",), args.timeout)
+        send_key_event(stream, "f2", True)
+        time.sleep(0.05)
+        send_key_event(stream, "f2", False)
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_STALE_READY",), args.timeout)
+        send_key_event(stream, "f3", True)
+        time.sleep(0.05)
+        send_key_event(stream, "f3", False)
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD2_READY",), args.timeout)
+        send_key_event(stream, "f4", True)
+        wait_for_log(args.log, ("SHINU_INPUT_FOCUS_SWITCH_OK",), args.timeout)
+        send_key_event(stream, "f4", False)
+
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
 
         type_text(stream, "echo 'hello world'")
         press_key(stream, "ret")
@@ -513,9 +614,12 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
 
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test process-abi-selftest")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK", "exit status: 0"), args.timeout)
+        wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK",), args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
         type_text(stream, "wait 0")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Usage: wait [PID] (PID must be a positive decimal integer)",), args.timeout)
@@ -736,9 +840,11 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_EDITOR_NEWLINE_PRESERVED_OK", "exit status: 0"), args.timeout)
 
+        shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "test editor-oversized-fixture")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_EDITOR_OVERSIZED_FIXTURE_OK", "exit status: 0"), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
         type_text(stream, "edit /.shinu-editor-oversized")
         press_key(stream, "ret")
         wait_for_log(args.log, ("edit: cannot load file (errno 27)", "exit status: 1"), args.timeout)
@@ -1039,11 +1145,12 @@ def main() -> int:
         else:
             raise RuntimeError("recovery shell termination did not reap the detached user process")
 
+
     final_log = args.log.read_text(errors="replace")
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
         raise RuntimeError("VFS directory registry invariant diagnostic appeared during userland exit")
 
-    print("QEMU user shell: foreground execution, pipelines, background jobs, jobs/wait/kill, stdin-at-EOF, owner-CPU cancellation, recovery-shell process supervision and filesystem regressions verified")
+    print("QEMU user shell: foreground/background process supervision, ring-3 keyboard/pointer events, focus transfer, stale-event filtering, overflow resynchronization and filesystem regressions verified")
     return 0
 
 

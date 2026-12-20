@@ -268,8 +268,8 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - The ESP installer is intentionally restricted to the configured regular-file QEMU image. It uses staged files and recovery copies but cannot promise power-loss-atomic multi-file updates on FAT32.
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
 - AVX remains disabled until extended XSAVE state management is implemented; x2APIC is not enabled.
-- Input is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are absent.
-- The desktop environment and window manager are not yet implemented. DESK-01 is in progress: the kernel-owned display coordinator, versioned surface ABI, and userland Canvas/Surface API are being implemented on the feature branch. The architecture is recorded as proposed in [ADR 0018](decisions/0018-kernel-owned-display-composition.md) until integration and acceptance tests pass.
+- Input hardware support is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. The DESK-02 userland input event service is being implemented on feature branch `input-event-service-design` against proposed ADR 0019 and Brief 032; acceptance and CI verification are still pending. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, and graphical cursor rendering remain outside the current input implementation.
+- The desktop environment and window manager are not yet implemented. DESK-01 is integrated in main: the kernel-owned display coordinator, versioned surface ABI, and userland Canvas/Surface API are accepted in [ADR 0018](decisions/0018-kernel-owned-display-composition.md). PR-head CI run #50528498853 passed the applicable host, userland, QEMU, and 1/2/4-vCPU OVMF matrix; post-merge run #50531323627 was queued at the time of this update and independent review remains pending. DESK-02 implementation is in progress on feature branch `input-event-service-design`; its proposed input-service contract is recorded in [ADR 0019](decisions/0019-userland-input-event-service.md) and [Brief 032](https://github.com/nefei1/briefs/blob/main/shinu-os/briefs/032-userland-input-event-service.md).
 
 ## Architecture decision records
 
@@ -288,7 +288,8 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0013: Process-owned temporary files and VFS publication](decisions/0013-process-owned-temporary-files-and-vfs-publication.md)
 - [ADR 0014: Gated guest reset and shutdown](decisions/0014-gated-guest-reset-and-shutdown.md)
 - [ADR 0016: Safe UEFI power-transition lifecycle](decisions/0016-safe-uefi-power-transition-lifecycle.md)
-- [ADR 0018: Kernel-owned display composition and synchronous surface commits (proposed)](decisions/0018-kernel-owned-display-composition.md)
+- [ADR 0018: Kernel-owned display composition and synchronous surface commits](decisions/0018-kernel-owned-display-composition.md)
+- [ADR 0019: Userland input event service and process focus (proposed)](decisions/0019-userland-input-event-service.md)
 - [Technical debt register](technical-debt.md)
 
 

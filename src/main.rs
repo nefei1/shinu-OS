@@ -6,6 +6,8 @@ extern crate alloc;
 
 #[path = "../abi/directory.rs"]
 mod directory_abi;
+#[path = "../abi/input.rs"]
+mod input_abi;
 #[path = "../abi/open_handles.rs"]
 mod open_handle_abi;
 #[path = "../abi/pipe.rs"]
@@ -588,10 +590,10 @@ fn run_mouse_self_test(mouse_ready: bool, mouse_route_ready: bool) {
         && !(saw_motion && saw_button && saw_release)
     {
         while let Some(event) = input::POINTER_EVENTS.pop() {
-            if event.delta_x != 0 || event.delta_y != 0 {
+            if event.event.delta_x != 0 || event.event.delta_y != 0 {
                 saw_motion = true;
             }
-            if event.buttons & 1 != 0 {
+            if event.event.buttons & 1 != 0 {
                 saw_button = true;
             } else if saw_button {
                 saw_release = true;
@@ -1594,6 +1596,10 @@ pub extern "C" fn kernel_main() -> ! {
             // command even if its acknowledgement was lost, so drain any data.
             mouse_ready = false;
         }
+    }
+    input::set_keyboard_available(keyboard_ready);
+    if !mouse_ready || !mouse_route_ready {
+        input::set_pointer_available(false);
     }
 
     if apic_ready && virtio_blk::enable_msix_interrupts() {

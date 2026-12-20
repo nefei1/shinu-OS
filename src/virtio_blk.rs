@@ -2115,6 +2115,12 @@ impl VirtioBlock {
 
     fn submit_request(&mut self, force_timeout: bool) -> Result<(), BlockError> {
         self.ensure_operational()?;
+        // Arm completion observation before publishing the descriptor to the
+        // device. A fast device may complete as soon as the available index is
+        // visible, before notify_queue() returns.
+        if self.transport.msix_enabled() {
+            COMPLETION_PENDING.store(false, Ordering::Release);
+        }
         let available_ring = unsafe {
             self.queue_dma()
                 .pointer
@@ -2144,9 +2150,6 @@ impl VirtioBlock {
             return Err(BlockError::DeviceError);
         }
 
-        if self.transport.msix_enabled() {
-            COMPLETION_PENDING.store(false, Ordering::Release);
-        }
         let start_tick = clock::ticks();
         self.wait_for_request_completion(start_tick, force_timeout)?;
 

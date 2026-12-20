@@ -694,7 +694,9 @@ pub fn initialize(
         }
     }
 
-    let destination = (local_id as u32) << 24;
+    // Both PS/2 input IRQs target this BSP APIC ID. Their per-device queues
+    // are SPSC; delivering either IRQ to an AP would violate that contract.
+    let destination = crate::input::bsp_irq_destination(local_id);
     if let Some(route) = keyboard_route {
         let io_apic = mapped_io_apics[route.io_apic_index];
         let low_register = IO_APIC_REDIR_BASE + (route.pin as u8 * 2);

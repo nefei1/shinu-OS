@@ -494,6 +494,7 @@ fn translate_scancode(scan: u8, extended: bool, modifiers: Modifiers) -> Option<
 
 pub fn initialize() -> Result<(), InitError> {
     INITIALIZED.store(false, Ordering::Release);
+    input::set_keyboard_available(false);
     i8042::send_device_command(false, 0xF4).map_err(|error| match error {
         i8042::ControllerError::DeviceRejected => InitError::DeviceRejected,
         i8042::ControllerError::UnexpectedResponse(value) => InitError::UnexpectedResponse(value),
@@ -508,12 +509,6 @@ pub fn initialize() -> Result<(), InitError> {
 
 pub fn is_initialized() -> bool {
     INITIALIZED.load(Ordering::Acquire)
-}
-
-/// Pops any normalized keyboard event for future graphical consumers.
-#[allow(dead_code)]
-pub fn pop_event() -> Option<KeyEvent> {
-    input::KEY_EVENTS.pop()
 }
 
 /// Pops character and history-navigation presses for the canonical TTY.
@@ -538,18 +533,25 @@ pub fn pop_char() -> Option<u8> {
 
 /// Feeds one translated set-1 byte. Kept public for deterministic host tests.
 pub fn handle_scancode(byte: u8) -> bool {
-    let event = unsafe { (&mut *PARSER.0.get()).feed(byte) };
+    let (event, key_down, modifiers) = unsafe {
+        let parser = &mut *PARSER.0.get();
+        let event = parser.feed(byte);
+        (event, parser.held, parser.modifiers())
+    };
     let Some(event) = event else {
         return false;
     };
-    let _ = input::KEY_EVENTS.push(event);
+    let focus = input::focus_snapshot();
+    let _ = input::publish_key_event(event, key_down, modifiers);
     let tty_input = event.state == KeyState::Pressed
         && (event.character.is_some() || matches!(event.code, KeyCode::Up | KeyCode::Down));
-    if tty_input {
-        input::TTY_EVENTS.push(event)
-    } else {
-        false
+    // The focused ring-3 process owns keyboard input exclusively. Keep the
+    // canonical TTY queue independent by admitting characters only while its
+    // focus generation remains unchanged across event publication.
+    if tty_input && input::tty_reader_accepts_focus(focus.0) && input::focus_snapshot() == focus {
+        let _ = input::TTY_EVENTS.push(event);
     }
+    true
 }
 
 /// IRQ1 handler body. It reads one byte and publishes a normalized key event.
@@ -563,7 +565,8 @@ pub fn handle_interrupt() -> bool {
             unsafe {
                 (&mut *PARSER.0.get()).reset_after_transport_error();
             }
-            false
+            input::reset_keyboard_state();
+            true
         }
         i8042::IrqReadResult::Empty => false,
     }

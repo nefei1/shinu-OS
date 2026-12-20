@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - input-event-service-design
   pull_request:
     # Validate completed PR revisions on open and every subsequent update.
     types: [opened, reopened, ready_for_review, synchronize]
@@ -185,7 +186,7 @@ jobs:
         run: |
           rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true --check \
             src/path.rs src/graphics.rs src/main.rs src/display.rs abi/display.rs userland/src/graphics.rs tools/display-tests/src/lib.rs src/power.rs src/storage_sync_policy.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
-            src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs \
+            src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs abi/input.rs userland/src/input.rs \
             src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
             tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \

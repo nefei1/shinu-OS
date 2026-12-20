@@ -25,8 +25,11 @@ mod shell_pipeline_abi;
 mod temporary_file_abi;
 #[path = "../../abi/display.rs"]
 mod display_abi;
+#[path = "../../abi/input.rs"]
+mod input_abi;
 
 pub mod graphics;
+pub mod input;
 pub use display_abi::DisplayInfo;
 pub use shell_pipeline_abi::{
     split as split_pipeline, split_background, SplitError as PipelineSplitError,

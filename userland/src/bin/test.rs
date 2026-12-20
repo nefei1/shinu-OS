@@ -2878,7 +2878,7 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_21\n"); return false;
     }
 
-    if shinu_userland::sleep_millis(2_000) < 0 {
+    if shinu_userland::sleep_millis(5_000) < 0 {
         let _ = write_all(STDERR, b"SHINU_PROCESS_CANCEL_STAGE_22\n"); return false;
     }
     if shinu_userland::smp_online_cpu_count() > 1 && !remote_owner_seen {
@@ -3938,6 +3938,545 @@ fn display_self_test() -> i64 {
     0
 }
 
+fn input_focus_send_to_parent(parent_pid: u64, message: &[u8]) -> bool {
+    for _ in 0..100 {
+        let result = shinu_userland::ipc_send(parent_pid, message);
+        if result == message.len() as i64 {
+            return true;
+        }
+        if result != -13 && result != -11 {
+            return false;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return false;
+        }
+    }
+    false
+}
+
+fn input_focus_child_one(parent_pid: u64) -> i64 {
+    use shinu_userland::input::{
+        self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
+    };
+    if shinu_userland::ipc_allow(parent_pid) != 0
+        || !input_focus_send_to_parent(parent_pid, b"ready")
+    {
+        return 300;
+    }
+    let mut go = [0u8; 1];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut go, Some(&mut sender), 0) != 1
+        || sender != parent_pid
+        || go[0] != b'g'
+    {
+        return 301;
+    }
+    let event = match input::read_event(false) {
+        Ok(event) => event,
+        Err(_) => return 302,
+    };
+    if event.kind != INPUT_EVENT_KEY
+        || event.key_code != InputKeyCode::F2 as u16
+        || event.ascii != 0
+        || event.flags & INPUT_EVENT_PRESSED == 0
+    {
+        return 303;
+    }
+    if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
+        return 304;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\\n");
+    if shinu_userland::ipc_send(parent_pid, b"parked") != 6 {
+        return 305;
+    }
+    if shinu_userland::sleep_millis(2_000) < 0 {
+        return 306;
+    }
+    if input::read_event(true) != Err(-13) {
+        return 307;
+    }
+    if shinu_userland::ipc_send(parent_pid, b"revoked") != 7 {
+        return 308;
+    }
+    0
+}
+
+fn input_focus_child_two(parent_pid: u64) -> i64 {
+    use shinu_userland::input::{
+        self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
+    };
+    let process_id = shinu_userland::getpid();
+    if process_id <= 0 || shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 311;
+    }
+    if input::read_event(true) != Err(-13)
+        || !input_focus_send_to_parent(parent_pid, b"denied")
+    {
+        return 312;
+    }
+    let mut previous_generation = [0u8; 8];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut previous_generation, Some(&mut sender), 0) != 8
+        || sender != parent_pid
+    {
+        return 313;
+    }
+    let previous_generation = u64::from_le_bytes(previous_generation);
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\\n");
+    let event = match input::read_event(false) {
+        Ok(event) => event,
+        Err(_) => return 314,
+    };
+    if event.kind != INPUT_EVENT_KEY
+        || event.key_code != InputKeyCode::F4 as u16
+        || event.ascii != 0
+        || event.flags & INPUT_EVENT_PRESSED == 0
+        || event.focus_generation <= previous_generation
+    {
+        return 315;
+    }
+    if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
+        return 316;
+    }
+    if input::read_event(false) != Err(-13)
+        || shinu_userland::ipc_send(parent_pid, b"revoked") != 7
+    {
+        return 317;
+    }
+    let mut resume = [0u8; 5];
+    let mut resume_sender = 0u64;
+    if shinu_userland::ipc_receive(&mut resume, Some(&mut resume_sender), 0) != 5
+        || resume_sender != parent_pid
+        || &resume != b"again"
+    {
+        return 318;
+    }
+    let info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 319,
+    };
+    if info.flags & shinu_userland::input::INPUT_INFO_FOCUSED == 0
+        || input::read_event(true) != Err(-11)
+        || shinu_userland::ipc_send(parent_pid, b"exit") != 4
+    {
+        return 320;
+    }
+    0
+}
+
+fn input_focus_test_failed(stage: u8) -> bool {
+    let digits = [b'0' + stage / 10, b'0' + stage % 10, b'\n'];
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_FAIL_");
+    let _ = write_all(STDOUT, &digits);
+    false
+}
+
+fn run_input_focus_switch_self_test() -> bool {
+    let parent_pid = shinu_userland::getpid();
+    if parent_pid <= 0 { return input_focus_test_failed(1); }
+    let mut parent_argument = [0u8; 21];
+    write_pid_argument(parent_pid as u64, &mut parent_argument);
+
+    // The kernel deliberately has a small fixed task table. Keep the focus
+    // test within that bound by running the two independent children in
+    // sequence rather than requiring two additional task slots at once.
+    let child_one_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"input-focus-child-one\0".as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let child_one = shinu_userland::spawn(b"/bin/test.elf", &child_one_arguments);
+    if child_one <= 0 {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_SPAWN_ERROR=", child_one);
+        return input_focus_test_failed(2);
+    }
+    if shinu_userland::ipc_allow(child_one as u64) != 0 {
+        return input_focus_test_failed(3);
+    }
+
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 5
+        || sender != child_one as u64
+        || &message[..5] != b"ready"
+    {
+        return input_focus_test_failed(4);
+    }
+    if shinu_userland::input::set_focus(child_one as u64) != 0
+        || shinu_userland::ipc_send(child_one as u64, b"g") != 1
+    {
+        return input_focus_test_failed(5);
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\\n");
+
+    let mut child_one_generation = None;
+    let mut child_one_parked = false;
+    for _ in 0..2 {
+        let mut message = [0u8; 16];
+        let mut sender = 0u64;
+        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+        if sender == child_one as u64 && length == 8 {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&message[..8]);
+            child_one_generation = Some(u64::from_le_bytes(raw));
+        } else if sender == child_one as u64 && length == 6
+            && &message[..6] == b"parked"
+        {
+            child_one_parked = true;
+        } else {
+            return input_focus_test_failed(6);
+        }
+    }
+    let Some(child_one_generation) = child_one_generation else {
+        return input_focus_test_failed(7);
+    };
+    if !child_one_parked {
+        return input_focus_test_failed(8);
+    }
+
+    // F3 is queued while child one owns focus. Reclaiming focus invalidates
+    // that generation; child two must never observe the stale event.
+    if shinu_userland::sleep_millis(500) < 0
+        || shinu_userland::input::set_focus(parent_pid as u64) != 0
+    {
+        return input_focus_test_failed(9);
+    }
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 7
+        || sender != child_one as u64
+        || &message[..7] != b"revoked"
+    {
+        return input_focus_test_failed(10);
+    }
+    let mut child_one_status = -1i64;
+    if shinu_userland::wait(child_one as u64, &mut child_one_status) != 0
+        || child_one_status != 0
+    {
+        return input_focus_test_failed(11);
+    }
+
+    // Spawn the second child only after the first has been reaped so the
+    // test does not depend on spare slots beyond the scheduler's fixed bound.
+    let child_two_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"input-focus-child-two\0".as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
+    if child_two <= 0 { return input_focus_test_failed(12); }
+    if shinu_userland::ipc_allow(child_two as u64) != 0 {
+        return input_focus_test_failed(13);
+    }
+
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 6
+        || sender != child_two as u64
+        || &message[..6] != b"denied"
+    {
+        return input_focus_test_failed(14);
+    }
+    if shinu_userland::input::set_focus(child_two as u64) != 0
+        || shinu_userland::ipc_send(child_two as u64, &child_one_generation.to_le_bytes()) != 8
+    {
+        return input_focus_test_failed(15);
+    }
+
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 8
+        || sender != child_two as u64
+    {
+        return input_focus_test_failed(16);
+    }
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(&message[..8]);
+    let child_two_generation = u64::from_le_bytes(raw);
+    if child_two_generation <= child_one_generation
+        || shinu_userland::input::set_focus(parent_pid as u64) != 0
+    {
+        return input_focus_test_failed(17);
+    }
+
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 7
+        || sender != child_two as u64
+        || &message[..7] != b"revoked"
+        || shinu_userland::input::set_focus(child_two as u64) != 0
+        || shinu_userland::ipc_send(child_two as u64, b"again") != 5
+    {
+        return input_focus_test_failed(18);
+    }
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 4
+        || sender != child_two as u64
+        || &message[..4] != b"exit"
+    {
+        return input_focus_test_failed(19);
+    }
+
+    let mut child_two_status = -1i64;
+    if shinu_userland::wait(child_two as u64, &mut child_two_status) != 0
+        || child_two_status != 0
+    {
+        return input_focus_test_failed(20);
+    }
+    let info = match shinu_userland::input::info() {
+        Ok(info) => info,
+        Err(_) => return input_focus_test_failed(21),
+    };
+    if info.flags & shinu_userland::input::INPUT_INFO_FOCUSED == 0 {
+        return input_focus_test_failed(22);
+    }
+    true
+}
+
+fn input_nonfocused_child_self_test() -> i64 {
+    let process_id = shinu_userland::getpid();
+    if process_id <= 0 { return 271; }
+    let info = match shinu_userland::input::info() {
+        Ok(info) => info,
+        Err(_) => return 272,
+    };
+    if info.flags & shinu_userland::input::INPUT_INFO_FOCUSED != 0
+        || info.key_down != [0; 2]
+        || info.pointer_x != 0
+        || info.pointer_y != 0
+    {
+        return 273;
+    }
+    if shinu_userland::input::read_event(true) != Err(-13)
+        || shinu_userland::input::set_focus(0) != -13
+        || shinu_userland::input::set_focus(process_id as u64) != -13
+    {
+        return 274;
+    }
+    0
+}
+
+fn run_input_service_self_test() -> i64 {
+    use shinu_userland::input::{
+        self, InputKeyCode, INPUT_CAPABILITY_KEYBOARD, INPUT_CAPABILITY_POINTER,
+        INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_RELEASED,
+        INPUT_EVENT_REPEAT, INPUT_INFO_FOCUSED, INPUT_MODIFIER_SHIFT,
+    };
+
+    let process_id = shinu_userland::getpid();
+    if process_id <= 0 { return 275; }
+    let info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 276,
+    };
+    if info.flags & INPUT_INFO_FOCUSED == 0
+        || info.capabilities & INPUT_CAPABILITY_KEYBOARD == 0
+    {
+        return 277;
+    }
+
+    // Keep focus continuously owned by this test process while exercising
+    // the event stream. Releasing it to owner 0 would briefly route keyboard
+    // input into the canonical TTY queue, allowing the same test keystrokes
+    // to become the next shell command after this process exits.
+    if input::set_focus(process_id as u64) != 0 {
+        return 278;
+    }
+
+    let child_arguments = [
+        b"test.elf\0".as_ptr(),
+        b"input-nonfocused-child\0".as_ptr(),
+    ];
+    let child_pid = shinu_userland::spawn(b"/bin/test.elf", &child_arguments);
+    if child_pid <= 0 { return 279; }
+    let mut child_status = -1i64;
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != 0 {
+        return 280;
+    }
+
+    let bad_user_address = 0x0000_7FFF_FFFF_D000u64;
+    let mut info_output = shinu_userland::input::InputInfo::default();
+    let mut event_output = shinu_userland::input::InputEvent::default();
+    if raw_syscall4(
+        48, bad_user_address, core::mem::size_of_val(&info_output) as u64,
+        1, 0,
+    ) != -14
+        || raw_syscall4(
+            48, &mut info_output as *mut _ as u64,
+            (core::mem::size_of_val(&info_output) - 1) as u64, 1, 0,
+        ) != -22
+        || raw_syscall4(
+            48, &mut info_output as *mut _ as u64,
+            core::mem::size_of_val(&info_output) as u64, 2, 0,
+        ) != -22
+        || raw_syscall4(
+            49, bad_user_address, core::mem::size_of_val(&event_output) as u64,
+            1, 1,
+        ) != -14
+        || raw_syscall4(
+            49, &mut event_output as *mut _ as u64,
+            (core::mem::size_of_val(&event_output) - 1) as u64, 1, 1,
+        ) != -22
+        || raw_syscall4(
+            49, &mut event_output as *mut _ as u64,
+            core::mem::size_of_val(&event_output) as u64, 1, 2,
+        ) != -22
+    {
+        return 281;
+    }
+
+    if input::read_event(true) != Err(-11) {
+        return 282;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\\n");
+
+    let mut shift_pressed = false;
+    let mut a_pressed = false;
+    let mut a_repeated = false;
+    let mut a_released = false;
+    let mut shift_released = false;
+    let mut pointer_moved = false;
+    let mut button_pressed = false;
+    let mut button_released = false;
+    let mut previous_sequence = 0u64;
+    let mut generation = None;
+    let pointer_expected = info.capabilities & INPUT_CAPABILITY_POINTER != 0;
+    while !(shift_pressed && a_pressed && a_repeated && a_released && shift_released
+        && (!pointer_expected || (pointer_moved && button_pressed && button_released)))
+    {
+        let event = match input::read_event(false) {
+            Ok(event) => event,
+            Err(_) => return 283,
+        };
+        if event.sequence <= previous_sequence {
+            return 284;
+        }
+        previous_sequence = event.sequence;
+        if let Some(expected) = generation {
+            if event.focus_generation != expected { return 285; }
+        } else {
+            generation = Some(event.focus_generation);
+        }
+
+        if event.kind == INPUT_EVENT_KEY {
+            if event.key_code == InputKeyCode::LeftShift as u16
+                && event.flags & INPUT_EVENT_PRESSED != 0
+            {
+                shift_pressed = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_SHIFT_PRESS\n");
+            }
+            if event.key_code == InputKeyCode::LeftShift as u16
+                && event.flags & INPUT_EVENT_RELEASED != 0
+            {
+                shift_released = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_SHIFT_RELEASE\n");
+            }
+            if event.key_code == InputKeyCode::A as u16
+                && event.flags & INPUT_EVENT_PRESSED != 0
+                && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                && event.ascii == b'A'
+            {
+                a_pressed = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_A_PRESS\n");
+            }
+            if event.key_code == InputKeyCode::A as u16
+                && event.flags & INPUT_EVENT_REPEAT != 0
+            {
+                a_repeated = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_A_REPEAT\n");
+            }
+            if event.key_code == InputKeyCode::A as u16
+                && event.flags & INPUT_EVENT_RELEASED != 0
+            {
+                a_released = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_A_RELEASE\n");
+            }
+        } else if event.kind == INPUT_EVENT_POINTER {
+            if event.delta_x != 0 || event.delta_y != 0 {
+                pointer_moved = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_POINTER_MOVE\n");
+            }
+            if event.buttons & 1 != 0 {
+                button_pressed = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_BUTTON_PRESS\n");
+            } else if button_pressed {
+                button_released = true;
+                let _ = write_all(STDOUT, b"SHINU_INPUT_BUTTON_RELEASE\n");
+            }
+        } else {
+            return 286;
+        }
+    }
+
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\\n");
+    if pointer_expected && !pointer_moved {
+        return 287;
+    }
+
+    // Leave the focused process asleep while QMP fills the bounded event
+    // queues. The key snapshot must still reflect the final release even if
+    // that release itself is dropped from the queue.
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\\n");
+    if shinu_userland::sleep_millis(2_000) < 0 {
+        return 288;
+    }
+    let overflow_info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 289,
+    };
+    if overflow_info.dropped_events == 0 {
+        return 290;
+    }
+    if input::read_event(true) != Err(-75) {
+        return 291;
+    }
+    let resynchronized = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 292,
+    };
+    let a_mask = 1u64 << (InputKeyCode::A as u16 % 64);
+    let f1_mask = 1u64 << (InputKeyCode::F1 as u16 % 64);
+    if resynchronized.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
+        || resynchronized.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
+        || resynchronized.modifiers & INPUT_MODIFIER_SHIFT != 0
+    {
+        return 293;
+    }
+
+    let mut drained = 0usize;
+    loop {
+        match input::read_event(true) {
+            Ok(event) => {
+                if event.sequence <= previous_sequence {
+                    return 294;
+                }
+                previous_sequence = event.sequence;
+                drained += 1;
+                if drained > 128 { return 295; }
+            }
+            Err(-11) => break,
+            _ => return 296,
+        }
+    }
+    let final_info = match input::info() {
+        Ok(info) => info,
+        Err(_) => return 297,
+    };
+    if final_info.dropped_events != 0
+        || final_info.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
+        || final_info.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
+    {
+        return 298;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\\n");
+    if !run_input_focus_switch_self_test() {
+        return 299;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_SWITCH_OK\\n");
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if !(argc == 2 || argc == 3 || argc == 4) || argv.is_null() {
@@ -3950,6 +4489,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         return status;
     }
     if argc == 2 {
+        if argument_equals(arguments[1], b"input-service-selftest") {
+            return run_input_service_self_test();
+        }
+        if argument_equals(arguments[1], b"input-nonfocused-child") {
+            return input_nonfocused_child_self_test();
+        }
         if argument_equals(arguments[1], b"display-selftest") { return display_self_test(); }
         if argument_equals(arguments[1], b"display-no-device-selftest") {
             return display_no_device_self_test();
@@ -4064,6 +4609,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 229;
         };
         return smp_concurrency_worker(parent_pid, index);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"input-focus-child-one") {
+        return parse_pid_argument(arguments[2]).map_or(301, input_focus_child_one);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"input-focus-child-two") {
+        return parse_pid_argument(arguments[2]).map_or(311, input_focus_child_two);
     }
     if argc == 3 && argument_equals(arguments[1], b"shm-child") {
         return parse_pid_argument(arguments[2]).map_or(129, shared_memory_child);

@@ -236,10 +236,14 @@ fn handle_irq(vector: u64) {
             }
         }
         vector if vector == IRQ_BASE + 12 => {
-            mouse::handle_interrupt();
+            if mouse::handle_interrupt() {
+                crate::scheduler::notify_input_ready();
+            }
         }
         vector if vector == u64::from(interrupts::MOUSE_VECTOR) => {
-            mouse::handle_interrupt();
+            if mouse::handle_interrupt() {
+                crate::scheduler::notify_input_ready();
+            }
         }
         vector if vector == u64::from(interrupts::VIRTIO_BLOCK_VECTOR) => {
             crate::virtio_blk::handle_completion_interrupt();

@@ -1,6 +1,6 @@
 # ADR 0018: Kernel-owned display composition and synchronous surface commits
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-19
 - **Depends on:** ADR 0001 — Bounded private anonymous user mappings; ADR 0007 — SMP user-process execution; ADR 0012 — Canonical TTY line editing and history; Brief 031 — Userland display and rendering foundation
 
@@ -92,7 +92,7 @@ When no supported framebuffer is active, graphical queries and operations return
 3. **Use a standalone userland compositor/display server.** Rejected for DESK-01 because it adds IPC, server supervision, and recovery dependencies before a trusted kernel display primitive exists. The kernel coordinator is the minimal authority for scanout and console recovery; later desktop policy can build above it.
 4. **Use a GPU-only renderer.** Rejected because no GPU driver or validated GPU resource lifecycle exists and the desktop must remain functional on the software path.
 5. **Keep the terminal as scanout owner and add application overlays separately.** Rejected because it creates competing physical-output owners and complicates damage restoration and recovery.
-6. **Synchronous copy-in to kernel-owned surfaces with software composition.** Proposed because it reuses the current validated GOP path, preserves process isolation, bounds memory and CPU work, and makes cleanup deterministic without a new asynchronous buffer protocol.
+6. **Synchronous copy-in to kernel-owned surfaces with software composition.** Accepted because it reuses the current validated GOP path, preserves process isolation, bounds memory and CPU work, and makes cleanup deterministic without a new asynchronous buffer protocol.
 
 ## Consequences
 
@@ -112,7 +112,7 @@ When no supported framebuffer is active, graphical queries and operations return
 - Regression coverage for terminal output, clear/scroll, serial mirroring, recovery, and serial-only boot.
 - QEMU measurements of presentation latency and kernel-lock hold time before considering a different buffer ownership protocol.
 
-The status remains **proposed** until implementation demonstrates this contract and the required tests pass. If implementation evidence requires a material deviation, revise this record rather than silently accepting a different architecture.
+The decision was accepted on 2026-12-19 after the implementation merged in [PR #53](https://github.com/nefei1/shinu-OS/pull/53) as [commit 902f1c3d2f7c679c3115a94f10fb6d18515d1b57](https://github.com/nefei1/shinu-OS/commit/902f1c3d2f7c679c3115a94f10fb6d18515d1b57). PR-head CI run [#50528498853](https://github.com/nefei1/shinu-OS/actions/runs/50528498853) passed the host, userland, QEMU, display/Ring-3, and 1/2/4-vCPU OVMF acceptance matrix. The unchanged shared CI-image job was skipped. The post-merge main run [#50531323627](https://github.com/nefei1/shinu-OS/actions/runs/50531323627) was queued at acceptance time and is not represented as passing. PR #53 had no formal review submissions or comments; independent review remains pending. If later evidence requires a material contract change, create a superseding ADR rather than silently changing this accepted decision.
 
 ## References
 

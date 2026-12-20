@@ -65,6 +65,7 @@ const MAX_FILE_WRITE_LENGTH: u64 = 256;
 const MAX_GETDENTS_LENGTH: u64 = crate::directory_abi::MAX_BUFFER_SIZE as u64;
 const MAX_IPC_MESSAGE_LENGTH: usize = crate::ipc::MAX_MESSAGE_LENGTH;
 const IPC_RECEIVE_NONBLOCK: u64 = 1;
+const INPUT_WAIT_NONBLOCK: u64 = crate::input_abi::INPUT_READ_NONBLOCK;
 const MAX_PROCESS_PATH_LENGTH: usize = 255;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
@@ -87,6 +88,7 @@ const ERROR_IS_DIRECTORY: u64 = (-21i64) as u64;
 const ERROR_NOT_DIRECTORY: u64 = (-20i64) as u64;
 const ERROR_FILE_TOO_LARGE: u64 = (-27i64) as u64;
 const ERROR_RANGE: u64 = (-34i64) as u64;
+const ERROR_OVERFLOW: u64 = (-75i64) as u64;
 const ERROR_NAME_TOO_LONG: u64 = (-36i64) as u64;
 const ERROR_NO_SUCH_PROCESS: u64 = (-3i64) as u64;
 const ERROR_TRY_AGAIN: u64 = (-11i64) as u64;
@@ -452,6 +454,20 @@ pub extern "C" fn dispatch(frame: *const u64) {
             let result = destroy_display_surface(first_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
+        crate::input_abi::SYSCALL_INPUT_INFO => {
+            let result = input_info(first_argument, second_argument, third_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        crate::input_abi::SYSCALL_INPUT_READ_EVENT => {
+            let result = input_read_event(
+                first_argument, second_argument, third_argument, fourth_argument,
+            );
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        crate::input_abi::SYSCALL_INPUT_SET_FOCUS => {
+            let result = input_set_focus(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
@@ -469,6 +485,92 @@ fn map_display_error(error: crate::display::DisplayError) -> u64 {
         crate::display::DisplayError::NoMemory => ERROR_NO_MEMORY,
         crate::display::DisplayError::NoSpace => ERROR_NO_SPACE,
         crate::display::DisplayError::TokenExhausted => ERROR_TOO_MANY_TRIES,
+    }
+}
+
+fn input_info(output: u64, size: u64, version: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let expected = core::mem::size_of::<crate::input_abi::InputInfo>();
+    if size != expected as u64 || version != crate::input_abi::INPUT_ABI_VERSION as u64
+        || output as usize % core::mem::align_of::<crate::input_abi::InputInfo>() != 0
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(output, expected) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let Some(caller) = scheduler::current_process_id() else {
+        return ERROR_NOT_PERMITTED;
+    };
+    let info = crate::input::info(caller.as_raw());
+    unsafe {
+        core::ptr::write_unaligned(output as *mut crate::input_abi::InputInfo, info);
+    }
+    0
+}
+
+fn input_wait_ready(caller: u64) -> bool {
+    crate::input::read_ready(caller)
+}
+
+fn input_read_event(output: u64, size: u64, flags: u64, version: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let expected = core::mem::size_of::<crate::input_abi::InputEvent>();
+    if size != expected as u64
+        || version != crate::input_abi::INPUT_ABI_VERSION as u64
+        || flags & !INPUT_WAIT_NONBLOCK != 0
+        || output as usize % core::mem::align_of::<crate::input_abi::InputEvent>() != 0
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(output, expected) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let Some(caller) = scheduler::current_process_id() else {
+        return ERROR_NOT_PERMITTED;
+    };
+
+    loop {
+        match crate::input::read_event(caller.as_raw()) {
+            Ok(Some(event)) => {
+                unsafe {
+                    core::ptr::write_unaligned(
+                        output as *mut crate::input_abi::InputEvent,
+                        event,
+                    );
+                }
+                return 0;
+            }
+            Ok(None) if flags & INPUT_WAIT_NONBLOCK != 0 => return ERROR_TRY_AGAIN,
+            Ok(None) => {
+                let wait_result =
+                    scheduler::wait_for_input(input_wait_ready, caller.as_raw());
+                if wait_result.is_err() {
+                    return ERROR_IO;
+                }
+            }
+            Err(crate::input::InputReadError::NotFocused) => return ERROR_PERMISSION_DENIED,
+            Err(crate::input::InputReadError::NoDevice) => return ERROR_NO_DEVICE,
+            Err(crate::input::InputReadError::Overflow) => return ERROR_OVERFLOW,
+        }
+    }
+}
+
+fn input_set_focus(target_process_id: u64) -> u64 {
+    let current_owner = crate::input::focus_snapshot().0;
+    match scheduler::authorize_input_focus(target_process_id, current_owner) {
+        Ok(()) => {
+            crate::input::set_focus(target_process_id);
+            0
+        }
+        Err(scheduler::InputFocusError::NotUserTask) => ERROR_NOT_PERMITTED,
+        Err(scheduler::InputFocusError::InvalidProcessId) => ERROR_INVALID_ARGUMENT,
+        Err(scheduler::InputFocusError::NoSuchProcess) => ERROR_NO_SUCH_PROCESS,
+        Err(scheduler::InputFocusError::PermissionDenied) => ERROR_PERMISSION_DENIED,
     }
 }
 

@@ -111,6 +111,7 @@ fn command(value: u8) -> Result<(), MouseInitError> {
 
 pub fn initialize() -> Result<(), MouseInitError> {
     INITIALIZED.store(false, Ordering::Release);
+    crate::input::set_pointer_available(false);
     IRQ_COUNT.store(0, Ordering::Relaxed);
     BYTE_COUNT.store(0, Ordering::Relaxed);
     PACKET_COUNT.store(0, Ordering::Relaxed);
@@ -144,13 +145,15 @@ pub fn enable_streaming() -> Result<(), MouseInitError> {
     if !is_initialized() {
         return Err(MouseInitError::Controller);
     }
-    command(0xF4)
+    command(0xF4)?;
+    crate::input::set_pointer_available(true);
+    Ok(())
 }
 
 /// IRQ12 handler body: consume one byte and publish only complete packets.
-pub fn handle_interrupt() {
+pub fn handle_interrupt() -> bool {
     if !is_initialized() {
-        return;
+        return false;
     }
     IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
     match i8042::read_irq_byte() {
@@ -159,14 +162,21 @@ pub fn handle_interrupt() {
             let result = unsafe { (&mut *core::ptr::addr_of_mut!(PARSER)).feed(byte) };
             if let PacketResult::Complete(packet) = result {
                 PACKET_COUNT.fetch_add(1, Ordering::Relaxed);
-                crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
+                let _ =
+                    crate::input::publish_pointer(packet.delta_x, packet.delta_y, packet.buttons);
+                return true;
             }
         }
-        i8042::IrqReadResult::Corrupt => unsafe {
-            (&mut *core::ptr::addr_of_mut!(PARSER)).reset();
-        },
+        i8042::IrqReadResult::Corrupt => {
+            unsafe {
+                (&mut *core::ptr::addr_of_mut!(PARSER)).reset();
+            }
+            crate::input::reset_pointer_state();
+            return true;
+        }
         i8042::IrqReadResult::Empty => {}
     }
+    false
 }
 
 #[cfg(test)]
