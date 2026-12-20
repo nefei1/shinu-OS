@@ -34,6 +34,8 @@ pub enum WindowMessageKind {
     Focus = 8,
     ClipboardGet = 9,
     ClipboardSet = 10,
+    ClipboardData = 11,
+    ClipboardAck = 12,
 }
 
 #[repr(C)]
@@ -68,7 +70,7 @@ impl WindowMessage {
             && self.size as usize == WINDOW_MESSAGE_SIZE
             && self.flags == 0
             && self.kind >= WindowMessageKind::Create as u16
-            && self.kind <= WindowMessageKind::ClipboardSet as u16
+            && self.kind <= WindowMessageKind::ClipboardAck as u16
     }
 
     /// Binds an IPC message to the exact live sender and registered window.
