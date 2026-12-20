@@ -317,8 +317,17 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_TERMINAL_READY\n");
     #[cfg(feature = "qemu-self-test")]
-    if shinu_userland::display_surface_create(1, 1, 0, 0).is_err() {
-        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK\n");
+    match shinu_userland::display_surface_create(32, 32, 0, 0) {
+        Err(-13) => {
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK\n");
+        }
+        Ok(handle) => {
+            let _ = shinu_userland::display_surface_destroy(handle);
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_BROKEN\n");
+        }
+        Err(_) => {
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_TEST_FAILED\n");
+        }
     }
     let mut window = Window {
         server_pid,
