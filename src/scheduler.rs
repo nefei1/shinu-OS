@@ -953,11 +953,11 @@ fn prepare_user_task(
 
 fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::PipeIdentity) {
     for task in state.tasks.iter_mut().take(state.task_count) {
-        if task.waiting_pipe == Some(identity)
-            && (matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
-                || (task.state == TaskState::WaitingAny
-                    && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0
-                    && task.wait_any_pipe == Some(identity)))
+        if (task.waiting_pipe == Some(identity)
+                && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite))
+            || (task.state == TaskState::WaitingAny
+                && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0
+                && task.wait_any_pipe == Some(identity))
         {
             task.state = TaskState::Ready;
             if task.owner_cpu != current_cpu_index() {
@@ -1993,11 +1993,11 @@ pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
     let state = unsafe { &mut *SCHEDULER.0.get() };
     if state.active {
         for task in state.tasks.iter_mut().take(state.task_count) {
-            if task.waiting_pipe == Some(identity)
-                && (matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
-                    || (task.state == TaskState::WaitingAny
-                        && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0
-                        && task.wait_any_pipe == Some(identity)))
+            if (task.waiting_pipe == Some(identity)
+                    && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite))
+                || (task.state == TaskState::WaitingAny
+                    && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0
+                    && task.wait_any_pipe == Some(identity))
             {
                 task.state = TaskState::Ready;
                 if task.owner_cpu != current_cpu_index() {
