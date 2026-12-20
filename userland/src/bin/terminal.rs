@@ -836,8 +836,8 @@ fn feed_output(
             match action {
                 TerminalAction::Print(character) => {
                     #[cfg(feature = "qemu-self-test")]
-                    if ('\\u{0400}'..='\\u{04FF}').contains(&character) {
-                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CYRILLIC_OUTPUT_OK\\n");
+                    if ('\u{0400}'..='\u{04FF}').contains(&character) {
+                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CYRILLIC_OUTPUT_OK\n");
                     }
                     screen.print(character, parser.style(), scrollback);
                 }
