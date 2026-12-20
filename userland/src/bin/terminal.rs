@@ -169,6 +169,7 @@ fn render(
     if scrollback.view_offset() == 0 {
         let (cursor_row, cursor_column) = screen.cursor();
         if cursor_row < visible_rows {
+            let cursor_column = cursor_column.min(visible_columns.saturating_sub(1));
             let cursor_x = LEFT_MARGIN + cursor_column as i32 * 6;
             let cursor_y = TOP_MARGIN + cursor_row as i32 * 10;
             canvas.fill_rect(cursor_x, cursor_y, 2, 9, accent);
@@ -179,8 +180,14 @@ fn render(
     let input_y = height.saturating_sub(36) as i32;
     canvas.draw_text(LEFT_MARGIN, input_y, "> ", accent);
     let line = editor.text();
-    canvas.draw_text(LEFT_MARGIN + 12, input_y, line, foreground);
-    let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
+    let input_columns = width.saturating_sub(48).div_ceil(6).max(1);
+    let cursor_column = editor.cursor_column();
+    let start_column = cursor_column.saturating_sub(input_columns.saturating_sub(1));
+    let end_column = start_column.saturating_add(input_columns);
+    let start_byte = line.char_indices().nth(start_column).map_or(line.len(), |(index, _)| index);
+    let end_byte = line.char_indices().nth(end_column).map_or(line.len(), |(index, _)| index);
+    canvas.draw_text(LEFT_MARGIN + 12, input_y, &line[start_byte..end_byte], foreground);
+    let cursor_x = LEFT_MARGIN + 12 + cursor_column.saturating_sub(start_column) as i32 * 6;
     canvas.fill_rect(cursor_x, input_y - 1, 2, 9, foreground);
     if let Some((menu_x, menu_y)) = context_menu {
         let menu_width = 112i32;
