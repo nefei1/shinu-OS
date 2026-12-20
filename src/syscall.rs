@@ -57,6 +57,7 @@ const SYSCALL_SURFACE_PRESENT: u64 = 46;
 const SYSCALL_SURFACE_DESTROY: u64 = 47;
 const SYSCALL_WAIT_ANY: u64 = 51;
 const SYSCALL_WAIT_NONBLOCK: u64 = 52;
+const SYSCALL_UPTIME_MILLIS: u64 = 54;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -479,6 +480,10 @@ pub extern "C" fn dispatch(frame: *const u64) {
         SYSCALL_WAIT_NONBLOCK => {
             interrupts::enable();
             let result = try_wait_for_user_child(first_argument, second_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_UPTIME_MILLIS => {
+            let result = crate::clock::uptime_millis();
             unsafe { frame.add(14).write_volatile(result); }
         }
         _ => unsafe {
