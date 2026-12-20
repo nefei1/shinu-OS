@@ -164,7 +164,7 @@ jobs:
           mkdir -p "$kernel_tmp/src" "$userland_tmp/src/bin"
           : > "$kernel_tmp/src/main.rs"
           : > "$userland_tmp/src/lib.rs"
-          for binary in sh test capacity fault edit; do
+          for binary in sh test capacity fault edit desktop terminal; do
             : > "$userland_tmp/src/bin/$binary.rs"
           done
           cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$kernel_tmp/Cargo.toml"
@@ -193,13 +193,13 @@ jobs:
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
             abi/temporary_file.rs abi/tty_history.rs abi/editor_document.rs abi/terminal_cursor.rs \
-            src/vfs_publication.rs src/vfs_temporary.rs userland/src/bin/edit.rs \
+            src/vfs_publication.rs src/vfs_temporary.rs userland/src/bin/edit.rs userland/src/bin/desktop.rs userland/src/bin/terminal.rs \
             tools/tty-history-tests/src/lib.rs tools/publication-tests/src/lib.rs \
             tools/editor-document-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             src/virtio_lifecycle.rs tools/virtio-lifecycle-tests/src/lib.rs \
-            abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \
+            abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs src/scheduler.rs src/syscall.rs src/process.rs abi/process.rs userland/src/lib.rs userland/src/bin/sh.rs \
             tools/process-abi-tests/src/lib.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs \
             abi/window.rs userland/src/window.rs userland/src/keyboard_layout.rs userland/src/terminal.rs \
@@ -301,6 +301,8 @@ jobs:
             target/userland/test/x86_64-unknown-none/release/capacity
             target/userland/test/x86_64-unknown-none/release/fault
             target/userland/test/x86_64-unknown-none/release/edit
+            target/userland/test/x86_64-unknown-none/release/desktop
+            target/userland/test/x86_64-unknown-none/release/terminal
           if-no-files-found: error
 
   qemu-fixtures:
