@@ -246,6 +246,9 @@ struct Task {
     user_mode: bool,
     power_capability: bool,
     display_capability: bool,
+    session_id: u64,
+    session_leader: bool,
+    session_closed: bool,
     exit_code: Option<i64>,
     state: TaskState,
     owner_cpu: usize,
@@ -294,6 +297,9 @@ impl Task {
             user_mode: false,
             power_capability: false,
             display_capability: false,
+            session_id: 0,
+            session_leader: false,
+            session_closed: false,
             exit_code: None,
             state: TaskState::Empty,
             owner_cpu: 0,
@@ -593,6 +599,7 @@ pub enum SchedulerError {
     IpcPermissionCapacity,
     PipeInvariant,
     DisplayServiceBusy,
+    SessionClosed,
     InvalidPipeDescriptor,
     PipeDirectionMismatch,
     NotUserTask,
@@ -764,6 +771,9 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.user_mode = false;
     task.power_capability = false;
     task.display_capability = false;
+    task.session_id = 0;
+    task.session_leader = false;
+    task.session_closed = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     #[cfg(feature = "smp-test-hooks")]
@@ -948,6 +958,9 @@ fn prepare_user_task(
     task.completion_consumed = true;
     task.user_mode = true;
     task.display_capability = false;
+    task.session_id = 0;
+    task.session_leader = false;
+    task.session_closed = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     #[cfg(feature = "smp-test-hooks")]
@@ -2199,6 +2212,8 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if !state.initialized {
             Err(SchedulerError::NotInitialized)
+        } else if parent.is_some_and(|parent_id| state.tasks[parent_id.slot].session_closed) {
+            Err(SchedulerError::SessionClosed)
         } else {
             match find_available_task_slot(state) {
                 None => Err(SchedulerError::TaskCapacityReached),
@@ -2346,12 +2361,12 @@ fn enqueue_user_task(
                         match process_id {
                             Err(error) => Err(error),
                             Ok(process_id) => {
-                                let (inherited_cwd, inherited_cwd_length) = parent
+                                let (inherited_cwd, inherited_cwd_length, inherited_session_id) = parent
                                     .map(|parent_id| {
                                         let parent_task = &state.tasks[parent_id.slot];
-                                        (parent_task.cwd, parent_task.cwd_length)
+                                        (parent_task.cwd, parent_task.cwd_length, parent_task.session_id)
                                     })
-                                    .unwrap_or((root_cwd(), 1));
+                                    .unwrap_or((root_cwd(), 1, 0));
                                 let _ = release_user_resources(state, slot);
                                 let owner_cpu = choose_owner_cpu(state, parent);
                                 let task = &mut state.tasks[slot];
@@ -2363,6 +2378,9 @@ fn enqueue_user_task(
                                     // Power authority is explicit and non-inheritable.
                                     // Child/background launch paths always pass false.
                                     task.power_capability = power_capability;
+                                    task.session_id = inherited_session_id;
+                                    task.session_leader = false;
+                                    task.session_closed = false;
                                     task.cwd = inherited_cwd;
                                     task.cwd_length = inherited_cwd_length;
                                     task.exit_code = None;
@@ -2752,6 +2770,9 @@ pub fn spawn_child_elf_as_display_service(
             Err(SchedulerError::DisplayServiceBusy)
         } else {
             state.tasks[slot].display_capability = true;
+            state.tasks[slot].session_id = process_id.as_raw();
+            state.tasks[slot].session_leader = true;
+            state.tasks[slot].session_closed = false;
             state.display_service_owner = process_id.as_raw();
             Ok(process_id)
         }
