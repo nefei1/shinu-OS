@@ -4,6 +4,7 @@
 use core::slice;
 
 use shinu_userland::graphics::Surface;
+use shinu_userland::input::{INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_RELEASED, INPUT_POINTER_BUTTON_LEFT};
 
 use shinu_userland::{
     display_info, input, ipc_receive, ipc_send, shm_close, shm_map, shm_unmap,
@@ -224,6 +225,7 @@ fn run() -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let _ = write_all(STDERR, b"SHINU_DESK03_SERVER_READY\n");
     let mut client = None;
+    let mut drag: Option<(WindowId, i32, i32)> = None;
     loop {
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
         if ready < 0 {
@@ -255,13 +257,52 @@ fn run() -> i64 {
                     Err(-11) => break,
                     Err(_) => break,
                 };
-                let bytes = unsafe {
-                    slice::from_raw_parts(
-                        &event as *const _ as *const u8,
-                        core::mem::size_of_val(&event),
-                    )
-                };
-                let _ = ipc_send(terminal_pid, bytes);
+                if event.kind == INPUT_EVENT_POINTER {
+                    if event.flags & INPUT_EVENT_RELEASED != 0 {
+                        drag = None;
+                    } else if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0
+                    {
+                        if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
+                            if manager.focus(id).is_ok() {
+                                if let Ok(rect) = manager.rect(id) {
+                                    let title_bottom = rect.y.saturating_add(22);
+                                    let close_left = rect.x.saturating_add(rect.width as i32).saturating_sub(22);
+                                    if event.pointer_y < title_bottom && event.pointer_x >= close_left {
+                                        let _ = shinu_userland::terminate_child(terminal_pid);
+                                        drag = None;
+                                    } else if event.pointer_y < title_bottom {
+                                        drag = Some((
+                                            id,
+                                            rect.x.saturating_sub(event.pointer_x),
+                                            rect.y.saturating_sub(event.pointer_y),
+                                        ));
+                                    }
+                                }
+                                let _ = render(manager, &mut surface);
+                            }
+                        }
+                    } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
+                        if let Some((id, offset_x, offset_y)) = drag {
+                            let _ = manager.move_clamped(
+                                id,
+                                event.pointer_x.saturating_add(offset_x),
+                                event.pointer_y.saturating_add(offset_y),
+                                info.width,
+                                info.height,
+                            );
+                            let _ = render(manager, &mut surface);
+                        }
+                    }
+                } else if event.kind == INPUT_EVENT_KEY {
+                    let bytes = unsafe {
+                        slice::from_raw_parts(
+                            &event as *const _ as *const u8,
+                            core::mem::size_of_val(&event),
+                        )
+                    };
+                    let _ = ipc_send(terminal_pid, bytes);
+                }
             }
         }
 
