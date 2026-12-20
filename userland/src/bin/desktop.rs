@@ -718,7 +718,7 @@ fn run() -> i64 {
                                 info.height.saturating_sub(22),
                             );
                         } else if let Some(id) = pointer_capture {
-                            forward_pointer_event(&manager, &clients, id, event);
+                            forward_pointer_event(&manager, &mut clients, id, event);
                         }
                         let _ = render(&manager, &mut surface, cursor);
                     } else {
