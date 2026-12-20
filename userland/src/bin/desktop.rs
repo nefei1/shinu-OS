@@ -228,13 +228,16 @@ fn handle_message(
         let Some(expected_sequence) = active.last_sequence.checked_add(1) else {
             return false;
         };
-        if !active.resize_pending
-            || message.sequence != expected_sequence
-            || token == 0
+        if !active.resize_pending || message.sequence != expected_sequence {
+            return false;
+        }
+        if token == 0
             || buffer_generation <= active.buffer_generation
             || width == 0
             || height == 0
         {
+            clients[slot].as_mut().unwrap().resize_pending = false;
+            send_ack(sender, active.id, 0);
             return false;
         }
         let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
@@ -250,12 +253,14 @@ fn handle_message(
             || new_size < byte_count as u64
         {
             let _ = shm_close(token);
+            clients[slot].as_mut().unwrap().resize_pending = false;
             send_ack(sender, active.id, 0);
             return false;
         }
         if manager.resize_clamped(active.id, width, height, screen_width, screen_height).is_err() {
             let _ = shm_unmap(token);
             let _ = shm_close(token);
+            clients[slot].as_mut().unwrap().resize_pending = false;
             send_ack(sender, active.id, 0);
             return false;
         }
