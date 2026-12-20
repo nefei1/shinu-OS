@@ -17,15 +17,29 @@ from pathlib import Path
 def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
     deadline = time.monotonic() + timeout
     last = ""
+    initial_shell_prompt_count = 0
+    try:
+        initial_shell_prompt_count = path.read_text(errors="replace").count("shinu$ ")
+    except FileNotFoundError:
+        pass
     while time.monotonic() < deadline:
         try:
             last = path.read_text(errors="replace")
         except FileNotFoundError:
             pass
         if all(marker in last for marker in markers):
+            # A foreground command can print its exit status just before the
+            # shell has emitted the next prompt and resumed its input loop.
+            # Do not inject the next command during that transition.
+            if any("exit status" in marker for marker in markers):
+                if not last.endswith("shinu$ "):
+                    last = wait_for_occurrences(
+                        path, "shinu$ ", initial_shell_prompt_count + 1, timeout
+                    )
+                time.sleep(0.1)
             return last
         time.sleep(0.1)
-    raise TimeoutError(f"serial log did not contain {markers!r}; last output:\n{last}")
+    raise TimeoutError(f"serial log did not contain {markers!r}; last output:\\n{last}")
 
 
 
