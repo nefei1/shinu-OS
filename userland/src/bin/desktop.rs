@@ -29,8 +29,8 @@ struct ClientWindow {
     resize_pending: bool,
     input_overflow: bool,
     keys_down: [u8; 13],
-    buttons: u32,
-    modifiers: u32,
+    buttons: u8,
+    modifiers: u8,
     pointer_x: i32,
     pointer_y: i32,
     last_input_sequence: u64,
@@ -63,8 +63,8 @@ fn send_close_request(client: ClientWindow) {
 fn fill_input_snapshot(message: &mut WindowMessage, client: &ClientWindow, focused: bool) {
     message.payload[0] = u8::from(focused);
     message.payload[1..14].copy_from_slice(&client.keys_down);
-    message.payload[14..18].copy_from_slice(&client.buttons.to_le_bytes());
-    message.payload[18..22].copy_from_slice(&client.modifiers.to_le_bytes());
+    message.payload[14..18].copy_from_slice(&u32::from(client.buttons).to_le_bytes());
+    message.payload[18..22].copy_from_slice(&u32::from(client.modifiers).to_le_bytes());
     message.payload[22..26].copy_from_slice(&client.pointer_x.to_le_bytes());
     message.payload[26..30].copy_from_slice(&client.pointer_y.to_le_bytes());
     message.sequence = client.last_input_sequence;
