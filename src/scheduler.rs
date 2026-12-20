@@ -961,6 +961,7 @@ fn prepare_user_task(
     task.wait_any_mask = 0;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
+    task.stderr_pipe = None;
     task.stdin_at_eof = false;
     task.termination_requested = false;
     task.parent = None;
@@ -3702,6 +3703,21 @@ pub fn current_stdout_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
     let current = state.current_tasks[current_cpu_index()];
     let result = if current < state.task_count && state.tasks[current].user_mode {
         state.tasks[current].stdout_pipe
+    } else {
+        None
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    result
+}
+
+/// Returns the redirected stderr endpoint for the current process, if any.
+pub fn current_stderr_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let result = if current < state.task_count && state.tasks[current].user_mode {
+        state.tasks[current].stderr_pipe
     } else {
         None
     };
