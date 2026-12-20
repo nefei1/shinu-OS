@@ -110,6 +110,10 @@ pub fn release_reader_for_process(process_id: u64) {
 /// Input is echoed while it is edited. A completed line, including its newline,
 /// remains buffered across short reads. The one-reader gate remains held while
 /// waiting, so another process cannot consume characters from the active read.
+fn tty_input_wait_ready(_: u64) -> bool {
+    keyboard::has_pending_tty_event()
+}
+
 pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
     if output.is_empty() {
         return Ok(0);
@@ -138,7 +142,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
         }
 
         let Some(event) = keyboard::pop_tty_event() else {
-            scheduler::wait_for_input(keyboard::has_pending_tty_event)
+            scheduler::wait_for_input(tty_input_wait_ready, 0)
                 .map_err(|_| TtyError::SchedulerUnavailable)?;
             continue;
         };
