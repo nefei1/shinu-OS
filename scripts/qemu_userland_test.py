@@ -1230,7 +1230,7 @@ def main() -> int:
         )
         wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
         press_key(stream, "esc")
-        press_keys(stream, ["alt", "shift"])
+        press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_log(args.log, ("SHINU_DESK03_LAYOUT_TOGGLE_OK",), args.timeout)
         press_keys(stream, ["ctrl", "shift", "p"])
         wait_for_log(args.log, ("SHINU_DESK03_THEME_TOGGLE_OK",), args.timeout)
