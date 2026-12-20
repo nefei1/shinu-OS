@@ -66,7 +66,6 @@ const MAX_GETDENTS_LENGTH: u64 = crate::directory_abi::MAX_BUFFER_SIZE as u64;
 const MAX_IPC_MESSAGE_LENGTH: usize = crate::ipc::MAX_MESSAGE_LENGTH;
 const IPC_RECEIVE_NONBLOCK: u64 = 1;
 const INPUT_WAIT_NONBLOCK: u64 = crate::input_abi::INPUT_READ_NONBLOCK;
-static INPUT_WAIT_PID: AtomicU64 = AtomicU64::new(0);
 const MAX_PROCESS_PATH_LENGTH: usize = 255;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
@@ -512,9 +511,8 @@ fn input_info(output: u64, size: u64, version: u64) -> u64 {
     0
 }
 
-fn input_wait_ready() -> bool {
-    let caller = INPUT_WAIT_PID.load(Ordering::Acquire);
-    caller == 0 || crate::input::read_ready(caller)
+fn input_wait_ready(caller: u64) -> bool {
+    crate::input::read_ready(caller)
 }
 
 fn input_read_event(output: u64, size: u64, flags: u64, version: u64) -> u64 {
@@ -549,9 +547,8 @@ fn input_read_event(output: u64, size: u64, flags: u64, version: u64) -> u64 {
             }
             Ok(None) if flags & INPUT_WAIT_NONBLOCK != 0 => return ERROR_TRY_AGAIN,
             Ok(None) => {
-                INPUT_WAIT_PID.store(caller.as_raw(), Ordering::Release);
-                let wait_result = scheduler::wait_for_input(input_wait_ready);
-                INPUT_WAIT_PID.store(0, Ordering::Release);
+                let wait_result =
+                    scheduler::wait_for_input(input_wait_ready, caller.as_raw());
                 if wait_result.is_err() {
                     return ERROR_IO;
                 }
