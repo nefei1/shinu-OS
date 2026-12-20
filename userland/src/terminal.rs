@@ -584,7 +584,10 @@ impl TerminalScreen {
         self.cursor_column = 0;
     }
 
-    pub fn tab(&mut self) {
+    pub fn tab(&mut self, scrollback: &mut Scrollback) {
+        if self.cursor_column >= self.columns {
+            self.line_feed(scrollback);
+        }
         let next = (self.cursor_column / 8 + 1) * 8;
         self.cursor_column = next.min(self.columns - 1);
     }
@@ -615,9 +618,10 @@ impl TerminalScreen {
 
     pub fn erase_line(&mut self, mode: u8, scrollback: &mut Scrollback) {
         if let Some(line) = self.current_line_mut(scrollback) {
+            let cursor_column = self.cursor_column.min(self.columns - 1);
             match mode {
-                0 => line.cells[self.cursor_column..self.columns].fill(TerminalCell::EMPTY),
-                1 => line.cells[..=self.cursor_column].fill(TerminalCell::EMPTY),
+                0 => line.cells[cursor_column..self.columns].fill(TerminalCell::EMPTY),
+                1 => line.cells[..=cursor_column].fill(TerminalCell::EMPTY),
                 2 => line.cells[..self.columns].fill(TerminalCell::EMPTY),
                 _ => return,
             }
