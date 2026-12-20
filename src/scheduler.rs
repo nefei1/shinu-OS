@@ -1485,6 +1485,8 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
 
     let current_cpu = current_cpu_index();
     let mut parent_cpu_to_wake = None;
+    let mut session_cpus_to_wake = [usize::MAX; MAX_TASKS];
+    let mut session_cpu_count = 0usize;
     {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_tasks[current_cpu];
@@ -1493,6 +1495,33 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 slot: current,
                 generation: state.tasks[current].generation,
             };
+            let exiting_session = state.tasks[current].session_id;
+            let is_session_leader = state.tasks[current].session_leader;
+            if is_session_leader && exiting_session != 0 {
+                for slot in 0..state.task_count {
+                    if slot == current {
+                        continue;
+                    }
+                    let task = &mut state.tasks[slot];
+                    if !task.user_mode
+                        || task.process_id == 0
+                        || task.session_id != exiting_session
+                        || matches!(task.state, TaskState::Empty | TaskState::Terminated)
+                    {
+                        continue;
+                    }
+                    task.session_closed = true;
+                    task.termination_requested = true;
+                    let owner = task.owner_cpu;
+                    if owner != current_cpu
+                        && !session_cpus_to_wake[..session_cpu_count].contains(&owner)
+                        && session_cpu_count < session_cpus_to_wake.len()
+                    {
+                        session_cpus_to_wake[session_cpu_count] = owner;
+                        session_cpu_count += 1;
+                    }
+                }
+            }
             #[cfg(feature = "smp-test-hooks")]
             if crate::smp::tlb_ack_timeout_test_requested()
                 && !task_stack_guard_intact(&state.tasks[current])
@@ -1594,6 +1623,11 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
     let _ = crate::kernel_lock::release_current();
     if let Some(owner_cpu) = parent_cpu_to_wake {
         let _ = crate::smp::send_reschedule_ipi(owner_cpu);
+    }
+    for owner_cpu in session_cpus_to_wake.iter().take(session_cpu_count) {
+        if *owner_cpu < crate::smp::MAX_CPUS && !crate::smp::cpu_failed(*owner_cpu) {
+            let _ = crate::smp::send_reschedule_ipi(*owner_cpu);
+        }
     }
 
     // The timer interrupt (or the explicit parent reschedule IPI) moves
