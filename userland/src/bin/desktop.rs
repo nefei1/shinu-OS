@@ -268,6 +268,8 @@ fn run() -> i64 {
         if ready as u64 & WAIT_ANY_CHILD != 0 {
             let mut status = 0i64;
             let result = wait(terminal_pid, &mut status);
+            #[cfg(feature = "qemu-self-test")]
+            let _ = write_all(STDERR, b"SHINU_DESK03_SESSION_EXIT_OK\n");
             let _ = input::set_focus(0);
             if let Some(active) = client.take() {
                 let _ = manager.close_owned(active.process_id, active.id);
