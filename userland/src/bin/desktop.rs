@@ -27,6 +27,13 @@ struct ClientWindow {
     height: u32,
     last_sequence: u64,
     resize_pending: bool,
+    input_overflow: bool,
+    keys_down: [u8; 13],
+    buttons: u32,
+    modifiers: u32,
+    pointer_x: i32,
+    pointer_y: i32,
+    last_input_sequence: u64,
 }
 
 fn message_bytes(message: &WindowMessage) -> &[u8] {
@@ -53,16 +60,72 @@ fn send_close_request(client: ClientWindow) {
     let _ = ipc_send(client.process_id, message_bytes(&request));
 }
 
+fn fill_input_snapshot(message: &mut WindowMessage, client: &ClientWindow, focused: bool) {
+    message.payload[0] = u8::from(focused);
+    message.payload[1..14].copy_from_slice(&client.keys_down);
+    message.payload[14..18].copy_from_slice(&client.buttons.to_le_bytes());
+    message.payload[18..22].copy_from_slice(&client.modifiers.to_le_bytes());
+    message.payload[22..26].copy_from_slice(&client.pointer_x.to_le_bytes());
+    message.payload[26..30].copy_from_slice(&client.pointer_y.to_le_bytes());
+    message.sequence = client.last_input_sequence;
+}
+
 fn send_focus_notifications(
-    clients: &[Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     focused: Option<WindowId>,
 ) {
-    for client in clients.iter().flatten() {
+    for slot in clients.iter_mut() {
+        let Some(client) = slot.as_mut() else { continue; };
         let mut message = WindowMessage::empty(WindowMessageKind::Focus);
         message.window_id = client.id.raw();
         message.generation = client.id.generation() as u64;
-        message.payload[0] = u8::from(focused == Some(client.id));
-        let _ = ipc_send(client.process_id, message_bytes(&message));
+        fill_input_snapshot(&mut message, client, focused == Some(client.id));
+        if ipc_send(client.process_id, message_bytes(&message)) < 0 {
+            client.input_overflow = true;
+        }
+    }
+}
+
+fn update_input_state(client: &mut ClientWindow, event: InputEvent) {
+    client.last_input_sequence = event.sequence;
+    client.modifiers = event.modifiers;
+    if event.kind == INPUT_EVENT_POINTER {
+        client.buttons = event.buttons;
+        client.pointer_x = event.pointer_x;
+        client.pointer_y = event.pointer_y;
+    } else if event.kind == INPUT_EVENT_KEY && event.key_code < 104 {
+        let index = event.key_code as usize / 8;
+        let mask = 1u8 << (event.key_code as usize % 8);
+        if event.flags & INPUT_EVENT_PRESSED != 0 {
+            client.keys_down[index] |= mask;
+        }
+        if event.flags & INPUT_EVENT_RELEASED != 0 {
+            client.keys_down[index] &= !mask;
+        }
+    }
+}
+
+fn send_client_input(client: &mut ClientWindow, event: InputEvent, focused: bool) {
+    if client.input_overflow {
+        let mut snapshot = WindowMessage::empty(WindowMessageKind::Focus);
+        snapshot.window_id = client.id.raw();
+        snapshot.generation = client.id.generation() as u64;
+        fill_input_snapshot(&mut snapshot, client, focused);
+        if ipc_send(client.process_id, message_bytes(&snapshot)) < 0 {
+            update_input_state(client, event);
+            return;
+        }
+        client.input_overflow = false;
+    }
+    update_input_state(client, event);
+    let bytes = unsafe {
+        slice::from_raw_parts(
+            &event as *const InputEvent as *const u8,
+            core::mem::size_of::<InputEvent>(),
+        )
+    };
+    if ipc_send(client.process_id, bytes) < 0 {
+        client.input_overflow = true;
     }
 }
 
@@ -177,6 +240,13 @@ fn handle_message(
             height,
             last_sequence: 0,
             resize_pending: false,
+            input_overflow: false,
+            keys_down: [0; 13],
+            buttons: 0,
+            modifiers: 0,
+            pointer_x: 0,
+            pointer_y: 0,
+            last_input_sequence: 0,
         });
         send_focus_notifications(clients, manager.focused());
         send_ack(sender, id, 0);
@@ -380,7 +450,7 @@ fn handle_message(
 
 fn forward_pointer_event(
     manager: &WindowManager,
-    clients: &[Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     id: WindowId,
     mut event: InputEvent,
 ) {
@@ -388,16 +458,10 @@ fn forward_pointer_event(
     let Ok(rect) = manager.rect(id) else { return; };
     event.pointer_x = event.pointer_x.saturating_sub(rect.x);
     event.pointer_y = event.pointer_y.saturating_sub(rect.y.saturating_add(22));
-    if client_index(clients, owner, id.raw()).is_none() {
-        return;
+    let Some(slot) = client_index(clients, owner, id.raw()) else { return; };
+    if let Some(client) = clients[slot].as_mut() {
+        send_client_input(client, event, manager.focused() == Some(id));
     }
-    let bytes = unsafe {
-        slice::from_raw_parts(
-            &event as *const InputEvent as *const u8,
-            core::mem::size_of::<InputEvent>(),
-        )
-    };
-    let _ = ipc_send(owner, bytes);
 }
 
 fn send_resize_request(
@@ -574,7 +638,7 @@ fn run() -> i64 {
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 {
                         if let Some(id) = pointer_capture.take() {
-                            forward_pointer_event(&manager, &clients, id, event);
+                            forward_pointer_event(&manager, &mut clients, id, event);
                         }
                         if let Some((id, width, height)) = resize_target.take() {
                             send_resize_request(&mut clients, id, width, height);
@@ -624,7 +688,7 @@ fn run() -> i64 {
                                         forward_pointer_event(&manager, &clients, id, event);
                                     }
                                 }
-                                send_focus_notifications(&clients, manager.focused());
+                                send_focus_notifications(&mut clients, manager.focused());
                                 let _ = render(&manager, &mut surface, cursor);
                             }
                         }
@@ -683,13 +747,11 @@ fn run() -> i64 {
                     }
                     if let Some(id) = manager.focused() {
                         if let Ok(owner) = manager.owner(id) {
-                            let bytes = unsafe {
-                                slice::from_raw_parts(
-                                    &event as *const _ as *const u8,
-                                    core::mem::size_of_val(&event),
-                                )
-                            };
-                            let _ = ipc_send(owner, bytes);
+                            if let Some(slot) = client_index(&clients, owner, id.raw()) {
+                                if let Some(client) = clients[slot].as_mut() {
+                                    send_client_input(client, event, true);
+                                }
+                            }
                         }
                     }
                 }
