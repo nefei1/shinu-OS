@@ -635,6 +635,7 @@ def main() -> int:
         type_text(stream, "echo pipeline-recovered")
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
 
         pipeline_spawn_failures = args.log.read_text(errors="replace").count(
             "sh: pipeline spawn failed (errno -2)"
