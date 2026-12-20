@@ -53,6 +53,7 @@ pub use process_abi::{
     ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
     PROCESS_ABI_VERSION, PROCESS_FLAG_EXIT_CODE_VALID, PROCESS_FLAG_TERMINATION_REQUESTED,
     SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF, SPAWN_DISPLAY_SERVICE,
+    SPAWN_OPTIONS_V2_VERSION, SPAWN_INHERIT_STDIO, SpawnOptionsV2,
 };
 
 pub use open_handle_abi::{
@@ -620,6 +621,49 @@ pub fn spawn_with_stdio(
 /// Starts a direct child with a versioned set of standard-stream options.
 /// Starts the designated graphical server as a direct child. The kernel
 /// grants the exclusive display-service capability only to this process.
+/// Launches a child with the version-2 explicit stdio contract.
+pub fn spawn_with_stdio_v2(
+    path: &[u8],
+    argv: &[*const u8],
+    stdin_read_fd: Option<u64>,
+    stdout_write_fd: Option<u64>,
+    stderr_write_fd: Option<u64>,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+) -> i64 {
+    if path.is_empty()
+        || path.len() > MAX_PATH_LENGTH
+        || path.contains(&0)
+        || argv.is_empty()
+        || argv.len() > MAX_ARGUMENTS
+        || argv.iter().any(|pointer| pointer.is_null())
+        || (stdin_at_eof && stdin_read_fd.is_some())
+    {
+        return -22;
+    }
+    let mut flags = 0;
+    if stdin_at_eof { flags |= SPAWN_STDIN_AT_EOF; }
+    if inherit_stdio { flags |= SPAWN_INHERIT_STDIO; }
+    let options = SpawnOptionsV2 {
+        version: SPAWN_OPTIONS_V2_VERSION,
+        size: core::mem::size_of::<SpawnOptionsV2>() as u64,
+        flags,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv.as_ptr() as u64,
+        argc: argv.len() as u64,
+        stdin_read_fd: stdin_read_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+        stdout_write_fd: stdout_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+        stderr_write_fd: stderr_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+    };
+    syscall4(38, &options as *const _ as u64, 0, 0, 0)
+}
+
+/// Starts an external command with the current process's standard streams.
+pub fn spawn_inheriting_stdio(path: &[u8], argv: &[*const u8]) -> i64 {
+    spawn_with_stdio_v2(path, argv, None, None, None, false, true)
+}
+
 pub fn spawn_display_service(path: &[u8], argv: &[*const u8]) -> i64 {
     if path.is_empty()
         || path.len() > MAX_PATH_LENGTH
