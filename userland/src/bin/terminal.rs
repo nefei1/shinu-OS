@@ -9,7 +9,7 @@ use shinu_userland::{
     keyboard_layout::{self, KeyboardLayout},
     terminal::{AnsiParser, EditKey, Scrollback, TerminalAction, TerminalEditor, TerminalStyle},
     ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
-    shm_grant, shm_map, shm_revoke, shm_unmap, spawn_with_stdio, wait, wait_any,
+    shm_grant, shm_map, shm_revoke, shm_unmap, spawn_with_stdio_v2, wait, wait_any,
     write_all, close, WindowMessage, WindowMessageKind,
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_CHILD, WAIT_ANY_IPC, WAIT_ANY_PIPE_READ,
 };
@@ -366,7 +366,15 @@ fn run(server_pid: u64) -> i64 {
     let shell_path = b"/bin/sh.elf";
     let shell_name = b"sh\0";
     let shell_argv = [shell_name.as_ptr()];
-    let shell_pid = spawn_with_stdio(shell_path, &shell_argv, Some(input_read), Some(output_write));
+    let shell_pid = spawn_with_stdio_v2(
+        shell_path,
+        &shell_argv,
+        Some(input_read),
+        Some(output_write),
+        Some(output_write),
+        false,
+        true,
+    );
     let _ = close(input_read);
     let _ = close(output_write);
     if shell_pid <= 0 {
