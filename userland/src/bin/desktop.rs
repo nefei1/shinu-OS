@@ -910,7 +910,7 @@ fn run() -> i64 {
                 };
                 if event.kind == INPUT_EVENT_POINTER {
                     cursor = (event.pointer_x, event.pointer_y);
-                    if event.flags & INPUT_EVENT_RELEASED != 0 {
+                    if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
                         if let Some(id) = pointer_capture.take() {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
@@ -1024,6 +1024,9 @@ fn run() -> i64 {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
                         let _ = render(&manager, &mut surface, cursor);
+                    } else if drag.is_some() || resize_drag.is_some() {
+                        // A server-side move/resize capture remains active until
+                        // every button held during the interaction is released.
                     } else {
                         let target = pointer_capture
                             .or_else(|| manager.hit_test(event.pointer_x, event.pointer_y));
