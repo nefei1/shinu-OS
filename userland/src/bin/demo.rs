@@ -515,7 +515,7 @@ fn run(server_pid: u64) -> i64 {
     0
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     if argc < 2 || argv.is_null() {
         return -22;
