@@ -1021,6 +1021,11 @@ fn run() -> i64 {
                         }
                         let _ = render(&manager, &mut surface, cursor);
                     } else {
+                        let target = pointer_capture
+                            .or_else(|| manager.hit_test(event.pointer_x, event.pointer_y));
+                        if let Some(id) = target {
+                            forward_pointer_event(&manager, &mut clients, id, event);
+                        }
                         let _ = render(&manager, &mut surface, cursor);
                     }
                 } else if event.kind == INPUT_EVENT_KEY {
