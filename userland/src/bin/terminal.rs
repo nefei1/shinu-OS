@@ -802,6 +802,11 @@ fn run(server_pid: u64) -> i64 {
                 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_STDERR_PIPE_OK\n");
                 }
+                if output[..count as usize].windows(b"desk03_clipboard_ok".len())
+                    .any(|window| window == b"desk03_clipboard_ok")
+                {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK\n");
+                }
                 feed_output(
                     &output[..count as usize],
                     &mut parser,
