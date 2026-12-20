@@ -982,11 +982,7 @@ fn run() -> i64 {
                         let _ = render(&manager, &mut surface, cursor);
                         continue;
                     }
-                    if event.flags & INPUT_EVENT_PRESSED != 0
-                        && event.modifiers & INPUT_MODIFIER_ALT != 0
-                        && event.key_code == InputKeyCode::F4 as u16
-                    {
-                        if let Some(id) = manager.focused() {
+                    if let Some(id) = manager.focused() {
                             if let Some(slot) = client_index(&clients, manager.owner(id).unwrap_or(0), id.raw()) {
                                 if let Some(client) = clients[slot] {
                                     send_close_request(client);
