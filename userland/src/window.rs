@@ -436,7 +436,9 @@ impl WindowManager {
 
     /// Cycles focus through visible windows in their current z-order.
     pub fn cycle_focus(&mut self) -> Option<WindowId> {
-        let focused_z = self.focused.and_then(|id| self.slot(id).ok().map(|slot| slot.z_order));
+        let focused_z = self
+            .focused
+            .and_then(|id| self.slot(id).ok().map(|slot| slot.z_order));
         let mut next: Option<(usize, u64)> = None;
         let mut first: Option<(usize, u64)> = None;
         for (index, slot) in self.slots.iter().enumerate() {
@@ -794,12 +796,7 @@ mod tests {
     #[test]
     fn tiled_composition_matches_the_corresponding_full_screen_region() {
         let mut manager = WindowManager::new();
-        let id = manager
-            .create(
-                rect(150, 40, 160, 100),
-                b"Tiled",
-            )
-            .unwrap();
+        let id = manager.create(rect(150, 40, 160, 100), b"Tiled").unwrap();
         let pixels = alloc::vec![0x0012_34AB; 160 * 100];
         manager.present(id, 1, &pixels).unwrap();
 

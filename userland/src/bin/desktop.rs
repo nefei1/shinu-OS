@@ -4,15 +4,17 @@
 use core::slice;
 
 use shinu_userland::graphics::Surface;
-use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::input::{
-    self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED,
-    INPUT_EVENT_RELEASED, INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT,
+    self, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_RELEASED,
+    INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT, InputEvent,
+    InputKeyCode,
 };
+use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
-    display_info, ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_unmap, wait, wait_any,
-    wait_nonblocking, write_all, WindowId, WindowManager, WindowMessage, WindowMessageKind,
-    WindowRect, IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, uptime_millis,
+    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
+    WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
+    ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_unmap, uptime_millis,
+    wait, wait_any, wait_nonblocking, write_all,
 };
 
 #[derive(Clone, Copy)]
@@ -59,7 +61,8 @@ struct DesktopOutput {
 impl DesktopOutput {
     fn create(info: shinu_userland::display_abi::DisplayInfo) -> Result<Self, i64> {
         if info.version != shinu_userland::display_abi::DISPLAY_ABI_VERSION
-            || info.size as usize != core::mem::size_of::<shinu_userland::display_abi::DisplayInfo>()
+            || info.size as usize
+                != core::mem::size_of::<shinu_userland::display_abi::DisplayInfo>()
             || info.pixel_format != shinu_userland::display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888
             || info.width == 0
             || info.height == 0
@@ -86,9 +89,10 @@ impl DesktopOutput {
         let rows = info.height.div_ceil(tile_height);
         let tile_count = columns.checked_mul(rows).ok_or(-75i64)?;
         if tile_count == 0
-            || tile_count > info.max_surfaces_per_process.min(
-                shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS,
-            )
+            || tile_count
+                > info
+                    .max_surfaces_per_process
+                    .min(shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS)
         {
             return Err(-12);
         }
@@ -102,7 +106,11 @@ impl DesktopOutput {
                 let width = tile_width.min(info.width - origin_x);
                 let height = tile_height.min(info.height - origin_y);
                 let surface = Surface::create(width, height, origin_x as i32, origin_y as i32)?;
-                tiles[index] = Some(OutputTile { surface, origin_x, origin_y });
+                tiles[index] = Some(OutputTile {
+                    surface,
+                    origin_x,
+                    origin_y,
+                });
                 index += 1;
             }
         }
@@ -154,7 +162,10 @@ fn send_or_queue_client_reply(
     close_handle: Option<u64>,
 ) {
     if ipc_send(client.process_id, message_bytes(&message)) < 0 {
-        client.pending_clipboard_reply = Some(PendingClientReply { message, close_handle });
+        client.pending_clipboard_reply = Some(PendingClientReply {
+            message,
+            close_handle,
+        });
     } else if let Some(handle) = close_handle {
         let _ = shm_close(handle);
     }
@@ -192,8 +203,12 @@ fn send_focus_notifications(
     focused: Option<WindowId>,
 ) {
     for slot in clients.iter_mut() {
-        let Some(client) = slot.as_mut() else { continue; };
-        if client.close_pending { continue; }
+        let Some(client) = slot.as_mut() else {
+            continue;
+        };
+        if client.close_pending {
+            continue;
+        }
         let mut message = WindowMessage::empty(WindowMessageKind::Focus);
         message.window_id = client.id.raw();
         message.generation = client.id.generation() as u64;
@@ -318,7 +333,10 @@ fn handle_message(
         if sender == 0
             || message.sequence == 0
             || message.generation == 0
-            || clients.iter().flatten().any(|client| client.process_id == sender)
+            || clients
+                .iter()
+                .flatten()
+                .any(|client| client.process_id == sender)
         {
             return false;
         }
@@ -338,7 +356,12 @@ fn handle_message(
         if width == 0 || height == 0 {
             return false;
         }
-        let rect = WindowRect { x, y, width, height };
+        let rect = WindowRect {
+            x,
+            y,
+            width,
+            height,
+        };
         if rect.pixel_bytes() != Some(byte_count) {
             return false;
         }
@@ -469,21 +492,24 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::Present as u16 {
-        let Some(damage) = message.present_damage(
-            active.width,
-            active.height,
-            active.buffer_generation,
-        ) else {
+        let Some(damage) =
+            message.present_damage(active.width, active.height, active.buffer_generation)
+        else {
             return false;
         };
         let pixel_count = active.width as usize * active.height as usize;
-        if pixel_count.checked_mul(4).is_none_or(|bytes| bytes as u64 > active.shared_size) {
+        if pixel_count
+            .checked_mul(4)
+            .is_none_or(|bytes| bytes as u64 > active.shared_size)
+        {
             return false;
         }
-        let pixels = unsafe {
-            slice::from_raw_parts(active.shared_base as *const u32, pixel_count)
-        };
-        if manager.present_for_process(sender, active.id, message.sequence, pixels, damage).is_err() {
+        let pixels =
+            unsafe { slice::from_raw_parts(active.shared_base as *const u32, pixel_count) };
+        if manager
+            .present_for_process(sender, active.id, message.sequence, pixels, damage)
+            .is_err()
+        {
             return false;
         }
         let current = clients[slot].as_mut().unwrap();
@@ -496,7 +522,8 @@ fn handle_message(
 
     if message.kind == WindowMessageKind::ResizeAck as u16 {
         let token = u64::from_le_bytes(message.payload[0..8].try_into().unwrap_or([0; 8]));
-        let buffer_generation = u64::from_le_bytes(message.payload[8..16].try_into().unwrap_or([0; 8]));
+        let buffer_generation =
+            u64::from_le_bytes(message.payload[8..16].try_into().unwrap_or([0; 8]));
         let width = read_u32(&message.payload, 16);
         let height = read_u32(&message.payload, 20);
         let Some(expected_sequence) = active.last_sequence.checked_add(1) else {
@@ -505,10 +532,7 @@ fn handle_message(
         if !active.resize_pending || message.sequence != expected_sequence {
             return false;
         }
-        if token == 0
-            || buffer_generation <= active.buffer_generation
-            || width == 0
-            || height == 0
+        if token == 0 || buffer_generation <= active.buffer_generation || width == 0 || height == 0
         {
             clients[slot].as_mut().unwrap().resize_pending = false;
             if send_ack(sender, active.id, 0) < 0 {
@@ -535,7 +559,10 @@ fn handle_message(
             }
             return false;
         }
-        if manager.resize_clamped(active.id, width, height, screen_width, screen_height).is_err() {
+        if manager
+            .resize_clamped(active.id, width, height, screen_width, screen_height)
+            .is_err()
+        {
             let _ = shm_unmap(token);
             let _ = shm_close(token);
             clients[slot].as_mut().unwrap().resize_pending = false;
@@ -567,11 +594,10 @@ fn handle_message(
         if title_length > 31 || title_length == 0 {
             return false;
         }
-        if manager.set_title_for_process(
-            sender,
-            active.id,
-            &message.payload[1..1 + title_length],
-        ).is_err() {
+        if manager
+            .set_title_for_process(sender, active.id, &message.payload[1..1 + title_length])
+            .is_err()
+        {
             return false;
         }
         return render(manager, surface, cursor);
@@ -644,7 +670,8 @@ fn handle_message(
         data.generation = active.id.generation() as u64;
         data.sequence = message.sequence;
         data.payload[0..8].copy_from_slice(&token.to_le_bytes());
-        data.payload[8..12].copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
+        data.payload[8..12]
+            .copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
         data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
         send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, retained_handle);
         return true;
@@ -658,11 +685,17 @@ fn forward_pointer_event(
     id: WindowId,
     mut event: InputEvent,
 ) {
-    let Ok(owner) = manager.owner(id) else { return; };
-    let Ok(rect) = manager.rect(id) else { return; };
+    let Ok(owner) = manager.owner(id) else {
+        return;
+    };
+    let Ok(rect) = manager.rect(id) else {
+        return;
+    };
     event.pointer_x = event.pointer_x.saturating_sub(rect.x);
     event.pointer_y = event.pointer_y.saturating_sub(rect.y.saturating_add(22));
-    let Some(slot) = client_index(clients, owner, id.raw()) else { return; };
+    let Some(slot) = client_index(clients, owner, id.raw()) else {
+        return;
+    };
     if let Some(client) = clients[slot].as_mut() {
         send_client_input(client, event, manager.focused() == Some(id));
     }
@@ -674,14 +707,21 @@ fn send_resize_request(
     width: u32,
     height: u32,
 ) {
-    let Some(slot) = clients.iter().position(|client| client.is_some_and(|active| active.id == id)) else {
+    let Some(slot) = clients
+        .iter()
+        .position(|client| client.is_some_and(|active| active.id == id))
+    else {
         return;
     };
-    let Some(client) = clients[slot].as_mut() else { return; };
+    let Some(client) = clients[slot].as_mut() else {
+        return;
+    };
     if client.resize_pending {
         return;
     }
-    let Some(sequence) = client.last_sequence.checked_add(1) else { return; };
+    let Some(sequence) = client.last_sequence.checked_add(1) else {
+        return;
+    };
     let mut request = WindowMessage::empty(WindowMessageKind::Resize);
     request.window_id = client.id.raw();
     request.generation = client.id.generation() as u64;
@@ -701,7 +741,9 @@ fn start_client(path: &[u8], name: &'static [u8], server_pid: u64) -> i64 {
         cursor -= 1;
         pid_text[cursor] = b'0' + (value % 10) as u8;
         value /= 10;
-        if value == 0 { break; }
+        if value == 0 {
+            break;
+        }
     }
     let argv = [name.as_ptr(), pid_text[cursor..].as_ptr()];
     shinu_userland::spawn(path, &argv)
@@ -748,7 +790,9 @@ fn run() -> i64 {
     };
     let mut manager = WindowManager::new();
     let server_pid = shinu_userland::getpid();
-    if server_pid <= 0 { return -5; }
+    if server_pid <= 0 {
+        return -5;
+    }
     let mut clipboard = match ClipboardBroker::new(server_pid as u64, server_pid as u64) {
         Ok(clipboard) => clipboard,
         Err(error) => return error,
@@ -863,18 +907,23 @@ fn run() -> i64 {
                             if manager.focus(id).is_ok() {
                                 if let Ok(rect) = manager.rect(id) {
                                     let title_bottom = rect.y.saturating_add(22);
-                                    let close_left = rect.x
-                                        .saturating_add(rect.width as i32)
-                                        .saturating_sub(22);
-                                    let resize_left = rect.x
-                                        .saturating_add(rect.width as i32)
-                                        .saturating_sub(16);
-                                    let resize_top = rect.y
+                                    let close_left =
+                                        rect.x.saturating_add(rect.width as i32).saturating_sub(22);
+                                    let resize_left =
+                                        rect.x.saturating_add(rect.width as i32).saturating_sub(16);
+                                    let resize_top = rect
+                                        .y
                                         .saturating_add(22)
                                         .saturating_add(rect.height as i32)
                                         .saturating_sub(16);
-                                    if event.pointer_y < title_bottom && event.pointer_x >= close_left {
-                                        if let Some(slot) = client_index(&clients, manager.owner(id).unwrap_or(0), id.raw()) {
+                                    if event.pointer_y < title_bottom
+                                        && event.pointer_x >= close_left
+                                    {
+                                        if let Some(slot) = client_index(
+                                            &clients,
+                                            manager.owner(id).unwrap_or(0),
+                                            id.raw(),
+                                        ) {
                                             if let Some(client) = clients[slot].as_mut() {
                                                 send_close_request(client);
                                             }
@@ -882,7 +931,9 @@ fn run() -> i64 {
                                         drag = None;
                                         resize_drag = None;
                                         pointer_capture = None;
-                                    } else if event.pointer_x >= resize_left && event.pointer_y >= resize_top {
+                                    } else if event.pointer_x >= resize_left
+                                        && event.pointer_y >= resize_top
+                                    {
                                         resize_drag = Some((id, rect.x, rect.y));
                                         drag = None;
                                         pointer_capture = None;
@@ -908,7 +959,9 @@ fn run() -> i64 {
                     {
                         if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
                             if let Ok(rect) = manager.rect(id) {
-                                if event.pointer_y >= rect.y.saturating_add(22) && manager.focus(id).is_ok() {
+                                if event.pointer_y >= rect.y.saturating_add(22)
+                                    && manager.focus(id).is_ok()
+                                {
                                     pointer_capture = Some(id);
                                     drag = None;
                                     resize_drag = None;
@@ -921,9 +974,16 @@ fn run() -> i64 {
                     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
                         if let Some((id, origin_x, origin_y)) = resize_drag {
                             let max_width = info.width.saturating_sub(origin_x.max(0) as u32);
-                            let max_height = info.height.saturating_sub(origin_y.max(0) as u32).saturating_sub(22);
+                            let max_height = info
+                                .height
+                                .saturating_sub(origin_y.max(0) as u32)
+                                .saturating_sub(22);
                             let width = event.pointer_x.saturating_sub(origin_x).max(0) as u32;
-                            let height = event.pointer_y.saturating_sub(origin_y).saturating_sub(22).max(0) as u32;
+                            let height = event
+                                .pointer_y
+                                .saturating_sub(origin_y)
+                                .saturating_sub(22)
+                                .max(0) as u32;
                             let width = width.clamp(
                                 shinu_userland::window_abi::MIN_WINDOW_WIDTH,
                                 max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH),
@@ -959,7 +1019,8 @@ fn run() -> i64 {
                                     if let Some(client) = clients[slot].as_mut() {
                                         send_close_request(client);
                                         #[cfg(feature = "qemu-self-test")]
-                                        let _ = write_all(STDERR, b"SHINU_DESK03_ALT_F4_CLOSE_OK\n");
+                                        let _ =
+                                            write_all(STDERR, b"SHINU_DESK03_ALT_F4_CLOSE_OK\n");
                                     }
                                 }
                             }
@@ -980,22 +1041,40 @@ fn run() -> i64 {
                         if let Some(id) = manager.focused() {
                             if let Ok(rect) = manager.rect(id) {
                                 let width = match event.key_code {
-                                    code if code == InputKeyCode::Left as u16 => rect.width.saturating_sub(32),
-                                    code if code == InputKeyCode::Right as u16 => rect.width.saturating_add(32),
+                                    code if code == InputKeyCode::Left as u16 => {
+                                        rect.width.saturating_sub(32)
+                                    }
+                                    code if code == InputKeyCode::Right as u16 => {
+                                        rect.width.saturating_add(32)
+                                    }
                                     _ => rect.width,
                                 };
                                 let height = match event.key_code {
-                                    code if code == InputKeyCode::Up as u16 => rect.height.saturating_sub(32),
-                                    code if code == InputKeyCode::Down as u16 => rect.height.saturating_add(32),
+                                    code if code == InputKeyCode::Up as u16 => {
+                                        rect.height.saturating_sub(32)
+                                    }
+                                    code if code == InputKeyCode::Down as u16 => {
+                                        rect.height.saturating_add(32)
+                                    }
                                     _ => rect.height,
                                 };
                                 let max_width = info.width.saturating_sub(rect.x.max(0) as u32);
-                                let max_height = info.height.saturating_sub(rect.y.max(0) as u32).saturating_sub(22);
+                                let max_height = info
+                                    .height
+                                    .saturating_sub(rect.y.max(0) as u32)
+                                    .saturating_sub(22);
                                 send_resize_request(
                                     &mut clients,
                                     id,
-                                    width.clamp(shinu_userland::window_abi::MIN_WINDOW_WIDTH, max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH)),
-                                    height.clamp(shinu_userland::window_abi::MIN_WINDOW_HEIGHT, max_height.max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT)),
+                                    width.clamp(
+                                        shinu_userland::window_abi::MIN_WINDOW_WIDTH,
+                                        max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH),
+                                    ),
+                                    height.clamp(
+                                        shinu_userland::window_abi::MIN_WINDOW_HEIGHT,
+                                        max_height
+                                            .max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT),
+                                    ),
                                 );
                             }
                         }

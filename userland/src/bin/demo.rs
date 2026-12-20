@@ -4,11 +4,11 @@
 use core::slice;
 
 use shinu_userland::graphics::Canvas;
-use shinu_userland::input::{InputEvent, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED};
+use shinu_userland::input::{INPUT_EVENT_KEY, INPUT_EVENT_PRESSED, InputEvent};
 use shinu_userland::{
+    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_IPC, WindowMessage, WindowMessageKind,
     ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
-    wait_any, write_all, WindowMessage, WindowMessageKind,
-    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_IPC,
+    wait_any, write_all,
 };
 
 const WIDTH: usize = 360;
@@ -38,11 +38,17 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
 }
 
 fn parse_u64(bytes: &[u8]) -> Option<u64> {
-    if bytes.is_empty() { return None; }
+    if bytes.is_empty() {
+        return None;
+    }
     let mut value = 0u64;
     for byte in bytes {
-        if !byte.is_ascii_digit() { return None; }
-        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value
+            .checked_mul(10)?
+            .checked_add(u64::from(*byte - b'0'))?;
     }
     (value != 0 && value <= i64::MAX as u64).then_some(value)
 }
@@ -56,14 +62,20 @@ fn create_window(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> 
     create.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
     create.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
     let sent = ipc_send(server_pid, message_bytes(&create));
-    if sent < 0 { return Err(sent); }
+    if sent < 0 {
+        return Err(sent);
+    }
 
     loop {
         let mut bytes = [0u8; 64];
         let mut sender = 0u64;
         let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
-        if received < 0 { return Err(received); }
-        if sender != server_pid || received as usize != 64 { continue; }
+        if received < 0 {
+            return Err(received);
+        }
+        if sender != server_pid || received as usize != 64 {
+            continue;
+        }
         let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
         if ack.header_valid() && ack.kind != WindowMessageKind::FrameAck as u16 {
             let mut poll = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
@@ -98,14 +110,20 @@ fn render(canvas: &mut Canvas, focused: bool, input_count: u64) {
         cursor -= 1;
         number[cursor] = b'0' + (value % 10) as u8;
         value /= 10;
-        if value == 0 { break; }
+        if value == 0 {
+            break;
+        }
     }
     let count = core::str::from_utf8(&number[cursor..]).unwrap_or("0");
     canvas.draw_text(176, 148, count, 0x00FFFFFF);
     canvas.draw_text(
         20,
         176,
-        if focused { "FOCUSED - press keys" } else { "Background window" },
+        if focused {
+            "FOCUSED - press keys"
+        } else {
+            "Background window"
+        },
         if focused { 0x008B_DD8E } else { 0x00A9_B8C8 },
     );
 }
@@ -143,7 +161,9 @@ fn send_present(window: &mut Window) -> i64 {
     message.payload[12..16].copy_from_slice(&window.height.to_le_bytes());
     message.payload[16..24].copy_from_slice(&window.buffer_generation.to_le_bytes());
     let result = ipc_send(window.server_pid, message_bytes(&message));
-    if result >= 0 { window.sequence = next; }
+    if result >= 0 {
+        window.sequence = next;
+    }
     result
 }
 
@@ -176,23 +196,39 @@ fn send_resize_failure(window: &Window) {
     let _ = ipc_send(window.server_pid, message_bytes(&message));
 }
 
-fn resize_window(window: &mut Window, canvas: &mut Canvas, width: u32, height: u32, focused: bool, input_count: u64) -> Result<(), i64> {
+fn resize_window(
+    window: &mut Window,
+    canvas: &mut Canvas,
+    width: u32,
+    height: u32,
+    focused: bool,
+    input_count: u64,
+) -> Result<(), i64> {
     if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
         || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
     {
         return Err(-22);
     }
-    let pixel_count = (width as usize).checked_mul(height as usize).ok_or(-75i64)?;
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(-75i64)?;
     let byte_count = pixel_count.checked_mul(4).ok_or(-75i64)?;
-    if byte_count > 4 * 1024 * 1024 { return Err(-12); }
+    if byte_count > 4 * 1024 * 1024 {
+        return Err(-12);
+    }
     let next_generation = window.buffer_generation.checked_add(1).ok_or(-75i64)?;
     let next_sequence = window.sequence.checked_add(1).ok_or(-75i64)?;
     let handle = shm_create(byte_count);
-    if handle < 0 { return Err(handle); }
+    if handle < 0 {
+        return Err(handle);
+    }
     let handle = handle as u64;
     let mut base = 0u64;
     let mut mapped_size = 0u64;
-    if shm_map(handle, &mut base, &mut mapped_size) < 0 || base == 0 || mapped_size < byte_count as u64 {
+    if shm_map(handle, &mut base, &mut mapped_size) < 0
+        || base == 0
+        || mapped_size < byte_count as u64
+    {
         let _ = shm_unmap(handle);
         let _ = shm_close(handle);
         return Err(-12);
@@ -238,11 +274,11 @@ fn resize_window(window: &mut Window, canvas: &mut Canvas, width: u32, height: u
             let _ = shm_close(handle);
             return Err(received);
         }
-        if sender != window.server_pid || received as usize != 64 { continue; }
+        if sender != window.server_pid || received as usize != 64 {
+            continue;
+        }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-        if response.header_valid()
-            && response.kind != WindowMessageKind::FrameAck as u16
-        {
+        if response.header_valid() && response.kind != WindowMessageKind::FrameAck as u16 {
             poll_frame_ack(window);
             continue;
         }
@@ -295,7 +331,9 @@ fn close_window(window: &Window) {
         let mut bytes = [0u8; 64];
         let mut sender = 0u64;
         let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
-        if received < 0 { break; }
+        if received < 0 {
+            break;
+        }
         if sender == window.server_pid && received as usize == 64 {
             let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
             if ack.header_valid()
@@ -314,7 +352,9 @@ fn run(server_pid: u64) -> i64 {
         return -13;
     }
     let local_handle = shm_create(PIXEL_BYTES);
-    if local_handle < 0 { return local_handle; }
+    if local_handle < 0 {
+        return local_handle;
+    }
     let local_handle = local_handle as u64;
     let mut shared_base = 0u64;
     let mut mapped_size = 0u64;
@@ -373,14 +413,22 @@ fn run(server_pid: u64) -> i64 {
     let mut close_requested = false;
     loop {
         let ready = wait_any(WAIT_ANY_IPC, None);
-        if ready < 0 { break; }
+        if ready < 0 {
+            break;
+        }
         loop {
             let mut bytes = [0u8; 64];
             let mut sender = 0u64;
             let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
-            if received == -11 { break; }
-            if received < 0 { break; }
-            if sender != server_pid { continue; }
+            if received == -11 {
+                break;
+            }
+            if received < 0 {
+                break;
+            }
+            if sender != server_pid {
+                continue;
+            }
             if received as usize == 64 {
                 let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
                 if !message.header_valid()
@@ -392,7 +440,12 @@ fn run(server_pid: u64) -> i64 {
                     if frame_pending && message.sequence == window.sequence {
                         frame_pending = false;
                         if frame_dirty {
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                         }
                     }
                 } else if message.kind == WindowMessageKind::Close as u16 {
@@ -400,14 +453,30 @@ fn run(server_pid: u64) -> i64 {
                     break;
                 }
                 if message.kind == WindowMessageKind::Resize as u16 {
-                    let width = u32::from_le_bytes(message.payload[0..4].try_into().unwrap_or([0; 4]));
-                    let height = u32::from_le_bytes(message.payload[4..8].try_into().unwrap_or([0; 4]));
+                    let width =
+                        u32::from_le_bytes(message.payload[0..4].try_into().unwrap_or([0; 4]));
+                    let height =
+                        u32::from_le_bytes(message.payload[4..8].try_into().unwrap_or([0; 4]));
                     if message.sequence == window.sequence.saturating_add(1) {
-                        if resize_window(&mut window, &mut canvas, width, height, focused, input_count).is_ok() {
+                        if resize_window(
+                            &mut window,
+                            &mut canvas,
+                            width,
+                            height,
+                            focused,
+                            input_count,
+                        )
+                        .is_ok()
+                        {
                             render(&mut canvas, focused, input_count);
                             frame_pending = false;
                             frame_dirty = false;
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                         } else {
                             send_resize_failure(&window);
                         }
@@ -434,7 +503,9 @@ fn run(server_pid: u64) -> i64 {
             }
         }
         poll_frame_ack(&window);
-        if close_requested { break; }
+        if close_requested {
+            break;
+        }
     }
 
     close_window(&window);
@@ -457,7 +528,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     while length < 20 && unsafe { *server_argument.add(length) } != 0 {
         length += 1;
     }
-    let Some(server_pid) = parse_u64(unsafe { slice::from_raw_parts(server_argument, length) }) else {
+    let Some(server_pid) = parse_u64(unsafe { slice::from_raw_parts(server_argument, length) })
+    else {
         return -22;
     };
     run(server_pid)

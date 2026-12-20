@@ -7,14 +7,24 @@ use alloc::vec::Vec;
 use core::slice;
 
 use shinu_userland::{
-    graphics::Canvas,
-    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT},
-    keyboard_layout::{self, KeyboardLayout},
-    terminal::{AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TerminalAction, TerminalEditor, TerminalScreen, TextSelection, TERMINAL_CLIPBOARD_MAX_BYTES, TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX},
-    ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
-    shm_grant, shm_map, shm_revoke, shm_unmap, spawn_with_stdio_v2, wait, wait_any,
-    write_all, close, WindowMessage, WindowMessageKind,
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_CHILD, WAIT_ANY_IPC, WAIT_ANY_PIPE_READ,
+    WindowMessage, WindowMessageKind, close,
+    graphics::Canvas,
+    input::{
+        self, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL,
+        INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT, InputEvent,
+        InputKeyCode,
+    },
+    ipc_receive, ipc_send,
+    keyboard_layout::{self, KeyboardLayout},
+    pipe_create, read_nonblocking, shm_close, shm_create, shm_grant, shm_map, shm_revoke,
+    shm_unmap, spawn_with_stdio_v2,
+    terminal::{
+        AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TERMINAL_CLIPBOARD_MAX_BYTES,
+        TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX, TerminalAction, TerminalEditor, TerminalScreen,
+        TextSelection,
+    },
+    wait, wait_any, write_all,
 };
 
 const WIDTH: usize = 800;
@@ -47,11 +57,17 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
 }
 
 fn parse_u64(bytes: &[u8]) -> Option<u64> {
-    if bytes.is_empty() { return None; }
+    if bytes.is_empty() {
+        return None;
+    }
     let mut value = 0u64;
     for byte in bytes {
-        if !byte.is_ascii_digit() { return None; }
-        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value
+            .checked_mul(10)?
+            .checked_add(u64::from(*byte - b'0'))?;
     }
     (value != 0 && value <= i64::MAX as u64).then_some(value)
 }
@@ -65,13 +81,17 @@ fn send_create(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> {
     message.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
     message.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
     let sent = ipc_send(server_pid, message_bytes(&message));
-    if sent < 0 { return Err(sent); }
+    if sent < 0 {
+        return Err(sent);
+    }
 
     loop {
         let mut bytes = [0u8; 64];
         let mut sender = 0u64;
         let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
-        if received < 0 { return Err(received); }
+        if received < 0 {
+            return Err(received);
+        }
         if sender != server_pid || received as usize != core::mem::size_of::<WindowMessage>() {
             continue;
         }
@@ -95,10 +115,22 @@ fn send_create(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> {
 
 fn color(index: u8, bold: bool) -> u32 {
     const COLORS: [u32; 16] = [
-        0x0018_1B22, 0x00E0_5A5A, 0x0076_CB7A, 0x00E0_C46A,
-        0x006D_A9E8, 0x00C5_83D6, 0x005B_C8C8, 0x00D6_DAE2,
-        0x0065_6B78, 0x00FF_7777, 0x008B_DD8E, 0x00F2_D27A,
-        0x0088_BDFF, 0x00D9_9BEA, 0x007D_DADA, 0x00FF_FFFF,
+        0x0018_1B22,
+        0x00E0_5A5A,
+        0x0076_CB7A,
+        0x00E0_C46A,
+        0x006D_A9E8,
+        0x00C5_83D6,
+        0x005B_C8C8,
+        0x00D6_DAE2,
+        0x0065_6B78,
+        0x00FF_7777,
+        0x008B_DD8E,
+        0x00F2_D27A,
+        0x0088_BDFF,
+        0x00D9_9BEA,
+        0x007D_DADA,
+        0x00FF_FFFF,
     ];
     let value = COLORS[(index & 15) as usize];
     if bold { value | 0x0020_2020 } else { value }
@@ -117,11 +149,27 @@ fn render(
 ) {
     let width = canvas.width();
     let height = canvas.height();
-    let background = if light_palette { 0x00F2_F4F7 } else { 0x0012_1720 };
-    let foreground = if light_palette { 0x001D_2733 } else { 0x00F1_F3F5 };
-    let accent = if light_palette { 0x002B_6F91 } else { 0x007D_DADA };
+    let background = if light_palette {
+        0x00F2_F4F7
+    } else {
+        0x0012_1720
+    };
+    let foreground = if light_palette {
+        0x001D_2733
+    } else {
+        0x00F1_F3F5
+    };
+    let accent = if light_palette {
+        0x002B_6F91
+    } else {
+        0x007D_DADA
+    };
     canvas.clear(background);
-    let layout_label = if layout == KeyboardLayout::Us { "US" } else { "RU" };
+    let layout_label = if layout == KeyboardLayout::Us {
+        "US"
+    } else {
+        "RU"
+    };
     let palette_label = if light_palette { "LIGHT" } else { "DARK" };
     canvas.draw_text(width as i32 - 64, 8, palette_label, accent);
     canvas.draw_text(width as i32 - 20, 20, layout_label, accent);
@@ -130,26 +178,49 @@ fn render(
         .div_ceil(10)
         .min(TERMINAL_ROWS_MAX)
         .max(1);
-    let visible_columns = width.saturating_sub(24).div_ceil(6).min(TERMINAL_COLUMNS_MAX);
+    let visible_columns = width
+        .saturating_sub(24)
+        .div_ceil(6)
+        .min(TERMINAL_COLUMNS_MAX);
     let selected_range = selection.map(TextSelection::ordered);
     for row in 0..visible_rows {
         let offset = scrollback
             .view_offset()
             .saturating_add(visible_rows.saturating_sub(row + 1));
-        let Some(cells) = scrollback.line_from_bottom(offset) else { continue; };
+        let Some(cells) = scrollback.line_from_bottom(offset) else {
+            continue;
+        };
         let line_key = u16::MAX.saturating_sub(offset.min(u16::MAX as usize) as u16);
         for (column, cell) in cells.iter().enumerate() {
-            if column >= visible_columns { break; }
+            if column >= visible_columns {
+                break;
+            }
             let selected = selected_range.is_some_and(|(start, end)| {
                 line_key >= start.0
                     && line_key <= end.0
-                    && column >= if line_key == start.0 { start.1 as usize } else { 0 }
-                    && column < if line_key == end.0 { end.1 as usize } else { cells.len() }
+                    && column
+                        >= if line_key == start.0 {
+                            start.1 as usize
+                        } else {
+                            0
+                        }
+                    && column
+                        < if line_key == end.0 {
+                            end.1 as usize
+                        } else {
+                            cells.len()
+                        }
             });
             let x = LEFT_MARGIN + column as i32 * 6;
             let y = TOP_MARGIN + row as i32 * 10;
             if cell.style.background != 0 {
-                canvas.fill_rect(x, y, 6, 10, color(cell.style.background.saturating_sub(1), false));
+                canvas.fill_rect(
+                    x,
+                    y,
+                    6,
+                    10,
+                    color(cell.style.background.saturating_sub(1), false),
+                );
             }
             if selected {
                 canvas.fill_rect(x, y, 6, 10, 0x0030_4C68);
@@ -176,7 +247,13 @@ fn render(
         }
     }
     let divider_y = height.saturating_sub(48) as i32;
-    canvas.fill_rect(8, divider_y, width.saturating_sub(16) as u32, 1, 0x0044_4C5A);
+    canvas.fill_rect(
+        8,
+        divider_y,
+        width.saturating_sub(16) as u32,
+        1,
+        0x0044_4C5A,
+    );
     let input_y = height.saturating_sub(36) as i32;
     canvas.draw_text(LEFT_MARGIN, input_y, "> ", accent);
     let line = editor.text();
@@ -184,9 +261,20 @@ fn render(
     let cursor_column = editor.cursor_column();
     let start_column = cursor_column.saturating_sub(input_columns.saturating_sub(1));
     let end_column = start_column.saturating_add(input_columns);
-    let start_byte = line.char_indices().nth(start_column).map_or(line.len(), |(index, _)| index);
-    let end_byte = line.char_indices().nth(end_column).map_or(line.len(), |(index, _)| index);
-    canvas.draw_text(LEFT_MARGIN + 12, input_y, &line[start_byte..end_byte], foreground);
+    let start_byte = line
+        .char_indices()
+        .nth(start_column)
+        .map_or(line.len(), |(index, _)| index);
+    let end_byte = line
+        .char_indices()
+        .nth(end_column)
+        .map_or(line.len(), |(index, _)| index);
+    canvas.draw_text(
+        LEFT_MARGIN + 12,
+        input_y,
+        &line[start_byte..end_byte],
+        foreground,
+    );
     let cursor_x = LEFT_MARGIN + 12 + cursor_column.saturating_sub(start_column) as i32 * 6;
     canvas.fill_rect(cursor_x, input_y - 1, 2, 9, foreground);
     if let Some((menu_x, menu_y)) = context_menu {
@@ -202,10 +290,21 @@ fn render(
     }
     if paste_preview.decision() == PasteDecision::PendingReview {
         let overlay_y = height.saturating_sub(72) as i32;
-        canvas.fill_rect(8, overlay_y, width.saturating_sub(16) as u32, 58, 0x0024_3548);
+        canvas.fill_rect(
+            8,
+            overlay_y,
+            width.saturating_sub(16) as u32,
+            58,
+            0x0024_3548,
+        );
         canvas.draw_text(16, overlay_y + 8, "PASTE REVIEW", 0x00FF_FFFF);
         canvas.draw_text(16, overlay_y + 24, "Multiple lines detected", 0x00E1_E7EE);
-        canvas.draw_text(16, overlay_y + 40, "Enter: one line | Ctrl+Enter: submit | Esc: cancel", 0x007D_DADA);
+        canvas.draw_text(
+            16,
+            overlay_y + 40,
+            "Enter: one line | Ctrl+Enter: submit | Esc: cancel",
+            0x007D_DADA,
+        );
     }
 }
 
@@ -281,18 +380,28 @@ fn send_resize_failure(window: &Window) {
 fn selected_text(scrollback: &Scrollback, selection: TextSelection) -> Result<Vec<u8>, i64> {
     let ((start_line, start_column), (end_line, end_column)) = selection.ordered();
     let mut output = Vec::new();
-    output.try_reserve_exact(TERMINAL_CLIPBOARD_MAX_BYTES).map_err(|_| -12i64)?;
+    output
+        .try_reserve_exact(TERMINAL_CLIPBOARD_MAX_BYTES)
+        .map_err(|_| -12i64)?;
     let mut line_key = start_line;
     loop {
         let offset = u16::MAX.saturating_sub(line_key) as usize;
         if let Some(cells) = scrollback.line_from_bottom(offset) {
-            let start = if line_key == start_line { start_column as usize } else { 0 };
+            let start = if line_key == start_line {
+                start_column as usize
+            } else {
+                0
+            };
             let end = if line_key == end_line {
                 (end_column as usize).min(cells.len())
             } else {
                 cells.len()
             };
-            for cell in cells.iter().skip(start.min(cells.len())).take(end.saturating_sub(start)) {
+            for cell in cells
+                .iter()
+                .skip(start.min(cells.len()))
+                .take(end.saturating_sub(start))
+            {
                 let mut encoded = [0u8; 4];
                 output.extend_from_slice(cell.character.encode_utf8(&mut encoded).as_bytes());
                 if output.len() >= TERMINAL_CLIPBOARD_MAX_BYTES {
@@ -300,7 +409,9 @@ fn selected_text(scrollback: &Scrollback, selection: TextSelection) -> Result<Ve
                 }
             }
         }
-        if line_key == end_line { break; }
+        if line_key == end_line {
+            break;
+        }
         output.push(b'\n');
         line_key = line_key.checked_add(1).ok_or(-75i64)?;
     }
@@ -318,16 +429,23 @@ fn send_clipboard_set(
         return -22;
     }
     let handle = shm_create(text.len());
-    if handle < 0 { return handle; }
+    if handle < 0 {
+        return handle;
+    }
     let handle = handle as u64;
     let mut base = 0u64;
     let mut mapped_size = 0u64;
-    if shm_map(handle, &mut base, &mut mapped_size) < 0 || base == 0 || mapped_size < text.len() as u64 {
+    if shm_map(handle, &mut base, &mut mapped_size) < 0
+        || base == 0
+        || mapped_size < text.len() as u64
+    {
         let _ = shm_unmap(handle);
         let _ = shm_close(handle);
         return -12;
     }
-    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len()); }
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len());
+    }
     let grant = shm_grant(window.server_pid, handle, SHM_RIGHT_READ);
     if grant <= 0 {
         let _ = shm_unmap(handle);
@@ -362,13 +480,23 @@ fn send_clipboard_set(
         let mut bytes = [0u8; 64];
         let mut sender = 0u64;
         let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
-        if received < 0 { status = received; break; }
-        if sender != window.server_pid || received as usize != 64 { continue; }
+        if received < 0 {
+            status = received;
+            break;
+        }
+        if sender != window.server_pid || received as usize != 64 {
+            continue;
+        }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
         if response.header_valid()
             && response.kind == WindowMessageKind::FrameAck as u16
             && *frame_pending
-            && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            && response.valid_for(
+                window.server_pid,
+                window.server_pid,
+                window.id,
+                window.generation,
+            )
             && response.sequence == window.sequence
         {
             *frame_pending = false;
@@ -379,10 +507,16 @@ fn send_clipboard_set(
         }
         if response.header_valid()
             && response.kind == WindowMessageKind::ClipboardAck as u16
-            && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            && response.valid_for(
+                window.server_pid,
+                window.server_pid,
+                window.id,
+                window.generation,
+            )
             && response.sequence == request_id
         {
-            status = if u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8])) == 0 {
+            status = if u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8])) == 0
+            {
                 -5
             } else {
                 0
@@ -411,18 +545,29 @@ fn request_clipboard(
     request.generation = window.generation;
     request.sequence = request_id;
     let sent = ipc_send(window.server_pid, message_bytes(&request));
-    if sent < 0 { return Err(sent); }
+    if sent < 0 {
+        return Err(sent);
+    }
     loop {
         let mut bytes = [0u8; 64];
         let mut sender = 0u64;
         let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
-        if received < 0 { return Err(received); }
-        if sender != window.server_pid || received as usize != 64 { continue; }
+        if received < 0 {
+            return Err(received);
+        }
+        if sender != window.server_pid || received as usize != 64 {
+            continue;
+        }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
         if response.header_valid()
             && response.kind == WindowMessageKind::FrameAck as u16
             && *frame_pending
-            && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            && response.valid_for(
+                window.server_pid,
+                window.server_pid,
+                window.id,
+                window.generation,
+            )
             && response.sequence == window.sequence
         {
             *frame_pending = false;
@@ -433,7 +578,12 @@ fn request_clipboard(
         }
         if !response.header_valid()
             || response.kind != WindowMessageKind::ClipboardData as u16
-            || !response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            || !response.valid_for(
+                window.server_pid,
+                window.server_pid,
+                window.id,
+                window.generation,
+            )
             || response.sequence != request_id
         {
             poll_frame_ack(window);
@@ -441,9 +591,12 @@ fn request_clipboard(
         }
         poll_frame_ack(window);
         let token = u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]));
-        let length = u32::from_le_bytes(response.payload[8..12].try_into().unwrap_or([0; 4])) as usize;
+        let length =
+            u32::from_le_bytes(response.payload[8..12].try_into().unwrap_or([0; 4])) as usize;
         if token == 0 || length == 0 {
-            if token != 0 { let _ = shm_close(token); }
+            if token != 0 {
+                let _ = shm_close(token);
+            }
             return Ok(Vec::new());
         }
         if length > TERMINAL_CLIPBOARD_MAX_BYTES {
@@ -452,7 +605,10 @@ fn request_clipboard(
         }
         let mut base = 0u64;
         let mut mapped_size = 0u64;
-        if shm_map(token, &mut base, &mut mapped_size) < 0 || base == 0 || mapped_size < length as u64 {
+        if shm_map(token, &mut base, &mut mapped_size) < 0
+            || base == 0
+            || mapped_size < length as u64
+        {
             let _ = shm_unmap(token);
             let _ = shm_close(token);
             return Err(-12);
@@ -504,7 +660,9 @@ fn handle_pointer(
     selection: &mut Option<TextSelection>,
     selecting: &mut bool,
 ) {
-    if event.kind != INPUT_EVENT_POINTER { return; }
+    if event.kind != INPUT_EVENT_POINTER {
+        return;
+    }
     let Some(position) = pointer_position(event, canvas, scrollback) else {
         if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
             *selecting = false;
@@ -545,7 +703,9 @@ fn resize_window(
     {
         return Err(-22);
     }
-    let pixel_count = (width as usize).checked_mul(height as usize).ok_or(-75i64)?;
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(-75i64)?;
     let byte_count = pixel_count.checked_mul(4).ok_or(-75i64)?;
     if byte_count > 4 * 1024 * 1024 {
         return Err(-12);
@@ -553,7 +713,9 @@ fn resize_window(
     let next_generation = window.buffer_generation.checked_add(1).ok_or(-75i64)?;
     let next_sequence = window.sequence.checked_add(1).ok_or(-75i64)?;
     let handle = shm_create(byte_count);
-    if handle < 0 { return Err(handle); }
+    if handle < 0 {
+        return Err(handle);
+    }
     let handle = handle as u64;
     let mut base = 0u64;
     let mut mapped_size = 0u64;
@@ -580,7 +742,17 @@ fn resize_window(
             return Err(error);
         }
     };
-    render(&mut replacement, scrollback, screen, editor, selection, paste_preview, layout, light_palette, context_menu);
+    render(
+        &mut replacement,
+        scrollback,
+        screen,
+        editor,
+        selection,
+        paste_preview,
+        layout,
+        light_palette,
+        context_menu,
+    );
     copy_canvas_to_shared(&replacement, base);
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
     ack.window_id = window.id;
@@ -606,11 +778,11 @@ fn resize_window(
             let _ = shm_close(handle);
             return Err(received);
         }
-        if sender != window.server_pid || received as usize != 64 { continue; }
+        if sender != window.server_pid || received as usize != 64 {
+            continue;
+        }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-        if response.header_valid()
-            && response.kind != WindowMessageKind::FrameAck as u16
-        {
+        if response.header_valid() && response.kind != WindowMessageKind::FrameAck as u16 {
             poll_frame_ack(window);
             continue;
         }
@@ -660,7 +832,9 @@ fn feed_output(
     scrollback: &mut Scrollback,
 ) {
     for byte in bytes {
-        let Some(action) = parser.push(*byte) else { continue; };
+        let Some(action) = parser.push(*byte) else {
+            continue;
+        };
         match action {
             TerminalAction::Print(character) => {
                 #[cfg(feature = "qemu-self-test")]
@@ -668,7 +842,7 @@ fn feed_output(
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CYRILLIC_OUTPUT_OK\n");
                 }
                 screen.print(character, parser.style(), scrollback);
-            },
+            }
             TerminalAction::NewLine => screen.line_feed(scrollback),
             TerminalAction::CarriageReturn => screen.carriage_return(),
             TerminalAction::Backspace => screen.backspace(scrollback),
@@ -682,7 +856,9 @@ fn feed_output(
 }
 
 fn submit_line(editor: &mut TerminalEditor, input_write: u64) {
-    let Some(text) = editor.apply(EditKey::Enter) else { return; };
+    let Some(text) = editor.apply(EditKey::Enter) else {
+        return;
+    };
     if write_all(input_write, text.as_bytes()) < 0 {
         return;
     }
@@ -703,14 +879,20 @@ fn handle_key(
     if event.kind != INPUT_EVENT_KEY || event.flags & INPUT_EVENT_PRESSED == 0 {
         return;
     }
-    if event.key_code > 99 { return; }
+    if event.key_code > 99 {
+        return;
+    }
     let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
 
     if event.modifiers & INPUT_MODIFIER_CONTROL != 0
         && event.modifiers & INPUT_MODIFIER_SHIFT != 0
         && key == InputKeyCode::Space
     {
-        *layout = if *layout == KeyboardLayout::Us { KeyboardLayout::Russian } else { KeyboardLayout::Us };
+        *layout = if *layout == KeyboardLayout::Us {
+            KeyboardLayout::Russian
+        } else {
+            KeyboardLayout::Us
+        };
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_LAYOUT_TOGGLE_OK\n");
         return;
@@ -749,23 +931,39 @@ fn handle_key(
 
     match key {
         InputKeyCode::Enter => submit_line(editor, input_write),
-        InputKeyCode::Backspace => { editor.apply(EditKey::Backspace); }
-        InputKeyCode::Delete => { editor.apply(EditKey::Delete); }
-        InputKeyCode::Left => { editor.apply(EditKey::Left); }
-        InputKeyCode::Right => { editor.apply(EditKey::Right); }
-        InputKeyCode::Home => { editor.apply(EditKey::Home); }
-        InputKeyCode::End => { editor.apply(EditKey::End); }
-        InputKeyCode::Up => { editor.apply(EditKey::Up); }
-        InputKeyCode::Down => { editor.apply(EditKey::Down); }
+        InputKeyCode::Backspace => {
+            editor.apply(EditKey::Backspace);
+        }
+        InputKeyCode::Delete => {
+            editor.apply(EditKey::Delete);
+        }
+        InputKeyCode::Left => {
+            editor.apply(EditKey::Left);
+        }
+        InputKeyCode::Right => {
+            editor.apply(EditKey::Right);
+        }
+        InputKeyCode::Home => {
+            editor.apply(EditKey::Home);
+        }
+        InputKeyCode::End => {
+            editor.apply(EditKey::End);
+        }
+        InputKeyCode::Up => {
+            editor.apply(EditKey::Up);
+        }
+        InputKeyCode::Down => {
+            editor.apply(EditKey::Down);
+        }
         InputKeyCode::Tab => {
-            for _ in 0..4 { editor.apply(EditKey::Insert(' ')); }
+            for _ in 0..4 {
+                editor.apply(EditKey::Insert(' '));
+            }
         }
         _ => {
             if let Some(character) = keyboard_layout::translate(*layout, key, event.modifiers) {
                 #[cfg(feature = "qemu-self-test")]
-                if *layout == KeyboardLayout::Russian
-                    && key == InputKeyCode::Q
-                    && character == 'й'
+                if *layout == KeyboardLayout::Russian && key == InputKeyCode::Q && character == 'й'
                 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RUSSIAN_INPUT_OK\n");
                 }
@@ -780,7 +978,9 @@ fn run(server_pid: u64) -> i64 {
         return -13;
     }
     let local_handle = shm_create(PIXEL_BYTES);
-    if local_handle < 0 { return local_handle; }
+    if local_handle < 0 {
+        return local_handle;
+    }
     let local_handle = local_handle as u64;
     let mut shared_base = 0u64;
     let mut mapped_size = 0u64;
@@ -812,14 +1012,23 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     match shinu_userland::display_surface_create(32, 32, 0, 0) {
         Err(-13) => {
-            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK\n");
+            let _ = write_all(
+                shinu_userland::STDERR,
+                b"SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK\n",
+            );
         }
         Ok(handle) => {
             let _ = shinu_userland::display_surface_destroy(handle);
-            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_BROKEN\n");
+            let _ = write_all(
+                shinu_userland::STDERR,
+                b"SHINU_DESK03_DISPLAY_CAPABILITY_BROKEN\n",
+            );
         }
         Err(_) => {
-            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_TEST_FAILED\n");
+            let _ = write_all(
+                shinu_userland::STDERR,
+                b"SHINU_DESK03_DISPLAY_CAPABILITY_TEST_FAILED\n",
+            );
         }
     }
     let mut window = Window {
@@ -843,7 +1052,12 @@ fn run(server_pid: u64) -> i64 {
         Err(error) => return error,
     };
     let mut screen = TerminalScreen::new();
-    screen.set_columns(WIDTH.saturating_sub(24).div_ceil(6).min(TERMINAL_COLUMNS_MAX));
+    screen.set_columns(
+        WIDTH
+            .saturating_sub(24)
+            .div_ceil(6)
+            .min(TERMINAL_COLUMNS_MAX),
+    );
     screen.initialize(&mut scrollback);
     let mut parser = AnsiParser::new();
     let mut editor = TerminalEditor::new();
@@ -889,7 +1103,17 @@ fn run(server_pid: u64) -> i64 {
 
     let mut frame_pending = false;
     let mut frame_dirty = false;
-    render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+    render(
+        &mut canvas,
+        &scrollback,
+        &screen,
+        &editor,
+        selection,
+        &paste_preview,
+        layout,
+        light_palette,
+        context_menu,
+    );
     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
 
     let mut output = [0u8; 256];
@@ -922,27 +1146,37 @@ fn run(server_pid: u64) -> i64 {
         if ready & WAIT_ANY_PIPE_READ != 0 {
             loop {
                 let count = read_nonblocking(output_read, &mut output);
-                if count == -11 || count == 0 { break; }
-                if count < 0 { break; }
+                if count == -11 || count == 0 {
+                    break;
+                }
+                if count < 0 {
+                    break;
+                }
                 #[cfg(feature = "qemu-self-test")]
                 if !shell_output_reported {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
                     shell_output_reported = true;
                 }
-                if output[..count as usize].windows(b"desk03_input_ok".len())
+                if output[..count as usize]
+                    .windows(b"desk03_input_ok".len())
                     .any(|window| window == b"desk03_input_ok")
                 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_KEYBOARD_PIPE_OK\n");
                 }
-                if output[..count as usize].windows(b"sh: spawn failed".len())
+                if output[..count as usize]
+                    .windows(b"sh: spawn failed".len())
                     .any(|window| window == b"sh: spawn failed")
                 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_STDERR_PIPE_OK\n");
                 }
-                if output[..count as usize].windows(b"desk03_clipboard_ok".len())
+                if output[..count as usize]
+                    .windows(b"desk03_clipboard_ok".len())
                     .any(|window| window == b"desk03_clipboard_ok")
                 {
-                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK\n");
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK\n",
+                    );
                 }
                 feed_output(
                     &output[..count as usize],
@@ -950,7 +1184,17 @@ fn run(server_pid: u64) -> i64 {
                     &mut screen,
                     &mut scrollback,
                 );
-                render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+                render(
+                    &mut canvas,
+                    &scrollback,
+                    &screen,
+                    &editor,
+                    selection,
+                    &paste_preview,
+                    layout,
+                    light_palette,
+                    context_menu,
+                );
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
@@ -960,11 +1204,18 @@ fn run(server_pid: u64) -> i64 {
                 let mut bytes = [0u8; 64];
                 let mut sender = 0u64;
                 let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
-                if received == -11 { break; }
-                if received < 0 { break; }
-                if sender != server_pid { continue; }
+                if received == -11 {
+                    break;
+                }
+                if received < 0 {
+                    break;
+                }
+                if sender != server_pid {
+                    continue;
+                }
                 if received as usize == core::mem::size_of::<WindowMessage>() {
-                    let request = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+                    let request =
+                        unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
                     if !request.header_valid()
                         || !request.valid_for(server_pid, server_pid, window.id, window.generation)
                     {
@@ -975,11 +1226,19 @@ fn run(server_pid: u64) -> i64 {
                             frame_pending = false;
                             #[cfg(feature = "qemu-self-test")]
                             if !frame_ack_reported {
-                                let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_FRAME_ACK_OK\n");
+                                let _ = write_all(
+                                    shinu_userland::STDERR,
+                                    b"SHINU_DESK03_FRAME_ACK_OK\n",
+                                );
                                 frame_ack_reported = true;
                             }
                             if frame_dirty {
-                                try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                                try_publish_frame(
+                                    &mut window,
+                                    &canvas,
+                                    &mut frame_pending,
+                                    &mut frame_dirty,
+                                );
                             }
                         }
                     } else if request.kind == WindowMessageKind::Close as u16 {
@@ -987,11 +1246,20 @@ fn run(server_pid: u64) -> i64 {
                     } else if request.kind == WindowMessageKind::Focus as u16 {
                         #[cfg(feature = "qemu-self-test")]
                         if request.payload[0] != 0 {
-                            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_TERMINAL_FOCUS_OK\n");
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                b"SHINU_DESK03_TERMINAL_FOCUS_OK\n",
+                            );
                         }
-                        let buttons = u32::from_le_bytes(request.payload[14..18].try_into().unwrap_or([0; 4])) as u8;
-                        let pointer_x = i32::from_le_bytes(request.payload[22..26].try_into().unwrap_or([0; 4]));
-                        let pointer_y = i32::from_le_bytes(request.payload[26..30].try_into().unwrap_or([0; 4]));
+                        let buttons = u32::from_le_bytes(
+                            request.payload[14..18].try_into().unwrap_or([0; 4]),
+                        ) as u8;
+                        let pointer_x = i32::from_le_bytes(
+                            request.payload[22..26].try_into().unwrap_or([0; 4]),
+                        );
+                        let pointer_y = i32::from_le_bytes(
+                            request.payload[26..30].try_into().unwrap_or([0; 4]),
+                        );
                         if buttons & INPUT_POINTER_BUTTON_LEFT != 0 && !pointer_selecting {
                             let snapshot = InputEvent {
                                 kind: INPUT_EVENT_POINTER,
@@ -1001,13 +1269,21 @@ fn run(server_pid: u64) -> i64 {
                                 pointer_y,
                                 ..InputEvent::default()
                             };
-                            handle_pointer(snapshot, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                            handle_pointer(
+                                snapshot,
+                                &canvas,
+                                &scrollback,
+                                &mut selection,
+                                &mut pointer_selecting,
+                            );
                         } else if buttons & INPUT_POINTER_BUTTON_LEFT == 0 {
                             pointer_selecting = false;
                         }
                     } else if request.kind == WindowMessageKind::Resize as u16 {
-                        let width = u32::from_le_bytes(request.payload[0..4].try_into().unwrap_or([0; 4]));
-                        let height = u32::from_le_bytes(request.payload[4..8].try_into().unwrap_or([0; 4]));
+                        let width =
+                            u32::from_le_bytes(request.payload[0..4].try_into().unwrap_or([0; 4]));
+                        let height =
+                            u32::from_le_bytes(request.payload[4..8].try_into().unwrap_or([0; 4]));
                         if request.sequence == window.sequence.saturating_add(1)
                             && resize_window(
                                 &mut window,
@@ -1022,15 +1298,34 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            ).is_ok()
+                            )
+                            .is_ok()
                         {
                             screen.set_columns(
-                                (width as usize).saturating_sub(24).div_ceil(6).min(TERMINAL_COLUMNS_MAX),
+                                (width as usize)
+                                    .saturating_sub(24)
+                                    .div_ceil(6)
+                                    .min(TERMINAL_COLUMNS_MAX),
                             );
-                            render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
                             frame_pending = false;
                             frame_dirty = false;
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                             #[cfg(feature = "qemu-self-test")]
                             let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_OK\n");
                         } else {
@@ -1049,7 +1344,8 @@ fn run(server_pid: u64) -> i64 {
                     {
                         context_menu = Some((event.pointer_x, event.pointer_y));
                         #[cfg(feature = "qemu-self-test")]
-                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CONTEXT_MENU_OK\n");
+                        let _ =
+                            write_all(shinu_userland::STDERR, b"SHINU_DESK03_CONTEXT_MENU_OK\n");
                     } else if event.flags & INPUT_EVENT_PRESSED != 0
                         && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0
                     {
@@ -1061,7 +1357,9 @@ fn run(server_pid: u64) -> i64 {
                             if (0..112).contains(&local_x) && (0..66).contains(&local_y) {
                                 match local_y / 22 {
                                     0 => {
-                                        let copied = if let Some(active) = selection.filter(|active| !active.is_empty()) {
+                                        let copied = if let Some(active) =
+                                            selection.filter(|active| !active.is_empty())
+                                        {
                                             selected_text(&scrollback, active)
                                         } else {
                                             let mut text = Vec::new();
@@ -1069,37 +1367,79 @@ fn run(server_pid: u64) -> i64 {
                                             Ok(text)
                                         };
                                         if let Ok(text) = copied {
-                                            let _ = send_clipboard_set(&mut window, &text, &canvas, &mut frame_pending, &mut frame_dirty);
+                                            let _ = send_clipboard_set(
+                                                &mut window,
+                                                &text,
+                                                &canvas,
+                                                &mut frame_pending,
+                                                &mut frame_dirty,
+                                            );
                                         }
                                     }
                                     1 => {
-                                        if let Ok(text) = request_clipboard(&mut window, &canvas, &mut frame_pending, &mut frame_dirty) {
+                                        if let Ok(text) = request_clipboard(
+                                            &mut window,
+                                            &canvas,
+                                            &mut frame_pending,
+                                            &mut frame_dirty,
+                                        ) {
                                             if paste_preview.begin(&text).is_ok()
-                                                && paste_preview.decision() == PasteDecision::InsertAsOneLine
+                                                && paste_preview.decision()
+                                                    == PasteDecision::InsertAsOneLine
                                             {
-                                                let _ = editor.insert_paste_as_one_line(paste_preview.text());
+                                                let _ = editor
+                                                    .insert_paste_as_one_line(paste_preview.text());
                                             }
                                         }
                                     }
                                     _ => {}
                                 }
                             } else {
-                                handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                                handle_pointer(
+                                    event,
+                                    &canvas,
+                                    &scrollback,
+                                    &mut selection,
+                                    &mut pointer_selecting,
+                                );
                             }
                         } else {
-                            handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                            handle_pointer(
+                                event,
+                                &canvas,
+                                &scrollback,
+                                &mut selection,
+                                &mut pointer_selecting,
+                            );
                         }
                     } else {
-                        handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                        handle_pointer(
+                            event,
+                            &canvas,
+                            &scrollback,
+                            &mut selection,
+                            &mut pointer_selecting,
+                        );
                     }
-                    render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+                    render(
+                        &mut canvas,
+                        &scrollback,
+                        &screen,
+                        &editor,
+                        selection,
+                        &paste_preview,
+                        layout,
+                        light_palette,
+                        context_menu,
+                    );
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                     continue;
                 }
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
                     #[cfg(feature = "qemu-self-test")]
                     if !input_routing_reported {
-                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_INPUT_ROUTING_OK\n");
+                        let _ =
+                            write_all(shinu_userland::STDERR, b"SHINU_DESK03_INPUT_ROUTING_OK\n");
                         input_routing_reported = true;
                     }
                     if event.key_code <= 99 {
@@ -1134,14 +1474,44 @@ fn run(server_pid: u64) -> i64 {
                                     }
                                 }
                             }
-                            render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                             continue;
                         }
                         if key == InputKeyCode::Escape && context_menu.is_some() {
                             context_menu = None;
-                            render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                             continue;
                         }
                         if paste_preview.decision() == PasteDecision::PendingReview {
@@ -1155,7 +1525,9 @@ fn run(server_pid: u64) -> i64 {
                             } else if key == InputKeyCode::Enter
                                 && event.modifiers & INPUT_MODIFIER_CONTROL != 0
                             {
-                                if let Ok(text) = paste_preview.decide(PasteDecision::SubmitReviewedLines) {
+                                if let Ok(text) =
+                                    paste_preview.decide(PasteDecision::SubmitReviewedLines)
+                                {
                                     for line in text.split_terminator('\n') {
                                         let _ = write_all(input_write, line.as_bytes());
                                         let _ = write_all(input_write, b"\n");
@@ -1163,19 +1535,38 @@ fn run(server_pid: u64) -> i64 {
                                     editor.clear_after_submit();
                                 }
                             } else if key == InputKeyCode::Enter {
-                                if let Ok(text) = paste_preview.decide(PasteDecision::InsertAsOneLine) {
+                                if let Ok(text) =
+                                    paste_preview.decide(PasteDecision::InsertAsOneLine)
+                                {
                                     let _ = editor.insert_paste_as_one_line(text);
                                 }
                             }
-                            render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
                             && event.modifiers & INPUT_MODIFIER_SHIFT != 0
                             && key == InputKeyCode::C
                         {
-                            let copied = if let Some(active) = selection.filter(|active| !active.is_empty()) {
+                            let copied = if let Some(active) =
+                                selection.filter(|active| !active.is_empty())
+                            {
                                 selected_text(&scrollback, active)
                             } else {
                                 let mut text = Vec::new();
@@ -1183,9 +1574,19 @@ fn run(server_pid: u64) -> i64 {
                                 Ok(text)
                             };
                             if let Ok(text) = copied {
-                                if send_clipboard_set(&mut window, &text, &canvas, &mut frame_pending, &mut frame_dirty) == 0 {
+                                if send_clipboard_set(
+                                    &mut window,
+                                    &text,
+                                    &canvas,
+                                    &mut frame_pending,
+                                    &mut frame_dirty,
+                                ) == 0
+                                {
                                     #[cfg(feature = "qemu-self-test")]
-                                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_SET_OK\n");
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"SHINU_DESK03_CLIPBOARD_SET_OK\n",
+                                    );
                                 }
                             }
                             continue;
@@ -1194,23 +1595,64 @@ fn run(server_pid: u64) -> i64 {
                             && event.modifiers & INPUT_MODIFIER_SHIFT != 0
                             && key == InputKeyCode::V
                         {
-                            if let Ok(text) = request_clipboard(&mut window, &canvas, &mut frame_pending, &mut frame_dirty) {
+                            if let Ok(text) = request_clipboard(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            ) {
                                 if paste_preview.begin(&text).is_ok() {
                                     if paste_preview.decision() == PasteDecision::InsertAsOneLine {
-                                        let _ = editor.insert_paste_as_one_line(paste_preview.text());
+                                        let _ =
+                                            editor.insert_paste_as_one_line(paste_preview.text());
                                     }
                                     #[cfg(feature = "qemu-self-test")]
-                                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_PASTE_OK\n");
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"SHINU_DESK03_CLIPBOARD_PASTE_OK\n",
+                                    );
                                 }
                             }
-                            render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
-                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                             continue;
                         }
                     }
                 }
-                handle_key(event, &mut editor, &mut layout, &mut light_palette, input_write, &mut scrollback);
-                render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+                handle_key(
+                    event,
+                    &mut editor,
+                    &mut layout,
+                    &mut light_palette,
+                    input_write,
+                    &mut scrollback,
+                );
+                render(
+                    &mut canvas,
+                    &scrollback,
+                    &screen,
+                    &editor,
+                    selection,
+                    &paste_preview,
+                    layout,
+                    light_palette,
+                    context_menu,
+                );
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
@@ -1231,10 +1673,14 @@ fn run(server_pid: u64) -> i64 {
                 let mut bytes = [0u8; 64];
                 let mut sender = 0u64;
                 let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
-                if received < 0 { break; }
+                if received < 0 {
+                    break;
+                }
                 if sender == server_pid && received as usize == 64 {
                     let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-                    if ack.kind == WindowMessageKind::FrameAck as u16 && ack.sequence == close_message.sequence {
+                    if ack.kind == WindowMessageKind::FrameAck as u16
+                        && ack.sequence == close_message.sequence
+                    {
                         break;
                     }
                 }
@@ -1270,7 +1716,8 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     while length < 20 && unsafe { *server_argument.add(length) } != 0 {
         length += 1;
     }
-    let Some(server_pid) = parse_u64(unsafe { slice::from_raw_parts(server_argument, length) }) else {
+    let Some(server_pid) = parse_u64(unsafe { slice::from_raw_parts(server_argument, length) })
+    else {
         return -22;
     };
     run(server_pid)

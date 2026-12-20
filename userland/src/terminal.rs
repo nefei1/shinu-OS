@@ -490,7 +490,9 @@ impl Scrollback {
         let used = cells.len().min(TERMINAL_COLUMNS_MAX);
         line.cells[..used].copy_from_slice(&cells[..used]);
         line.used = used as u16;
-        self.view_offset = self.view_offset.min(self.len.saturating_sub(TERMINAL_ROWS_MAX));
+        self.view_offset = self
+            .view_offset
+            .min(self.len.saturating_sub(TERMINAL_ROWS_MAX));
     }
 
     fn line_mut_from_bottom(&mut self, offset: usize) -> Option<&mut ScrollbackLine> {
@@ -570,7 +572,10 @@ impl TerminalScreen {
         self.cursor_column = self.cursor_column.min(self.columns - 1);
     }
 
-    fn current_line_mut<'a>(&self, scrollback: &'a mut Scrollback) -> Option<&'a mut ScrollbackLine> {
+    fn current_line_mut<'a>(
+        &self,
+        scrollback: &'a mut Scrollback,
+    ) -> Option<&'a mut ScrollbackLine> {
         let offset = TERMINAL_ROWS_MAX - 1 - self.cursor_row;
         scrollback.line_mut_from_bottom(offset)
     }
@@ -1197,9 +1202,16 @@ mod screen_tests {
         let mut screen = TerminalScreen::new();
         let mut scrollback = Scrollback::new().unwrap();
         screen.initialize(&mut scrollback);
-        let style = TerminalStyle { foreground: 2, background: 4, bold: true };
+        let style = TerminalStyle {
+            foreground: 2,
+            background: 4,
+            bold: true,
+        };
         screen.print('A', style, &mut scrollback);
-        assert_eq!(scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 1).unwrap()[0].character, 'A');
+        assert_eq!(
+            scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 1).unwrap()[0].character,
+            'A'
+        );
         screen.move_cursor(2, 4);
         screen.print('B', style, &mut scrollback);
         let row = scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 3).unwrap();
@@ -1230,7 +1242,10 @@ mod screen_tests {
         assert_eq!(screen.cursor(), (0, 8));
         screen.print('9', TerminalStyle::DEFAULT, &mut scrollback);
         assert_eq!(screen.cursor(), (1, 1));
-        assert_eq!(scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 2).unwrap()[0].character, '9');
+        assert_eq!(
+            scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 2).unwrap()[0].character,
+            '9'
+        );
     }
 
     #[test]
@@ -1289,7 +1304,10 @@ mod clipboard_tests {
         let mut clipboard = ClipboardBroker::new(7, 11).unwrap();
         assert_eq!(clipboard.set_expiring(7, 19, b"temporary", 100, 500), Ok(2));
         assert_eq!(clipboard.writer_process(), Some(19));
-        assert_eq!(clipboard.get_at(7, 599).unwrap(), (2, b"temporary".as_slice()));
+        assert_eq!(
+            clipboard.get_at(7, 599).unwrap(),
+            (2, b"temporary".as_slice())
+        );
         assert_eq!(clipboard.get_at(7, 600).unwrap(), (3, b"".as_slice()));
         assert_eq!(clipboard.writer_process(), None);
     }
