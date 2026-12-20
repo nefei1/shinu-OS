@@ -10,6 +10,34 @@ use crate::{
 const INPUT_CAPACITY: usize = tty::LINE_CAPACITY;
 const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
 
+fn scheduler_error_name(error: scheduler::SchedulerError) -> &'static [u8] {
+    use scheduler::SchedulerError;
+    match error {
+        SchedulerError::InterruptsEnabled => b"InterruptsEnabled",
+        SchedulerError::AlreadyInitialized => b"AlreadyInitialized",
+        SchedulerError::NotInitialized => b"NotInitialized",
+        SchedulerError::AlreadyStarted => b"AlreadyStarted",
+        SchedulerError::InvalidTaskStack => b"InvalidTaskStack",
+        SchedulerError::TaskCapacityReached => b"TaskCapacityReached",
+        SchedulerError::TaskGenerationExhausted => b"TaskGenerationExhausted",
+        SchedulerError::ProcessIdExhausted => b"ProcessIdExhausted",
+        SchedulerError::IpcPermissionCapacity => b"IpcPermissionCapacity",
+        SchedulerError::PipeInvariant => b"PipeInvariant",
+        SchedulerError::DisplayServiceBusy => b"DisplayServiceBusy",
+        SchedulerError::SessionClosed => b"SessionClosed",
+        SchedulerError::InvalidPipeDescriptor => b"InvalidPipeDescriptor",
+        SchedulerError::PipeDirectionMismatch => b"PipeDirectionMismatch",
+        SchedulerError::NotUserTask => b"NotUserTask",
+        SchedulerError::SchedulerInactive => b"SchedulerInactive",
+        SchedulerError::InvalidUserProgram => b"InvalidUserProgram",
+        SchedulerError::UserProgramTooLarge => b"UserProgramTooLarge",
+        SchedulerError::OutOfMemory => b"OutOfMemory",
+        SchedulerError::AddressSpaceCreationFailed => b"AddressSpaceCreationFailed",
+        SchedulerError::Paging(_) => b"Paging",
+        SchedulerError::Elf(_) => b"Elf",
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecoveryReason {
     NoRootVolume,
@@ -2851,7 +2879,18 @@ fn run_user_shell_if_available() -> UserShellOutcome {
     let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
     let task = match scheduler::spawn_initial_shell_elf(&image, &arguments) {
         Ok(task) => task,
-        Err(_) => {
+        Err(error) => {
+            serial_write(b"SHINU_USER_SHELL_START_ERROR=");
+            serial_write(scheduler_error_name(error));
+            serial_write(b"\r\n");
+            let (active, terminated, capacity) = scheduler::task_counts();
+            serial_write(b"SHINU_USER_SHELL_TASK_COUNTS=");
+            serial_write_u64(active as u64);
+            serial_write(b",");
+            serial_write_u64(terminated as u64);
+            serial_write(b",");
+            serial_write_u64(capacity as u64);
+            serial_write(b"\r\n");
             serial_write(b"User shell ELF validation or startup failed; using kernel shell.\r\n");
             return UserShellOutcome::StartFailed;
         }
