@@ -183,6 +183,202 @@ fn send_resize_failure(window: &Window) {
     let _ = ipc_send(window.server_pid, message_bytes(&message));
 }
 
+fn selected_text(scrollback: &Scrollback, selection: TextSelection) -> Result<Vec<u8>, i64> {
+    let ((start_line, start_column), (end_line, end_column)) = selection.ordered();
+    let mut output = Vec::new();
+    output.try_reserve_exact(TERMINAL_CLIPBOARD_MAX_BYTES.min(4096)).map_err(|_| -12i64)?;
+    let mut line_key = start_line;
+    loop {
+        let offset = u16::MAX.saturating_sub(line_key) as usize;
+        if let Some(cells) = scrollback.line_from_bottom(offset) {
+            let start = if line_key == start_line { start_column as usize } else { 0 };
+            let end = if line_key == end_line {
+                (end_column as usize).min(cells.len())
+            } else {
+                cells.len()
+            };
+            for cell in cells.iter().skip(start.min(cells.len())).take(end.saturating_sub(start)) {
+                let mut encoded = [0u8; 4];
+                output.extend_from_slice(cell.character.encode_utf8(&mut encoded).as_bytes());
+                if output.len() >= TERMINAL_CLIPBOARD_MAX_BYTES {
+                    return Err(-7);
+                }
+            }
+        }
+        if line_key == end_line { break; }
+        output.push(b'\n');
+        line_key = line_key.checked_add(1).ok_or(-75i64)?;
+    }
+    Ok(output)
+}
+
+fn send_clipboard_set(window: &mut Window, text: &[u8]) -> i64 {
+    if text.is_empty() || text.len() > TERMINAL_CLIPBOARD_MAX_BYTES {
+        return -22;
+    }
+    let handle = shm_create(text.len());
+    if handle < 0 { return handle; }
+    let handle = handle as u64;
+    let mut base = 0u64;
+    let mut mapped_size = 0u64;
+    if shm_map(handle, &mut base, &mut mapped_size) < 0 || base == 0 || mapped_size < text.len() as u64 {
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return -12;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len()); }
+    let grant = shm_grant(window.server_pid, handle, SHM_RIGHT_READ);
+    if grant <= 0 {
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return grant;
+    }
+    let request_id = match window.clipboard_sequence.checked_add(1) {
+        Some(id) => id,
+        None => {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return -75;
+        }
+    };
+    window.clipboard_sequence = request_id;
+    let mut message = WindowMessage::empty(WindowMessageKind::ClipboardSet);
+    message.window_id = window.id;
+    message.generation = window.generation;
+    message.sequence = request_id;
+    message.payload[0..8].copy_from_slice(&(grant as u64).to_le_bytes());
+    message.payload[8..12].copy_from_slice(&(text.len() as u32).to_le_bytes());
+    let sent = ipc_send(window.server_pid, message_bytes(&message));
+    if sent < 0 {
+        let _ = shm_revoke(handle);
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return sent;
+    }
+    let mut status = -5;
+    loop {
+        let mut bytes = [0u8; 64];
+        let mut sender = 0u64;
+        let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
+        if received < 0 { status = received; break; }
+        if sender != window.server_pid || received as usize != 64 { continue; }
+        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if response.header_valid()
+            && response.kind == WindowMessageKind::ClipboardAck as u16
+            && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            && response.sequence == request_id
+        {
+            status = if u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8])) == 0 {
+                -5
+            } else {
+                0
+            };
+            break;
+        }
+    }
+    let _ = shm_revoke(handle);
+    let _ = shm_unmap(handle);
+    let _ = shm_close(handle);
+    status
+}
+
+fn request_clipboard(window: &mut Window) -> Result<Vec<u8>, i64> {
+    let request_id = window.clipboard_sequence.checked_add(1).ok_or(-75i64)?;
+    window.clipboard_sequence = request_id;
+    let mut request = WindowMessage::empty(WindowMessageKind::ClipboardGet);
+    request.window_id = window.id;
+    request.generation = window.generation;
+    request.sequence = request_id;
+    let sent = ipc_send(window.server_pid, message_bytes(&request));
+    if sent < 0 { return Err(sent); }
+    loop {
+        let mut bytes = [0u8; 64];
+        let mut sender = 0u64;
+        let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
+        if received < 0 { return Err(received); }
+        if sender != window.server_pid || received as usize != 64 { continue; }
+        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if !response.header_valid()
+            || response.kind != WindowMessageKind::ClipboardData as u16
+            || !response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            || response.sequence != request_id
+        {
+            continue;
+        }
+        let token = u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]));
+        let length = u32::from_le_bytes(response.payload[8..12].try_into().unwrap_or([0; 4])) as usize;
+        if token == 0 || length == 0 {
+            if token != 0 { let _ = shm_close(token); }
+            return Ok(Vec::new());
+        }
+        if length > TERMINAL_CLIPBOARD_MAX_BYTES {
+            let _ = shm_close(token);
+            return Err(-22);
+        }
+        let mut base = 0u64;
+        let mut mapped_size = 0u64;
+        if shm_map(token, &mut base, &mut mapped_size) < 0 || base == 0 || mapped_size < length as u64 {
+            let _ = shm_unmap(token);
+            let _ = shm_close(token);
+            return Err(-12);
+        }
+        let mut text = Vec::new();
+        if text.try_reserve_exact(length).is_err() {
+            let _ = shm_unmap(token);
+            let _ = shm_close(token);
+            return Err(-12);
+        }
+        let bytes = unsafe { slice::from_raw_parts(base as *const u8, length) };
+        text.extend_from_slice(bytes);
+        let _ = shm_unmap(token);
+        let _ = shm_close(token);
+        return Ok(text);
+    }
+}
+
+fn pointer_position(
+    event: InputEvent,
+    canvas: &Canvas,
+    scrollback: &Scrollback,
+) -> Option<(u16, u16)> {
+    if event.pointer_x < LEFT_MARGIN || event.pointer_y < TOP_MARGIN {
+        return None;
+    }
+    let visible_rows = canvas.height().saturating_sub(78).div_ceil(10).min(DISPLAY_ROWS).max(1);
+    let row = ((event.pointer_y - TOP_MARGIN) as usize) / 10;
+    if row >= visible_rows.saturating_sub(1) {
+        return None;
+    }
+    let column = ((event.pointer_x - LEFT_MARGIN) as usize / 6).min(159);
+    let offset = scrollback
+        .view_offset()
+        .saturating_add(visible_rows.saturating_sub(row + 2))
+        .min(u16::MAX as usize) as u16;
+    Some((u16::MAX.saturating_sub(offset), column as u16))
+}
+
+fn handle_pointer(
+    event: InputEvent,
+    canvas: &Canvas,
+    scrollback: &Scrollback,
+    selection: &mut Option<TextSelection>,
+) {
+    if event.kind != INPUT_EVENT_POINTER { return; }
+    let Some(position) = pointer_position(event, canvas, scrollback) else { return; };
+    if event.flags & INPUT_EVENT_PRESSED != 0 && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
+        *selection = Some(TextSelection::new(position, position));
+    } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
+        if let Some(active) = selection.as_mut() {
+            active.extent = position;
+        }
+    } else if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
+        if let Some(active) = selection.as_mut() {
+            active.extent = position;
+        }
+    }
+}
+
 fn resize_window(
     window: &mut Window,
     canvas: &mut Canvas,
