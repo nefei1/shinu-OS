@@ -389,6 +389,10 @@ fn run(server_pid: u64) -> i64 {
                 }
                 if message.kind == WindowMessageKind::Focus as u16 {
                     focused = message.payload[0] != 0;
+                    #[cfg(feature = "qemu-self-test")]
+                    if focused {
+                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DEMO_FOCUS_OK\n");
+                    }
                     render(&mut canvas, focused, input_count);
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                 }
