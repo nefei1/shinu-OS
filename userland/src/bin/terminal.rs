@@ -385,12 +385,19 @@ fn handle_pointer(
     canvas: &Canvas,
     scrollback: &Scrollback,
     selection: &mut Option<TextSelection>,
+    selecting: &mut bool,
 ) {
     if event.kind != INPUT_EVENT_POINTER { return; }
-    let Some(position) = pointer_position(event, canvas, scrollback) else { return; };
+    let Some(position) = pointer_position(event, canvas, scrollback) else {
+        if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
+            *selecting = false;
+        }
+        return;
+    };
     if event.flags & INPUT_EVENT_PRESSED != 0 && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
         *selection = Some(TextSelection::new(position, position));
-    } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
+        *selecting = true;
+    } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 && *selecting {
         if let Some(active) = selection.as_mut() {
             active.extent = position;
         }
@@ -398,6 +405,7 @@ fn handle_pointer(
         if let Some(active) = selection.as_mut() {
             active.extent = position;
         }
+        *selecting = false;
     }
 }
 
@@ -717,6 +725,7 @@ fn run(server_pid: u64) -> i64 {
     let mut editor = TerminalEditor::new();
     let mut layout = KeyboardLayout::Us;
     let mut selection: Option<TextSelection> = None;
+    let mut pointer_selecting = false;
     let mut paste_preview = PastePreview::new();
     let mut current_line = [0u8; 1024];
     let mut current_length = 0usize;
@@ -836,6 +845,23 @@ fn run(server_pid: u64) -> i64 {
                     }
                     if request.kind == WindowMessageKind::Close as u16 {
                         let _ = shinu_userland::terminate_child(shell_pid);
+                    } else if request.kind == WindowMessageKind::Focus as u16 {
+                        let buttons = u32::from_le_bytes(request.payload[14..18].try_into().unwrap_or([0; 4])) as u8;
+                        let pointer_x = i32::from_le_bytes(request.payload[22..26].try_into().unwrap_or([0; 4]));
+                        let pointer_y = i32::from_le_bytes(request.payload[26..30].try_into().unwrap_or([0; 4]));
+                        if buttons & INPUT_POINTER_BUTTON_LEFT != 0 && !pointer_selecting {
+                            let snapshot = InputEvent {
+                                kind: INPUT_EVENT_POINTER,
+                                flags: INPUT_EVENT_PRESSED,
+                                buttons,
+                                pointer_x,
+                                pointer_y,
+                                ..InputEvent::default()
+                            };
+                            handle_pointer(snapshot, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                        } else if buttons & INPUT_POINTER_BUTTON_LEFT == 0 {
+                            pointer_selecting = false;
+                        }
                     } else if request.kind == WindowMessageKind::Resize as u16 {
                         let width = u32::from_le_bytes(request.payload[0..4].try_into().unwrap_or([0; 4]));
                         let height = u32::from_le_bytes(request.payload[4..8].try_into().unwrap_or([0; 4]));
@@ -877,7 +903,7 @@ fn run(server_pid: u64) -> i64 {
                 }
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
                 if event.kind == INPUT_EVENT_POINTER {
-                    handle_pointer(event, &canvas, &scrollback, &mut selection);
+                    handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
                     render(
                         &mut canvas,
                         &scrollback,
