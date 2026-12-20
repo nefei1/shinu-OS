@@ -30,7 +30,7 @@ mod input_abi;
 #[path = "../../abi/window.rs"]
 mod window_abi;
 
-pub use window_abi::{WindowId, WindowMessage, WindowMessageKind, WindowRect};
+pub use window_abi::{WindowMessage, WindowMessageKind};
 
 pub mod graphics;
 pub mod input;
