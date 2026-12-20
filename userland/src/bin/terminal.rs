@@ -832,25 +832,24 @@ fn feed_output(
     scrollback: &mut Scrollback,
 ) {
     for byte in bytes {
-        let Some(action) = parser.push(*byte) else {
-            continue;
-        };
-        match action {
-            TerminalAction::Print(character) => {
-                #[cfg(feature = "qemu-self-test")]
-                if ('\u{0400}'..='\u{04FF}').contains(&character) {
-                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CYRILLIC_OUTPUT_OK\n");
+        for action in parser.push(*byte).into_iter().flatten() {
+            match action {
+                TerminalAction::Print(character) => {
+                    #[cfg(feature = "qemu-self-test")]
+                    if ('\\u{0400}'..='\\u{04FF}').contains(&character) {
+                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CYRILLIC_OUTPUT_OK\\n");
+                    }
+                    screen.print(character, parser.style(), scrollback);
                 }
-                screen.print(character, parser.style(), scrollback);
+                TerminalAction::NewLine => screen.line_feed(scrollback),
+                TerminalAction::CarriageReturn => screen.carriage_return(),
+                TerminalAction::Backspace => screen.backspace(scrollback),
+                TerminalAction::Tab => screen.tab(scrollback),
+                TerminalAction::ClearScreen => screen.clear(scrollback),
+                TerminalAction::MoveCursor { row, column } => screen.move_cursor(row, column),
+                TerminalAction::EraseLine(mode) => screen.erase_line(mode, scrollback),
+                TerminalAction::Style(_) => {}
             }
-            TerminalAction::NewLine => screen.line_feed(scrollback),
-            TerminalAction::CarriageReturn => screen.carriage_return(),
-            TerminalAction::Backspace => screen.backspace(scrollback),
-            TerminalAction::Tab => screen.tab(scrollback),
-            TerminalAction::ClearScreen => screen.clear(scrollback),
-            TerminalAction::MoveCursor { row, column } => screen.move_cursor(row, column),
-            TerminalAction::EraseLine(mode) => screen.erase_line(mode, scrollback),
-            TerminalAction::Style(_) => {}
         }
     }
 }
