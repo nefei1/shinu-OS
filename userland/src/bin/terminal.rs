@@ -105,7 +105,6 @@ fn render(
     current_line: &[u8],
     current_length: usize,
     editor: &TerminalEditor,
-    shared_base: u64,
     selection: Option<TextSelection>,
     paste_preview: &PastePreview,
 ) {
@@ -163,7 +162,10 @@ fn render(
         canvas.draw_text(16, overlay_y + 40, "Enter: one line | Ctrl+Enter: submit | Esc: cancel", 0x007D_DADA);
     }
 
-    let pixel_count = width * height;
+}
+
+fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
+    let pixel_count = canvas.width() * canvas.height();
     unsafe {
         core::ptr::copy_nonoverlapping(
             canvas.pixels().as_ptr(),
@@ -173,7 +175,7 @@ fn render(
     }
 }
 
-fn present(window: &mut Window, canvas: &Canvas) -> i64 {
+fn present(window: &mut Window) -> i64 {
     let next_sequence = match window.sequence.checked_add(1) {
         Some(sequence) => sequence,
         None => return -75,
@@ -187,12 +189,30 @@ fn present(window: &mut Window, canvas: &Canvas) -> i64 {
     message.payload[8..12].copy_from_slice(&window.width.to_le_bytes());
     message.payload[12..16].copy_from_slice(&window.height.to_le_bytes());
     message.payload[16..24].copy_from_slice(&window.buffer_generation.to_le_bytes());
-    let _ = canvas;
     let sent = ipc_send(window.server_pid, message_bytes(&message));
     if sent >= 0 {
         window.sequence = next_sequence;
     }
     sent
+}
+
+fn try_publish_frame(
+    window: &mut Window,
+    canvas: &Canvas,
+    frame_pending: &mut bool,
+    frame_dirty: &mut bool,
+) {
+    if *frame_pending {
+        *frame_dirty = true;
+        return;
+    }
+    copy_canvas_to_shared(canvas, window.shared_base);
+    if present(window) >= 0 {
+        *frame_pending = true;
+        *frame_dirty = false;
+    } else {
+        *frame_dirty = true;
+    }
 }
 
 fn send_resize_failure(window: &Window) {
@@ -467,10 +487,10 @@ fn resize_window(
         current_line,
         current_length,
         editor,
-        base,
         selection,
         paste_preview,
     );
+    copy_canvas_to_shared(&replacement, base);
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
     ack.window_id = window.id;
     ack.generation = window.generation;
@@ -763,12 +783,16 @@ fn run(server_pid: u64) -> i64 {
     }
     let shell_pid = shell_pid as u64;
 
-    render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base, selection, &paste_preview);
-    let _ = present(&mut window, &canvas);
+    let mut frame_pending = false;
+    let mut frame_dirty = false;
+    render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview);
+    try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
 
     let mut output = [0u8; 256];
     #[cfg(feature = "qemu-self-test")]
     let mut shell_output_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut frame_ack_reported = false;
     #[cfg(feature = "qemu-self-test")]
     let mut wait_any_reported = false;
     #[cfg(feature = "qemu-self-test")]
@@ -824,7 +848,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut current_length,
                 );
                 render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base, selection, &paste_preview);
-                let _ = present(&mut window, &canvas);
+                try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
 
@@ -843,7 +867,19 @@ fn run(server_pid: u64) -> i64 {
                     {
                         continue;
                     }
-                    if request.kind == WindowMessageKind::Close as u16 {
+                    if request.kind == WindowMessageKind::FrameAck as u16 {
+                        if frame_pending && request.sequence == window.sequence {
+                            frame_pending = false;
+                            #[cfg(feature = "qemu-self-test")]
+                            if !frame_ack_reported {
+                                let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_FRAME_ACK_OK\\n");
+                                frame_ack_reported = true;
+                            }
+                            if frame_dirty {
+                                try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            }
+                        }
+                    } else if request.kind == WindowMessageKind::Close as u16 {
                         let _ = shinu_userland::terminate_child(shell_pid);
                     } else if request.kind == WindowMessageKind::Focus as u16 {
                         let buttons = u32::from_le_bytes(request.payload[14..18].try_into().unwrap_or([0; 4])) as u8;
@@ -885,11 +921,12 @@ fn run(server_pid: u64) -> i64 {
                                 &current_line,
                                 current_length,
                                 &editor,
-                                window.shared_base,
                                 selection,
                                 &paste_preview,
                             );
-                            let _ = present(&mut window, &canvas);
+                            frame_pending = false;
+                            frame_dirty = false;
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             #[cfg(feature = "qemu-self-test")]
                             let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_OK\n");
                         } else {
@@ -910,11 +947,10 @@ fn run(server_pid: u64) -> i64 {
                         &current_line,
                         current_length,
                         &editor,
-                        window.shared_base,
                         selection,
                         &paste_preview,
                     );
-                    let _ = present(&mut window, &canvas);
+                    try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                     continue;
                 }
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
@@ -953,7 +989,7 @@ fn run(server_pid: u64) -> i64 {
                                 selection,
                                 &paste_preview,
                             );
-                            let _ = present(&mut window, &canvas);
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
@@ -998,7 +1034,7 @@ fn run(server_pid: u64) -> i64 {
                                 selection,
                                 &paste_preview,
                             );
-                            let _ = present(&mut window, &canvas);
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
                         }
                     }
@@ -1014,7 +1050,7 @@ fn run(server_pid: u64) -> i64 {
                     selection,
                     &paste_preview,
                 );
-                let _ = present(&mut window, &canvas);
+                try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
 
