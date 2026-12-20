@@ -1219,6 +1219,21 @@ mod screen_tests {
     }
 
     #[test]
+    fn terminal_screen_wraps_at_the_resized_client_width() {
+        let mut screen = TerminalScreen::new();
+        let mut scrollback = Scrollback::new().unwrap();
+        screen.initialize(&mut scrollback);
+        screen.set_columns(8);
+        for character in "12345678".chars() {
+            screen.print(character, TerminalStyle::DEFAULT, &mut scrollback);
+        }
+        assert_eq!(screen.cursor(), (0, 8));
+        screen.print('9', TerminalStyle::DEFAULT, &mut scrollback);
+        assert_eq!(screen.cursor(), (1, 1));
+        assert_eq!(scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 2).unwrap()[0].character, '9');
+    }
+
+    #[test]
     fn terminal_screen_tab_advances_to_the_next_eight_column_stop() {
         let mut screen = TerminalScreen::new();
         let mut scrollback = Scrollback::new().unwrap();
