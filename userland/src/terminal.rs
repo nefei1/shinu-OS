@@ -1133,8 +1133,9 @@ impl ClipboardBroker {
         now_millis: u64,
         ttl_millis: u64,
     ) -> Result<u64, i64> {
+        let expires_at = now_millis.checked_add(ttl_millis).ok_or(-75i64)?;
         let generation = self.set(session_id, caller, text)?;
-        self.expires_at_millis = now_millis.saturating_add(ttl_millis);
+        self.expires_at_millis = expires_at;
         Ok(generation)
     }
 
@@ -1153,10 +1154,11 @@ impl ClipboardBroker {
             && self.expires_at_millis != u64::MAX
             && now_millis >= self.expires_at_millis
         {
+            let next_generation = self.generation.checked_add(1).ok_or(-75i64)?;
             self.bytes.clear();
             self.expires_at_millis = 0;
             self.writer_process = None;
-            self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
+            self.generation = next_generation;
         }
         Ok((self.generation, &self.bytes))
     }
@@ -1169,10 +1171,11 @@ impl ClipboardBroker {
         if session_id != self.session_id || caller != self.owner_process {
             return Err(-13);
         }
+        let next_generation = self.generation.checked_add(1).ok_or(-75i64)?;
         self.bytes.clear();
         self.expires_at_millis = 0;
         self.writer_process = None;
-        self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
+        self.generation = next_generation;
         Ok(())
     }
 }
