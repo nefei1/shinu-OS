@@ -209,7 +209,8 @@ struct Task {
     wake_at_tick: u64,
     generation: u64,
     waiting_for: Option<TaskId>,
-    input_wait_predicate: Option<fn() -> bool>,
+    input_wait_predicate: Option<fn(u64) -> bool>,
+    input_wait_context: u64,
     waiting_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
@@ -254,6 +255,7 @@ impl Task {
             generation: 0,
             waiting_for: None,
             input_wait_predicate: None,
+            input_wait_context: 0,
             waiting_pipe: None,
             stdin_pipe: None,
             stdout_pipe: None,
@@ -1813,7 +1815,10 @@ pub fn input_wait_verification() -> Option<bool> {
 /// System calls enter through an interrupt gate with IF already clear. This
 /// routine temporarily enables interrupts while parked, then restores the
 /// caller's original IF state before returning to the syscall dispatcher.
-pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitError> {
+pub fn wait_for_input(
+    input_available: fn(u64) -> bool,
+    input_context: u64,
+) -> Result<(), InputWaitError> {
     let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
@@ -1828,10 +1833,11 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
             let current = state.current_tasks[current_cpu_index()];
             if current >= state.task_count || state.tasks[current].state != TaskState::Running {
                 Err(InputWaitError::InvalidCurrentTask)
-            } else if input_available() {
+            } else if input_available(input_context) {
                 Ok(None)
             } else {
                 state.tasks[current].input_wait_predicate = Some(input_available);
+                state.tasks[current].input_wait_context = input_context;
                 state.tasks[current].state = TaskState::WaitingInput;
                 Ok(Some(current))
             }
@@ -1876,11 +1882,13 @@ pub fn wait_for_input(input_available: fn() -> bool) -> Result<(), InputWaitErro
         }
         let input_ready = {
             let state = unsafe { &mut *SCHEDULER.0.get() };
-            if state.current_tasks[current_cpu_index()] == current && input_available() {
+            if state.current_tasks[current_cpu_index()] == current
+                && input_available(input_context) {
                 // The IRQ may have marked this task Ready before the timer
                 // switched away from it. It is still the executing context.
                 state.tasks[current].state = TaskState::Running;
                 state.tasks[current].input_wait_predicate = None;
+                state.tasks[current].input_wait_context = 0;
                 true
             } else {
                 // A timer can return to this context when no other task is
@@ -5436,10 +5444,12 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     if INPUT_PENDING.swap(false, Ordering::AcqRel) {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.state == TaskState::WaitingInput
-                && task.input_wait_predicate.is_some_and(|predicate| predicate())
+                && task.input_wait_predicate
+                    .is_some_and(|predicate| predicate(task.input_wait_context))
             {
                 task.state = TaskState::Ready;
                 task.input_wait_predicate = None;
+                task.input_wait_context = 0;
                 if task.owner_cpu != cpu { let _ = crate::smp::send_reschedule_ipi(task.owner_cpu); }
             }
         }
