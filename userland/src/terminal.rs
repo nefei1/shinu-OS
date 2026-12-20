@@ -246,7 +246,7 @@ impl AnsiParser {
                     self.utf8.finish();
                     Some(TerminalAction::CarriageReturn)
                 }
-                0x08 => Some(TerminalAction::Backspace),
+                0x08 | 0x7F => Some(TerminalAction::Backspace),
                 0x20..=0x7E => self.utf8.push(byte).map(TerminalAction::Print),
                 _ => self.utf8.push(byte).map(TerminalAction::Print),
             },
