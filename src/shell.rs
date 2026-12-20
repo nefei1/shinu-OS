@@ -2846,7 +2846,11 @@ fn report_scheduler_active(stage: &[u8]) {
     serial_write(b"SHINU_SCHEDULER_ACTIVE_");
     serial_write(stage);
     serial_write(b"=");
-    serial_write(if scheduler::is_active_for_test() { b"1" } else { b"0" });
+    serial_write(if scheduler::is_active_for_test() {
+        b"1"
+    } else {
+        b"0"
+    });
     serial_write(b"\r\n");
 }
 
