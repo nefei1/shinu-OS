@@ -199,8 +199,17 @@ impl Drop for UserPage {
 }
 
 #[derive(Clone, Copy)]
-struct StdioBindings { stdin: Option<crate::pipe_abi::PipeIdentity>, stdout: Option<crate::pipe_abi::PipeIdentity>, stdin_at_eof: bool }
-impl StdioBindings { const fn empty() -> Self { Self { stdin: None, stdout: None, stdin_at_eof: false } } }
+struct StdioBindings {
+    stdin: Option<crate::pipe_abi::PipeIdentity>,
+    stdout: Option<crate::pipe_abi::PipeIdentity>,
+    stderr: Option<crate::pipe_abi::PipeIdentity>,
+    stdin_at_eof: bool,
+}
+impl StdioBindings {
+    const fn empty() -> Self {
+        Self { stdin: None, stdout: None, stderr: None, stdin_at_eof: false }
+    }
+}
 
 // The sacrificial guard precedes each downward-growing stack in the task array.
 // A stack underflow must not overwrite the preceding task's trailing state fields.
@@ -223,6 +232,7 @@ struct Task {
     wait_any_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
+    stderr_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_at_eof: bool,
     termination_requested: bool,
     parent: Option<TaskId>,
@@ -274,6 +284,7 @@ impl Task {
             wait_any_pipe: None,
             stdin_pipe: None,
             stdout_pipe: None,
+            stderr_pipe: None,
             stdin_at_eof: false,
             termination_requested: false,
             parent: None,
@@ -761,6 +772,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.wait_any_pipe = None;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
+    task.stderr_pipe = None;
     task.stdin_at_eof = false;
     task.termination_requested = false;
     task.parent = None;
@@ -1008,6 +1020,7 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
     }
     let stdin = state.tasks[slot].stdin_pipe.take();
     let stdout = state.tasks[slot].stdout_pipe.take();
+    let stderr = state.tasks[slot].stderr_pipe.take();
     if let Some(identity) = stdin {
         if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Read).is_err() {
             crate::pipes::quarantine(identity);
@@ -1015,6 +1028,12 @@ fn close_user_files(state: &mut SchedulerState, slot: usize) {
         wake_pipe_waiters(state, identity);
     }
     if let Some(identity) = stdout {
+        if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Write).is_err() {
+            crate::pipes::quarantine(identity);
+        }
+        wake_pipe_waiters(state, identity);
+    }
+    if let Some(identity) = stderr {
         if crate::pipes::close(identity, crate::pipe_abi::EndpointDirection::Write).is_err() {
             crate::pipes::quarantine(identity);
         }
@@ -2456,6 +2475,29 @@ fn enqueue_user_task(
                                                 return Err(map_pipe_spawn_error(error));
                                             }
                                         }
+                                        if let Some(identity) = stdio.stderr {
+                                            if let Err(error) = crate::pipes::retain(
+                                                identity,
+                                                crate::pipe_abi::EndpointDirection::Write,
+                                            ) {
+                                                wake_pipe_waiters(state, identity);
+                                                if let Some(stdout) = stdio.stdout {
+                                                    let _ = crate::pipes::close(
+                                                        stdout,
+                                                        crate::pipe_abi::EndpointDirection::Write,
+                                                    );
+                                                    wake_pipe_waiters(state, stdout);
+                                                }
+                                                if let Some(stdin) = stdio.stdin {
+                                                    let _ = crate::pipes::close(
+                                                        stdin,
+                                                        crate::pipe_abi::EndpointDirection::Read,
+                                                    );
+                                                    wake_pipe_waiters(state, stdin);
+                                                }
+                                                return Err(map_pipe_spawn_error(error));
+                                            }
+                                        }
                                         Ok(())
                                     })();
                                     if let Err(error) = retain_result {
@@ -2465,6 +2507,7 @@ fn enqueue_user_task(
                                     } else {
                                         state.tasks[slot].stdin_pipe = stdio.stdin;
                                         state.tasks[slot].stdout_pipe = stdio.stdout;
+                                        state.tasks[slot].stderr_pipe = stdio.stderr;
                                         let task_id = TaskId { slot, generation };
 
                                         // Grant child-to-parent messaging before interrupts
@@ -2753,7 +2796,7 @@ pub fn spawn_child_elf_with_options(
                 _ => return Err(SchedulerError::InvalidPipeDescriptor),
             }
         };
-        Ok(StdioBindings { stdin, stdout, stdin_at_eof })
+        Ok(StdioBindings { stdin, stdout, stderr: None, stdin_at_eof })
     })();
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
     let bindings = bindings_result?;
