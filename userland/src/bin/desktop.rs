@@ -4,14 +4,15 @@
 use core::slice;
 
 use shinu_userland::graphics::Surface;
+use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::input::{
     self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED,
     INPUT_EVENT_RELEASED, INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT,
 };
 use shinu_userland::{
-    display_info, ipc_receive, ipc_send, shm_close, shm_map, shm_unmap, wait, wait_any,
+    display_info, ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_unmap, wait, wait_any,
     wait_nonblocking, write_all, WindowId, WindowManager, WindowMessage, WindowMessageKind,
-    WindowRect, IPC_RECEIVE_NONBLOCK, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
+    WindowRect, IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, uptime_millis,
 };
 
 #[derive(Clone, Copy)]
@@ -108,6 +109,8 @@ fn handle_message(
     screen_width: u32,
     screen_height: u32,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    clipboard: &mut ClipboardBroker,
+    session_id: u64,
 ) -> bool {
     let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
     if !message.header_valid() {
@@ -295,6 +298,73 @@ fn handle_message(
         return render(manager, surface, cursor);
     }
 
+    if message.kind == WindowMessageKind::ClipboardSet as u16 {
+        let token = u64::from_le_bytes(message.payload[0..8].try_into().unwrap_or([0; 8]));
+        let length = read_u32(&message.payload, 8) as usize;
+        let mut generation = 0u64;
+        if token != 0 && length <= TERMINAL_CLIPBOARD_MAX_BYTES {
+            let mut base = 0u64;
+            let mut mapped_size = 0u64;
+            if shm_map(token, &mut base, &mut mapped_size) >= 0
+                && base != 0
+                && mapped_size >= length as u64
+            {
+                let bytes = unsafe { slice::from_raw_parts(base as *const u8, length) };
+                generation = clipboard
+                    .set_expiring(session_id, sender, bytes, uptime_millis(), 60_000)
+                    .unwrap_or(0);
+                let _ = shm_unmap(token);
+            }
+            let _ = shm_close(token);
+        }
+        let mut ack = WindowMessage::empty(WindowMessageKind::ClipboardAck);
+        ack.window_id = active.id.raw();
+        ack.generation = active.id.generation() as u64;
+        ack.sequence = message.sequence;
+        ack.payload[0..8].copy_from_slice(&generation.to_le_bytes());
+        let _ = ipc_send(sender, message_bytes(&ack));
+        return true;
+    }
+
+    if message.kind == WindowMessageKind::ClipboardGet as u16 {
+        let (generation, text) = match clipboard.get_at(session_id, uptime_millis()) {
+            Ok(value) => value,
+            Err(_) => (0, &[][..]),
+        };
+        let mut token = 0u64;
+        if !text.is_empty() {
+            let handle = shm_create(text.len());
+            if handle > 0 {
+                let handle = handle as u64;
+                let mut base = 0u64;
+                let mut mapped_size = 0u64;
+                if shm_map(handle, &mut base, &mut mapped_size) >= 0
+                    && base != 0
+                    && mapped_size >= text.len() as u64
+                {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len());
+                    }
+                    let grant = shm_grant(sender, handle, SHM_RIGHT_READ);
+                    if grant > 0 {
+                        token = grant as u64;
+                    }
+                    let _ = shm_unmap(handle);
+                }
+                let _ = shm_close(handle);
+            }
+        }
+        let mut data = WindowMessage::empty(WindowMessageKind::ClipboardData);
+        data.window_id = active.id.raw();
+        data.generation = active.id.generation() as u64;
+        data.sequence = message.sequence;
+        data.payload[0..8].copy_from_slice(&token.to_le_bytes());
+        data.payload[8..12].copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
+        data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
+        let _ = ipc_send(sender, message_bytes(&data));
+        return true;
+    }
+
     if message.kind == WindowMessageKind::Close as u16 {
         let Some(closed) = clients[slot].take() else {
             return false;
@@ -381,15 +451,17 @@ fn run() -> i64 {
         Err(error) => return error,
     };
     let mut manager = WindowManager::new();
+    let server_pid = shinu_userland::getpid();
+    if server_pid <= 0 { return -5; }
+    let mut clipboard = match ClipboardBroker::new(server_pid as u64, server_pid as u64) {
+        Ok(clipboard) => clipboard,
+        Err(error) => return error,
+    };
     let mut cursor = (24, 24);
     if !render(&manager, &mut surface, cursor) {
         return -5;
     }
 
-    let server_pid = shinu_userland::getpid();
-    if server_pid <= 0 {
-        return -5;
-    }
     let terminal_pid = start_client(b"/bin/terminal.elf", b"terminal\0", server_pid as u64);
     if terminal_pid <= 0 {
         return terminal_pid;
@@ -461,6 +533,8 @@ fn run() -> i64 {
                         info.width,
                         info.height,
                         &mut clients,
+                        &mut clipboard,
+                        server_pid as u64,
                     );
                 }
             }
