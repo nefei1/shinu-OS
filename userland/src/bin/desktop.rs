@@ -4,17 +4,20 @@
 use core::slice;
 
 use shinu_userland::graphics::Surface;
-use shinu_userland::input::{INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_RELEASED, INPUT_POINTER_BUTTON_LEFT};
-
+use shinu_userland::input::{
+    self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED,
+    INPUT_EVENT_RELEASED, INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT,
+};
 use shinu_userland::{
-    display_info, input, ipc_receive, ipc_send, shm_close, shm_map, shm_unmap,
-    wait, wait_any, WindowManager, WindowMessage, WindowMessageKind, WindowRect,
-    WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, IPC_RECEIVE_NONBLOCK, STDERR, write_all,
+    display_info, ipc_receive, ipc_send, shm_close, shm_map, shm_unmap, wait, wait_any,
+    wait_nonblocking, write_all, WindowId, WindowManager, WindowMessage, WindowMessageKind,
+    WindowRect, IPC_RECEIVE_NONBLOCK, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
 };
 
+#[derive(Clone, Copy)]
 struct ClientWindow {
     process_id: u64,
-    id: shinu_userland::WindowId,
+    id: WindowId,
     shared_handle: u64,
     shared_base: u64,
     shared_size: u64,
@@ -32,12 +35,32 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
     }
 }
 
-fn send_ack(process_id: u64, kind: WindowMessageKind, id: u64, generation: u64, sequence: u64) {
-    let mut ack = WindowMessage::empty(kind);
-    ack.window_id = id;
-    ack.generation = generation;
+fn send_ack(process_id: u64, id: WindowId, sequence: u64) {
+    let mut ack = WindowMessage::empty(WindowMessageKind::FrameAck);
+    ack.window_id = id.raw();
+    ack.generation = id.generation() as u64;
     ack.sequence = sequence;
     let _ = ipc_send(process_id, message_bytes(&ack));
+}
+
+fn send_close_request(client: ClientWindow) {
+    let mut request = WindowMessage::empty(WindowMessageKind::Close);
+    request.window_id = client.id.raw();
+    request.generation = client.id.generation() as u64;
+    let _ = ipc_send(client.process_id, message_bytes(&request));
+}
+
+fn send_focus_notifications(
+    clients: &[Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    focused: Option<WindowId>,
+) {
+    for client in clients.iter().flatten() {
+        let mut message = WindowMessage::empty(WindowMessageKind::Focus);
+        message.window_id = client.id.raw();
+        message.generation = client.id.generation() as u64;
+        message.payload[0] = u8::from(focused == Some(client.id));
+        let _ = ipc_send(client.process_id, message_bytes(&message));
+    }
 }
 
 fn read_u32(payload: &[u8; 32], offset: usize) -> u32 {
@@ -49,9 +72,29 @@ fn read_u32(payload: &[u8; 32], offset: usize) -> u32 {
     ])
 }
 
-fn render(manager: &WindowManager, surface: &mut Surface) -> bool {
+fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
+    let canvas = surface.canvas_mut();
+    for row in 0..13 {
+        canvas.fill_rect(x + row / 3, y + row, 2, 1, 0x00FF_FFFF);
+    }
+    canvas.fill_rect(x + 4, y + 8, 5, 2, 0x00FF_FFFF);
+    canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
+}
+
+fn render(manager: &WindowManager, surface: &mut Surface, cursor: (i32, i32)) -> bool {
     manager.composite(surface.canvas_mut());
+    draw_cursor(surface, cursor.0, cursor.1);
     surface.present().is_ok()
+}
+
+fn client_index(
+    clients: &[Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    sender: u64,
+    id: u64,
+) -> Option<usize> {
+    clients.iter().position(|client| {
+        client.is_some_and(|active| active.process_id == sender && active.id.raw() == id)
+    })
 }
 
 fn handle_message(
@@ -59,19 +102,25 @@ fn handle_message(
     sender: u64,
     manager: &mut WindowManager,
     surface: &mut Surface,
-    client: &mut Option<ClientWindow>,
+    cursor: (i32, i32),
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
 ) -> bool {
-    let message = unsafe {
-        (bytes.as_ptr() as *const WindowMessage).read_unaligned()
-    };
+    let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
     if !message.header_valid() {
         return false;
     }
 
     if message.kind == WindowMessageKind::Create as u16 {
-        if client.is_some() || sender == 0 || message.sequence == 0 || message.generation == 0 {
+        if sender == 0
+            || message.sequence == 0
+            || message.generation == 0
+            || clients.iter().flatten().any(|client| client.process_id == sender)
+        {
             return false;
         }
+        let Some(slot) = clients.iter().position(Option::is_none) else {
+            return false;
+        };
         let x = read_u32(&message.payload, 0) as i32;
         let y = read_u32(&message.payload, 4) as i32;
         let width = read_u32(&message.payload, 8);
@@ -86,7 +135,7 @@ fn handle_message(
             return false;
         }
         let rect = WindowRect { x, y, width, height };
-        if rect.pixel_bytes().is_none() {
+        if rect.pixel_bytes() != Some(byte_count) {
             return false;
         }
 
@@ -99,7 +148,7 @@ fn handle_message(
             let _ = shm_close(message.sequence);
             return false;
         }
-        let id = match manager.create_for_process(sender, rect, b"Terminal") {
+        let id = match manager.create_for_process(sender, rect, b"Application") {
             Ok(id) => id,
             Err(_) => {
                 let _ = shm_unmap(message.sequence);
@@ -107,9 +156,10 @@ fn handle_message(
                 return false;
             }
         };
-        #[cfg(feature = "qemu-self-test")]
-        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
-        *client = Some(ClientWindow {
+        if manager.focused().is_none() {
+            let _ = manager.focus(id);
+        }
+        clients[slot] = Some(ClientWindow {
             process_id: sender,
             id,
             shared_handle: message.sequence,
@@ -119,11 +169,16 @@ fn handle_message(
             width,
             height,
         });
-        send_ack(sender, WindowMessageKind::FrameAck, id.raw(), id.generation() as u64, 0);
-        return render(manager, surface);
+        send_ack(sender, id, 0);
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
+        return render(manager, surface, cursor);
     }
 
-    let Some(active) = client.as_ref() else {
+    let Some(slot) = client_index(clients, sender, message.window_id) else {
+        return false;
+    };
+    let Some(active) = clients[slot] else {
         return false;
     };
     if !message.valid_for(
@@ -144,35 +199,48 @@ fn handle_message(
             return false;
         };
         let pixel_count = active.width as usize * active.height as usize;
+        if pixel_count.checked_mul(4).is_none_or(|bytes| bytes as u64 > active.shared_size) {
+            return false;
+        }
         let pixels = unsafe {
             slice::from_raw_parts(active.shared_base as *const u32, pixel_count)
         };
-        if manager.present_for_process(
+        if manager.present_for_process(sender, active.id, message.sequence, pixels, damage).is_err() {
+            return false;
+        }
+        send_ack(sender, active.id, message.sequence);
+        return render(manager, surface, cursor);
+    }
+
+    if message.kind == WindowMessageKind::SetTitle as u16 {
+        let title_length = message.payload[0] as usize;
+        if title_length > 31 || title_length == 0 {
+            return false;
+        }
+        if manager.set_title_for_process(
             sender,
             active.id,
-            message.sequence,
-            pixels,
-            damage,
+            &message.payload[1..1 + title_length],
         ).is_err() {
             return false;
         }
-        send_ack(sender, WindowMessageKind::FrameAck, active.id.raw(), active.id.generation() as u64, message.sequence);
-        return render(manager, surface);
+        return render(manager, surface, cursor);
     }
 
     if message.kind == WindowMessageKind::Close as u16 {
-        let active = client.take().unwrap();
-        let _ = manager.close_owned(sender, active.id);
-        let _ = shm_unmap(active.shared_handle);
-        let _ = shm_close(active.shared_handle);
-        send_ack(sender, WindowMessageKind::FrameAck, active.id.raw(), active.id.generation() as u64, message.sequence);
-        return render(manager, surface);
+        let Some(closed) = clients[slot].take() else {
+            return false;
+        };
+        let _ = manager.close_owned(sender, closed.id);
+        let _ = shm_unmap(closed.shared_handle);
+        let _ = shm_close(closed.shared_handle);
+        send_ack(sender, closed.id, message.sequence);
+        return render(manager, surface, cursor);
     }
     false
 }
 
-fn start_terminal(server_pid: u64) -> i64 {
-    let path = b"/bin/terminal.elf";
+fn start_client(path: &[u8], name: &'static [u8], server_pid: u64) -> i64 {
     let mut pid_text = [0u8; 21];
     let mut value = server_pid;
     let mut cursor = pid_text.len() - 1;
@@ -182,9 +250,28 @@ fn start_terminal(server_pid: u64) -> i64 {
         value /= 10;
         if value == 0 { break; }
     }
-    let name = b"terminal\0";
     let argv = [name.as_ptr(), pid_text[cursor..].as_ptr()];
     shinu_userland::spawn(path, &argv)
+}
+
+fn cleanup_process(
+    process_id: u64,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    manager: &mut WindowManager,
+    surface: &mut Surface,
+    cursor: (i32, i32),
+) {
+    for slot in 0..clients.len() {
+        if clients[slot].is_some_and(|client| client.process_id == process_id) {
+            if let Some(client) = clients[slot].take() {
+                let _ = manager.close_owned(process_id, client.id);
+                let _ = shm_unmap(client.shared_handle);
+                let _ = shm_close(client.shared_handle);
+            }
+        }
+    }
+    let _ = manager.close_process(process_id);
+    let _ = render(manager, surface, cursor);
 }
 
 fn run() -> i64 {
@@ -199,8 +286,9 @@ fn run() -> i64 {
         Ok(surface) => surface,
         Err(error) => return error,
     };
-    let manager = &mut WindowManager::new();
-    if !render(manager, &mut surface) {
+    let mut manager = WindowManager::new();
+    let mut cursor = (24, 24);
+    if !render(&manager, &mut surface, cursor) {
         return -5;
     }
 
@@ -208,31 +296,55 @@ fn run() -> i64 {
     if server_pid <= 0 {
         return -5;
     }
-    let terminal_pid = start_terminal(server_pid as u64);
+    let terminal_pid = start_client(b"/bin/terminal.elf", b"terminal\0", server_pid as u64);
     if terminal_pid <= 0 {
         return terminal_pid;
     }
+    let demo_pid = start_client(b"/bin/demo.elf", b"demo\0", server_pid as u64);
+    if demo_pid <= 0 {
+        let _ = shinu_userland::terminate_child(terminal_pid as u64);
+        let mut status = 0;
+        let _ = wait(terminal_pid as u64, &mut status);
+        return demo_pid;
+    }
     let terminal_pid = terminal_pid as u64;
+    let demo_pid = demo_pid as u64;
     if shinu_userland::ipc_allow(terminal_pid) < 0
+        || shinu_userland::ipc_allow(demo_pid) < 0
         || input::set_focus(server_pid as u64) < 0
     {
         let _ = shinu_userland::terminate_child(terminal_pid);
+        let _ = shinu_userland::terminate_child(demo_pid);
         let mut status = 0;
         let _ = wait(terminal_pid, &mut status);
+        let _ = wait(demo_pid, &mut status);
         return -13;
     }
 
     #[cfg(feature = "qemu-self-test")]
     let _ = write_all(STDERR, b"SHINU_DESK03_SERVER_READY\n");
-    let mut client = None;
+    let mut children = [terminal_pid, demo_pid];
+    let mut clients = [None; shinu_userland::window::MAX_WINDOWS_PER_SESSION];
     let mut drag: Option<(WindowId, i32, i32)> = None;
+    let mut exit_status = 0i64;
+
     loop {
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
         if ready < 0 {
+            for child in children {
+                if child != 0 {
+                    let _ = shinu_userland::terminate_child(child);
+                    let mut status = 0;
+                    let _ = wait(child, &mut status);
+                    cleanup_process(child, &mut clients, &mut manager, &mut surface, cursor);
+                }
+            }
+            let _ = input::set_focus(0);
             return ready;
         }
+        let ready = ready as u64;
 
-        if ready as u64 & WAIT_ANY_IPC != 0 {
+        if ready & WAIT_ANY_IPC != 0 {
             loop {
                 let mut bytes = [0u8; 64];
                 let mut sender = 0u64;
@@ -241,16 +353,22 @@ fn run() -> i64 {
                     break;
                 }
                 if received < 0 {
-                    return received;
+                    break;
                 }
-                if received as usize != bytes.len() {
-                    continue;
+                if received as usize == bytes.len() {
+                    let _ = handle_message(
+                        &bytes,
+                        sender,
+                        &mut manager,
+                        &mut surface,
+                        cursor,
+                        &mut clients,
+                    );
                 }
-                let _ = handle_message(&bytes, sender, manager, &mut surface, &mut client);
             }
         }
 
-        if ready as u64 & WAIT_ANY_INPUT != 0 {
+        if ready & WAIT_ANY_INPUT != 0 {
             loop {
                 let event = match input::read_event(true) {
                     Ok(event) => event,
@@ -258,6 +376,7 @@ fn run() -> i64 {
                     Err(_) => break,
                 };
                 if event.kind == INPUT_EVENT_POINTER {
+                    cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 {
                         drag = None;
                     } else if event.flags & INPUT_EVENT_PRESSED != 0
@@ -267,12 +386,15 @@ fn run() -> i64 {
                             if manager.focus(id).is_ok() {
                                 if let Ok(rect) = manager.rect(id) {
                                     let title_bottom = rect.y.saturating_add(22);
-                                    let close_left = rect.x.saturating_add(rect.width as i32).saturating_sub(22);
+                                    let close_left = rect.x
+                                        .saturating_add(rect.width as i32)
+                                        .saturating_sub(22);
                                     if event.pointer_y < title_bottom && event.pointer_x >= close_left {
-                                        let mut close_request = WindowMessage::empty(WindowMessageKind::Close);
-                                        close_request.window_id = id.raw();
-                                        close_request.generation = id.generation() as u64;
-                                        let _ = ipc_send(terminal_pid, message_bytes(&close_request));
+                                        if let Some(slot) = client_index(&clients, manager.owner(id).unwrap_or(0), id.raw()) {
+                                            if let Some(client) = clients[slot] {
+                                                send_close_request(client);
+                                            }
+                                        }
                                         drag = None;
                                     } else if event.pointer_y < title_bottom {
                                         drag = Some((
@@ -282,7 +404,8 @@ fn run() -> i64 {
                                         ));
                                     }
                                 }
-                                let _ = render(manager, &mut surface);
+                                send_focus_notifications(&clients, manager.focused());
+                                let _ = render(&manager, &mut surface, cursor);
                             }
                         }
                     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
@@ -294,33 +417,73 @@ fn run() -> i64 {
                                 info.width,
                                 info.height,
                             );
-                            let _ = render(manager, &mut surface);
+                            let _ = render(&manager, &mut surface, cursor);
                         }
+                    } else {
+                        let _ = render(&manager, &mut surface, cursor);
                     }
                 } else if event.kind == INPUT_EVENT_KEY {
-                    let bytes = unsafe {
-                        slice::from_raw_parts(
-                            &event as *const _ as *const u8,
-                            core::mem::size_of_val(&event),
-                        )
-                    };
-                    let _ = ipc_send(terminal_pid, bytes);
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.key_code == InputKeyCode::Tab as u16
+                    {
+                        let _ = manager.cycle_focus();
+                        send_focus_notifications(&clients, manager.focused());
+                        let _ = render(&manager, &mut surface, cursor);
+                        continue;
+                    }
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.key_code == InputKeyCode::F4 as u16
+                    {
+                        if let Some(id) = manager.focused() {
+                            if let Some(slot) = client_index(&clients, manager.owner(id).unwrap_or(0), id.raw()) {
+                                if let Some(client) = clients[slot] {
+                                    send_close_request(client);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(id) = manager.focused() {
+                        if let Ok(owner) = manager.owner(id) {
+                            let bytes = unsafe {
+                                slice::from_raw_parts(
+                                    &event as *const _ as *const u8,
+                                    core::mem::size_of_val(&event),
+                                )
+                            };
+                            let _ = ipc_send(owner, bytes);
+                        }
+                    }
                 }
             }
         }
 
-        if ready as u64 & WAIT_ANY_CHILD != 0 {
-            let mut status = 0i64;
-            let result = wait(terminal_pid, &mut status);
-            #[cfg(feature = "qemu-self-test")]
-            let _ = write_all(STDERR, b"SHINU_DESK03_SESSION_EXIT_OK\n");
-            let _ = input::set_focus(0);
-            if let Some(active) = client.take() {
-                let _ = manager.close_owned(active.process_id, active.id);
-                let _ = shm_unmap(active.shared_handle);
-                let _ = shm_close(active.shared_handle);
+        if ready & WAIT_ANY_CHILD != 0 {
+            for child in &mut children {
+                if *child == 0 {
+                    continue;
+                }
+                let mut status = 0i64;
+                let result = wait_nonblocking(*child, &mut status);
+                if result == 0 {
+                    if status != 0 {
+                        exit_status = status;
+                    }
+                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    *child = 0;
+                } else if result != -11 {
+                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    *child = 0;
+                }
             }
-            return if result < 0 { result } else { status };
+            if children.iter().all(|child| *child == 0) {
+                let _ = input::set_focus(0);
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(STDERR, b"SHINU_DESK03_SESSION_EXIT_OK\n");
+                return exit_status;
+            }
         }
     }
 }
