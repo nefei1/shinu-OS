@@ -434,6 +434,30 @@ impl WindowManager {
         Ok(())
     }
 
+    /// Cycles focus through visible windows in their current z-order.
+    pub fn cycle_focus(&mut self) -> Option<WindowId> {
+        let focused_z = self.focused.and_then(|id| self.slot(id).ok().map(|slot| slot.z_order));
+        let mut next: Option<(usize, u64)> = None;
+        let mut first: Option<(usize, u64)> = None;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if !slot.active || !slot.visible {
+                continue;
+            }
+            if first.is_none_or(|(_, z_order)| slot.z_order < z_order) {
+                first = Some((index, slot.z_order));
+            }
+            if focused_z.is_some_and(|current| slot.z_order > current)
+                && next.is_none_or(|(_, z_order)| slot.z_order < z_order)
+            {
+                next = Some((index, slot.z_order));
+            }
+        }
+        let (index, _) = next.or(first)?;
+        let id = WindowId::new(index as u32, self.slots[index].generation)?;
+        self.focus(id).ok()?;
+        Some(id)
+    }
+
     /// Accepts a complete client frame. The sequence must increase exactly
     /// once, preventing stale or replayed frame submissions.
     pub fn present(&mut self, id: WindowId, sequence: u64, pixels: &[u32]) -> Result<(), i64> {
