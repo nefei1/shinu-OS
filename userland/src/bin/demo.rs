@@ -21,6 +21,7 @@ struct Window {
     id: u64,
     generation: u64,
     sequence: u64,
+    title_sequence: u64,
     local_handle: u64,
     shared_base: u64,
     width: u32,
@@ -35,6 +36,36 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
             core::mem::size_of::<WindowMessage>(),
         )
     }
+}
+
+fn set_window_title(window: &mut Window, title: &[u8]) -> i64 {
+    if title.is_empty()
+        || title.len() > shinu_userland::window_abi::MAX_TITLE_BYTES
+        || title.contains(&0)
+        || core::str::from_utf8(title).is_err()
+    {
+        return -22;
+    }
+    let Some(sequence) = window.title_sequence.checked_add(1) else {
+        return -75;
+    };
+    for offset in (0..title.len()).step_by(30) {
+        let chunk_length = (title.len() - offset).min(30);
+        let mut message = WindowMessage::empty(WindowMessageKind::SetTitle);
+        message.window_id = window.id;
+        message.generation = window.generation;
+        message.sequence = sequence;
+        message.payload[0] = title.len() as u8;
+        message.payload[1] = offset as u8;
+        message.payload[2..2 + chunk_length]
+            .copy_from_slice(&title[offset..offset + chunk_length]);
+        let sent = ipc_send(window.server_pid, message_bytes(&message));
+        if sent < 0 {
+            return sent;
+        }
+    }
+    window.title_sequence = sequence;
+    0
 }
 
 fn parse_u64(bytes: &[u8]) -> Option<u64> {
@@ -385,6 +416,7 @@ fn run(server_pid: u64) -> i64 {
         id,
         generation,
         sequence: 0,
+        title_sequence: 0,
         local_handle,
         shared_base,
         width: WIDTH as u32,
@@ -393,13 +425,10 @@ fn run(server_pid: u64) -> i64 {
     };
     #[cfg(feature = "qemu-self-test")]
     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SECOND_APP_READY\n");
-    let title = b"System Monitor";
-    let mut title_message = WindowMessage::empty(WindowMessageKind::SetTitle);
-    title_message.window_id = id;
-    title_message.generation = generation;
-    title_message.payload[0] = title.len() as u8;
-    title_message.payload[1..1 + title.len()].copy_from_slice(title);
-    let _ = ipc_send(server_pid, message_bytes(&title_message));
+    let title_result = set_window_title(&mut window, b"System Monitor");
+    if title_result < 0 {
+        return title_result;
+    }
     let mut canvas = match Canvas::new(WIDTH, HEIGHT, 4 * 1024 * 1024) {
         Ok(canvas) => canvas,
         Err(error) => return error,
