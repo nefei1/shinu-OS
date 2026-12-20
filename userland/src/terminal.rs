@@ -459,10 +459,7 @@ mod tests {
     fn ansi_parser_flushes_truncated_utf8_at_end_of_stream() {
         let mut parser = AnsiParser::new();
         assert_eq!(parser.push(0xE2), [None, None]);
-        assert_eq!(
-            parser.finish(),
-            Some(TerminalAction::Print(REPLACEMENT))
-        );
+        assert_eq!(parser.finish(), Some(TerminalAction::Print(REPLACEMENT)));
     }
 
     #[test]
