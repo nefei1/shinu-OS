@@ -285,7 +285,6 @@ pub fn self_test_passed() -> bool {
     state.line_length == 0 && state.committed_length == 0 && state.read_offset == 0
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::reader_accepts_focus;
