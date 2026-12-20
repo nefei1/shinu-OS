@@ -350,8 +350,8 @@ SHINU_OS_VERSION := $(shell python3 -c 'import tomllib; print(tomllib.load(open(
 # a subsequent normal image.
 userland:
 	cd userland && SHINU_OS_VERSION="$(SHINU_OS_VERSION)" CARGO_TARGET_DIR="$(abspath $(USERLAND_NORMAL_TARGET_DIR))" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET)
-	python3 userland/scripts/validate_elf.py $(USERLAND_NORMAL_BIN_DIR)/sh $(USERLAND_NORMAL_BIN_DIR)/test $(USERLAND_NORMAL_BIN_DIR)/capacity $(USERLAND_NORMAL_BIN_DIR)/fault $(USERLAND_NORMAL_BIN_DIR)/edit
+	python3 userland/scripts/validate_elf.py $(USERLAND_NORMAL_BIN_DIR)/sh $(USERLAND_NORMAL_BIN_DIR)/test $(USERLAND_NORMAL_BIN_DIR)/capacity $(USERLAND_NORMAL_BIN_DIR)/fault $(USERLAND_NORMAL_BIN_DIR)/edit $(USERLAND_NORMAL_BIN_DIR)/desktop $(USERLAND_NORMAL_BIN_DIR)/terminal
 
 userland-test:
 	cd userland && SHINU_OS_VERSION="$(SHINU_OS_VERSION)" CARGO_TARGET_DIR="$(USERLAND_TEST_TARGET_DIR_ABS)" CARGO_ENCODED_RUSTFLAGS="$$(printf '%s' '$(USERLAND_RUSTFLAGS)' | tr ' ' '\037')" cargo +$(RUST_TOOLCHAIN) -Z build-std=core,alloc,compiler_builtins build --locked --release --target $(RUST_TARGET) --features qemu-self-test
-	python3 userland/scripts/validate_elf.py $(USERLAND_TEST_BIN_DIR)/sh $(USERLAND_TEST_BIN_DIR)/test $(USERLAND_TEST_BIN_DIR)/capacity $(USERLAND_TEST_BIN_DIR)/fault $(USERLAND_TEST_BIN_DIR)/edit
+	python3 userland/scripts/validate_elf.py $(USERLAND_TEST_BIN_DIR)/sh $(USERLAND_TEST_BIN_DIR)/test $(USERLAND_TEST_BIN_DIR)/capacity $(USERLAND_TEST_BIN_DIR)/fault $(USERLAND_TEST_BIN_DIR)/edit $(USERLAND_TEST_BIN_DIR)/desktop $(USERLAND_TEST_BIN_DIR)/terminal
