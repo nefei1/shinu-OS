@@ -7,7 +7,7 @@ use shinu_userland::graphics::Surface;
 use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::input::{
     self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED,
-    INPUT_EVENT_RELEASED, INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT,
+    INPUT_EVENT_RELEASED, INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT,
 };
 use shinu_userland::{
     display_info, ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_unmap, wait, wait_any,
@@ -692,6 +692,21 @@ fn run() -> i64 {
                                 }
                                 send_focus_notifications(&mut clients, manager.focused());
                                 let _ = render(&manager, &mut surface, cursor);
+                            }
+                        }
+                    } else if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.buttons & INPUT_POINTER_BUTTON_RIGHT != 0
+                    {
+                        if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
+                            if let Ok(rect) = manager.rect(id) {
+                                if event.pointer_y >= rect.y.saturating_add(22) && manager.focus(id).is_ok() {
+                                    pointer_capture = Some(id);
+                                    drag = None;
+                                    resize_drag = None;
+                                    forward_pointer_event(&manager, &mut clients, id, event);
+                                    send_focus_notifications(&mut clients, manager.focused());
+                                    let _ = render(&manager, &mut surface, cursor);
+                                }
                             }
                         }
                     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
