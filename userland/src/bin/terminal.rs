@@ -662,7 +662,13 @@ fn feed_output(
     for byte in bytes {
         let Some(action) = parser.push(*byte) else { continue; };
         match action {
-            TerminalAction::Print(character) => screen.print(character, parser.style(), scrollback),
+            TerminalAction::Print(character) => {
+                #[cfg(feature = "qemu-self-test")]
+                if ('\u{0400}'..='\u{04FF}').contains(&character) {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CYRILLIC_OUTPUT_OK\n");
+                }
+                screen.print(character, parser.style(), scrollback);
+            },
             TerminalAction::NewLine => screen.line_feed(scrollback),
             TerminalAction::CarriageReturn => screen.carriage_return(),
             TerminalAction::Backspace => screen.backspace(scrollback),
@@ -751,13 +757,18 @@ fn handle_key(
         InputKeyCode::End => { editor.apply(EditKey::End); }
         InputKeyCode::Up => { editor.apply(EditKey::Up); }
         InputKeyCode::Down => { editor.apply(EditKey::Down); }
-        InputKeyCode::PageUp => scrollback.page_up(10),
-        InputKeyCode::PageDown => scrollback.page_down(10),
         InputKeyCode::Tab => {
             for _ in 0..4 { editor.apply(EditKey::Insert(' ')); }
         }
         _ => {
             if let Some(character) = keyboard_layout::translate(*layout, key, event.modifiers) {
+                #[cfg(feature = "qemu-self-test")]
+                if *layout == KeyboardLayout::Russian
+                    && key == InputKeyCode::Q
+                    && character == 'й'
+                {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RUSSIAN_INPUT_OK\n");
+                }
                 editor.apply(EditKey::Insert(character));
             }
         }
