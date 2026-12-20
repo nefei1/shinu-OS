@@ -271,7 +271,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, reboot, poweroff, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
+        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, desktop, reboot, poweroff, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
     );
 }
 
@@ -714,7 +714,7 @@ fn is_builtin_command(command: *const u8) -> bool {
     [
         b"help".as_slice(), b"clear", b"sysinfo", b"status", b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
         b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
-        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill", b"reboot", b"poweroff",
+        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill", b"desktop", b"reboot", b"poweroff",
     ].iter().any(|name| argument_equals(command, name))
 }
 
@@ -824,6 +824,32 @@ fn execute_wait(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) -> i64 {
         if status < 0 { break; }
     }
     status
+}
+
+fn execute_desktop(count: usize) -> i64 {
+    if count != 1 {
+        write_error(b"Usage: desktop\n");
+        return -22;
+    }
+    let mut path = [0u8; PATH_CAPACITY];
+    let path_length = match build_executable_path(b"desktop", &mut path) {
+        Ok(length) => length,
+        Err(()) => {
+            write_error(b"desktop: executable path is too long\n");
+            return -36;
+        }
+    };
+    let argument = b"desktop\0";
+    let argv = [argument.as_ptr()];
+    let process_id = runtime::spawn_display_service(&path[..path_length], &argv);
+    if process_id < 0 {
+        write_error(b"desktop: could not start graphical session (errno ");
+        write_signed_to(STDERR, process_id);
+        write_error(b")\n");
+        return process_id;
+    }
+    let _ = runtime::write_all(STDOUT, b"Starting graphical desktop...\n");
+    wait_for_child_status(process_id as u64)
 }
 
 fn execute_kill(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
@@ -1638,6 +1664,8 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
             }
         } else if argument_equals(arguments[0], b"exit") {
             return 0;
+        } else if argument_equals(arguments[0], b"desktop") {
+            command_status = execute_desktop(count);
         } else if argument_equals(arguments[0], b"reboot") {
             if count != 1 {
                 write_error(b"Usage: reboot\n");
