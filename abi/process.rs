@@ -5,6 +5,7 @@ pub const PROCESS_ABI_VERSION: u64 = 1;
 pub const SPAWN_OPTIONS_VERSION: u64 = 1;
 pub const MAX_CHILDREN: usize = 8;
 pub const SPAWN_STDIN_AT_EOF: u64 = 1;
+pub const SPAWN_DISPLAY_SERVICE: u64 = 1 << 1;
 pub const PROCESS_FLAG_EXIT_CODE_VALID: u64 = 1;
 pub const PROCESS_FLAG_TERMINATION_REQUESTED: u64 = 2;
 
@@ -79,7 +80,7 @@ impl SpawnOptions {
     pub const fn valid_header(self) -> bool {
         self.version == SPAWN_OPTIONS_VERSION
             && self.size == core::mem::size_of::<Self>() as u64
-            && self.flags & !SPAWN_STDIN_AT_EOF == 0
+            && self.flags & !(SPAWN_STDIN_AT_EOF | SPAWN_DISPLAY_SERVICE) == 0
     }
 }
 
