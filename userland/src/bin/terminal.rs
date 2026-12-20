@@ -414,8 +414,8 @@ fn run(server_pid: u64) -> i64 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
                     shell_output_reported = true;
                 }
-                if output[..count as usize].windows(b"DESK03_INPUT_OK".len())
-                    .any(|window| window == b"DESK03_INPUT_OK")
+                if output[..count as usize].windows(b"desk03_input_ok".len())
+                    .any(|window| window == b"desk03_input_ok")
                 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_KEYBOARD_PIPE_OK\n");
                 }
