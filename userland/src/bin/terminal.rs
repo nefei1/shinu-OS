@@ -864,6 +864,8 @@ fn run(server_pid: u64) -> i64 {
                                 &paste_preview,
                             );
                             let _ = present(&mut window, &canvas);
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_OK\n");
                         } else {
                             send_resize_failure(&window);
                         }
