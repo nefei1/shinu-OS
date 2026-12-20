@@ -22,6 +22,7 @@ const AP_QUIESCENCE_TIMEOUT_TICKS: u64 = 300;
 const AP_RELEASE_TIMEOUT_TICKS: u64 = 300;
 #[cfg(feature = "smp-test-hooks")]
 const AP_SAFE_POINT_TEST_TIMEOUT_TICKS: u64 = 1_000;
+const AP_LOCK_TEST_HOLD_TIMEOUT_TICKS: u64 = AP_SAFE_POINT_TEST_TIMEOUT_TICKS * 4;
 const RESULT_POLL_TICKS: u64 = 10;
 const RESULT_HANDOFF_TIMEOUT_TICKS: u64 = 10_000;
 const RESULT_PENDING: i64 = i64::MIN;
@@ -401,11 +402,23 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
             }
         };
         AP_LOCK_TEST_READY.store(true, Ordering::Release);
-        let deadline = clock::ticks().saturating_add(AP_SAFE_POINT_TEST_TIMEOUT_TICKS);
+        // The BSP performs sequential bounded waits for IPI observation and
+        // deferred handling. Give the AP task a larger hold budget than either
+        // individual wait so SMP scheduling latency cannot expire it early.
+        let deadline = clock::ticks().saturating_add(AP_LOCK_TEST_HOLD_TIMEOUT_TICKS);
         while !AP_LOCK_TEST_RELEASE.load(Ordering::Acquire) && clock::ticks() < deadline {
             core::hint::spin_loop();
         }
         if !AP_LOCK_TEST_RELEASE.load(Ordering::Acquire) {
+            AP_LOCK_TEST_ERROR.store(4, Ordering::Release);
+            AP_LOCK_TEST_OWNER.store(
+                crate::kernel_lock::owner_cpu().unwrap_or(usize::MAX),
+                Ordering::Release,
+            );
+            AP_LOCK_TEST_CPU.store(
+                smp::current_cpu_index().unwrap_or(usize::MAX),
+                Ordering::Release,
+            );
             AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
         }
         drop(guard);
@@ -554,6 +567,7 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
                 ),
                 2 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=RECURSIVE\r\n"),
                 3 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=TIMEOUT\r\n"),
+                4 => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=HOLD_TIMEOUT\r\n"),
                 _ => crate::serial_write(b"SHINU_POWER_AP_SAFE_POINT_LOCK_ERROR=UNKNOWN\r\n"),
             }
             match AP_LOCK_TEST_OWNER.load(Ordering::Acquire) {
