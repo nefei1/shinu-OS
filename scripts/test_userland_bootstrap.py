@@ -42,13 +42,13 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
 
             expected_bin = custom_target / "x86_64-unknown-none" / "release"
             self.assertIn(f'CARGO_TARGET_DIR="{custom_target}"', make_result.stdout)
-            for name in ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal"):
+            for name in ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal", "demo"):
                 self.assertIn(f"{expected_bin / name}", make_result.stdout)
 
     def test_kernel_bundle_uses_the_configured_normal_build_directory(self) -> None:
         source = (ROOT / "src/userland_bootstrap.rs").read_text()
         makefile = (ROOT / "Makefile").read_text()
-        for name in ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal"):
+        for name in ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal", "demo"):
             self.assertIn(
                 f'include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/{name}"))',
                 source,
@@ -62,7 +62,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             custom_target = Path(temporary) / "custom-userland"
             binary_dir = custom_target / "x86_64-unknown-none" / "release"
             binary_dir.mkdir(parents=True)
-            names = ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal")
+            names = ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal", "demo")
             markers = {name: f"custom-{name}-payload" for name in names}
             for name, marker in markers.items():
                 (binary_dir / name).write_text(marker)
@@ -122,6 +122,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             "/bin/edit.elf",
             "/bin/desktop.elf",
             "/bin/terminal.elf",
+            "/bin/demo.elf",
         ):
             self.assertIn(destination, source)
 
@@ -146,6 +147,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             ("/bin/.shinu-edit.elf.stage", "/bin/edit.elf"),
             ("/bin/.shinu-desktop.elf.stage", "/bin/desktop.elf"),
             ("/bin/.shinu-terminal.elf.stage", "/bin/terminal.elf"),
+            ("/bin/.shinu-demo.elf.stage", "/bin/demo.elf"),
         ):
             self.assertIn(f'stage_path: b"{stage}"', source)
             self.assertIn(f'path: b"{destination}"', source)
