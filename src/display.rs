@@ -15,6 +15,11 @@ use abi::{
 };
 pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
 
+pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> bool {
+    request.version == DISPLAY_ABI_VERSION
+        && request.size as usize == core::mem::size_of::<SurfacePresentRequest>()
+}
+
 const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
