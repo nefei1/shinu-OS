@@ -304,6 +304,7 @@ fn close_window(window: &Window) {
             {
                 break;
             }
+            poll_frame_ack(window);
         }
     }
 }
