@@ -826,6 +826,16 @@ fn run() -> i64 {
     if info.width == 0 || info.height == 0 {
         return -19;
     }
+    let input_info = match input::info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    if input_info.capabilities
+        & (input::INPUT_CAPABILITY_KEYBOARD | input::INPUT_CAPABILITY_POINTER)
+        == 0
+    {
+        return -19;
+    }
     let mut surface = match DesktopOutput::create(info) {
         Ok(surface) => surface,
         Err(error) => return error,
