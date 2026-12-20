@@ -674,9 +674,9 @@ pub fn spawn_display_service(path: &[u8], argv: &[*const u8]) -> i64 {
     {
         return -22;
     }
-    let options = process_abi::SpawnOptions {
-        version: process_abi::SPAWN_OPTIONS_VERSION,
-        size: core::mem::size_of::<process_abi::SpawnOptions>() as u64,
+    let options = process_abi::SpawnOptionsV2 {
+        version: process_abi::SPAWN_OPTIONS_V2_VERSION,
+        size: core::mem::size_of::<process_abi::SpawnOptionsV2>() as u64,
         flags: process_abi::SPAWN_DISPLAY_SERVICE,
         path_ptr: path.as_ptr() as u64,
         path_len: path.len() as u64,
@@ -684,6 +684,7 @@ pub fn spawn_display_service(path: &[u8], argv: &[*const u8]) -> i64 {
         argc: argv.len() as u64,
         stdin_read_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
         stdout_write_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
+        stderr_write_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
     };
     syscall4(38, &options as *const _ as u64, 0, 0, 0)
 }
