@@ -1231,7 +1231,12 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
         press_key(stream, "esc")
         press_keys(stream, ["ctrl", "shift", "space"])
-        wait_for_log(args.log, ("SHINU_DESK03_LAYOUT_TOGGLE_OK",), args.timeout)
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 1, args.timeout)
+        press_key(stream, "q")
+        wait_for_log(args.log, ("SHINU_DESK03_RUSSIAN_INPUT_OK",), args.timeout)
+        press_keys(stream, ["ctrl", "c"])
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 2, args.timeout)
         press_keys(stream, ["ctrl", "shift", "p"])
         wait_for_log(args.log, ("SHINU_DESK03_THEME_TOGGLE_OK",), args.timeout)
         press_keys(stream, ["alt", "shift", "right"])
@@ -1253,6 +1258,14 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_PASTE_OK",), args.timeout)
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK",), args.timeout)
+        type_text(stream, "echo ")
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 3, args.timeout)
+        press_keys(stream, ["q", "w", "e", "r"])
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 4, args.timeout)
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_CYRILLIC_OUTPUT_OK",), args.timeout)
         qmp_command(
             stream,
             "input-send-event",
