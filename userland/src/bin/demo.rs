@@ -76,7 +76,7 @@ fn create_window(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> 
     }
 }
 
-fn render(canvas: &mut Canvas, shared_base: u64, focused: bool, input_count: u64) {
+fn render(canvas: &mut Canvas, focused: bool, input_count: u64) {
     canvas.clear(0x0018_202B);
     canvas.fill_rect(16, 16, 328, 48, 0x0024_3548);
     canvas.draw_text(28, 28, "SHINU OS", 0x00F2_F5F8);
@@ -102,6 +102,9 @@ fn render(canvas: &mut Canvas, shared_base: u64, focused: bool, input_count: u64
         if focused { "FOCUSED - press keys" } else { "Background window" },
         if focused { 0x008B_DD8E } else { 0x00A9_B8C8 },
     );
+}
+
+fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
     unsafe {
         core::ptr::copy_nonoverlapping(
             canvas.pixels().as_ptr(),
@@ -128,6 +131,25 @@ fn send_present(window: &mut Window) -> i64 {
     let result = ipc_send(window.server_pid, message_bytes(&message));
     if result >= 0 { window.sequence = next; }
     result
+}
+
+fn try_publish_frame(
+    window: &mut Window,
+    canvas: &Canvas,
+    frame_pending: &mut bool,
+    frame_dirty: &mut bool,
+) {
+    if *frame_pending {
+        *frame_dirty = true;
+        return;
+    }
+    copy_canvas_to_shared(canvas, window.shared_base);
+    if send_present(window) >= 0 {
+        *frame_pending = true;
+        *frame_dirty = false;
+    } else {
+        *frame_dirty = true;
+    }
 }
 
 fn send_resize_failure(window: &Window) {
@@ -176,7 +198,8 @@ fn resize_window(window: &mut Window, canvas: &mut Canvas, width: u32, height: u
             return Err(error);
         }
     };
-    render(&mut replacement, base, focused, input_count);
+    render(&mut replacement, focused, input_count);
+    copy_canvas_to_shared(&replacement, base);
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
     ack.window_id = window.id;
     ack.generation = window.generation;
@@ -315,8 +338,10 @@ fn run(server_pid: u64) -> i64 {
     };
     let mut focused = false;
     let mut input_count = 0u64;
-    render(&mut canvas, shared_base, focused, input_count);
-    let _ = send_present(&mut window);
+    let mut frame_pending = false;
+    let mut frame_dirty = false;
+    render(&mut canvas, focused, input_count);
+    try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
     let mut close_requested = false;
     loop {
         let ready = wait_any(WAIT_ANY_IPC, None);
@@ -335,7 +360,14 @@ fn run(server_pid: u64) -> i64 {
                 {
                     continue;
                 }
-                if message.kind == WindowMessageKind::Close as u16 {
+                if message.kind == WindowMessageKind::FrameAck as u16 {
+                    if frame_pending && message.sequence == window.sequence {
+                        frame_pending = false;
+                        if frame_dirty {
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                        }
+                    }
+                } else if message.kind == WindowMessageKind::Close as u16 {
                     close_requested = true;
                     break;
                 }
@@ -344,8 +376,10 @@ fn run(server_pid: u64) -> i64 {
                     let height = u32::from_le_bytes(message.payload[4..8].try_into().unwrap_or([0; 4]));
                     if message.sequence == window.sequence.saturating_add(1) {
                         if resize_window(&mut window, &mut canvas, width, height, focused, input_count).is_ok() {
-                            render(&mut canvas, window.shared_base, focused, input_count);
-                            let _ = send_present(&mut window);
+                            render(&mut canvas, focused, input_count);
+                            frame_pending = false;
+                            frame_dirty = false;
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                         } else {
                             send_resize_failure(&window);
                         }
@@ -355,15 +389,15 @@ fn run(server_pid: u64) -> i64 {
                 }
                 if message.kind == WindowMessageKind::Focus as u16 {
                     focused = message.payload[0] != 0;
-                    render(&mut canvas, window.shared_base, focused, input_count);
-                    let _ = send_present(&mut window);
+                    render(&mut canvas, focused, input_count);
+                    try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                 }
             } else if received as usize == core::mem::size_of::<InputEvent>() {
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
                     input_count = input_count.saturating_add(1);
-                    render(&mut canvas, shared_base, focused, input_count);
-                    let _ = send_present(&mut window);
+                    render(&mut canvas, focused, input_count);
+                    try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                 }
             }
         }
