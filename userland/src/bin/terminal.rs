@@ -143,7 +143,7 @@ fn render(
             let x = LEFT_MARGIN + column as i32 * 6;
             let y = TOP_MARGIN + row as i32 * 10;
             if cell.style.background != 0 {
-                canvas.fill_rect(x, y, 6, 10, color(cell.style.background, false));
+                canvas.fill_rect(x, y, 6, 10, color(cell.style.background.saturating_sub(1), false));
             }
             if selected {
                 canvas.fill_rect(x, y, 6, 10, 0x0030_4C68);
