@@ -443,9 +443,11 @@ impl Scrollback {
     pub const fn len(&self) -> usize {
         self.len
     }
+
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
+
     pub const fn view_offset(&self) -> usize {
         self.view_offset
     }
@@ -472,12 +474,6 @@ impl Scrollback {
         };
         let line = &mut self.lines[index];
         *line = ScrollbackLine::EMPTY;
-        for (column, character) in text.chars().take(TERMINAL_COLUMNS_MAX).enumerate() {
-            line.cells[column] = TerminalCell { character, style };
-            line.used = (column + 1) as u16;
-        }
-        let line = &mut self.lines[index];
-        *line = ScrollbackLine::EMPTY;
         let used = cells.len().min(TERMINAL_COLUMNS_MAX);
         line.cells[..used].copy_from_slice(&cells[..used]);
         line.used = used as u16;
@@ -491,7 +487,34 @@ impl Scrollback {
         self.view_offset = 0;
     }
 
-    /// Fixed-size terminal screen with cursor-aware ANSI editing.
+    /// Returns a line relative to the live bottom, where zero is the newest.
+    pub fn line_from_bottom(&self, offset: usize) -> Option<&[TerminalCell]> {
+        if offset >= self.len {
+            return None;
+        }
+        let logical = self.len - 1 - offset;
+        let index = (self.head + logical) % TERMINAL_SCROLLBACK_LINES;
+        let line = &self.lines[index];
+        Some(&line.cells[..line.used as usize])
+    }
+
+    pub fn page_up(&mut self, rows: usize) {
+        self.view_offset = self
+            .view_offset
+            .saturating_add(rows)
+            .min(self.len.saturating_sub(1));
+    }
+
+    pub fn page_down(&mut self, rows: usize) {
+        self.view_offset = self.view_offset.saturating_sub(rows);
+    }
+
+    pub fn follow_live_output(&mut self) {
+        self.view_offset = 0;
+    }
+}
+
+/// Fixed-size terminal screen with cursor-aware ANSI editing.
 pub struct TerminalScreen {
     rows: [[TerminalCell; TERMINAL_COLUMNS_MAX]; TERMINAL_ROWS_MAX],
     cursor_row: usize,
@@ -582,33 +605,6 @@ impl TerminalScreen {
 impl Default for TerminalScreen {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Returns a line relative to the live bottom, where zero is the newest.
-    pub fn line_from_bottom(&self, offset: usize) -> Option<&[TerminalCell]> {
-        if offset >= self.len {
-            return None;
-        }
-        let logical = self.len - 1 - offset;
-        let index = (self.head + logical) % TERMINAL_SCROLLBACK_LINES;
-        let line = &self.lines[index];
-        Some(&line.cells[..line.used as usize])
-    }
-
-    pub fn page_up(&mut self, rows: usize) {
-        self.view_offset = self
-            .view_offset
-            .saturating_add(rows)
-            .min(self.len.saturating_sub(1));
-    }
-
-    pub fn page_down(&mut self, rows: usize) {
-        self.view_offset = self.view_offset.saturating_sub(rows);
-    }
-
-    pub fn follow_live_output(&mut self) {
-        self.view_offset = 0;
     }
 }
 
