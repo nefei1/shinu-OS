@@ -2351,6 +2351,7 @@ pub fn initialize() -> Result<(), SchedulerError> {
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn is_active_for_test() -> bool {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let state = unsafe { &*SCHEDULER.0.get() };
     state.initialized && state.active
 }
