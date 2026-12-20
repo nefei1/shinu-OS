@@ -1296,6 +1296,7 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), args.timeout)
         press_keys(stream, ["alt", "f4"])
+        wait_for_log(args.log, ("SHINU_DESK03_ALT_F4_CLOSE_OK",), args.timeout)
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), args.timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
         restored_screen = args.log.with_name("desk03-console-restored.ppm")
