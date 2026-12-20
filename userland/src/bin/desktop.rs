@@ -36,6 +36,7 @@ struct ClientWindow {
     last_input_sequence: u64,
     pending_frame_ack: Option<u64>,
     pending_clipboard_reply: Option<PendingClientReply>,
+    close_pending: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +178,7 @@ fn send_focus_notifications(
 ) {
     for slot in clients.iter_mut() {
         let Some(client) = slot.as_mut() else { continue; };
+        if client.close_pending { continue; }
         let mut message = WindowMessage::empty(WindowMessageKind::Focus);
         message.window_id = client.id.raw();
         message.generation = client.id.generation() as u64;
@@ -364,6 +366,7 @@ fn handle_message(
             last_input_sequence: 0,
             pending_frame_ack: None,
             pending_clipboard_reply: None,
+            close_pending: false,
         });
         send_focus_notifications(clients, manager.focused());
         send_ack(sender, id, 0);
@@ -388,8 +391,51 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::FrameAckPoll as u16 {
-        flush_pending_client_replies(clients[slot].as_mut().unwrap());
+        let close_pending = {
+            let client = clients[slot].as_mut().unwrap();
+            flush_pending_client_replies(client);
+            client.close_pending && client.pending_frame_ack.is_none()
+        };
+        if close_pending {
+            clients[slot] = None;
+            send_focus_notifications(clients, manager.focused());
+            return render(manager, surface, cursor);
+        }
         return false;
+    }
+
+    if active.close_pending {
+        return false;
+    }
+
+    if message.kind == WindowMessageKind::Close as u16 {
+        let Some(expected_sequence) = active.last_sequence.checked_add(1) else {
+            return false;
+        };
+        if message.sequence != expected_sequence {
+            return false;
+        }
+        let _ = manager.close_owned(sender, active.id);
+        let _ = shm_unmap(active.shared_handle);
+        let _ = shm_close(active.shared_handle);
+        if let Some(reply) = active.pending_clipboard_reply {
+            if let Some(handle) = reply.close_handle {
+                let _ = shm_revoke(handle);
+                let _ = shm_close(handle);
+            }
+        }
+        if send_ack(sender, active.id, message.sequence) < 0 {
+            if let Some(client) = clients[slot].as_mut() {
+                client.shared_handle = 0;
+                client.pending_clipboard_reply = None;
+                client.pending_frame_ack = Some(message.sequence);
+                client.close_pending = true;
+            }
+        } else {
+            clients[slot] = None;
+        }
+        send_focus_notifications(clients, manager.focused());
+        return render(manager, surface, cursor);
     }
 
     if message.kind == WindowMessageKind::Present as u16 {
