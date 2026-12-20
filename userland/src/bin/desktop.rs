@@ -199,6 +199,7 @@ fn fill_input_snapshot(message: &mut WindowMessage, client: &ClientWindow, focus
 }
 
 fn send_focus_notifications(
+    manager: &WindowManager,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     focused: Option<WindowId>,
 ) {
@@ -223,8 +224,12 @@ fn send_focus_notifications(
                 }
                 client.buttons = snapshot.pointer_buttons;
                 client.modifiers = snapshot.modifiers;
-                client.pointer_x = snapshot.pointer_x;
-                client.pointer_y = snapshot.pointer_y;
+                if let Ok(rect) = manager.rect(client.id) {
+                    client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
+                    client.pointer_y = snapshot
+                        .pointer_y
+                        .saturating_sub(rect.y.saturating_add(22));
+                }
             }
         } else {
             client.keys_down.fill(0);
@@ -438,7 +443,7 @@ fn handle_message(
             pending_close_request: None,
             close_pending: false,
         });
-        send_focus_notifications(clients, manager.focused());
+        send_focus_notifications(manager, clients, manager.focused());
         if send_ack(sender, id, 0) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
         }
@@ -479,7 +484,7 @@ fn handle_message(
         };
         if close_pending {
             clients[slot] = None;
-            send_focus_notifications(clients, manager.focused());
+            send_focus_notifications(manager, clients, manager.focused());
             return render(manager, surface, cursor);
         }
         return false;
@@ -516,7 +521,7 @@ fn handle_message(
         } else {
             clients[slot] = None;
         }
-        send_focus_notifications(clients, manager.focused());
+        send_focus_notifications(manager, clients, manager.focused());
         return render(manager, surface, cursor);
     }
 
@@ -816,7 +821,7 @@ fn cleanup_process(
         }
     }
     let _ = manager.close_process(process_id);
-    send_focus_notifications(clients, manager.focused());
+    send_focus_notifications(manager, clients, manager.focused());
     let _ = render(manager, surface, cursor);
 }
 
@@ -945,7 +950,7 @@ fn run() -> i64 {
                         // The kernel discarded an overflowing event prefix.
                         // Rebuild client key/button state from the authoritative
                         // snapshot before accepting any later input events.
-                        send_focus_notifications(&mut clients, manager.focused());
+                        send_focus_notifications(&manager, &mut clients, manager.focused());
                         break;
                     }
                     Err(error) => return error,
@@ -1011,7 +1016,7 @@ fn run() -> i64 {
                                         forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
-                                send_focus_notifications(&mut clients, manager.focused());
+                                send_focus_notifications(&manager, &mut clients, manager.focused());
                                 let _ = render(&manager, &mut surface, cursor);
                             }
                         }
@@ -1027,7 +1032,7 @@ fn run() -> i64 {
                                     drag = None;
                                     resize_drag = None;
                                     forward_pointer_event(&manager, &mut clients, id, event);
-                                    send_focus_notifications(&mut clients, manager.focused());
+                                    send_focus_notifications(&manager, &mut clients, manager.focused());
                                     let _ = render(&manager, &mut surface, cursor);
                                 }
                             }
@@ -1154,7 +1159,7 @@ fn run() -> i64 {
                         && event.key_code == InputKeyCode::Tab as u16
                     {
                         let _ = manager.cycle_focus();
-                        send_focus_notifications(&mut clients, manager.focused());
+                        send_focus_notifications(&manager, &mut clients, manager.focused());
                         let _ = render(&manager, &mut surface, cursor);
                         continue;
                     }
