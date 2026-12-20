@@ -585,7 +585,7 @@ impl TerminalScreen {
     }
 
     pub fn tab(&mut self) {
-        let next = self.cursor_column.saturating_div(8).saturating_add(1).saturating_mul(8);
+        let next = (self.cursor_column / 8 + 1) * 8;
         self.cursor_column = next.min(self.columns - 1);
     }
 
