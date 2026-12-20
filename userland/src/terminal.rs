@@ -256,7 +256,7 @@ impl AnsiParser {
                         (Some(TerminalAction::NewLine), true)
                     }
                 }
-                b'\n' => {
+                b'\r' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
@@ -270,7 +270,7 @@ impl AnsiParser {
                         (Some(TerminalAction::Backspace), true)
                     }
                 }
-                b'\n' => {
+                b'\t' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
