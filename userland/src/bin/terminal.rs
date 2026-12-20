@@ -705,6 +705,15 @@ fn handle_key(
         return;
     }
 
+    if key == InputKeyCode::PageUp {
+        scrollback.page_up(20);
+        return;
+    }
+    if key == InputKeyCode::PageDown {
+        scrollback.page_down(20);
+        return;
+    }
+
     if event.modifiers & INPUT_MODIFIER_CONTROL != 0
         && event.modifiers & INPUT_MODIFIER_SHIFT != 0
         && key == InputKeyCode::P
