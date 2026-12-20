@@ -196,10 +196,10 @@ impl AnsiParser {
                 22 => self.style.bold = false,
                 30..=37 => self.style.foreground = (self.parameters[index] - 30) as u8,
                 39 => self.style.foreground = 7,
-                40..=47 => self.style.background = (self.parameters[index] - 40) as u8,
+                40..=47 => self.style.background = (self.parameters[index] - 40 + 1) as u8,
                 49 => self.style.background = 0,
                 90..=97 => self.style.foreground = (self.parameters[index] - 90 + 8) as u8,
-                100..=107 => self.style.background = (self.parameters[index] - 100 + 8) as u8,
+                100..=107 => self.style.background = (self.parameters[index] - 100 + 9) as u8,
                 _ => {}
             }
         }
@@ -361,7 +361,7 @@ mod tests {
             style,
             TerminalStyle {
                 foreground: 9,
-                background: 4,
+                background: 5,
                 bold: true
             }
         );
