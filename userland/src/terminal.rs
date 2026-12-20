@@ -327,7 +327,7 @@ mod tests {
         let mut parser = AnsiParser::new();
         assert_eq!(parser.push(0x08), Some(TerminalAction::Backspace));
         assert_eq!(parser.push(0x7F), Some(TerminalAction::Backspace));
-        assert_eq!(parser.push(b'\\t'), Some(TerminalAction::Tab));
+        assert_eq!(parser.push(b'\t'), Some(TerminalAction::Tab));
     }
 
     #[test]
