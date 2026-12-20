@@ -9,7 +9,7 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub(crate) fn new(width: usize, height: usize, max_bytes: usize) -> Result<Self, i64> {
+    pub fn new(width: usize, height: usize, max_bytes: usize) -> Result<Self, i64> {
         if width == 0 || height == 0 {
             return Err(-22);
         }
