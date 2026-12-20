@@ -162,7 +162,7 @@ pub(crate) fn remove_waiter(identity: PipeIdentity) -> Result<(), PipeIoError> {
     })
 }
 
-fn read_ready(identity: PipeIdentity, _required: usize) -> bool {
+pub(crate) fn read_ready(identity: PipeIdentity, _required: usize) -> bool {
     with_interrupts_disabled(|pipes| {
         pipes.get(identity.slot).map_or(true, |pipe| {
             pipe.lifecycle.validate(identity).is_err()
@@ -179,6 +179,36 @@ fn write_ready(identity: PipeIdentity, required: usize) -> bool {
                 || pipe.lifecycle.readers == 0
         })
     })
+}
+
+/// Attempts one pipe read without parking the current task.
+///
+/// `Ok(None)` means the pipe is currently empty but still has writers;
+/// `Ok(Some(0))` means EOF; and `Ok(Some(n))` returns the bytes copied.
+pub fn try_read(
+    identity: PipeIdentity,
+    output: &mut [u8],
+) -> Result<Option<usize>, PipeIoError> {
+    if output.is_empty() {
+        return Ok(Some(0));
+    }
+    let result = with_interrupts_disabled(|pipes| {
+        let pipe = pipes
+            .get_mut(identity.slot)
+            .ok_or(PipeIoError::InvalidDescriptor)?;
+        pipe.lifecycle.validate(identity).map_err(map_error)?;
+        if !pipe.buffer.is_empty() {
+            Ok(Some(pipe.buffer.read(output)))
+        } else if pipe.lifecycle.writers == 0 {
+            Ok(Some(0))
+        } else {
+            Ok(None)
+        }
+    });
+    if matches!(result, Ok(Some(count)) if count != 0) {
+        crate::scheduler::notify_pipe_ready(identity);
+    }
+    result
 }
 
 pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoError> {
