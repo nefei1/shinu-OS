@@ -1135,6 +1135,46 @@ impl ClipboardBroker {
 }
 
 #[cfg(test)]
+mod screen_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_screen_tracks_cursor_style_and_line_erase() {
+        let mut screen = TerminalScreen::new();
+        let mut scrollback = Scrollback::new().unwrap();
+        let style = TerminalStyle { foreground: 2, background: 4, bold: true };
+        screen.print('A', style, &mut scrollback);
+        screen.move_cursor(2, 4);
+        screen.print('B', style, &mut scrollback);
+        assert_eq!(screen.row(0).unwrap()[0].character, 'A');
+        assert_eq!(screen.row(2).unwrap()[4].character, 'B');
+        assert_eq!(screen.row(2).unwrap()[4].style, style);
+        screen.erase_line(0);
+        assert_eq!(screen.row(2).unwrap()[4], TerminalCell::EMPTY);
+        screen.move_cursor(0, 0);
+        screen.erase_line(1);
+        assert_eq!(screen.row(0).unwrap()[0], TerminalCell::EMPTY);
+    }
+
+    #[test]
+    fn terminal_screen_scrolls_completed_rows_into_scrollback() {
+        let mut screen = TerminalScreen::new();
+        let mut scrollback = Scrollback::new().unwrap();
+        for index in 0..TERMINAL_ROWS_MAX {
+            screen.print(
+                char::from(b'A' + (index % 26) as u8),
+                TerminalStyle::DEFAULT,
+                &mut scrollback,
+            );
+            screen.line_feed(&mut scrollback);
+        }
+        assert_eq!(scrollback.len(), 1);
+        assert_eq!(scrollback.line_from_bottom(0).unwrap()[0].character, 'A');
+        assert_eq!(screen.cursor(), (TERMINAL_ROWS_MAX - 1, 0));
+    }
+}
+
+#[cfg(test)]
 mod clipboard_tests {
     use super::*;
 
