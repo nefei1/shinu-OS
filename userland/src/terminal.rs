@@ -356,3 +356,476 @@ mod tests {
         assert_eq!(action, None);
     }
 }
+
+
+pub const TERMINAL_COLUMNS_MAX: usize = 160;
+pub const TERMINAL_SCROLLBACK_LINES: usize = 2_000;
+pub const TERMINAL_LINE_BYTES: usize = 1_024;
+pub const TERMINAL_HISTORY_ENTRIES: usize = 32;
+pub const TERMINAL_PASTE_PREVIEW_BYTES: usize = 4_096;
+pub const TERMINAL_CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalCell {
+    pub character: char,
+    pub style: TerminalStyle,
+}
+
+impl TerminalCell {
+    pub const EMPTY: Self = Self { character: ' ', style: TerminalStyle::DEFAULT };
+}
+
+#[derive(Clone, Copy)]
+struct ScrollbackLine {
+    cells: [TerminalCell; TERMINAL_COLUMNS_MAX],
+    used: u16,
+}
+
+impl ScrollbackLine {
+    const EMPTY: Self = Self {
+        cells: [TerminalCell::EMPTY; TERMINAL_COLUMNS_MAX],
+        used: 0,
+    };
+}
+
+/// Fixed-capacity logical-line ring. Allocation is performed once at creation;
+/// appending output never grows memory beyond the configured 2,000-line cap.
+pub struct Scrollback {
+    lines: alloc::vec::Vec<ScrollbackLine>,
+    head: usize,
+    len: usize,
+    view_offset: usize,
+}
+
+impl Scrollback {
+    pub fn new() -> Result<Self, i64> {
+        let mut lines = alloc::vec::Vec::new();
+        lines.try_reserve_exact(TERMINAL_SCROLLBACK_LINES).map_err(|_| -12i64)?;
+        lines.resize(TERMINAL_SCROLLBACK_LINES, ScrollbackLine::EMPTY);
+        Ok(Self { lines, head: 0, len: 0, view_offset: 0 })
+    }
+
+    pub const fn len(&self) -> usize { self.len }
+    pub const fn is_empty(&self) -> bool { self.len == 0 }
+    pub const fn view_offset(&self) -> usize { self.view_offset }
+
+    pub fn push_line(&mut self, text: &str, style: TerminalStyle) {
+        let index = if self.len < TERMINAL_SCROLLBACK_LINES {
+            let index = (self.head + self.len) % TERMINAL_SCROLLBACK_LINES;
+            self.len += 1;
+            index
+        } else {
+            let index = self.head;
+            self.head = (self.head + 1) % TERMINAL_SCROLLBACK_LINES;
+            index
+        };
+        let line = &mut self.lines[index];
+        *line = ScrollbackLine::EMPTY;
+        for (column, character) in text.chars().take(TERMINAL_COLUMNS_MAX).enumerate() {
+            line.cells[column] = TerminalCell { character, style };
+            line.used = (column + 1) as u16;
+        }
+        self.view_offset = self.view_offset.min(self.len.saturating_sub(1));
+    }
+
+    /// Returns a line relative to the live bottom, where zero is the newest.
+    pub fn line_from_bottom(&self, offset: usize) -> Option<&[TerminalCell]> {
+        if offset >= self.len { return None; }
+        let logical = self.len - 1 - offset;
+        let index = (self.head + logical) % TERMINAL_SCROLLBACK_LINES;
+        let line = &self.lines[index];
+        Some(&line.cells[..line.used as usize])
+    }
+
+    pub fn page_up(&mut self, rows: usize) {
+        self.view_offset = self.view_offset.saturating_add(rows).min(self.len.saturating_sub(1));
+    }
+
+    pub fn page_down(&mut self, rows: usize) {
+        self.view_offset = self.view_offset.saturating_sub(rows);
+    }
+
+    pub fn follow_live_output(&mut self) { self.view_offset = 0; }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditKey {
+    Insert(char),
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    Up,
+    Down,
+    Enter,
+}
+
+#[derive(Clone, Copy)]
+struct HistoryEntry {
+    bytes: [u8; TERMINAL_LINE_BYTES],
+    len: u16,
+}
+
+impl HistoryEntry {
+    const EMPTY: Self = Self { bytes: [0; TERMINAL_LINE_BYTES], len: 0 };
+}
+
+/// UTF-8-safe single-line editor with bounded history. Cursor positions are
+/// byte offsets that are always maintained on scalar boundaries.
+pub struct TerminalEditor {
+    bytes: [u8; TERMINAL_LINE_BYTES],
+    len: usize,
+    cursor: usize,
+    history: [HistoryEntry; TERMINAL_HISTORY_ENTRIES],
+    history_len: usize,
+    history_next: usize,
+    history_view: Option<usize>,
+}
+
+impl TerminalEditor {
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; TERMINAL_LINE_BYTES],
+            len: 0,
+            cursor: 0,
+            history: [HistoryEntry::EMPTY; TERMINAL_HISTORY_ENTRIES],
+            history_len: 0,
+            history_next: 0,
+            history_view: None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+    pub const fn cursor_byte(&self) -> usize { self.cursor }
+    pub fn cursor_column(&self) -> usize {
+        self.text()[..self.cursor].chars().count()
+    }
+
+    fn previous_boundary(&self, position: usize) -> usize {
+        self.text()[..position].char_indices().last().map_or(0, |(index, _)| index)
+    }
+    fn next_boundary(&self, position: usize) -> usize {
+        self.text()[position..].char_indices().nth(1).map_or(self.len, |(index, _)| position + index)
+    }
+
+    pub fn apply(&mut self, key: EditKey) -> Option<&str> {
+        match key {
+            EditKey::Insert(character) if !character.is_control() => {
+                let mut encoded = [0u8; 4];
+                let encoded = character.encode_utf8(&mut encoded).as_bytes();
+                if self.len.checked_add(encoded.len()).is_some_and(|end| end <= TERMINAL_LINE_BYTES) {
+                    self.bytes.copy_within(self.cursor..self.len, self.cursor + encoded.len());
+                    self.bytes[self.cursor..self.cursor + encoded.len()].copy_from_slice(encoded);
+                    self.len += encoded.len();
+                    self.cursor += encoded.len();
+                    self.history_view = None;
+                }
+            }
+            EditKey::Left => self.cursor = self.previous_boundary(self.cursor),
+            EditKey::Right => self.cursor = self.next_boundary(self.cursor),
+            EditKey::Home => self.cursor = 0,
+            EditKey::End => self.cursor = self.len,
+            EditKey::Backspace if self.cursor > 0 => {
+                let previous = self.previous_boundary(self.cursor);
+                self.bytes.copy_within(self.cursor..self.len, previous);
+                self.len -= self.cursor - previous;
+                self.cursor = previous;
+            }
+            EditKey::Delete if self.cursor < self.len => {
+                let next = self.next_boundary(self.cursor);
+                self.bytes.copy_within(next..self.len, self.cursor);
+                self.len -= next - self.cursor;
+            }
+            EditKey::Up => self.history_move(-1),
+            EditKey::Down => self.history_move(1),
+            EditKey::Enter => {
+                self.remember_current();
+                return Some(self.text());
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn history_move(&mut self, direction: i8) {
+        if self.history_len == 0 { return; }
+        let current = self.history_view.unwrap_or(self.history_len);
+        let next = if direction < 0 { current.saturating_sub(1) } else { (current + 1).min(self.history_len) };
+        self.history_view = if next == self.history_len { None } else { Some(next) };
+        self.bytes.fill(0);
+        self.len = 0;
+        self.cursor = 0;
+        if let Some(index) = self.history_view {
+            let entry = self.history[index];
+            self.bytes[..entry.len as usize].copy_from_slice(&entry.bytes[..entry.len as usize]);
+            self.len = entry.len as usize;
+            self.cursor = self.len;
+        }
+    }
+
+    fn remember_current(&mut self) {
+        if self.len == 0 || self.text().trim().is_empty() { return; }
+        let index = if self.history_len < TERMINAL_HISTORY_ENTRIES {
+            let index = self.history_len;
+            self.history_len += 1;
+            index
+        } else {
+            self.history.copy_within(1.., 0);
+            TERMINAL_HISTORY_ENTRIES - 1
+        };
+        let entry = &mut self.history[index];
+        entry.bytes.fill(0);
+        entry.bytes[..self.len].copy_from_slice(&self.bytes[..self.len]);
+        entry.len = self.len as u16;
+        self.history_next = self.history_len;
+        self.history_view = None;
+    }
+
+    pub fn clear_after_submit(&mut self) {
+        self.bytes.fill(0);
+        self.len = 0;
+        self.cursor = 0;
+        self.history_view = None;
+    }
+
+    /// Inserts reviewed paste as one line. Newlines are normalized to spaces;
+    /// this operation never submits the line to the shell.
+    pub fn insert_paste_as_one_line(&mut self, text: &str) -> Result<(), i64> {
+        let normalized: alloc::string::String = text.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect();
+        if normalized.len() > TERMINAL_PASTE_PREVIEW_BYTES { return Err(-22); }
+        let mut encoded = [0u8; TERMINAL_PASTE_PREVIEW_BYTES];
+        encoded[..normalized.len()].copy_from_slice(normalized.as_bytes());
+        if self.len.checked_add(normalized.len()).is_none_or(|end| end > TERMINAL_LINE_BYTES) {
+            return Err(-7);
+        }
+        self.bytes.copy_within(self.cursor..self.len, self.cursor + normalized.len());
+        self.bytes[self.cursor..self.cursor + normalized.len()].copy_from_slice(&encoded[..normalized.len()]);
+        self.len += normalized.len();
+        self.cursor += normalized.len();
+        Ok(())
+    }
+}
+
+impl Default for TerminalEditor {
+    fn default() -> Self { Self::new() }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PasteDecision {
+    PendingReview,
+    InsertAsOneLine,
+    SubmitReviewedLines,
+    Cancelled,
+}
+
+pub struct PastePreview {
+    bytes: [u8; TERMINAL_PASTE_PREVIEW_BYTES],
+    len: usize,
+    line_count: usize,
+    decision: PasteDecision,
+}
+
+impl PastePreview {
+    pub const fn new() -> Self {
+        Self { bytes: [0; TERMINAL_PASTE_PREVIEW_BYTES], len: 0, line_count: 0, decision: PasteDecision::Cancelled }
+    }
+
+    pub fn begin(&mut self, text: &[u8]) -> Result<PasteDecision, i64> {
+        if text.len() > self.bytes.len() || core::str::from_utf8(text).is_err() { return Err(-22); }
+        self.bytes.fill(0);
+        self.bytes[..text.len()].copy_from_slice(text);
+        self.len = text.len();
+        self.line_count = text.iter().filter(|byte| **byte == b'\n').count() + 1;
+        self.decision = if self.line_count > 1 { PasteDecision::PendingReview } else { PasteDecision::InsertAsOneLine };
+        Ok(self.decision)
+    }
+
+    pub fn text(&self) -> &str { core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("") }
+    pub const fn line_count(&self) -> usize { self.line_count }
+    pub const fn decision(&self) -> PasteDecision { self.decision }
+
+    pub fn decide(&mut self, decision: PasteDecision) -> Result<&str, i64> {
+        if self.decision != PasteDecision::PendingReview { return Err(-22); }
+        if !matches!(decision, PasteDecision::InsertAsOneLine | PasteDecision::SubmitReviewedLines | PasteDecision::Cancelled) {
+            return Err(-22);
+        }
+        self.decision = decision;
+        Ok(self.text())
+    }
+}
+
+impl Default for PastePreview {
+    fn default() -> Self { Self::new() }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextSelection {
+    pub anchor: (u16, u16),
+    pub extent: (u16, u16),
+}
+
+impl TextSelection {
+    pub const fn new(anchor: (u16, u16), extent: (u16, u16)) -> Self { Self { anchor, extent } }
+    pub const fn is_empty(self) -> bool { self.anchor.0 == self.extent.0 && self.anchor.1 == self.extent.1 }
+    pub const fn ordered(self) -> ((u16, u16), (u16, u16)) {
+        if self.anchor.0 < self.extent.0 || (self.anchor.0 == self.extent.0 && self.anchor.1 <= self.extent.1) {
+            (self.anchor, self.extent)
+        } else {
+            (self.extent, self.anchor)
+        }
+    }
+}
+
+pub const fn clipboard_payload_valid(length: usize) -> bool {
+    length <= TERMINAL_CLIPBOARD_MAX_BYTES
+}
+
+#[cfg(test)]
+mod extended_terminal_tests {
+    use super::*;
+
+    #[test]
+    fn editor_keeps_utf8_boundaries_for_navigation_and_deletion() {
+        let mut editor = TerminalEditor::new();
+        editor.apply(EditKey::Insert('A'));
+        editor.apply(EditKey::Insert('Я'));
+        editor.apply(EditKey::Insert('🙂'));
+        assert_eq!(editor.text(), "AЯ🙂");
+        editor.apply(EditKey::Left);
+        editor.apply(EditKey::Backspace);
+        assert_eq!(editor.text(), "🙂");
+        assert_eq!(editor.cursor_byte(), 0);
+        editor.apply(EditKey::Delete);
+        assert_eq!(editor.text(), "");
+    }
+
+    #[test]
+    fn editor_history_is_bounded_and_navigable() {
+        let mut editor = TerminalEditor::new();
+        for command in ["first", "second"] {
+            for character in command.chars() { editor.apply(EditKey::Insert(character)); }
+            assert_eq!(editor.apply(EditKey::Enter), Some(command));
+        }
+        editor.clear_after_submit();
+        editor.apply(EditKey::Up);
+        assert_eq!(editor.text(), "second");
+        editor.apply(EditKey::Up);
+        assert_eq!(editor.text(), "first");
+        editor.apply(EditKey::Down);
+        assert_eq!(editor.text(), "second");
+    }
+
+    #[test]
+    fn scrollback_is_capped_and_page_navigation_does_not_change_live_tail() {
+        let mut scrollback = Scrollback::new().unwrap();
+        for index in 0..(TERMINAL_SCROLLBACK_LINES + 3) {
+            scrollback.push_line(&alloc::format!("line-{index}"), TerminalStyle::DEFAULT);
+        }
+        assert_eq!(scrollback.len(), TERMINAL_SCROLLBACK_LINES);
+        assert_eq!(scrollback.line_from_bottom(0).unwrap().iter().map(|cell| cell.character).collect::<alloc::string::String>(), "line-2002");
+        scrollback.page_up(25);
+        assert_eq!(scrollback.view_offset(), 25);
+        scrollback.page_down(10);
+        assert_eq!(scrollback.view_offset(), 15);
+        assert_eq!(scrollback.line_from_bottom(0).unwrap()[..7].iter().map(|cell| cell.character).collect::<alloc::string::String>(), "line-2002");
+    }
+
+    #[test]
+    fn multiline_paste_requires_an_explicit_decision() {
+        let mut preview = PastePreview::new();
+        assert_eq!(preview.begin(b"echo one\necho two\n").unwrap(), PasteDecision::PendingReview);
+        assert_eq!(preview.line_count(), 3);
+        assert_eq!(preview.decide(PasteDecision::SubmitReviewedLines).unwrap(), "echo one\necho two\n");
+        assert_eq!(preview.decision(), PasteDecision::SubmitReviewedLines);
+        assert!(clipboard_payload_valid(TERMINAL_CLIPBOARD_MAX_BYTES));
+        assert!(!clipboard_payload_valid(TERMINAL_CLIPBOARD_MAX_BYTES + 1));
+    }
+
+    #[test]
+    fn selection_orders_endpoints() {
+        let selection = TextSelection::new((4, 8), (2, 3));
+        assert_eq!(selection.ordered(), ((2, 3), (4, 8)));
+        assert!(!selection.is_empty());
+    }
+}
+
+
+/// Session-scoped clipboard storage. The compositor owns one instance and
+/// validates the caller's session before returning a borrowed UTF-8 payload.
+/// IPC transports should pass a shared-memory grant descriptor, never this
+/// potentially large payload in a 64-byte message.
+pub struct ClipboardBroker {
+    session_id: u64,
+    owner_process: u64,
+    generation: u64,
+    bytes: alloc::vec::Vec<u8>,
+}
+
+impl ClipboardBroker {
+    pub fn new(session_id: u64, owner_process: u64) -> Result<Self, i64> {
+        if session_id == 0 || owner_process == 0 { return Err(-22); }
+        let mut bytes = alloc::vec::Vec::new();
+        bytes.try_reserve_exact(TERMINAL_CLIPBOARD_MAX_BYTES).map_err(|_| -12i64)?;
+        Ok(Self { session_id, owner_process, generation: 1, bytes })
+    }
+
+    pub const fn generation(&self) -> u64 { self.generation }
+    pub fn len(&self) -> usize { self.bytes.len() }
+    pub fn is_empty(&self) -> bool { self.bytes.is_empty() }
+
+    pub fn set(&mut self, session_id: u64, caller: u64, text: &[u8]) -> Result<u64, i64> {
+        if session_id != self.session_id || caller == 0 { return Err(-13); }
+        if text.len() > TERMINAL_CLIPBOARD_MAX_BYTES || core::str::from_utf8(text).is_err() {
+            return Err(-22);
+        }
+        let next = self.generation.checked_add(1).ok_or(-75i64)?;
+        self.bytes.clear();
+        self.bytes.extend_from_slice(text);
+        self.generation = next;
+        Ok(next)
+    }
+
+    pub fn get(&self, session_id: u64) -> Result<(u64, &[u8]), i64> {
+        if session_id != self.session_id { return Err(-13); }
+        Ok((self.generation, &self.bytes))
+    }
+
+    pub fn clear(&mut self, session_id: u64, caller: u64) -> Result<(), i64> {
+        if session_id != self.session_id || caller != self.owner_process { return Err(-13); }
+        self.bytes.clear();
+        self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_is_session_scoped_utf8_and_generation_tagged() {
+        let mut clipboard = ClipboardBroker::new(7, 11).unwrap();
+        let generation = clipboard.set(7, 19, "Привет".as_bytes()).unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(clipboard.get(7).unwrap(), (2, "Привет".as_bytes()));
+        assert_eq!(clipboard.get(8), Err(-13));
+        assert_eq!(clipboard.set(7, 19, &[0xFF]), Err(-22));
+        assert_eq!(clipboard.clear(7, 19), Err(-13));
+        clipboard.clear(7, 11).unwrap();
+        assert!(clipboard.is_empty());
+        assert_eq!(clipboard.generation(), 3);
+    }
+
+    #[test]
+    fn clipboard_rejects_payloads_above_one_mebibyte() {
+        assert!(!clipboard_payload_valid(TERMINAL_CLIPBOARD_MAX_BYTES + 1));
+        let mut clipboard = ClipboardBroker::new(1, 2).unwrap();
+        let oversized = alloc::vec![b'x'; TERMINAL_CLIPBOARD_MAX_BYTES + 1];
+        assert_eq!(clipboard.set(1, 3, &oversized), Err(-22));
+        assert!(clipboard.is_empty());
+    }
+}

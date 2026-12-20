@@ -14,6 +14,7 @@ const BACKGROUND: u32 = 0x0018_1B22;
 
 struct WindowSlot {
     generation: u32,
+    owner_pid: u64,
     active: bool,
     visible: bool,
     focused: bool,
@@ -29,6 +30,7 @@ impl WindowSlot {
     const fn new() -> Self {
         Self {
             generation: 0,
+            owner_pid: 0,
             active: false,
             visible: false,
             focused: false,
@@ -43,6 +45,7 @@ impl WindowSlot {
 
     fn clear(&mut self) {
         self.active = false;
+        self.owner_pid = 0;
         self.visible = false;
         self.focused = false;
         self.rect = WindowRect::default();
@@ -121,7 +124,20 @@ impl WindowManager {
 
     /// Creates a window only after all geometry, title, quota, and allocation
     /// checks succeed. Existing windows are untouched on failure.
+    /// Test/internal creation without a process identity.
     pub fn create(&mut self, rect: WindowRect, title: &[u8]) -> Result<WindowId, i64> {
+        self.create_inner(0, rect, title)
+    }
+
+    /// Creates the unique top-level window owned by a live application PID.
+    pub fn create_for_process(&mut self, owner_pid: u64, rect: WindowRect, title: &[u8]) -> Result<WindowId, i64> {
+        if owner_pid == 0 || self.slots.iter().any(|slot| slot.active && slot.owner_pid == owner_pid) {
+            return Err(-13);
+        }
+        self.create_inner(owner_pid, rect, title)
+    }
+
+    fn create_inner(&mut self, owner_pid: u64, rect: WindowRect, title: &[u8]) -> Result<WindowId, i64> {
         let bytes = rect.pixel_bytes().ok_or(-22i64)?;
         if !window_abi::title_valid(title) {
             return Err(-22);
@@ -139,6 +155,7 @@ impl WindowManager {
 
         let slot = &mut self.slots[index];
         slot.generation = generation;
+        slot.owner_pid = owner_pid;
         slot.active = true;
         slot.visible = true;
         slot.focused = false;
@@ -151,6 +168,28 @@ impl WindowManager {
         slot.z_order = z_order;
         self.committed_bytes += bytes;
         Ok(WindowId::new(index as u32, generation).ok_or(-5i64)?)
+    }
+
+    pub fn owner(&self, id: WindowId) -> Result<u64, i64> {
+        Ok(self.slot(id)?.owner_pid)
+    }
+
+    /// Removes every window belonging to a process. This is idempotent and
+    /// makes process-exit cleanup independent of client cooperation.
+    pub fn close_process(&mut self, owner_pid: u64) -> Result<usize, i64> {
+        if owner_pid == 0 { return Err(-22); }
+        let mut ids = [None; window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut count = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.active && slot.owner_pid == owner_pid {
+                ids[count] = WindowId::new(index as u32, slot.generation);
+                count += 1;
+            }
+        }
+        for id in ids.into_iter().flatten() {
+            self.close(id)?;
+        }
+        Ok(count)
     }
 
     pub fn close(&mut self, id: WindowId) -> Result<(), i64> {
@@ -324,6 +363,27 @@ impl WindowManager {
                     }
                 }
             }
+
+            // Decorations are part of the userland compositor, never the
+            // kernel scanout layer. They are drawn after client pixels so a
+            // client cannot overwrite its own title bar or close affordance.
+            let x = slot.rect.x;
+            let y = slot.rect.y;
+            let width = slot.rect.width;
+            let height = slot.rect.height;
+            let title_color = if slot.focused { 0x0038_5A86 } else { 0x0030_343D };
+            let border_color = if slot.focused { 0x006A_B7F5 } else { 0x0052_5864 };
+            output.fill_rect(x, y, width, 22, title_color);
+            output.fill_rect(x, y, width, 2, border_color);
+            output.fill_rect(x, y, 2, height, border_color);
+            output.fill_rect(x.saturating_add(width as i32).saturating_sub(2), y, 2, height, border_color);
+            output.fill_rect(x, y.saturating_add(height as i32).saturating_sub(2), width, 2, border_color);
+            let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
+            output.draw_text(x.saturating_add(7), y.saturating_add(7), title, 0x00F2_F4F8);
+            let close_x = x.saturating_add(width as i32).saturating_sub(19);
+            output.fill_rect(close_x, y.saturating_add(4), 14, 14, 0x00B9_3C46);
+            output.line(close_x.saturating_add(4), y.saturating_add(7), close_x.saturating_add(10), y.saturating_add(13), 0x00FF_FFFF);
+            output.line(close_x.saturating_add(10), y.saturating_add(7), close_x.saturating_add(4), y.saturating_add(13), 0x00FF_FFFF);
         }
     }
 }
@@ -384,20 +444,36 @@ mod tests {
     }
 
     #[test]
-    fn compositor_clips_and_respects_z_order_and_visibility() {
+    fn compositor_clips_and_respects_z_order_visibility_and_decorations() {
         let mut manager = WindowManager::new();
-        let back = manager.create(rect(-2, 0, 4, 4), b"Back").unwrap();
-        let front = manager.create(rect(0, 0, 4, 4), b"Front").unwrap();
-        let back_frame = alloc::vec![0x0000_FF00; 16];
-        let front_frame = alloc::vec![0x0000_00FF; 16];
+        let back = manager.create(rect(-2, 0, 100, 80), b"Back").unwrap();
+        let front = manager.create(rect(0, 0, 100, 80), b"Front").unwrap();
+        let back_frame = alloc::vec![0x0000_FF00; 100 * 80];
+        let front_frame = alloc::vec![0x0000_00FF; 100 * 80];
         manager.present(back, 1, &back_frame).unwrap();
         manager.present(front, 1, &front_frame).unwrap();
-        let mut output = Canvas::new(4, 4, 64).unwrap();
+        manager.focus(front).unwrap();
+        let mut output = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
         manager.composite(&mut output);
-        assert_eq!(output.pixel(0, 0), Some(0x0000_00FF));
+        assert_eq!(output.pixel(0, 0), Some(0x0038_5A86));
+        assert_eq!(output.pixel(30, 30), Some(0x0000_00FF));
         manager.set_visible(front, false).unwrap();
         manager.composite(&mut output);
-        assert_eq!(output.pixel(0, 0), Some(0x0000_FF00));
-        assert_eq!(manager.hit_test(0, 0), Some(back));
+        assert_eq!(output.pixel(30, 30), Some(0x0000_FF00));
+        assert_eq!(manager.hit_test(30, 30), Some(back));
     }
+    #[test]
+    fn process_owns_at_most_one_window_and_exit_cleanup_is_idempotent() {
+        let mut manager = WindowManager::new();
+        let first = manager.create_for_process(100, rect(0, 0, 320, 240), b"First").unwrap();
+        assert_eq!(manager.owner(first), Ok(100));
+        assert_eq!(manager.create_for_process(100, rect(10, 10, 320, 240), b"Second"), Err(-13));
+        let other = manager.create_for_process(101, rect(20, 20, 320, 240), b"Other").unwrap();
+        assert_eq!(manager.close_process(100), Ok(1));
+        assert_eq!(manager.close_process(100), Ok(0));
+        assert_eq!(manager.title(first), Err(-9));
+        assert_eq!(manager.owner(other), Ok(101));
+        assert_eq!(manager.window_count(), 1);
+    }
+
 }
