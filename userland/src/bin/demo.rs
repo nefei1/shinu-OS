@@ -65,6 +65,12 @@ fn create_window(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> 
         if received < 0 { return Err(received); }
         if sender != server_pid || received as usize != 64 { continue; }
         let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if ack.header_valid() && ack.kind != WindowMessageKind::FrameAck as u16 {
+            let mut poll = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
+            poll.window_id = ack.window_id;
+            poll.generation = ack.generation;
+            let _ = ipc_send(server_pid, message_bytes(&poll));
+        }
         if ack.header_valid()
             && ack.kind == WindowMessageKind::FrameAck as u16
             && ack.window_id != 0
@@ -112,6 +118,14 @@ fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
             canvas.width() * canvas.height(),
         );
     }
+}
+
+fn poll_frame_ack(window: &Window) {
+    let mut poll = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
+    poll.window_id = window.id;
+    poll.generation = window.generation;
+    poll.sequence = window.sequence;
+    let _ = ipc_send(window.server_pid, message_bytes(&poll));
 }
 
 fn send_present(window: &mut Window) -> i64 {
@@ -226,6 +240,19 @@ fn resize_window(window: &mut Window, canvas: &mut Canvas, width: u32, height: u
         }
         if sender != window.server_pid || received as usize != 64 { continue; }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if response.header_valid()
+            && response.kind != WindowMessageKind::FrameAck as u16
+        {
+            poll_frame_ack(window);
+            continue;
+        }
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && response.sequence != next_sequence
+        {
+            poll_frame_ack(window);
+            continue;
+        }
         if response.header_valid()
             && response.kind == WindowMessageKind::FrameAck as u16
             && response.window_id == window.id
@@ -405,6 +432,7 @@ fn run(server_pid: u64) -> i64 {
                 }
             }
         }
+        poll_frame_ack(&window);
         if close_requested { break; }
     }
 
