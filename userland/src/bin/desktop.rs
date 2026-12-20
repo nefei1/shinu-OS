@@ -40,6 +40,11 @@ struct ClientWindow {
     pending_clipboard_reply: Option<PendingClientReply>,
     pending_close_request: Option<WindowMessage>,
     close_pending: bool,
+    title_sequence: u64,
+    pending_title_sequence: u64,
+    pending_title_length: u8,
+    pending_title_received: u8,
+    pending_title: [u8; shinu_userland::window_abi::MAX_TITLE_BYTES],
 }
 
 #[derive(Clone, Copy)]
@@ -450,6 +455,11 @@ fn handle_message(
             pending_clipboard_reply: None,
             pending_close_request: None,
             close_pending: false,
+            title_sequence: 0,
+            pending_title_sequence: 0,
+            pending_title_length: 0,
+            pending_title_received: 0,
+            pending_title: [0; shinu_userland::window_abi::MAX_TITLE_BYTES],
         });
         send_focus_notifications(manager, clients, manager.focused());
         if send_ack(sender, id, 0) < 0 {
@@ -647,17 +657,65 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::SetTitle as u16 {
+        const TITLE_CHUNK_BYTES: usize = 30;
         let title_length = message.payload[0] as usize;
-        if title_length > 31 || title_length == 0 {
-            return false;
-        }
-        if manager
-            .set_title_for_process(sender, active.id, &message.payload[1..1 + title_length])
-            .is_err()
+        let offset = message.payload[1] as usize;
+        if title_length == 0
+            || title_length > shinu_userland::window_abi::MAX_TITLE_BYTES
+            || offset >= title_length
+            || offset % TITLE_CHUNK_BYTES != 0
+            || message.sequence == 0
         {
             return false;
         }
-        return render(manager, surface, cursor);
+        let chunk_length = (title_length - offset).min(TITLE_CHUNK_BYTES);
+        if message.payload[2 + chunk_length..].iter().any(|byte| *byte != 0) {
+            return false;
+        }
+
+        let client = clients[slot].as_mut().unwrap();
+        if offset == 0 {
+            if message.sequence <= client.title_sequence {
+                return false;
+            }
+            client.pending_title.fill(0);
+            client.pending_title_sequence = message.sequence;
+            client.pending_title_length = title_length as u8;
+            client.pending_title_received = 0;
+        }
+        if client.pending_title_sequence != message.sequence
+            || client.pending_title_length as usize != title_length
+            || client.pending_title_received as usize != offset
+        {
+            client.pending_title_sequence = 0;
+            client.pending_title_length = 0;
+            client.pending_title_received = 0;
+            client.pending_title.fill(0);
+            return false;
+        }
+
+        client.pending_title[offset..offset + chunk_length]
+            .copy_from_slice(&message.payload[2..2 + chunk_length]);
+        client.pending_title_received = (offset + chunk_length) as u8;
+        if client.pending_title_received as usize == title_length {
+            if manager
+                .set_title_for_process(sender, active.id, &client.pending_title[..title_length])
+                .is_err()
+            {
+                client.pending_title_sequence = 0;
+                client.pending_title_length = 0;
+                client.pending_title_received = 0;
+                client.pending_title.fill(0);
+                return false;
+            }
+            client.title_sequence = message.sequence;
+            client.pending_title_sequence = 0;
+            client.pending_title_length = 0;
+            client.pending_title_received = 0;
+            client.pending_title.fill(0);
+            return render(manager, surface, cursor);
+        }
+        return true;
     }
 
     if message.kind == WindowMessageKind::ClipboardSet as u16 {
