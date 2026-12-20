@@ -336,6 +336,12 @@ static LATEST_PUBLISHED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static FOCUS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static FOCUS_OWNER: AtomicU64 = AtomicU64::new(0);
 static FOCUS_GENERATION: AtomicU64 = AtomicU64::new(1);
+// One canonical TTY reader owns the shared line editor. The IRQ producer
+// uses this identity to route characters only to the active reader that also
+// owns application focus, without depending on the TTY module.
+pub(crate) const TTY_READER_KERNEL_OWNER: u64 = u64::MAX;
+const TTY_READER_CLEANUP_OWNER: u64 = u64::MAX - 1;
+static TTY_READER_OWNER: AtomicU64 = AtomicU64::new(0);
 static KEY_DROPPED_BASELINE: AtomicUsize = AtomicUsize::new(0);
 static POINTER_DROPPED_BASELINE: AtomicUsize = AtomicUsize::new(0);
 static KEYBOARD_AVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -355,6 +361,57 @@ static POINTER_BUTTONS: AtomicU8 = AtomicU8::new(0);
 /// ingress IRQs to the bootstrap CPU, preserving one producer per SPSC queue.
 pub const fn bsp_irq_destination(local_apic_id: u8) -> u32 {
     (local_apic_id as u32) << 24
+}
+
+fn tty_reader_accepts_focus_owner(reader_owner: u64, focus_owner: u64) -> bool {
+    reader_owner != 0
+        && reader_owner != TTY_READER_CLEANUP_OWNER
+        && (focus_owner == 0 || reader_owner == focus_owner)
+}
+
+/// Claims the single canonical TTY reader slot for a process or kernel reader.
+pub(crate) fn acquire_tty_reader(owner: u64) -> bool {
+    owner != 0
+        && owner != TTY_READER_CLEANUP_OWNER
+        && TTY_READER_OWNER
+            .compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+}
+
+/// Releases the canonical TTY reader slot owned by the exact caller.
+pub(crate) fn release_tty_reader(owner: u64) -> bool {
+    TTY_READER_OWNER
+        .compare_exchange(owner, 0, Ordering::Release, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// Temporarily closes the TTY reader gate while a dead process's buffer is reset.
+pub(crate) fn begin_tty_reader_cleanup(owner: u64) -> bool {
+    owner != 0
+        && owner != TTY_READER_KERNEL_OWNER
+        && TTY_READER_OWNER
+            .compare_exchange(
+                owner,
+                TTY_READER_CLEANUP_OWNER,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+}
+
+pub(crate) fn finish_tty_reader_cleanup() {
+    let _ = TTY_READER_OWNER.compare_exchange(
+        TTY_READER_CLEANUP_OWNER,
+        0,
+        Ordering::Release,
+        Ordering::Relaxed,
+    );
+}
+
+/// The TTY queue is fed only for its active reader when that reader owns focus,
+/// or while focus is released to the canonical TTY environment.
+pub(crate) fn tty_reader_accepts_focus(focus_owner: u64) -> bool {
+    tty_reader_accepts_focus_owner(TTY_READER_OWNER.load(Ordering::Acquire), focus_owner)
 }
 
 /// Returns a consistent owner/generation pair. IRQ readers never take a lock.
@@ -785,6 +842,17 @@ mod tests {
         queue.discard_while(|sequence| sequence <= 20);
         assert_eq!(queue.pop(), Some(30));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn canonical_tty_reader_receives_only_its_focused_input() {
+        assert!(!tty_reader_accepts_focus_owner(0, 0));
+        assert!(tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 0));
+        assert!(!tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 41));
+        assert!(tty_reader_accepts_focus_owner(41, 0));
+        assert!(tty_reader_accepts_focus_owner(41, 41));
+        assert!(!tty_reader_accepts_focus_owner(41, 42));
+        assert!(!tty_reader_accepts_focus_owner(TTY_READER_CLEANUP_OWNER, 0));
     }
 
     #[test]

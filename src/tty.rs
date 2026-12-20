@@ -1,13 +1,12 @@
 use core::{
     cell::UnsafeCell,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[path = "../abi/tty_history.rs"]
 mod history;
 
 use self::history::CommandHistory;
-use crate::{keyboard, scheduler, serial_write};
+use crate::{input, keyboard, scheduler, serial_write};
 
 pub const LINE_CAPACITY: usize = 256;
 
@@ -70,28 +69,23 @@ struct TtyCell(UnsafeCell<TtyState>);
 unsafe impl Sync for TtyCell {}
 
 static STATE: TtyCell = TtyCell(UnsafeCell::new(TtyState::new()));
-// Zero means unowned. User PIDs are never zero; u64::MAX identifies a
-// kernel-context reader, which is not subject to user-process cancellation.
-static READER_OWNER: AtomicU64 = AtomicU64::new(0);
-
 struct ReaderGuard {
     owner: u64,
 }
 
 impl ReaderGuard {
     fn acquire() -> Result<Self, TtyError> {
-        let owner =
-            scheduler::current_process_id().map_or(u64::MAX, |process_id| process_id.as_raw());
-        READER_OWNER
-            .compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed)
-            .map(|_| Self { owner })
-            .map_err(|_| TtyError::ReaderBusy)
+        let owner = scheduler::current_process_id()
+            .map_or(input::TTY_READER_KERNEL_OWNER, |process_id| process_id.as_raw());
+        input::acquire_tty_reader(owner)
+            .then_some(Self { owner })
+            .ok_or(TtyError::ReaderBusy)
     }
 }
 
 impl Drop for ReaderGuard {
     fn drop(&mut self) {
-        let _ = READER_OWNER.compare_exchange(self.owner, 0, Ordering::Release, Ordering::Relaxed);
+        let _ = input::release_tty_reader(self.owner);
     }
 }
 
@@ -101,19 +95,13 @@ impl Drop for ReaderGuard {
 /// cannot run. The scheduler calls this from its process-context reaper only
 /// after the owner CPU has switched away from the task.
 pub fn release_reader_for_process(process_id: u64) {
-    if process_id == 0 || process_id == u64::MAX {
-        return;
-    }
-    if READER_OWNER
-        .compare_exchange(process_id, u64::MAX, Ordering::AcqRel, Ordering::Relaxed)
-        .is_ok()
-    {
+    if input::begin_tty_reader_cleanup(process_id) {
         // Keep the gate closed while resetting the canonical buffer. Otherwise
         // a new reader could enter between releasing the owner and this write.
         unsafe {
             (*STATE.0.get()).reset_input();
         }
-        READER_OWNER.store(0, Ordering::Release);
+        input::finish_tty_reader_cleanup();
     }
 }
 
@@ -217,9 +205,7 @@ fn reader_gate_self_test() -> bool {
     let second = ReaderGuard::acquire();
     let busy = matches!(second, Err(TtyError::ReaderBusy));
     drop(second);
-    let released = READER_OWNER
-        .compare_exchange(first.owner, 0, Ordering::AcqRel, Ordering::Relaxed)
-        .is_ok();
+    let released = input::release_tty_reader(first.owner);
     if released {
         unsafe {
             *STATE.0.get() = TtyState::new();
