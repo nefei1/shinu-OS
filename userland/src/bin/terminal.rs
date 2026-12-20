@@ -10,7 +10,7 @@ use shinu_userland::{
     graphics::Canvas,
     input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_ALT, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT},
     keyboard_layout::{self, KeyboardLayout},
-    terminal::{AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TerminalAction, TerminalEditor, TerminalStyle, TextSelection, TERMINAL_CLIPBOARD_MAX_BYTES},
+    terminal::{AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TerminalAction, TerminalEditor, TerminalScreen, TextSelection, TERMINAL_CLIPBOARD_MAX_BYTES, TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX},
     ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
     shm_grant, shm_map, shm_revoke, shm_unmap, spawn_with_stdio_v2, wait, wait_any,
     write_all, close, WindowMessage, WindowMessageKind,
@@ -102,8 +102,7 @@ fn color(index: u8, bold: bool) -> u32 {
 fn render(
     canvas: &mut Canvas,
     scrollback: &Scrollback,
-    current_line: &[u8],
-    current_length: usize,
+    screen: &TerminalScreen,
     editor: &TerminalEditor,
     selection: Option<TextSelection>,
     paste_preview: &PastePreview,
@@ -121,15 +120,19 @@ fn render(
     let palette_label = if light_palette { "LIGHT" } else { "DARK" };
     canvas.draw_text(width as i32 - 64, 8, palette_label, accent);
     canvas.draw_text(width as i32 - 20, 20, layout_label, accent);
-    let visible_rows = height.saturating_sub(78).div_ceil(10).min(DISPLAY_ROWS).max(1);
-    let visible_columns = width.saturating_sub(24).div_ceil(6).min(127);
-    for row in 0..visible_rows.saturating_sub(1) {
+    let visible_rows = height
+        .saturating_sub(78)
+        .div_ceil(10)
+        .min(TERMINAL_ROWS_MAX)
+        .max(1);
+    let visible_columns = width.saturating_sub(24).div_ceil(6).min(TERMINAL_COLUMNS_MAX);
+    let selected_range = selection.map(TextSelection::ordered);
+    for row in 0..visible_rows {
         let offset = scrollback
             .view_offset()
-            .saturating_add(visible_rows.saturating_sub(row + 2));
+            .saturating_add(visible_rows.saturating_sub(row + 1));
         let Some(cells) = scrollback.line_from_bottom(offset) else { continue; };
         let line_key = u16::MAX.saturating_sub(offset.min(u16::MAX as usize) as u16);
-        let selected_range = selection.map(TextSelection::ordered);
         for (column, cell) in cells.iter().enumerate() {
             if column >= visible_columns { break; }
             let selected = selected_range.is_some_and(|(start, end)| {
@@ -140,26 +143,36 @@ fn render(
             });
             let x = LEFT_MARGIN + column as i32 * 6;
             let y = TOP_MARGIN + row as i32 * 10;
+            if cell.style.background != 0 {
+                canvas.fill_rect(x, y, 6, 10, color(cell.style.background, false));
+            }
             if selected {
                 canvas.fill_rect(x, y, 6, 10, 0x0030_4C68);
             }
-            let mut encoded = [0u8; 4];
-            let character = cell.character.encode_utf8(&mut encoded);
-            canvas.draw_text(
-                x,
-                y,
-                character,
-                color(cell.style.foreground, cell.style.bold),
-            );
+            if cell.character != ' ' {
+                let mut encoded = [0u8; 4];
+                let character = cell.character.encode_utf8(&mut encoded);
+                canvas.draw_text(
+                    x,
+                    y,
+                    character,
+                    color(cell.style.foreground, cell.style.bold),
+                );
+            }
         }
     }
-    let live_line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
-    let live_y = height.saturating_sub(78) as i32;
-    canvas.draw_text(LEFT_MARGIN, live_y, live_line, 0x00F1_F3F5);
+    if scrollback.view_offset() == 0 {
+        let (cursor_row, cursor_column) = screen.cursor();
+        if cursor_row < visible_rows {
+            let cursor_x = LEFT_MARGIN + cursor_column as i32 * 6;
+            let cursor_y = TOP_MARGIN + cursor_row as i32 * 10;
+            canvas.fill_rect(cursor_x, cursor_y, 2, 9, accent);
+        }
+    }
     let divider_y = height.saturating_sub(48) as i32;
     canvas.fill_rect(8, divider_y, width.saturating_sub(16) as u32, 1, 0x0044_4C5A);
     let input_y = height.saturating_sub(36) as i32;
-    canvas.draw_text(LEFT_MARGIN, input_y, "> ", 0x007D_DADA);
+    canvas.draw_text(LEFT_MARGIN, input_y, "> ", accent);
     let line = editor.text();
     canvas.draw_text(LEFT_MARGIN + 12, input_y, line, foreground);
     let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
@@ -182,7 +195,6 @@ fn render(
         canvas.draw_text(16, overlay_y + 24, "Multiple lines detected", 0x00E1_E7EE);
         canvas.draw_text(16, overlay_y + 40, "Enter: one line | Ctrl+Enter: submit | Esc: cancel", 0x007D_DADA);
     }
-
 }
 
 fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
@@ -600,62 +612,23 @@ fn resize_window(
     Ok(())
 }
 
-fn push_character(line: &mut [u8; 1024], length: &mut usize, character: char) {
-    let mut encoded = [0u8; 4];
-    let bytes = character.encode_utf8(&mut encoded).as_bytes();
-    if let Some(end) = length.checked_add(bytes.len()).filter(|end| *end <= line.len()) {
-        line[*length..end].copy_from_slice(bytes);
-        *length = end;
-    }
-}
-
-fn pop_character(line: &[u8; 1024], length: &mut usize) {
-    if *length == 0 { return; }
-    if let Ok(text) = core::str::from_utf8(&line[..*length]) {
-        *length = text.char_indices().last().map_or(0, |(index, _)| index);
-    } else {
-        *length -= 1;
-    }
-}
-
 fn feed_output(
     bytes: &[u8],
     parser: &mut AnsiParser,
+    screen: &mut TerminalScreen,
     scrollback: &mut Scrollback,
-    line: &mut [u8; 1024],
-    line_length: &mut usize,
 ) {
     for byte in bytes {
         let Some(action) = parser.push(*byte) else { continue; };
         match action {
-            TerminalAction::Print(character) => push_character(line, line_length, character),
-            TerminalAction::NewLine => {
-                if let Ok(text) = core::str::from_utf8(&line[..*line_length]) {
-                    scrollback.push_line(text, parser.style());
-                }
-                line.fill(0);
-                *line_length = 0;
-            }
-            TerminalAction::CarriageReturn => {
-                line.fill(0);
-                *line_length = 0;
-            }
-            TerminalAction::Backspace => pop_character(line, line_length),
-            TerminalAction::ClearScreen => {
-                if let Ok(replacement) = Scrollback::new() {
-                    *scrollback = replacement;
-                }
-                line.fill(0);
-                *line_length = 0;
-            }
-            TerminalAction::MoveCursor { .. } => {}
-            TerminalAction::EraseLine(mode) => {
-                if mode == 2 {
-                    line.fill(0);
-                    *line_length = 0;
-                }
-            }
-            TerminalAction::Style(_style) => {}
+            TerminalAction::Print(character) => screen.print(character, parser.style(), scrollback),
+            TerminalAction::NewLine => screen.line_feed(scrollback),
+            TerminalAction::CarriageReturn => screen.carriage_return(),
+            TerminalAction::Backspace => screen.backspace(scrollback),
+            TerminalAction::ClearScreen => screen.clear(scrollback),
+            TerminalAction::MoveCursor { row, column } => screen.move_cursor(row, column),
+            TerminalAction::EraseLine(mode) => screen.erase_line(mode, scrollback),
+            TerminalAction::Style(_) => {}
         }
     }
 }
