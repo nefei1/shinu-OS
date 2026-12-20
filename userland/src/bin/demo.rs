@@ -23,6 +23,9 @@ struct Window {
     sequence: u64,
     local_handle: u64,
     shared_base: u64,
+    width: u32,
+    height: u32,
+    buffer_generation: u64,
 }
 
 fn message_bytes(message: &WindowMessage) -> &[u8] {
@@ -81,7 +84,7 @@ fn render(canvas: &mut Canvas, shared_base: u64, focused: bool, input_count: u64
     canvas.draw_text(20, 92, "Desktop compositor demo", 0x007D_DADA);
     canvas.draw_text(20, 122, "This window has its own PID", 0x00E1_E7EE);
     canvas.draw_text(20, 146, "and a private shared frame buffer.", 0x00E1_E7EE);
-    canvas.draw_text(20, 184, "Input events received:", 0x00A9_B8C8);
+    canvas.draw_text(20, 148, "Input events received:", 0x00A9_B8C8);
     let mut number = [0u8; 20];
     let mut value = input_count;
     let mut cursor = number.len();
@@ -92,10 +95,10 @@ fn render(canvas: &mut Canvas, shared_base: u64, focused: bool, input_count: u64
         if value == 0 { break; }
     }
     let count = core::str::from_utf8(&number[cursor..]).unwrap_or("0");
-    canvas.draw_text(176, 184, count, 0x00FFFFFF);
+    canvas.draw_text(176, 148, count, 0x00FFFFFF);
     canvas.draw_text(
         20,
-        212,
+        176,
         if focused { "FOCUSED - press keys" } else { "Background window" },
         if focused { 0x008B_DD8E } else { 0x00A9_B8C8 },
     );
@@ -103,7 +106,7 @@ fn render(canvas: &mut Canvas, shared_base: u64, focused: bool, input_count: u64
         core::ptr::copy_nonoverlapping(
             canvas.pixels().as_ptr(),
             shared_base as *mut u32,
-            WIDTH * HEIGHT,
+            canvas.width() * canvas.height(),
         );
     }
 }
@@ -119,12 +122,107 @@ fn send_present(window: &mut Window) -> i64 {
     message.sequence = next;
     message.payload[0..4].copy_from_slice(&0u32.to_le_bytes());
     message.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
-    message.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
-    message.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
-    message.payload[16..24].copy_from_slice(&BUFFER_GENERATION.to_le_bytes());
+    message.payload[8..12].copy_from_slice(&window.width.to_le_bytes());
+    message.payload[12..16].copy_from_slice(&window.height.to_le_bytes());
+    message.payload[16..24].copy_from_slice(&window.buffer_generation.to_le_bytes());
     let result = ipc_send(window.server_pid, message_bytes(&message));
     if result >= 0 { window.sequence = next; }
     result
+}
+
+fn resize_window(window: &mut Window, canvas: &mut Canvas, width: u32, height: u32, focused: bool, input_count: u64) -> Result<(), i64> {
+    if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
+        || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
+    {
+        return Err(-22);
+    }
+    let pixel_count = (width as usize).checked_mul(height as usize).ok_or(-75i64)?;
+    let byte_count = pixel_count.checked_mul(4).ok_or(-75i64)?;
+    if byte_count > 4 * 1024 * 1024 { return Err(-12); }
+    let next_generation = window.buffer_generation.checked_add(1).ok_or(-75i64)?;
+    let next_sequence = window.sequence.checked_add(1).ok_or(-75i64)?;
+    let handle = shm_create(byte_count);
+    if handle < 0 { return Err(handle); }
+    let handle = handle as u64;
+    let mut base = 0u64;
+    let mut mapped_size = 0u64;
+    if shm_map(handle, &mut base, &mut mapped_size) < 0 || base == 0 || mapped_size < byte_count as u64 {
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return Err(-12);
+    }
+    let grant = shm_grant(window.server_pid, handle, SHM_RIGHT_READ);
+    if grant <= 0 {
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return Err(grant);
+    }
+    let mut replacement = match Canvas::new(width as usize, height as usize, 4 * 1024 * 1024) {
+        Ok(canvas) => canvas,
+        Err(error) => {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(error);
+        }
+    };
+    render(&mut replacement, base, focused, input_count);
+    let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
+    ack.window_id = window.id;
+    ack.generation = window.generation;
+    ack.sequence = next_sequence;
+    ack.payload[0..8].copy_from_slice(&(grant as u64).to_le_bytes());
+    ack.payload[8..16].copy_from_slice(&next_generation.to_le_bytes());
+    ack.payload[16..20].copy_from_slice(&width.to_le_bytes());
+    ack.payload[20..24].copy_from_slice(&height.to_le_bytes());
+    if ipc_send(window.server_pid, message_bytes(&ack)) < 0 {
+        let _ = shm_revoke(handle);
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return Err(-5);
+    }
+    loop {
+        let mut bytes = [0u8; 64];
+        let mut sender = 0u64;
+        let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
+        if received < 0 {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(received);
+        }
+        if sender != window.server_pid || received as usize != 64 { continue; }
+        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && response.window_id == window.id
+            && response.generation == window.generation
+            && response.sequence == next_sequence
+        {
+            break;
+        }
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && response.sequence == 0
+        {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(-22);
+        }
+    }
+    let old_handle = window.local_handle;
+    window.local_handle = handle;
+    window.shared_base = base;
+    window.width = width;
+    window.height = height;
+    window.buffer_generation = next_generation;
+    window.sequence = next_sequence;
+    *canvas = replacement;
+    let _ = shm_revoke(old_handle);
+    let _ = shm_unmap(old_handle);
+    let _ = shm_close(old_handle);
+    Ok(())
 }
 
 fn close_window(window: &Window) {
