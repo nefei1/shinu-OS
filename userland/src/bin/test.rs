@@ -2122,6 +2122,37 @@ fn pipe_producer() -> i64 {
     0
 }
 
+fn pipe_stdin_line() -> i64 {
+    const EXPECTED: &[u8] = b"desk03_pipeline_stdin_ok";
+    let mut line = [0u8; 64];
+    let mut length = 0usize;
+    loop {
+        let mut chunk = [0u8; 32];
+        let count = shinu_userland::read(shinu_userland::STDIN, &mut chunk);
+        if count <= 0 {
+            return if count < 0 { count } else { 211 };
+        }
+        for byte in chunk[..count as usize].iter().copied() {
+            if byte == b'\n' {
+                if &line[..length] != EXPECTED {
+                    return 212;
+                }
+                let marker = b"SHINU_DESK03_PIPELINE_STDIN_OK\n";
+                return if write_all(STDOUT, marker) == marker.len() as i64 {
+                    0
+                } else {
+                    213
+                };
+            }
+            if length == line.len() {
+                return 214;
+            }
+            line[length] = byte;
+            length += 1;
+        }
+    }
+}
+
 fn pipe_copy() -> i64 {
     let mut buffer = [0u8; 256];
     loop {
@@ -4528,6 +4559,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"tlb-timeout-selftest") {
             return run_tlb_ack_timeout_self_test();
         }
+        if argument_equals(arguments[1], b"pipe-stdin-line") { return pipe_stdin_line(); }
         if argument_equals(arguments[1], b"pipe-producer") { return pipe_producer(); }
         if argument_equals(arguments[1], b"pipe-copy") { return pipe_copy(); }
         if argument_equals(arguments[1], b"pipe-consumer") { return pipe_consumer(); }

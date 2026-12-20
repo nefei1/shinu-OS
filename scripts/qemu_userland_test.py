@@ -636,6 +636,12 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
 
+        type_text(stream, "test pipe-stdin-line | test pipe-copy")
+        press_key(stream, "ret")
+        type_text(stream, "desk03_pipeline_stdin_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_OK",), args.timeout)
+
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test process-abi-selftest")
         press_key(stream, "ret")
@@ -1178,6 +1184,11 @@ def main() -> int:
         type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",), args.timeout)
+        type_text(stream, "test pipe-stdin-line | test pipe-copy")
+        press_key(stream, "ret")
+        type_text(stream, "desk03_pipeline_stdin_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK",), args.timeout)
 
         qmp_command(
             stream,

@@ -917,6 +917,7 @@ fn execute_pipeline(
     argument_counts: &[usize; runtime::MAX_PIPE_COMMANDS],
     command_count: usize,
     path: &mut [u8; PATH_CAPACITY],
+    terminal_managed_input: bool,
 ) -> i64 {
     for stage in 0..command_count {
         if is_builtin_command(arguments[stage][0]) {
@@ -990,7 +991,23 @@ fn execute_pipeline(
         } else { None };
     }
 
-    wait_for_pipeline_children(&process_ids, started, command_count - 1, true)
+    if !terminal_managed_input {
+        let focus_result = runtime::input::set_focus(process_ids[0]);
+        if focus_result < 0 && focus_result != -3 {
+            write_error(b"sh: could not transfer input focus (errno ");
+            write_signed(focus_result);
+            write_error(b")\n");
+        }
+    }
+
+    let final_status = wait_for_pipeline_children(&process_ids, started, command_count - 1, true);
+    if !terminal_managed_input {
+        let shell_pid = runtime::getpid();
+        if shell_pid > 0 {
+            let _ = runtime::input::set_focus(shell_pid as u64);
+        }
+    }
+    final_status
 }
 
 fn execute_external(
@@ -1054,7 +1071,7 @@ fn execute_external(
     // A graphical terminal keeps focus in its window server and routes input by pipe.
     if !terminal_managed_input {
         let focus_result = runtime::input::set_focus(process_id as u64);
-        if focus_result < 0 {
+        if focus_result < 0 && focus_result != -3 {
             write_error(b"sh: could not transfer input focus (errno ");
             write_signed(focus_result);
             write_error(b")\n");
@@ -1654,6 +1671,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
                 argument_counts,
                 command_count,
                 path,
+                terminal_managed_input,
             );
             continue;
         }
