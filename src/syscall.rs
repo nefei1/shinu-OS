@@ -838,6 +838,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
         }
         process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
         process::ProcessError::Scheduler(SchedulerError::DisplayServiceBusy) => ERROR_BUSY,
+        process::ProcessError::Scheduler(SchedulerError::SessionClosed) => ERROR_BUSY,
         process::ProcessError::Scheduler(SchedulerError::InvalidPipeDescriptor) => ERROR_BAD_FILE_DESCRIPTOR,
         process::ProcessError::Scheduler(SchedulerError::PipeDirectionMismatch) => ERROR_INVALID_ARGUMENT,
         process::ProcessError::Scheduler(SchedulerError::PipeInvariant) => ERROR_IO,
