@@ -76,6 +76,12 @@ fn send_create(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> {
             continue;
         }
         let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if ack.header_valid() && ack.kind != WindowMessageKind::FrameAck as u16 {
+            let mut poll = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
+            poll.window_id = ack.window_id;
+            poll.generation = ack.generation;
+            let _ = ipc_send(server_pid, message_bytes(&poll));
+        }
         if ack.header_valid()
             && ack.kind == WindowMessageKind::FrameAck as u16
             && ack.window_id != 0
@@ -377,6 +383,7 @@ fn send_clipboard_set(
             break;
         }
     }
+    poll_frame_ack(window);
     let _ = shm_revoke(handle);
     let _ = shm_unmap(handle);
     let _ = shm_close(handle);
@@ -423,6 +430,7 @@ fn request_clipboard(
         {
             continue;
         }
+        poll_frame_ack(window);
         let token = u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]));
         let length = u32::from_le_bytes(response.payload[8..12].try_into().unwrap_or([0; 4])) as usize;
         if token == 0 || length == 0 {
@@ -591,6 +599,19 @@ fn resize_window(
         }
         if sender != window.server_pid || received as usize != 64 { continue; }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if response.header_valid()
+            && response.kind != WindowMessageKind::FrameAck as u16
+        {
+            poll_frame_ack(window);
+            continue;
+        }
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && response.sequence != next_sequence
+        {
+            poll_frame_ack(window);
+            continue;
+        }
         if response.header_valid()
             && response.kind == WindowMessageKind::FrameAck as u16
             && response.window_id == window.id
