@@ -3,8 +3,8 @@ use core::arch::asm;
 
 use crate::{
     block::{BlockError, SECTOR_SIZE},
-    clock, cpu, interrupts, memory, pci, scheduler, serial_write,
-    serial_write_u64, terminal, tty, vfs, virtio_blk,
+    clock, cpu, interrupts, memory, pci, scheduler, serial_write, serial_write_u64, terminal, tty,
+    vfs, virtio_blk,
 };
 
 const INPUT_CAPACITY: usize = tty::LINE_CAPACITY;
