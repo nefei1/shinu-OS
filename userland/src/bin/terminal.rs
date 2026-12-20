@@ -208,7 +208,7 @@ fn send_resize_failure(window: &Window) {
 fn selected_text(scrollback: &Scrollback, selection: TextSelection) -> Result<Vec<u8>, i64> {
     let ((start_line, start_column), (end_line, end_column)) = selection.ordered();
     let mut output = Vec::new();
-    output.try_reserve_exact(TERMINAL_CLIPBOARD_MAX_BYTES.min(4096)).map_err(|_| -12i64)?;
+    output.try_reserve_exact(TERMINAL_CLIPBOARD_MAX_BYTES).map_err(|_| -12i64)?;
     let mut line_key = start_line;
     loop {
         let offset = u16::MAX.saturating_sub(line_key) as usize;
