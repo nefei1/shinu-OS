@@ -927,11 +927,17 @@ fn run(server_pid: u64) -> i64 {
                             && event.modifiers & INPUT_MODIFIER_SHIFT != 0
                             && key == InputKeyCode::C
                         {
-                            if let Some(active) = selection {
-                                if !active.is_empty() {
-                                    if let Ok(text) = selected_text(&scrollback, active) {
-                                        let _ = send_clipboard_set(&mut window, &text);
-                                    }
+                            let copied = if let Some(active) = selection.filter(|active| !active.is_empty()) {
+                                selected_text(&scrollback, active)
+                            } else {
+                                let mut text = Vec::new();
+                                text.extend_from_slice(editor.text().as_bytes());
+                                Ok(text)
+                            };
+                            if let Ok(text) = copied {
+                                if send_clipboard_set(&mut window, &text) == 0 {
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_SET_OK\n");
                                 }
                             }
                             continue;
@@ -941,10 +947,12 @@ fn run(server_pid: u64) -> i64 {
                             && key == InputKeyCode::V
                         {
                             if let Ok(text) = request_clipboard(&mut window) {
-                                if paste_preview.begin(&text).is_ok()
-                                    && paste_preview.decision() == PasteDecision::InsertAsOneLine
-                                {
-                                    let _ = editor.insert_paste_as_one_line(paste_preview.text());
+                                if paste_preview.begin(&text).is_ok() {
+                                    if paste_preview.decision() == PasteDecision::InsertAsOneLine {
+                                        let _ = editor.insert_paste_as_one_line(paste_preview.text());
+                                    }
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_PASTE_OK\n");
                                 }
                             }
                             render(
