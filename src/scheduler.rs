@@ -85,6 +85,12 @@ pub const MAX_PROCESS_ARGUMENTS: usize = 16;
 pub const MAX_PROCESS_ARGUMENT_LENGTH: usize = 255;
 pub const MAX_PROCESS_ARGUMENT_BYTES: usize = 1024;
 
+pub const WAIT_ANY_INPUT: u64 = 1 << 0;
+pub const WAIT_ANY_IPC: u64 = 1 << 1;
+pub const WAIT_ANY_PIPE_READ: u64 = 1 << 2;
+pub const WAIT_ANY_CHILD: u64 = 1 << 3;
+pub const WAIT_ANY_ALL: u64 = WAIT_ANY_INPUT | WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD;
+
 static NEXT_PROCESS_ID: AtomicU64 = AtomicU64::new(1);
 
 pub type ThreadEntry = extern "C" fn(usize);
@@ -104,6 +110,7 @@ enum TaskState {
     WaitingIpc,
     WaitingPipeRead,
     WaitingPipeWrite,
+    WaitingAny,
     Terminated,
 }
 
@@ -212,6 +219,7 @@ struct Task {
     input_wait_predicate: Option<fn(u64) -> bool>,
     input_wait_context: u64,
     waiting_pipe: Option<crate::pipe_abi::PipeIdentity>,
+    wait_any_mask: u64,
     stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_at_eof: bool,
@@ -257,6 +265,7 @@ impl Task {
             input_wait_predicate: None,
             input_wait_context: 0,
             waiting_pipe: None,
+            wait_any_mask: 0,
             stdin_pipe: None,
             stdout_pipe: None,
             stdin_at_eof: false,
@@ -734,6 +743,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.wake_at_tick = 0;
     task.waiting_for = None;
     task.waiting_pipe = None;
+    task.wait_any_mask = 0;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
     task.stdin_at_eof = false;
@@ -917,6 +927,7 @@ fn prepare_user_task(
     task.wake_at_tick = 0;
     task.waiting_for = None;
     task.waiting_pipe = None;
+    task.wait_any_mask = 0;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
     task.stdin_at_eof = false;
@@ -940,7 +951,9 @@ fn prepare_user_task(
 fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::PipeIdentity) {
     for task in state.tasks.iter_mut().take(state.task_count) {
         if task.waiting_pipe == Some(identity)
-            && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
+            && (matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
+                || (task.state == TaskState::WaitingAny
+                    && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0))
         {
             task.state = TaskState::Ready;
             if task.owner_cpu != current_cpu_index() {
@@ -1484,6 +1497,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                             TaskState::WaitingPower => 6, TaskState::Terminated => 7,
                             TaskState::WaitingInput => 8, TaskState::WaitingPipeRead => 9,
                             TaskState::WaitingPipeWrite => 10,
+                            TaskState::WaitingAny => 11,
                         });
                         crate::serial_write_raw(b" parent_waiter=");
                         crate::serial_write_u64_raw(state.tasks[parent_id.slot].waiting_for.map_or(usize::MAX, |id| id.slot) as u64);
@@ -1496,6 +1510,13 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                     && state.tasks[parent_id.slot].generation == parent_id.generation
                     && state.tasks[parent_id.slot].waiting_for == Some(exiting_id)
                     && state.tasks[parent_id.slot].state == TaskState::Waiting
+                {
+                    state.tasks[parent_id.slot].state = TaskState::Ready;
+                    parent_cpu_to_wake = Some(state.tasks[parent_id.slot].owner_cpu);
+                } else if parent_id.slot < state.task_count
+                    && state.tasks[parent_id.slot].generation == parent_id.generation
+                    && state.tasks[parent_id.slot].state == TaskState::WaitingAny
+                    && state.tasks[parent_id.slot].wait_any_mask & WAIT_ANY_CHILD != 0
                 {
                     state.tasks[parent_id.slot].state = TaskState::Ready;
                     parent_cpu_to_wake = Some(state.tasks[parent_id.slot].owner_cpu);
@@ -1928,6 +1949,25 @@ pub fn wait_for_input(
     }
 }
 
+fn wake_wait_any_tasks(
+    state: &mut SchedulerState,
+    source: u64,
+    pipe: Option<crate::pipe_abi::PipeIdentity>,
+) {
+    for task in state.tasks.iter_mut().take(state.task_count) {
+        if task.state != TaskState::WaitingAny || task.wait_any_mask & source == 0 {
+            continue;
+        }
+        if source == WAIT_ANY_PIPE_READ && task.waiting_pipe != pipe {
+            continue;
+        }
+        task.state = TaskState::Ready;
+        if task.owner_cpu != current_cpu_index() {
+            let _ = crate::smp::send_reschedule_ipi(task.owner_cpu);
+        }
+    }
+}
+
 /// Announces a keyboard, pointer, or focus transition to blocked input readers.
 ///
 /// The producer publishes the event before calling this method. IRQ callers
@@ -1950,7 +1990,9 @@ pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
     if state.active {
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.waiting_pipe == Some(identity)
-                && matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
+                && (matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
+                    || (task.state == TaskState::WaitingAny
+                        && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0))
             {
                 task.state = TaskState::Ready;
                 if task.owner_cpu != current_cpu_index() {
@@ -4559,7 +4601,10 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
                             Err(IpcError::InvalidMessage)
                         }
                         Ok(()) => {
-                            if target.state == TaskState::WaitingIpc {
+                            if target.state == TaskState::WaitingIpc
+                                || (target.state == TaskState::WaitingAny
+                                    && target.wait_any_mask & WAIT_ANY_IPC != 0)
+                            {
                                 target.state = TaskState::Ready;
                                 let owner = target.owner_cpu;
                                 if owner != current_cpu_index() {
@@ -4687,6 +4732,153 @@ pub fn consume_current_ipc() -> Result<Option<Message>, IpcError> {
         unsafe { asm!("sti", options(nostack)); }
     }
     result
+}
+
+/// Atomically waits for one or more independent event sources.
+///
+/// The caller rechecks its nonblocking input/IPC/pipe operations after wakeup.
+/// Event producers only mark the task runnable; no callback enters userland.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WaitAnyError {
+    SchedulerInactive,
+    InvalidCurrentTask,
+    NotUserTask,
+    InvalidMask,
+    InvalidPipeDescriptor,
+}
+
+fn wait_any_ready_mask(
+    state: &SchedulerState,
+    current: usize,
+    mask: u64,
+    pipe: Option<crate::pipe_abi::PipeIdentity>,
+) -> u64 {
+    let task = &state.tasks[current];
+    let mut ready = 0;
+    if mask & WAIT_ANY_INPUT != 0 && crate::input::read_ready(task.process_id) {
+        ready |= WAIT_ANY_INPUT;
+    }
+    if mask & WAIT_ANY_IPC != 0 && !task.mailbox.is_empty() {
+        ready |= WAIT_ANY_IPC;
+    }
+    if mask & WAIT_ANY_PIPE_READ != 0
+        && pipe.is_some_and(|identity| crate::pipes::read_ready(identity, 1))
+    {
+        ready |= WAIT_ANY_PIPE_READ;
+    }
+    if mask & WAIT_ANY_CHILD != 0 {
+        let parent = TaskId {
+            slot: current,
+            generation: task.generation,
+        };
+        if state.tasks.iter().take(state.task_count).any(|child| {
+            child.user_mode
+                && child.process_id != 0
+                && child.parent == Some(parent)
+                && child.state == TaskState::Terminated
+                && !child.completion_consumed
+        }) {
+            ready |= WAIT_ANY_CHILD;
+        }
+    }
+    ready
+}
+
+/// Waits until input, IPC, a readable pipe, or a child completion is available.
+/// `pipe_descriptor` is required only when WAIT_ANY_PIPE_READ is selected.
+pub fn wait_any(mask: u64, pipe_descriptor: u64) -> Result<u64, WaitAnyError> {
+    if mask == 0 || mask & !WAIT_ANY_ALL != 0 {
+        return Err(WaitAnyError::InvalidMask);
+    }
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+
+    let setup = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_tasks[current_cpu_index()];
+        if !state.active {
+            Err(WaitAnyError::SchedulerInactive)
+        } else if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+            Err(WaitAnyError::InvalidCurrentTask)
+        } else if !state.tasks[current].user_mode || state.tasks[current].process_id == 0 {
+            Err(WaitAnyError::NotUserTask)
+        } else {
+            let pipe = if mask & WAIT_ANY_PIPE_READ != 0 {
+                let slot = usize::try_from(pipe_descriptor)
+                    .ok()
+                    .and_then(|fd| fd.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+                    .filter(|&fd| fd < MAX_USER_FILES)
+                    .ok_or(WaitAnyError::InvalidPipeDescriptor);
+                match slot {
+                    Err(error) => return Err(error),
+                    Ok(slot) => match state.tasks[current].user_files[slot].as_ref() {
+                        Some(UserDescriptor::PipeRead(identity)) => Some(*identity),
+                        _ => return Err(WaitAnyError::InvalidPipeDescriptor),
+                    },
+                }
+            } else {
+                None
+            };
+            let ready = wait_any_ready_mask(state, current, mask, pipe);
+            if ready != 0 {
+                Ok((current, pipe, Some(ready)))
+            } else {
+                state.tasks[current].waiting_pipe = pipe;
+                state.tasks[current].wait_any_mask = mask;
+                state.tasks[current].state = TaskState::WaitingAny;
+                Ok((current, pipe, None))
+            }
+        }
+    };
+
+    let (current, pipe, immediate) = match setup {
+        Err(error) => {
+            if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+            return Err(error);
+        }
+        Ok((current, pipe, Some(ready))) => {
+            if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+            return Ok(ready);
+        }
+        Ok((current, pipe, None)) => (current, pipe, None),
+    };
+    let _ = immediate;
+
+    let mut lock_suspended = crate::kernel_lock::suspend_current();
+    if !lock_suspended { crate::halt(); }
+    loop {
+        unsafe { asm!("sti", "hlt", options(nostack)); }
+        unsafe { asm!("cli", options(nostack)); }
+        if crate::kernel_lock::resume_current(lock_suspended).is_err() {
+            crate::halt();
+        }
+        let ready = {
+            let state = unsafe { &mut *SCHEDULER.0.get() };
+            if state.current_tasks[current_cpu_index()] == current
+                && state.tasks[current].state == TaskState::Running
+            {
+                let ready = wait_any_ready_mask(state, current, mask, pipe);
+                if ready != 0 {
+                    state.tasks[current].wait_any_mask = 0;
+                    state.tasks[current].waiting_pipe = None;
+                    Some(ready)
+                } else {
+                    state.tasks[current].state = TaskState::WaitingAny;
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(ready) = ready {
+            if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+            return Ok(ready);
+        }
+        lock_suspended = crate::kernel_lock::suspend_current();
+        if !lock_suspended { crate::halt(); }
+    }
 }
 
 /// Resets the IPC wait self-test counter before a userland integration run.
@@ -5245,6 +5437,7 @@ pub fn task_snapshot() -> ([TaskSnapshotRecord; MAX_TASKS], usize) {
                 | TaskState::WaitingIpc
                 | TaskState::WaitingPipeRead
                 | TaskState::WaitingPipeWrite
+                | TaskState::WaitingAny
                 | TaskState::WaitingPower
                 | TaskState::Empty => TaskSnapshotState::Blocked,
             }
@@ -5324,7 +5517,8 @@ pub fn task_counts() -> (usize, usize, usize) {
             | TaskState::WaitingInput
             | TaskState::WaitingIpc
             | TaskState::WaitingPipeRead
-            | TaskState::WaitingPipeWrite => {
+            | TaskState::WaitingPipeWrite
+            | TaskState::WaitingAny => {
                 active += 1;
             }
         }
@@ -5483,6 +5677,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     if INPUT_PENDING.swap(false, Ordering::AcqRel) {
+        wake_wait_any_tasks(state, WAIT_ANY_INPUT, None);
         for task in state.tasks.iter_mut().take(state.task_count) {
             if task.state == TaskState::WaitingInput
                 && task.input_wait_predicate
