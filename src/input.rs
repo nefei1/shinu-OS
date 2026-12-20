@@ -364,9 +364,8 @@ pub const fn bsp_irq_destination(local_apic_id: u8) -> u32 {
 }
 
 fn tty_reader_accepts_focus_owner(reader_owner: u64, focus_owner: u64) -> bool {
-    reader_owner != 0
-        && reader_owner != TTY_READER_CLEANUP_OWNER
-        && (focus_owner == 0 || reader_owner == focus_owner)
+    reader_owner != TTY_READER_CLEANUP_OWNER
+        && (focus_owner == 0 || (reader_owner != 0 && reader_owner == focus_owner))
 }
 
 /// Claims the single canonical TTY reader slot for a process or kernel reader.
@@ -868,7 +867,8 @@ mod tests {
 
     #[test]
     fn canonical_tty_reader_receives_only_its_focused_input() {
-        assert!(!tty_reader_accepts_focus_owner(0, 0));
+        assert!(tty_reader_accepts_focus_owner(0, 0));
+        assert!(!tty_reader_accepts_focus_owner(0, 41));
         assert!(tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 0));
         assert!(!tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 41));
         assert!(tty_reader_accepts_focus_owner(41, 0));
