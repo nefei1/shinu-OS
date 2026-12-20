@@ -196,6 +196,10 @@ pub const MAX_PIPE_COMMANDS: usize = pipe_abi::MAX_PIPE_COMMANDS;
 pub const MAX_ARGUMENT_LENGTH: usize = 255;
 pub const IPC_MAX_MESSAGE_LENGTH: usize = 64;
 pub const IPC_RECEIVE_NONBLOCK: u64 = 1;
+pub const WAIT_ANY_INPUT: u64 = 1 << 0;
+pub const WAIT_ANY_IPC: u64 = 1 << 1;
+pub const WAIT_ANY_PIPE_READ: u64 = 1 << 2;
+pub const WAIT_ANY_CHILD: u64 = 1 << 3;
 pub const SHM_MAX_OBJECT_SIZE: usize = 16 * 1024 * 1024;
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
@@ -769,6 +773,19 @@ pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) 
         sender_address,
         flags,
     )
+}
+
+/// Parks until one selected event source becomes ready. For
+/// WAIT_ANY_PIPE_READ, pass the readable pipe descriptor; otherwise pass zero.
+pub fn wait_any(mask: u64, pipe_descriptor: Option<u64>) -> i64 {
+    if mask == 0
+        || mask & !(WAIT_ANY_INPUT | WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD) != 0
+        || (mask & WAIT_ANY_PIPE_READ != 0 && pipe_descriptor.is_none())
+        || (mask & WAIT_ANY_PIPE_READ == 0 && pipe_descriptor.is_some())
+    {
+        return -22;
+    }
+    syscall4(51, mask, pipe_descriptor.unwrap_or(0), 0, 0)
 }
 
 /// Creates a zero-initialized shared-memory object and returns a local handle.
