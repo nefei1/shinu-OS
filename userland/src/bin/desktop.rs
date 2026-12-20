@@ -529,6 +529,7 @@ fn handle_message(
             Err(_) => (0, &[][..]),
         };
         let mut token = 0u64;
+        let mut retained_handle = None;
         if !text.is_empty() {
             let handle = shm_create(text.len());
             if handle > 0 {
@@ -542,13 +543,18 @@ fn handle_message(
                     unsafe {
                         core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len());
                     }
+                    let _ = shm_unmap(handle);
                     let grant = shm_grant(sender, handle, SHM_RIGHT_READ);
                     if grant > 0 {
                         token = grant as u64;
+                        retained_handle = Some(handle);
+                    } else {
+                        let _ = shm_close(handle);
                     }
+                } else {
                     let _ = shm_unmap(handle);
+                    let _ = shm_close(handle);
                 }
-                let _ = shm_close(handle);
             }
         }
         let mut data = WindowMessage::empty(WindowMessageKind::ClipboardData);
@@ -558,19 +564,8 @@ fn handle_message(
         data.payload[0..8].copy_from_slice(&token.to_le_bytes());
         data.payload[8..12].copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
         data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
-        send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, None);
+        send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, retained_handle);
         return true;
-    }
-
-    if message.kind == WindowMessageKind::Close as u16 {
-        let Some(closed) = clients[slot].take() else {
-            return false;
-        };
-        let _ = manager.close_owned(sender, closed.id);
-        let _ = shm_unmap(closed.shared_handle);
-        let _ = shm_close(closed.shared_handle);
-        send_ack(sender, closed.id, message.sequence);
-        return render(manager, surface, cursor);
     }
     false
 }
@@ -640,6 +635,12 @@ fn cleanup_process(
     for slot in 0..clients.len() {
         if clients[slot].is_some_and(|client| client.process_id == process_id) {
             if let Some(client) = clients[slot].take() {
+                if let Some(reply) = client.pending_clipboard_reply {
+                    if let Some(handle) = reply.close_handle {
+                        let _ = shm_revoke(handle);
+                        let _ = shm_close(handle);
+                    }
+                }
                 let _ = manager.close_owned(process_id, client.id);
                 let _ = shm_unmap(client.shared_handle);
                 let _ = shm_close(client.shared_handle);
