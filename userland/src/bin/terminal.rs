@@ -1104,6 +1104,40 @@ fn run(server_pid: u64) -> i64 {
                     }
                     if event.key_code <= 99 {
                         let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
+                        #[cfg(feature = "qemu-self-test")]
+                        if key == InputKeyCode::M
+                            && event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                            && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                        {
+                            let payload = b"echo desk03_paste_one\necho desk03_paste_two";
+                            if send_clipboard_set(
+                                &mut window,
+                                payload,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            ) >= 0
+                            {
+                                if let Ok(text) = request_clipboard(
+                                    &mut window,
+                                    &canvas,
+                                    &mut frame_pending,
+                                    &mut frame_dirty,
+                                ) {
+                                    if paste_preview.begin(&text).is_ok()
+                                        && paste_preview.decision() == PasteDecision::PendingReview
+                                    {
+                                        let _ = write_all(
+                                            shinu_userland::STDERR,
+                                            b"SHINU_DESK03_MULTILINE_PREVIEW_OK\n",
+                                        );
+                                    }
+                                }
+                            }
+                            render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            continue;
+                        }
                         if key == InputKeyCode::Escape && context_menu.is_some() {
                             context_menu = None;
                             render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
@@ -1113,6 +1147,11 @@ fn run(server_pid: u64) -> i64 {
                         if paste_preview.decision() == PasteDecision::PendingReview {
                             if key == InputKeyCode::Escape {
                                 let _ = paste_preview.decide(PasteDecision::Cancelled);
+                                #[cfg(feature = "qemu-self-test")]
+                                let _ = write_all(
+                                    shinu_userland::STDERR,
+                                    b"SHINU_DESK03_MULTILINE_CANCEL_OK\n",
+                                );
                             } else if key == InputKeyCode::Enter
                                 && event.modifiers & INPUT_MODIFIER_CONTROL != 0
                             {
