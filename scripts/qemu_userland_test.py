@@ -966,13 +966,14 @@ def main() -> int:
             press_key(stream, "ret")
             wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
             extra_pids.append(last_background_pid(args.log))
-        type_text(stream, "wait")
-        press_key(stream, "ret")
-        wait_for_log(
-            args.log,
-            tuple(f"PID {pid} exit status: 37" for pid in extra_pids),
-            args.timeout,
-        )
+        for extra_pid in extra_pids:
+            type_text(stream, f"wait {extra_pid}")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                (f"PID {extra_pid} exit status: 37",),
+                args.timeout,
+            )
 
         background_count = args.log.read_text(errors="replace").count("background PID:")
         type_text(stream, "test background-stdin &")

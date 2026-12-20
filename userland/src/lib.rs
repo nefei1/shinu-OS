@@ -27,9 +27,16 @@ mod temporary_file_abi;
 mod display_abi;
 #[path = "../../abi/input.rs"]
 mod input_abi;
+#[path = "../../abi/window.rs"]
+mod window_abi;
+
+pub use window_abi::{WindowId, WindowMessage, WindowMessageKind, WindowRect};
 
 pub mod graphics;
 pub mod input;
+pub mod keyboard_layout;
+pub mod window;
+pub use window::{WindowId, WindowManager, WindowRect};
 pub use display_abi::DisplayInfo;
 pub use shell_pipeline_abi::{
     split as split_pipeline, split_background, SplitError as PipelineSplitError,

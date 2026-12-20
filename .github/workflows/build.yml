@@ -262,6 +262,9 @@ jobs:
       - name: Test process supervision ABI layouts and validation
         run: cargo +nightly-2026-06-07 test --manifest-path tools/process-abi-tests/Cargo.toml
 
+      - name: Test bounded userland window manager and compositor
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
+
       - name: Test CI change classification
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py' -v
 
