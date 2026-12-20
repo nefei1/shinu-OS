@@ -22,6 +22,7 @@ const AP_QUIESCENCE_TIMEOUT_TICKS: u64 = 300;
 const AP_RELEASE_TIMEOUT_TICKS: u64 = 300;
 #[cfg(feature = "smp-test-hooks")]
 const AP_SAFE_POINT_TEST_TIMEOUT_TICKS: u64 = 1_000;
+#[cfg(feature = "smp-test-hooks")]
 const AP_LOCK_TEST_HOLD_TIMEOUT_TICKS: u64 = AP_SAFE_POINT_TEST_TIMEOUT_TICKS * 4;
 const RESULT_POLL_TICKS: u64 = 10;
 const RESULT_HANDOFF_TIMEOUT_TICKS: u64 = 10_000;
