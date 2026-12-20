@@ -236,7 +236,25 @@ A shared i8042 transport owns controller I/O and bounded device-command waits. T
 
 Keyboard and pointer events use separate fixed-capacity single-producer/single-consumer queues. Queue overflow drops the newest event and increments a diagnostic counter. Queue operations in process context briefly mask local interrupts and restore the caller's prior IF state; IRQ producers never block or allocate. The TTY adapter preserves its byte-oriented read contract, line editing, echo, and single-reader behavior. It maintains a bounded 16-entry command history with Up/Down navigation and restoration of the unsubmitted draft. History is shared by the kernel and user shells while the kernel remains running. Terminal backspace crosses wrapped rows correctly.
 
-The implementation is intentionally limited to the legacy i8042-compatible controller, translated set-1 keyboard input, and standard three-byte PS/2 mouse packets. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, graphical cursor rendering, and userland input APIs are not implemented. Mouse initialization is optional and its absence does not prevent keyboard input or shell startup.
+DESK-02 adds a userland input service over the normalized device stream. Its versioned ABI exposes ordered keyboard/pointer events, modifier and key state, process-level focus, and bounded overflow snapshots. The desktop server owns the global input focus during a graphical session and routes events to the focused window client. The kernel recovery TTY remains independent.
+
+The implementation is intentionally limited to the legacy i8042-compatible controller, translated set-1 keyboard input, and standard three-byte PS/2 mouse packets. USB HID, touch, wheel/extra buttons, hot-plug recovery, and additional physical device families remain deferred.
+
+### Userland window server and graphical terminal
+
+DESK-03 adds a userland desktop server above the DESK-01 display API. The kernel remains the only physical scanout owner; the server receives no GOP pointer or framebuffer mapping. It owns window policy, z-order, hit-testing, decorations, focus, pointer capture, software cursor, clipboard brokerage, and composition into bounded DESK-01 surfaces. Output is tiled only within the existing per-surface, per-process, and system quotas; unsupported display dimensions fail startup and preserve the recovery console.
+
+A single session-scoped display-service capability restricts display-surface operations to the designated server while the graphical session is active. The server supervises its GUI session tree, and its termination revokes display ownership and requests cleanup of its descendants. Ordinary process parent-exit behavior remains unchanged.
+
+The versioned window IPC ABI uses fixed 64-byte messages. Applications exchange control messages through bounded IPC and share pixel buffers through read-only grants. A frame is accepted only for its live process/window identity and current buffer generation; the client waits for the matching frame acknowledgement before mutating the submitted buffer. Window creation, resize, close, and resource release are bounded and generation-tagged. The initial limits are four application windows, 4 MiB per window, and 16 MiB of session pixel storage.
+
+The server uses a scheduler-backed wait-any operation for input, IPC, and child lifecycle notifications. It coalesces pointer motion when a client is slow and uses state snapshots to recover from mailbox overflow without blocking the compositor. The terminal client also waits on window IPC, child completion, and nonblocking shell-pipe readiness.
+
+terminal.elf is a separate window client. It launches sh.elf with bounded stdin/stdout/stderr pipes and does not read the kernel TTY. It provides UTF-8 editing, English (US) and Russian (ЙЦУКЕН) layouts, Shift/Caps Lock handling, a visible layout indicator, Latin/Cyrillic bitmap glyphs, a bounded ANSI/VT subset, and at least 2,000 lines of scrollback. Selection and clipboard transfer are session-scoped and bounded to 1 MiB. Single-line paste inserts without submitting; multi-line paste requires a visible preview and an explicit decision.
+
+From the user shell, run the desktop command to start the graphical session. The initial desktop milestone does not add automatic graphical login or a full desktop shell; the kernel recovery console and serial diagnostics remain the fallback.
+
+The QEMU test harness contains framebuffer-capture assertions for simultaneous independent windows, focus/stacking, movement, resizing, cursor and context-menu rendering, terminal layout and clipboard flows, multi-line paste review, application exit, and console restoration. Final acceptance remains subject to the complete required CI matrix.
 
 ## Build and QEMU workflows
 
@@ -268,8 +286,8 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - The ESP installer is intentionally restricted to the configured regular-file QEMU image. It uses staged files and recovery copies but cannot promise power-loss-atomic multi-file updates on FAT32.
 - The JFS v1 extent tree is limited to a single external leaf. Multi-level trees, multi-volume namespaces, links, compression, encryption, and online resizing are not implemented.
 - AVX remains disabled until extended XSAVE state management is implemented; x2APIC is not enabled.
-- Input hardware support is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. The DESK-02 userland input event service is being implemented on feature branch `input-event-service-design` against proposed ADR 0019 and Brief 032; acceptance and CI verification are still pending. USB HID, touch, wheel/extra buttons, international layouts, hot-plug recovery, and graphical cursor rendering remain outside the current input implementation.
-- The desktop environment and window manager are not yet implemented. DESK-01 is integrated in main: the kernel-owned display coordinator, versioned surface ABI, and userland Canvas/Surface API are accepted in [ADR 0018](decisions/0018-kernel-owned-display-composition.md). PR-head CI run #50528498853 passed the applicable host, userland, QEMU, and 1/2/4-vCPU OVMF matrix; post-merge run #50531323627 was queued at the time of this update and independent review remains pending. DESK-02 implementation is in progress on feature branch `input-event-service-design`; its proposed input-service contract is recorded in [ADR 0019](decisions/0019-userland-input-event-service.md) and [Brief 032](https://github.com/nefei1/briefs/blob/main/shinu-os/briefs/032-userland-input-event-service.md).
+- Input hardware support is currently i8042-compatible PS/2 keyboard and basic three-byte mouse packets. DESK-02 adds the userland input-event service and focus-aware routing; USB HID, touch, wheel/extra buttons, hot-plug recovery, and additional physical device families remain deferred.
+- DESK-03's window server, compositor, session capability, shared-buffer protocol, and graphical terminal are implemented on the window-system-compositor feature branch. Final acceptance and the complete CI matrix remain pending; do not treat code presence or an earlier partial CI run as a pass. DESK-01's kernel-owned display coordinator and versioned surface API are recorded in [ADR 0018](decisions/0018-kernel-owned-display-composition.md), while the DESK-02 input contract is recorded in [ADR 0019](decisions/0019-userland-input-event-service.md).
 
 ## Architecture decision records
 
@@ -290,6 +308,7 @@ The direct-disk installer refuses symlink/non-regular disk images and validates 
 - [ADR 0016: Safe UEFI power-transition lifecycle](decisions/0016-safe-uefi-power-transition-lifecycle.md)
 - [ADR 0018: Kernel-owned display composition and synchronous surface commits](decisions/0018-kernel-owned-display-composition.md)
 - [ADR 0019: Userland input event service and process focus (proposed)](decisions/0019-userland-input-event-service.md)
+- [ADR 0020: Userland window server and desktop session (proposed)](decisions/0020-userland-window-server-and-desktop-session.md)
 - [Technical debt register](technical-debt.md)
 
 
