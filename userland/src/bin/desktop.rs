@@ -8,7 +8,7 @@ use shinu_userland::graphics::Surface;
 use shinu_userland::{
     display_info, input, ipc_receive, ipc_send, shm_close, shm_map, shm_unmap,
     wait, wait_any, WindowManager, WindowMessage, WindowMessageKind, WindowRect,
-    WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, IPC_RECEIVE_NONBLOCK,
+    WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, IPC_RECEIVE_NONBLOCK, STDERR, write_all,
 };
 
 struct ClientWindow {
@@ -106,6 +106,8 @@ fn handle_message(
                 return false;
             }
         };
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
         *client = Some(ClientWindow {
             process_id: sender,
             id,
@@ -219,6 +221,8 @@ fn run() -> i64 {
         return -13;
     }
 
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(STDERR, b"SHINU_DESK03_SERVER_READY\n");
     let mut client = None;
     loop {
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
