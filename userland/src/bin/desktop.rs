@@ -667,9 +667,12 @@ fn handle_message(
         {
             return false;
         }
-        let chunk_length = (title_length - offset)
-            .min(shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES);
-        if message.payload[2 + chunk_length..].iter().any(|byte| *byte != 0) {
+        let chunk_length =
+            (title_length - offset).min(shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES);
+        if message.payload[2 + chunk_length..]
+            .iter()
+            .any(|byte| *byte != 0)
+        {
             return false;
         }
 
