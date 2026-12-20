@@ -56,6 +56,19 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
     }
 }
 
+fn set_window_title(window: &Window, title: &[u8]) -> i64 {
+    if title.is_empty() || title.len() > 31 {
+        return -22;
+    }
+    let mut message = WindowMessage::empty(WindowMessageKind::SetTitle);
+    message.window_id = window.id;
+    message.generation = window.generation;
+    message.sequence = 1;
+    message.payload[0] = title.len() as u8;
+    message.payload[1..1 + title.len()].copy_from_slice(title);
+    ipc_send(window.server_pid, message_bytes(&message))
+}
+
 fn parse_u64(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() {
         return None;
@@ -1047,6 +1060,10 @@ fn run(server_pid: u64) -> i64 {
         height: HEIGHT as u32,
         buffer_generation: BUFFER_GENERATION,
     };
+    let title_result = set_window_title(&window, b"Terminal");
+    if title_result < 0 {
+        return title_result;
+    }
     let mut canvas = match Canvas::new(WIDTH, HEIGHT, 4 * 1024 * 1024) {
         Ok(canvas) => canvas,
         Err(error) => return error,
