@@ -1363,20 +1363,14 @@ mod screen_tests {
         assert_eq!(screen.cursor(), (0, 0));
 
         screen.print('X', TerminalStyle::DEFAULT, &mut scrollback);
-        assert_eq!(
-            scrollback.line_from_bottom(4).unwrap()[0].character,
-            'X'
-        );
+        assert_eq!(scrollback.line_from_bottom(4).unwrap()[0].character, 'X');
         for _ in 0..5 {
             screen.line_feed(&mut scrollback);
         }
         assert_eq!(scrollback.len(), TERMINAL_ROWS_MAX + 1);
 
         scrollback.page_up(usize::MAX);
-        assert_eq!(
-            scrollback.view_offset(),
-            scrollback.len().saturating_sub(5)
-        );
+        assert_eq!(scrollback.view_offset(), scrollback.len().saturating_sub(5));
     }
 
     #[test]
