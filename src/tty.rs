@@ -74,7 +74,9 @@ struct ReaderGuard {
 impl ReaderGuard {
     fn acquire() -> Result<Self, TtyError> {
         let owner = scheduler::current_process_id()
-            .map_or(input::TTY_READER_KERNEL_OWNER, |process_id| process_id.as_raw());
+            .map_or(input::TTY_READER_KERNEL_OWNER, |process_id| {
+                process_id.as_raw()
+            });
         input::acquire_tty_reader(owner)
             .then_some(Self { owner })
             .ok_or(TtyError::ReaderBusy)
