@@ -1497,13 +1497,15 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             };
             let exiting_session = state.tasks[current].session_id;
             let is_session_leader = state.tasks[current].session_leader;
-            if is_session_leader && exiting_session != 0 {
+            if exiting_session != 0 {
                 for slot in 0..state.task_count {
                     if slot == current {
                         continue;
                     }
                     let task = &mut state.tasks[slot];
-                    if !task.user_mode
+                    let should_terminate = is_session_leader || task.parent == Some(exiting_id);
+                    if !should_terminate
+                        || !task.user_mode
                         || task.process_id == 0
                         || task.session_id != exiting_session
                         || matches!(task.state, TaskState::Empty | TaskState::Terminated)
