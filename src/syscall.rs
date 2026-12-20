@@ -894,7 +894,7 @@ fn spawn_user_process(
 ) -> u64 {
     spawn_user_process_with_bindings(
         path_address, raw_path_length, argv_address, raw_argc,
-        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false, false,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false, false, false,
     )
 }
 
@@ -910,7 +910,7 @@ fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
     if !options.version_valid() { return ERROR_INVALID_ARGUMENT; }
     spawn_user_process_with_bindings(
         options.path_ptr, options.path_len, options.argv_ptr, options.argc,
-        options.stdin_read_fd, options.stdout_write_fd, false, false,
+        options.stdin_read_fd, options.stdout_write_fd, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false, false, false,
     )
 }
 
@@ -921,7 +921,9 @@ fn spawn_user_process_with_bindings(
     raw_argc: u64,
     stdin_read_fd: u64,
     stdout_write_fd: u64,
+    stderr_write_fd: u64,
     stdin_at_eof: bool,
+    inherit_stdio: bool,
     display_service: bool,
 ) -> u64 {
     // Reject kernel-owned ring-3 workers before allocating the large bounded
@@ -1018,12 +1020,14 @@ fn spawn_user_process_with_bindings(
             stdin_at_eof,
         )
     } else {
-        process::spawn_with_options(
+        process::spawn_with_options_v2(
             &path_storage[..path_length],
             &argument_slices[..argc],
             stdin_read_fd,
             stdout_write_fd,
+            stderr_write_fd,
             stdin_at_eof,
+            inherit_stdio,
         )
     };
     spawned.map_or_else(map_process_error, |pid| pid.as_raw())
@@ -1043,7 +1047,9 @@ fn spawn_user_process_with_options(options_address: u64) -> u64 {
     spawn_user_process_with_bindings(
         options.path_ptr, options.path_len, options.argv_ptr, options.argc,
         options.stdin_read_fd, options.stdout_write_fd,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
         options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
+        false,
         options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
     )
 }
