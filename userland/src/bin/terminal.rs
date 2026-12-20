@@ -1,0 +1,463 @@
+#![no_std]
+#![no_main]
+
+use core::slice;
+
+use shinu_userland::{
+    graphics::Canvas,
+    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT},
+    keyboard_layout::{self, KeyboardLayout},
+    terminal::{AnsiParser, EditKey, Scrollback, TerminalAction, TerminalEditor, TerminalStyle},
+    ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
+    shm_grant, shm_map, shm_revoke, shm_unmap, spawn_with_stdio, wait, wait_any,
+    write_all, close, WindowMessage, WindowMessageKind,
+    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_CHILD, WAIT_ANY_IPC, WAIT_ANY_PIPE_READ,
+};
+
+const WIDTH: usize = 800;
+const HEIGHT: usize = 480;
+const PIXEL_BYTES: usize = WIDTH * HEIGHT * 4;
+const BUFFER_GENERATION: u64 = 1;
+const DISPLAY_ROWS: usize = 40;
+const LEFT_MARGIN: i32 = 12;
+const TOP_MARGIN: i32 = 12;
+
+struct Window {
+    server_pid: u64,
+    id: u64,
+    generation: u64,
+    sequence: u64,
+    local_handle: u64,
+    shared_base: u64,
+}
+
+fn message_bytes(message: &WindowMessage) -> &[u8] {
+    unsafe {
+        slice::from_raw_parts(
+            message as *const WindowMessage as *const u8,
+            core::mem::size_of::<WindowMessage>(),
+        )
+    }
+}
+
+fn parse_u64(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() { return None; }
+    let mut value = 0u64;
+    for byte in bytes {
+        if !byte.is_ascii_digit() { return None; }
+        value = value.checked_mul(10)?.checked_add(u64::from(*byte - b'0'))?;
+    }
+    (value != 0 && value <= i64::MAX as u64).then_some(value)
+}
+
+fn send_create(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> {
+    let mut message = WindowMessage::empty(WindowMessageKind::Create);
+    message.sequence = grant_handle;
+    message.generation = BUFFER_GENERATION;
+    message.payload[0..4].copy_from_slice(&80i32.to_le_bytes());
+    message.payload[4..8].copy_from_slice(&72i32.to_le_bytes());
+    message.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
+    message.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
+    let sent = ipc_send(server_pid, message_bytes(&message));
+    if sent < 0 { return Err(sent); }
+
+    loop {
+        let mut bytes = [0u8; 64];
+        let mut sender = 0u64;
+        let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
+        if received < 0 { return Err(received); }
+        if sender != server_pid || received as usize != core::mem::size_of::<WindowMessage>() {
+            continue;
+        }
+        let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if ack.header_valid()
+            && ack.kind == WindowMessageKind::FrameAck as u16
+            && ack.window_id != 0
+            && ack.generation != 0
+            && ack.sequence == 0
+        {
+            return Ok((ack.window_id, ack.generation));
+        }
+    }
+}
+
+fn color(index: u8, bold: bool) -> u32 {
+    const COLORS: [u32; 16] = [
+        0x0018_1B22, 0x00E0_5A5A, 0x0076_CB7A, 0x00E0_C46A,
+        0x006D_A9E8, 0x00C5_83D6, 0x005B_C8C8, 0x00D6_DAE2,
+        0x0065_6B78, 0x00FF_7777, 0x008B_DD8E, 0x00F2_D27A,
+        0x0088_BDFF, 0x00D9_9BEA, 0x007D_DADA, 0x00FF_FFFF,
+    ];
+    let value = COLORS[(index & 15) as usize];
+    if bold { value | 0x0020_2020 } else { value }
+}
+
+fn render(
+    canvas: &mut Canvas,
+    scrollback: &Scrollback,
+    current_line: &[u8],
+    current_length: usize,
+    editor: &TerminalEditor,
+    shared_base: u64,
+) {
+    canvas.clear(0x0012_1720);
+    for row in 0..DISPLAY_ROWS {
+        let offset = scrollback.view_offset().saturating_add(DISPLAY_ROWS - row - 1);
+        let Some(cells) = scrollback.line_from_bottom(offset) else { continue; };
+        for (column, cell) in cells.iter().enumerate() {
+            if column > 126 { break; }
+            let mut encoded = [0u8; 4];
+            let character = cell.character.encode_utf8(&mut encoded);
+            canvas.draw_text(
+                LEFT_MARGIN + column as i32 * 6,
+                TOP_MARGIN + row as i32 * 10,
+                character,
+                color(cell.style.foreground, cell.style.bold),
+            );
+        }
+    }
+    canvas.fill_rect(8, 432, (WIDTH - 16) as u32, 1, 0x0044_4C5A);
+    canvas.draw_text(LEFT_MARGIN, 444, "> ", 0x007D_DADA);
+    let line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
+    canvas.draw_text(LEFT_MARGIN + 12, 444, line, 0x00F1_F3F5);
+    let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
+    canvas.fill_rect(cursor_x, 443, 2, 9, 0x00F1_F3F5);
+
+    let pixel_count = WIDTH * HEIGHT;
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            canvas.pixels().as_ptr(),
+            shared_base as *mut u32,
+            pixel_count,
+        );
+    }
+}
+
+fn present(window: &mut Window, canvas: &Canvas) -> i64 {
+    window.sequence = match window.sequence.checked_add(1) {
+        Some(sequence) => sequence,
+        None => return -75,
+    };
+    let mut message = WindowMessage::empty(WindowMessageKind::Present);
+    message.window_id = window.id;
+    message.generation = window.generation;
+    message.sequence = window.sequence;
+    message.payload[0..4].copy_from_slice(&0u32.to_le_bytes());
+    message.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
+    message.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
+    message.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
+    message.payload[16..24].copy_from_slice(&BUFFER_GENERATION.to_le_bytes());
+    let _ = canvas;
+    ipc_send(window.server_pid, message_bytes(&message))
+}
+
+fn push_character(line: &mut [u8; 1024], length: &mut usize, character: char) {
+    let mut encoded = [0u8; 4];
+    let bytes = character.encode_utf8(&mut encoded).as_bytes();
+    if let Some(end) = length.checked_add(bytes.len()).filter(|end| *end <= line.len()) {
+        line[*length..end].copy_from_slice(bytes);
+        *length = end;
+    }
+}
+
+fn pop_character(line: &[u8; 1024], length: &mut usize) {
+    if *length == 0 { return; }
+    if let Ok(text) = core::str::from_utf8(&line[..*length]) {
+        *length = text.char_indices().last().map_or(0, |(index, _)| index);
+    } else {
+        *length -= 1;
+    }
+}
+
+fn feed_output(
+    bytes: &[u8],
+    parser: &mut AnsiParser,
+    scrollback: &mut Scrollback,
+    line: &mut [u8; 1024],
+    line_length: &mut usize,
+) {
+    for byte in bytes {
+        let Some(action) = parser.push(*byte) else { continue; };
+        match action {
+            TerminalAction::Print(character) => push_character(line, line_length, character),
+            TerminalAction::NewLine => {
+                if let Ok(text) = core::str::from_utf8(&line[..*line_length]) {
+                    scrollback.push_line(text, parser.style());
+                }
+                line.fill(0);
+                *line_length = 0;
+            }
+            TerminalAction::CarriageReturn => {
+                line.fill(0);
+                *line_length = 0;
+            }
+            TerminalAction::Backspace => pop_character(line, line_length),
+            TerminalAction::ClearScreen => {
+                if let Ok(replacement) = Scrollback::new() {
+                    *scrollback = replacement;
+                }
+                line.fill(0);
+                *line_length = 0;
+            }
+            TerminalAction::MoveCursor { .. } => {}
+            TerminalAction::EraseLine(mode) => {
+                if mode == 2 {
+                    line.fill(0);
+                    *line_length = 0;
+                }
+            }
+            TerminalAction::Style(_style) => {}
+        }
+    }
+}
+
+fn submit_line(editor: &mut TerminalEditor, input_write: u64) {
+    let Some(text) = editor.apply(EditKey::Enter) else { return; };
+    let mut bytes = [0u8; 256];
+    let length = text.len().min(bytes.len());
+    bytes[..length].copy_from_slice(&text.as_bytes()[..length]);
+    editor.clear_after_submit();
+    let _ = write_all(input_write, &bytes[..length]);
+    let _ = write_all(input_write, b"\n");
+}
+
+fn handle_key(
+    event: InputEvent,
+    editor: &mut TerminalEditor,
+    layout: &mut KeyboardLayout,
+    input_write: u64,
+    scrollback: &mut Scrollback,
+) {
+    if event.kind != INPUT_EVENT_KEY || event.flags & INPUT_EVENT_PRESSED == 0 {
+        return;
+    }
+    if event.key_code > 99 { return; }
+    let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
+
+    if matches!(key, InputKeyCode::LeftAlt | InputKeyCode::RightAlt)
+        && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+    {
+        *layout = if *layout == KeyboardLayout::Us { KeyboardLayout::Russian } else { KeyboardLayout::Us };
+        return;
+    }
+
+    if event.modifiers & INPUT_MODIFIER_CONTROL != 0 {
+        if key == InputKeyCode::C {
+            let _ = write_all(input_write, &[3]);
+            editor.clear_after_submit();
+            return;
+        }
+        if key == InputKeyCode::L {
+            let _ = write_all(input_write, b"\x0C");
+            return;
+        }
+    }
+
+    match key {
+        InputKeyCode::Enter => submit_line(editor, input_write),
+        InputKeyCode::Backspace => { editor.apply(EditKey::Backspace); }
+        InputKeyCode::Delete => { editor.apply(EditKey::Delete); }
+        InputKeyCode::Left => { editor.apply(EditKey::Left); }
+        InputKeyCode::Right => { editor.apply(EditKey::Right); }
+        InputKeyCode::Home => { editor.apply(EditKey::Home); }
+        InputKeyCode::End => { editor.apply(EditKey::End); }
+        InputKeyCode::Up => { editor.apply(EditKey::Up); }
+        InputKeyCode::Down => { editor.apply(EditKey::Down); }
+        InputKeyCode::PageUp => scrollback.page_up(10),
+        InputKeyCode::PageDown => scrollback.page_down(10),
+        InputKeyCode::Tab => {
+            for _ in 0..4 { editor.apply(EditKey::Insert(' ')); }
+        }
+        _ => {
+            if let Some(character) = keyboard_layout::translate(*layout, key, event.modifiers) {
+                editor.apply(EditKey::Insert(character));
+            }
+        }
+    }
+}
+
+fn run(server_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(server_pid) < 0 {
+        return -13;
+    }
+    let local_handle = shm_create(PIXEL_BYTES);
+    if local_handle < 0 { return local_handle; }
+    let local_handle = local_handle as u64;
+    let mut shared_base = 0u64;
+    let mut mapped_size = 0u64;
+    if shm_map(local_handle, &mut shared_base, &mut mapped_size) < 0
+        || shared_base == 0
+        || mapped_size < PIXEL_BYTES as u64
+    {
+        let _ = shm_close(local_handle);
+        return -12;
+    }
+    let grant_handle = shm_grant(server_pid, local_handle, SHM_RIGHT_READ);
+    if grant_handle <= 0 {
+        let _ = shm_unmap(local_handle);
+        let _ = shm_close(local_handle);
+        return grant_handle;
+    }
+    let (window_id, generation) = match send_create(server_pid, grant_handle as u64) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let _ = shm_revoke(local_handle);
+            let _ = shm_unmap(local_handle);
+            let _ = shm_close(local_handle);
+            return error;
+        }
+    };
+
+    let mut window = Window {
+        server_pid,
+        id: window_id,
+        generation,
+        sequence: 0,
+        local_handle,
+        shared_base,
+    };
+    let mut canvas = match Canvas::new(WIDTH, HEIGHT, 4 * 1024 * 1024) {
+        Ok(canvas) => canvas,
+        Err(error) => return error,
+    };
+    let mut scrollback = match Scrollback::new() {
+        Ok(scrollback) => scrollback,
+        Err(error) => return error,
+    };
+    let mut parser = AnsiParser::new();
+    let mut editor = TerminalEditor::new();
+    let mut layout = KeyboardLayout::Us;
+    let mut current_line = [0u8; 1024];
+    let mut current_length = 0usize;
+
+    let (input_read, input_write) = match pipe_create() {
+        Ok(pair) => pair,
+        Err(error) => return error,
+    };
+    let (output_read, output_write) = match pipe_create() {
+        Ok(pair) => pair,
+        Err(error) => {
+            let _ = close(input_read);
+            let _ = close(input_write);
+            return error;
+        }
+    };
+    let shell_path = b"/bin/sh.elf";
+    let shell_name = b"sh\0";
+    let shell_argv = [shell_name.as_ptr()];
+    let shell_pid = spawn_with_stdio(shell_path, &shell_argv, Some(input_read), Some(output_write));
+    let _ = close(input_read);
+    let _ = close(output_write);
+    if shell_pid <= 0 {
+        let _ = close(input_write);
+        let _ = close(output_read);
+        return shell_pid;
+    }
+    let shell_pid = shell_pid as u64;
+
+    render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
+    let _ = present(&mut window, &canvas);
+
+    let mut output = [0u8; 256];
+    loop {
+        let ready = wait_any(
+            WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD,
+            Some(output_read),
+        );
+        if ready < 0 {
+            let _ = shinu_userland::terminate_child(shell_pid);
+            let mut status = 0;
+            let _ = wait(shell_pid, &mut status);
+            break;
+        }
+        let ready = ready as u64;
+
+        if ready & WAIT_ANY_PIPE_READ != 0 {
+            loop {
+                let count = read_nonblocking(output_read, &mut output);
+                if count == -11 || count == 0 { break; }
+                if count < 0 { break; }
+                feed_output(
+                    &output[..count as usize],
+                    &mut parser,
+                    &mut scrollback,
+                    &mut current_line,
+                    &mut current_length,
+                );
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
+                let _ = present(&mut window, &canvas);
+            }
+        }
+
+        if ready & WAIT_ANY_IPC != 0 {
+            loop {
+                let mut bytes = [0u8; 64];
+                let mut sender = 0u64;
+                let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
+                if received == -11 { break; }
+                if received < 0 { break; }
+                if sender != server_pid || received as usize != core::mem::size_of::<InputEvent>() {
+                    continue;
+                }
+                let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
+                handle_key(event, &mut editor, &mut layout, input_write, &mut scrollback);
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
+                let _ = present(&mut window, &canvas);
+            }
+        }
+
+        if ready & WAIT_ANY_CHILD != 0 {
+            let mut status = 0i64;
+            let result = wait(shell_pid, &mut status);
+            let mut close_message = WindowMessage::empty(WindowMessageKind::Close);
+            close_message.window_id = window.id;
+            close_message.generation = window.generation;
+            close_message.sequence = window.sequence.saturating_add(1);
+            let _ = ipc_send(server_pid, message_bytes(&close_message));
+            loop {
+                let mut bytes = [0u8; 64];
+                let mut sender = 0u64;
+                let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
+                if received < 0 { break; }
+                if sender == server_pid && received as usize == 64 {
+                    let ack = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+                    if ack.kind == WindowMessageKind::FrameAck as u16 && ack.sequence == close_message.sequence {
+                        break;
+                    }
+                }
+            }
+            let _ = close(input_write);
+            let _ = close(output_read);
+            let _ = shm_revoke(window.local_handle);
+            let _ = shm_unmap(window.local_handle);
+            let _ = shm_close(window.local_handle);
+            return if result < 0 { result } else { status };
+        }
+    }
+
+    let _ = close(input_write);
+    let _ = close(output_read);
+    let _ = shm_revoke(window.local_handle);
+    let _ = shm_unmap(window.local_handle);
+    let _ = shm_close(window.local_handle);
+    -5
+}
+
+#[no_mangle]
+pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
+    if argc < 2 || argv.is_null() {
+        return -22;
+    }
+    let server_argument = unsafe { *argv.add(1) };
+    if server_argument.is_null() {
+        return -22;
+    }
+    let mut length = 0usize;
+    while length < 20 && unsafe { *server_argument.add(length) } != 0 {
+        length += 1;
+    }
+    let Some(server_pid) = parse_u64(unsafe { slice::from_raw_parts(server_argument, length) }) else {
+        return -22;
+    };
+    run(server_pid)
+}
