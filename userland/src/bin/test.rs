@@ -4077,51 +4077,32 @@ fn run_input_focus_switch_self_test() -> bool {
     let mut parent_argument = [0u8; 21];
     write_pid_argument(parent_pid as u64, &mut parent_argument);
 
+    // The kernel deliberately has a small fixed task table. Keep the focus
+    // test within that bound by running the two independent children in
+    // sequence rather than requiring two additional task slots at once.
     let child_one_arguments = [
-        b"test.elf\0".as_ptr(),
-        b"input-focus-child-one\0".as_ptr(),
-        parent_argument.as_ptr(),
-    ];
-    let child_two_arguments = [
-        b"test.elf\0".as_ptr(),
-        b"input-focus-child-two\0".as_ptr(),
+        b"test.elf\\0".as_ptr(),
+        b"input-focus-child-one\\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
     let child_one = shinu_userland::spawn(b"/bin/test.elf", &child_one_arguments);
     if child_one <= 0 { return input_focus_test_failed(2); }
-    let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
-    if child_two <= 0 { return input_focus_test_failed(3); }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILDREN_SPAWNED\n");
-    if shinu_userland::ipc_allow(child_one as u64) != 0
-        || shinu_userland::ipc_allow(child_two as u64) != 0
+    if shinu_userland::ipc_allow(child_one as u64) != 0 {
+        return input_focus_test_failed(3);
+    }
+
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 5
+        || sender != child_one as u64
+        || &message[..5] != b"ready"
     {
         return input_focus_test_failed(4);
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILDREN_ALLOWED\n");
-    let mut child_one_ready = false;
-    let mut child_two_denied = false;
-    for _ in 0..2 {
-        let mut message = [0u8; 16];
-        let mut sender = 0u64;
-        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-        if sender == child_one as u64 && length == 5 && &message[..5] == b"ready" {
-            child_one_ready = true;
-        } else if sender == child_two as u64 && length == 6
-            && &message[..6] == b"denied"
-        {
-            child_two_denied = true;
-        } else {
-            return input_focus_test_failed(5);
-        }
-    }
-    if !child_one_ready || !child_two_denied {
-        return input_focus_test_failed(6);
-    }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILDREN_INITIAL_MESSAGES\n");
     if shinu_userland::input::set_focus(child_one as u64) != 0
         || shinu_userland::ipc_send(child_one as u64, b"g") != 1
     {
-        return input_focus_test_failed(7);
+        return input_focus_test_failed(5);
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\\n");
 
@@ -4140,23 +4121,63 @@ fn run_input_focus_switch_self_test() -> bool {
         {
             child_one_parked = true;
         } else {
-            return input_focus_test_failed(8);
+            return input_focus_test_failed(6);
         }
     }
     let Some(child_one_generation) = child_one_generation else {
-        return input_focus_test_failed(9);
+        return input_focus_test_failed(7);
     };
     if !child_one_parked {
-        return input_focus_test_failed(10);
+        return input_focus_test_failed(8);
     }
 
-    // Child one is no longer draining its queue. Allow QMP to enqueue a stale
-    // event under its generation before the parent transfers focus to child two.
+    // F3 is queued while child one owns focus. Reclaiming focus invalidates
+    // that generation; child two must never observe the stale event.
     if shinu_userland::sleep_millis(500) < 0
-        || shinu_userland::input::set_focus(child_two as u64) != 0
-        || shinu_userland::ipc_send(child_two as u64, &child_one_generation.to_le_bytes()) != 8
+        || shinu_userland::input::set_focus(parent_pid as u64) != 0
+    {
+        return input_focus_test_failed(9);
+    }
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 7
+        || sender != child_one as u64
+        || &message[..7] != b"revoked"
+    {
+        return input_focus_test_failed(10);
+    }
+    let mut child_one_status = -1i64;
+    if shinu_userland::wait(child_one as u64, &mut child_one_status) != 0
+        || child_one_status != 0
     {
         return input_focus_test_failed(11);
+    }
+
+    // Spawn the second child only after the first has been reaped so the
+    // test does not depend on spare slots beyond the scheduler's fixed bound.
+    let child_two_arguments = [
+        b"test.elf\\0".as_ptr(),
+        b"input-focus-child-two\\0".as_ptr(),
+        parent_argument.as_ptr(),
+    ];
+    let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
+    if child_two <= 0 { return input_focus_test_failed(12); }
+    if shinu_userland::ipc_allow(child_two as u64) != 0 {
+        return input_focus_test_failed(13);
+    }
+
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 6
+        || sender != child_two as u64
+        || &message[..6] != b"denied"
+    {
+        return input_focus_test_failed(14);
+    }
+    if shinu_userland::input::set_focus(child_two as u64) != 0
+        || shinu_userland::ipc_send(child_two as u64, &child_one_generation.to_le_bytes()) != 8
+    {
+        return input_focus_test_failed(15);
     }
 
     let mut message = [0u8; 16];
@@ -4164,7 +4185,7 @@ fn run_input_focus_switch_self_test() -> bool {
     if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 8
         || sender != child_two as u64
     {
-        return input_focus_test_failed(12);
+        return input_focus_test_failed(16);
     }
     let mut raw = [0u8; 8];
     raw.copy_from_slice(&message[..8]);
@@ -4172,7 +4193,7 @@ fn run_input_focus_switch_self_test() -> bool {
     if child_two_generation <= child_one_generation
         || shinu_userland::input::set_focus(parent_pid as u64) != 0
     {
-        return input_focus_test_failed(13);
+        return input_focus_test_failed(17);
     }
 
     let mut message = [0u8; 16];
@@ -4183,7 +4204,7 @@ fn run_input_focus_switch_self_test() -> bool {
         || shinu_userland::input::set_focus(child_two as u64) != 0
         || shinu_userland::ipc_send(child_two as u64, b"again") != 5
     {
-        return input_focus_test_failed(14);
+        return input_focus_test_failed(18);
     }
     let mut message = [0u8; 16];
     let mut sender = 0u64;
@@ -4191,36 +4212,23 @@ fn run_input_focus_switch_self_test() -> bool {
         || sender != child_two as u64
         || &message[..4] != b"exit"
     {
-        return input_focus_test_failed(15);
+        return input_focus_test_failed(19);
     }
 
     let mut child_two_status = -1i64;
     if shinu_userland::wait(child_two as u64, &mut child_two_status) != 0
         || child_two_status != 0
     {
-        return input_focus_test_failed(16);
-    }
-    let mut child_one_status = -1i64;
-    if shinu_userland::wait(child_one as u64, &mut child_one_status) != 0
-        || child_one_status != 0
-    {
-        return input_focus_test_failed(17);
-    }
-
-    let mut message = [0u8; 16];
-    let mut sender = 0u64;
-    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 7
-        || sender != child_one as u64
-        || &message[..7] != b"revoked"
-    {
-        return input_focus_test_failed(18);
+        return input_focus_test_failed(20);
     }
     let info = match shinu_userland::input::info() {
         Ok(info) => info,
-        Err(_) => return false,
+        Err(_) => return input_focus_test_failed(21),
     };
-    child_two_generation > child_one_generation
-        && info.flags & shinu_userland::input::INPUT_INFO_FOCUSED != 0
+    if info.flags & shinu_userland::input::INPUT_INFO_FOCUSED == 0 {
+        return input_focus_test_failed(22);
+    }
+    true
 }
 
 fn input_nonfocused_child_self_test() -> i64 {
