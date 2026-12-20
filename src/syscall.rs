@@ -834,6 +834,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
             ERROR_NO_MEMORY
         }
         process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
+        process::ProcessError::Scheduler(SchedulerError::DisplayServiceBusy) => ERROR_BUSY,
         process::ProcessError::Scheduler(SchedulerError::InvalidPipeDescriptor) => ERROR_BAD_FILE_DESCRIPTOR,
         process::ProcessError::Scheduler(SchedulerError::PipeDirectionMismatch) => ERROR_INVALID_ARGUMENT,
         process::ProcessError::Scheduler(SchedulerError::PipeInvariant) => ERROR_IO,
@@ -884,7 +885,7 @@ fn spawn_user_process(
 ) -> u64 {
     spawn_user_process_with_bindings(
         path_address, raw_path_length, argv_address, raw_argc,
-        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false, false,
     )
 }
 
@@ -900,7 +901,7 @@ fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
     if !options.version_valid() { return ERROR_INVALID_ARGUMENT; }
     spawn_user_process_with_bindings(
         options.path_ptr, options.path_len, options.argv_ptr, options.argc,
-        options.stdin_read_fd, options.stdout_write_fd, false,
+        options.stdin_read_fd, options.stdout_write_fd, false, false,
     )
 }
 
@@ -912,6 +913,7 @@ fn spawn_user_process_with_bindings(
     stdin_read_fd: u64,
     stdout_write_fd: u64,
     stdin_at_eof: bool,
+    display_service: bool,
 ) -> u64 {
     // Reject kernel-owned ring-3 workers before allocating the large bounded
     // argument-capture buffers or touching any user-supplied pointer.
@@ -998,13 +1000,24 @@ fn spawn_user_process_with_bindings(
     let argument_slices: [&[u8]; scheduler::MAX_PROCESS_ARGUMENTS] =
         core::array::from_fn(|index| &argument_storage[index][..argument_lengths[index]]);
 
-    process::spawn_with_options(
-        &path_storage[..path_length],
-        &argument_slices[..argc],
-        stdin_read_fd,
-        stdout_write_fd,
-        stdin_at_eof,
-    ).map_or_else(map_process_error, |pid| pid.as_raw())
+    let spawned = if display_service {
+        process::spawn_display_service_with_options(
+            &path_storage[..path_length],
+            &argument_slices[..argc],
+            stdin_read_fd,
+            stdout_write_fd,
+            stdin_at_eof,
+        )
+    } else {
+        process::spawn_with_options(
+            &path_storage[..path_length],
+            &argument_slices[..argc],
+            stdin_read_fd,
+            stdout_write_fd,
+            stdin_at_eof,
+        )
+    };
+    spawned.map_or_else(map_process_error, |pid| pid.as_raw())
 }
 
 fn spawn_user_process_with_options(options_address: u64) -> u64 {
@@ -1022,6 +1035,7 @@ fn spawn_user_process_with_options(options_address: u64) -> u64 {
         options.path_ptr, options.path_len, options.argv_ptr, options.argc,
         options.stdin_read_fd, options.stdout_write_fd,
         options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
+        options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
     )
 }
 
