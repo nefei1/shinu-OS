@@ -323,6 +323,14 @@ mod tests {
     }
 
     #[test]
+    fn ansi_parser_recognizes_backspace_del_and_tab_controls() {
+        let mut parser = AnsiParser::new();
+        assert_eq!(parser.push(0x08), Some(TerminalAction::Backspace));
+        assert_eq!(parser.push(0x7F), Some(TerminalAction::Backspace));
+        assert_eq!(parser.push(b'\\t'), Some(TerminalAction::Tab));
+    }
+
+    #[test]
     fn ansi_parser_handles_cursor_clear_and_line_erase() {
         let mut parser = AnsiParser::new();
         for byte in b"\x1B[12;4H" {
