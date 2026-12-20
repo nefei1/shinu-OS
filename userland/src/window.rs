@@ -792,6 +792,30 @@ mod tests {
     }
 
     #[test]
+    fn tiled_composition_matches_the_corresponding_full_screen_region() {
+        let mut manager = WindowManager::new();
+        let id = manager
+            .create(
+                rect(150, 40, 160, 100),
+                b"Tiled",
+            )
+            .unwrap();
+        let pixels = alloc::vec![0x0012_34AB; 160 * 100];
+        manager.present(id, 1, &pixels).unwrap();
+
+        let mut full = Canvas::new(400, 300, 400 * 300 * 4).unwrap();
+        manager.composite(&mut full);
+        let mut tile = Canvas::new(200, 150, 200 * 150 * 4).unwrap();
+        manager.composite_region(&mut tile, 200, 0);
+
+        for y in 0..tile.height() {
+            for x in 0..tile.width() {
+                assert_eq!(tile.pixel(x, y), full.pixel(x + 200, y));
+            }
+        }
+    }
+
+    #[test]
     fn foreign_process_cannot_mutate_or_close_an_owned_window() {
         let mut manager = WindowManager::new();
         let id = manager
