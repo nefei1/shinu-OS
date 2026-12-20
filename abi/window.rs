@@ -148,7 +148,7 @@ pub const fn session_quota_allows(current: usize, requested: usize) -> bool {
     }
 }
 
-pub const fn title_valid(title: &[u8]) -> bool {
+pub fn title_valid(title: &[u8]) -> bool {
     if title.is_empty() || title.len() > MAX_TITLE_BYTES {
         return false;
     }
