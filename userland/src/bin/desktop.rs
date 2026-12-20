@@ -34,6 +34,7 @@ struct ClientWindow {
     pointer_x: i32,
     pointer_y: i32,
     last_input_sequence: u64,
+    pending_frame_ack: Option<u64>,
 }
 
 struct OutputTile {
@@ -102,12 +103,12 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
     }
 }
 
-fn send_ack(process_id: u64, id: WindowId, sequence: u64) {
+fn send_ack(process_id: u64, id: WindowId, sequence: u64) -> i64 {
     let mut ack = WindowMessage::empty(WindowMessageKind::FrameAck);
     ack.window_id = id.raw();
     ack.generation = id.generation() as u64;
     ack.sequence = sequence;
-    let _ = ipc_send(process_id, message_bytes(&ack));
+    ipc_send(process_id, message_bytes(&ack))
 }
 
 fn send_close_request(client: ClientWindow) {
@@ -318,6 +319,7 @@ fn handle_message(
             pointer_x: 0,
             pointer_y: 0,
             last_input_sequence: 0,
+            pending_frame_ack: None,
         });
         send_focus_notifications(clients, manager.focused());
         send_ack(sender, id, 0);
@@ -341,6 +343,15 @@ fn handle_message(
         return false;
     }
 
+    if message.kind == WindowMessageKind::FrameAckPoll as u16 {
+        if let Some(sequence) = active.pending_frame_ack {
+            if send_ack(sender, active.id, sequence) >= 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = None;
+            }
+        }
+        return false;
+    }
+
     if message.kind == WindowMessageKind::Present as u16 {
         let Some(damage) = message.present_damage(
             active.width,
@@ -359,8 +370,11 @@ fn handle_message(
         if manager.present_for_process(sender, active.id, message.sequence, pixels, damage).is_err() {
             return false;
         }
-        clients[slot].as_mut().unwrap().last_sequence = message.sequence;
-        send_ack(sender, active.id, message.sequence);
+        let current = clients[slot].as_mut().unwrap();
+        current.last_sequence = message.sequence;
+        if send_ack(sender, active.id, message.sequence) < 0 {
+            current.pending_frame_ack = Some(message.sequence);
+        }
         return render(manager, surface, cursor);
     }
 
@@ -420,7 +434,9 @@ fn handle_message(
         current.resize_pending = false;
         let _ = shm_unmap(old_handle);
         let _ = shm_close(old_handle);
-        send_ack(sender, active.id, message.sequence);
+        if send_ack(sender, active.id, message.sequence) < 0 {
+            clients[slot].as_mut().unwrap().pending_frame_ack = Some(message.sequence);
+        }
         return render(manager, surface, cursor);
     }
 
