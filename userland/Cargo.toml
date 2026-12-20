@@ -30,6 +30,14 @@ path = "src/bin/fault.rs"
 name = "edit"
 path = "src/bin/edit.rs"
 
+[[bin]]
+name = "desktop"
+path = "src/bin/desktop.rs"
+
+[[bin]]
+name = "terminal"
+path = "src/bin/terminal.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2
