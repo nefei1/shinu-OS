@@ -1164,24 +1164,33 @@ mod screen_tests {
     fn terminal_screen_tracks_cursor_style_and_line_erase() {
         let mut screen = TerminalScreen::new();
         let mut scrollback = Scrollback::new().unwrap();
+        screen.initialize(&mut scrollback);
         let style = TerminalStyle { foreground: 2, background: 4, bold: true };
         screen.print('A', style, &mut scrollback);
+        assert_eq!(scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 1).unwrap()[0].character, 'A');
         screen.move_cursor(2, 4);
         screen.print('B', style, &mut scrollback);
-        assert_eq!(screen.row(0).unwrap()[0].character, 'A');
-        assert_eq!(screen.row(2).unwrap()[4].character, 'B');
-        assert_eq!(screen.row(2).unwrap()[4].style, style);
-        screen.erase_line(0);
-        assert_eq!(screen.row(2).unwrap()[4], TerminalCell::EMPTY);
+        let row = scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 3).unwrap();
+        assert_eq!(row[4].character, 'B');
+        assert_eq!(row[4].style, style);
+        screen.erase_line(0, &mut scrollback);
+        assert_eq!(
+            scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 3).unwrap()[4],
+            TerminalCell::EMPTY
+        );
         screen.move_cursor(0, 0);
-        screen.erase_line(1);
-        assert_eq!(screen.row(0).unwrap()[0], TerminalCell::EMPTY);
+        screen.erase_line(1, &mut scrollback);
+        assert_eq!(
+            scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 1).unwrap()[0],
+            TerminalCell::EMPTY
+        );
     }
 
     #[test]
     fn terminal_screen_scrolls_completed_rows_into_scrollback() {
         let mut screen = TerminalScreen::new();
         let mut scrollback = Scrollback::new().unwrap();
+        screen.initialize(&mut scrollback);
         for index in 0..TERMINAL_ROWS_MAX {
             screen.print(
                 char::from(b'A' + (index % 26) as u8),
@@ -1190,8 +1199,11 @@ mod screen_tests {
             );
             screen.line_feed(&mut scrollback);
         }
-        assert_eq!(scrollback.len(), 1);
-        assert_eq!(scrollback.line_from_bottom(0).unwrap()[0].character, 'A');
+        assert_eq!(scrollback.len(), TERMINAL_ROWS_MAX + 1);
+        assert_eq!(
+            scrollback.line_from_bottom(TERMINAL_ROWS_MAX).unwrap()[0].character,
+            'A'
+        );
         assert_eq!(screen.cursor(), (TERMINAL_ROWS_MAX - 1, 0));
     }
 }
