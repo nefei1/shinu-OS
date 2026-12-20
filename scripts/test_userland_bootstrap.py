@@ -42,7 +42,7 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
 
             expected_bin = custom_target / "x86_64-unknown-none" / "release"
             self.assertIn(f'CARGO_TARGET_DIR="{custom_target}"', make_result.stdout)
-            for name in ("sh", "test", "capacity", "fault", "edit"):
+            for name in ("sh", "test", "capacity", "fault", "edit", "desktop", "terminal"):
                 self.assertIn(f"{expected_bin / name}", make_result.stdout)
 
     def test_kernel_bundle_uses_the_configured_normal_build_directory(self) -> None:
@@ -120,6 +120,8 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             "/bin/capacity.elf",
             "/bin/fault.elf",
             "/bin/edit.elf",
+            "/bin/desktop.elf",
+            "/bin/terminal.elf",
         ):
             self.assertIn(destination, source)
 
@@ -142,6 +144,8 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             ("/bin/.shinu-capacity.elf.stage", "/bin/capacity.elf"),
             ("/bin/.shinu-fault.elf.stage", "/bin/fault.elf"),
             ("/bin/.shinu-edit.elf.stage", "/bin/edit.elf"),
+            ("/bin/.shinu-desktop.elf.stage", "/bin/desktop.elf"),
+            ("/bin/.shinu-terminal.elf.stage", "/bin/terminal.elf"),
         ):
             self.assertIn(f'stage_path: b"{stage}"', source)
             self.assertIn(f'path: b"{destination}"', source)
