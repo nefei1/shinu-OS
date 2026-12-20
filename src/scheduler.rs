@@ -2805,6 +2805,96 @@ pub fn spawn_child_elf_with_options(
         .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
 }
 
+fn resolve_stdio_pipe(
+    task: &Task,
+    descriptor: u64,
+    direction: crate::pipe_abi::EndpointDirection,
+) -> Result<Option<crate::pipe_abi::PipeIdentity>, SchedulerError> {
+    if descriptor == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+        return Ok(None);
+    }
+    let slot = usize::try_from(descriptor)
+        .ok()
+        .and_then(|fd| fd.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(SchedulerError::InvalidPipeDescriptor)?;
+    match (task.user_files[slot].as_ref(), direction) {
+        (Some(UserDescriptor::PipeRead(identity)), crate::pipe_abi::EndpointDirection::Read) => {
+            Ok(Some(*identity))
+        }
+        (Some(UserDescriptor::PipeWrite(identity)), crate::pipe_abi::EndpointDirection::Write) => {
+            Ok(Some(*identity))
+        }
+        (Some(UserDescriptor::PipeRead(_)), crate::pipe_abi::EndpointDirection::Write)
+        | (Some(UserDescriptor::PipeWrite(_)), crate::pipe_abi::EndpointDirection::Read) => {
+            Err(SchedulerError::PipeDirectionMismatch)
+        }
+        _ => Err(SchedulerError::InvalidPipeDescriptor),
+    }
+}
+
+/// Version-2 stdio launch. Explicit descriptors override inherited streams;
+/// absent descriptors inherit only when the caller opted in.
+pub fn spawn_child_elf_with_options_v2(
+    bytes: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+    stderr_write_fd: u64,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+) -> Result<ProcessId, SchedulerError> {
+    let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let bindings_result = (|| {
+        let state = unsafe { &*SCHEDULER.0.get() };
+        if parent.slot >= state.task_count
+            || state.tasks[parent.slot].generation != parent.generation
+            || state.current_tasks[current_cpu_index()] != parent.slot
+            || state.tasks[parent.slot].state != TaskState::Running
+        {
+            return Err(SchedulerError::NotUserTask);
+        }
+        let task = &state.tasks[parent.slot];
+        if task.session_closed {
+            return Err(SchedulerError::SessionClosed);
+        }
+        let inherited_stdin = if inherit_stdio { task.stdin_pipe } else { None };
+        let inherited_stdout = if inherit_stdio { task.stdout_pipe } else { None };
+        let inherited_stderr = if inherit_stdio { task.stderr_pipe } else { None };
+        let stdin = if stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+            inherited_stdin
+        } else {
+            resolve_stdio_pipe(task, stdin_read_fd, crate::pipe_abi::EndpointDirection::Read)?
+        };
+        let stdout = if stdout_write_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+            inherited_stdout
+        } else {
+            resolve_stdio_pipe(task, stdout_write_fd, crate::pipe_abi::EndpointDirection::Write)?
+        };
+        let stderr = if stderr_write_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+            inherited_stderr
+        } else {
+            resolve_stdio_pipe(task, stderr_write_fd, crate::pipe_abi::EndpointDirection::Write)?
+        };
+        let effective_stdin_at_eof = stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR
+            && inherit_stdio
+            && task.stdin_at_eof
+            || stdin_at_eof;
+        Ok(StdioBindings {
+            stdin,
+            stdout,
+            stderr,
+            stdin_at_eof: effective_stdin_at_eof,
+        })
+    })();
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    let bindings = bindings_result?;
+    spawn_elf_with_parent(bytes, argv, Some(parent), bindings, false)
+        .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
+}
+
 /// Starts one designated direct child as the exclusive graphical display service.
 ///
 /// Only the original power-capable shell may delegate this capability. The
