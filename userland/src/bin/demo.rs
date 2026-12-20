@@ -12,7 +12,7 @@ use shinu_userland::{
 };
 
 const WIDTH: usize = 360;
-const HEIGHT: usize = 240;
+const HEIGHT: usize = 200;
 const PIXEL_BYTES: usize = WIDTH * HEIGHT * 4;
 const BUFFER_GENERATION: u64 = 1;
 
@@ -49,7 +49,7 @@ fn create_window(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> 
     create.sequence = grant_handle;
     create.generation = BUFFER_GENERATION;
     create.payload[0..4].copy_from_slice(&440i32.to_le_bytes());
-    create.payload[4..8].copy_from_slice(&160i32.to_le_bytes());
+    create.payload[4..8].copy_from_slice(&560i32.to_le_bytes());
     create.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
     create.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
     let sent = ipc_send(server_pid, message_bytes(&create));
