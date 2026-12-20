@@ -2863,7 +2863,9 @@ pub fn spawn_child_elf_with_options_v2(
         let inherited_stdin = if inherit_stdio { task.stdin_pipe } else { None };
         let inherited_stdout = if inherit_stdio { task.stdout_pipe } else { None };
         let inherited_stderr = if inherit_stdio { task.stderr_pipe } else { None };
-        let stdin = if stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
+        let stdin = if stdin_at_eof {
+            None
+        } else if stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR {
             inherited_stdin
         } else {
             resolve_stdio_pipe(task, stdin_read_fd, crate::pipe_abi::EndpointDirection::Read)?
@@ -2878,10 +2880,10 @@ pub fn spawn_child_elf_with_options_v2(
         } else {
             resolve_stdio_pipe(task, stderr_write_fd, crate::pipe_abi::EndpointDirection::Write)?
         };
-        let effective_stdin_at_eof = stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR
-            && inherit_stdio
-            && task.stdin_at_eof
-            || stdin_at_eof;
+        let effective_stdin_at_eof = stdin_at_eof
+            || (stdin_read_fd == crate::pipe_abi::NO_PIPE_DESCRIPTOR
+                && inherit_stdio
+                && task.stdin_at_eof);
         Ok(StdioBindings {
             stdin,
             stdout,
