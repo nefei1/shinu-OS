@@ -174,6 +174,7 @@ fn handle_message(
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     clipboard: &mut ClipboardBroker,
     session_id: u64,
+    preferred_focus_pid: u64,
 ) -> bool {
     let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
     if !message.header_valid() {
@@ -226,7 +227,7 @@ fn handle_message(
                 return false;
             }
         };
-        if manager.focused().is_none() {
+        if manager.focused().is_none() || sender == preferred_focus_pid {
             let _ = manager.focus(id);
         }
         clients[slot] = Some(ClientWindow {
@@ -622,6 +623,7 @@ fn run() -> i64 {
                         &mut clients,
                         &mut clipboard,
                         server_pid as u64,
+                        terminal_pid,
                     );
                 }
             }
@@ -723,6 +725,41 @@ fn run() -> i64 {
                         let _ = render(&manager, &mut surface, cursor);
                     }
                 } else if event.kind == INPUT_EVENT_KEY {
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.modifiers & shinu_userland::input::INPUT_MODIFIER_SHIFT != 0
+                        && matches!(
+                            event.key_code,
+                            code if code == InputKeyCode::Left as u16
+                                || code == InputKeyCode::Right as u16
+                                || code == InputKeyCode::Up as u16
+                                || code == InputKeyCode::Down as u16
+                        )
+                    {
+                        if let Some(id) = manager.focused() {
+                            if let Ok(rect) = manager.rect(id) {
+                                let width = match event.key_code {
+                                    code if code == InputKeyCode::Left as u16 => rect.width.saturating_sub(32),
+                                    code if code == InputKeyCode::Right as u16 => rect.width.saturating_add(32),
+                                    _ => rect.width,
+                                };
+                                let height = match event.key_code {
+                                    code if code == InputKeyCode::Up as u16 => rect.height.saturating_sub(32),
+                                    code if code == InputKeyCode::Down as u16 => rect.height.saturating_add(32),
+                                    _ => rect.height,
+                                };
+                                let max_width = info.width.saturating_sub(rect.x.max(0) as u32);
+                                let max_height = info.height.saturating_sub(rect.y.max(0) as u32).saturating_sub(22);
+                                send_resize_request(
+                                    &mut clients,
+                                    id,
+                                    width.clamp(shinu_userland::window_abi::MIN_WINDOW_WIDTH, max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH)),
+                                    height.clamp(shinu_userland::window_abi::MIN_WINDOW_HEIGHT, max_height.max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT)),
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     if event.flags & INPUT_EVENT_PRESSED != 0
                         && event.modifiers & INPUT_MODIFIER_ALT != 0
                         && event.key_code == InputKeyCode::Tab as u16
