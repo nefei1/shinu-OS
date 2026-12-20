@@ -108,12 +108,19 @@ fn render(
     selection: Option<TextSelection>,
     paste_preview: &PastePreview,
     layout: KeyboardLayout,
+    light_palette: bool,
+    context_menu: Option<(i32, i32)>,
 ) {
     let width = canvas.width();
     let height = canvas.height();
-    canvas.clear(0x0012_1720);
+    let background = if light_palette { 0x00F2_F4F7 } else { 0x0012_1720 };
+    let foreground = if light_palette { 0x001D_2733 } else { 0x00F1_F3F5 };
+    let accent = if light_palette { 0x002B_6F91 } else { 0x007D_DADA };
+    canvas.clear(background);
     let layout_label = if layout == KeyboardLayout::Us { "US" } else { "RU" };
-    canvas.draw_text(width as i32 - 28, 8, layout_label, 0x007D_DADA);
+    let palette_label = if light_palette { "LIGHT" } else { "DARK" };
+    canvas.draw_text(width as i32 - 64, 8, palette_label, accent);
+    canvas.draw_text(width as i32 - 20, 20, layout_label, accent);
     let visible_rows = height.saturating_sub(78).div_ceil(10).min(DISPLAY_ROWS).max(1);
     let visible_columns = width.saturating_sub(24).div_ceil(6).min(127);
     for row in 0..visible_rows.saturating_sub(1) {
@@ -154,9 +161,20 @@ fn render(
     let input_y = height.saturating_sub(36) as i32;
     canvas.draw_text(LEFT_MARGIN, input_y, "> ", 0x007D_DADA);
     let line = editor.text();
-    canvas.draw_text(LEFT_MARGIN + 12, input_y, line, 0x00F1_F3F5);
+    canvas.draw_text(LEFT_MARGIN + 12, input_y, line, foreground);
     let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
-    canvas.fill_rect(cursor_x, input_y - 1, 2, 9, 0x00F1_F3F5);
+    canvas.fill_rect(cursor_x, input_y - 1, 2, 9, foreground);
+    if let Some((menu_x, menu_y)) = context_menu {
+        let menu_width = 112i32;
+        let menu_height = 66i32;
+        let x = menu_x.clamp(0, (width as i32 - menu_width).max(0));
+        let y = menu_y.clamp(0, (height as i32 - menu_height).max(0));
+        canvas.fill_rect(x, y, menu_width as u32, menu_height as u32, 0x0024_3548);
+        canvas.fill_rect(x, y, menu_width as u32, 1, 0x007D_DADA);
+        canvas.draw_text(x + 8, y + 8, "Copy", 0x00FF_FFFF);
+        canvas.draw_text(x + 8, y + 28, "Paste", 0x00FF_FFFF);
+        canvas.draw_text(x + 8, y + 48, "Cancel", 0x00FF_FFFF);
+    }
     if paste_preview.decision() == PasteDecision::PendingReview {
         let overlay_y = height.saturating_sub(72) as i32;
         canvas.fill_rect(8, overlay_y, width.saturating_sub(16) as u32, 58, 0x0024_3548);
@@ -444,6 +462,8 @@ fn resize_window(
     selection: Option<TextSelection>,
     paste_preview: &PastePreview,
     layout: KeyboardLayout,
+    light_palette: bool,
+    context_menu: Option<(i32, i32)>,
 ) -> Result<(), i64> {
     if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
         || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
@@ -494,6 +514,9 @@ fn resize_window(
         selection,
         paste_preview,
         layout,
+    
+        light_palette,
+        context_menu,
     );
     copy_canvas_to_shared(&replacement, base);
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
@@ -628,6 +651,7 @@ fn handle_key(
     event: InputEvent,
     editor: &mut TerminalEditor,
     layout: &mut KeyboardLayout,
+    light_palette: &mut bool,
     input_write: u64,
     scrollback: &mut Scrollback,
 ) {
@@ -641,6 +665,14 @@ fn handle_key(
         && event.modifiers & INPUT_MODIFIER_SHIFT != 0
     {
         *layout = if *layout == KeyboardLayout::Us { KeyboardLayout::Russian } else { KeyboardLayout::Us };
+        return;
+    }
+
+    if event.modifiers & INPUT_MODIFIER_CONTROL != 0
+        && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+        && key == InputKeyCode::P
+    {
+        *light_palette = !*light_palette;
         return;
     }
 
@@ -749,6 +781,8 @@ fn run(server_pid: u64) -> i64 {
     let mut parser = AnsiParser::new();
     let mut editor = TerminalEditor::new();
     let mut layout = KeyboardLayout::Us;
+    let mut light_palette = false;
+    let mut context_menu: Option<(i32, i32)> = None;
     let mut selection: Option<TextSelection> = None;
     let mut pointer_selecting = false;
     let mut paste_preview = PastePreview::new();
@@ -790,7 +824,11 @@ fn run(server_pid: u64) -> i64 {
 
     let mut frame_pending = false;
     let mut frame_dirty = false;
-    render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview);
+    render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview
+        layout,
+        light_palette,
+        context_menu,
+    );
     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
 
     let mut output = [0u8; 256];
@@ -852,7 +890,11 @@ fn run(server_pid: u64) -> i64 {
                     &mut current_line,
                     &mut current_length,
                 );
-                render(&mut canvas, &scrollback, &current_line, current_length, &editor,  selection, &paste_preview);
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor,  selection, &paste_preview
+        layout,
+        light_palette,
+        context_menu,
+    );
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
@@ -919,6 +961,8 @@ fn run(server_pid: u64) -> i64 {
                                 selection,
                                 &paste_preview,
                                 layout,
+                                light_palette,
+                                context_menu,
                             ).is_ok()
                         {
                             render(
@@ -930,7 +974,10 @@ fn run(server_pid: u64) -> i64 {
                                 selection,
                                 &paste_preview,
                                 layout,
-                            );
+                            
+        light_palette,
+        context_menu,
+    );
                             frame_pending = false;
                             frame_dirty = false;
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
@@ -957,7 +1004,10 @@ fn run(server_pid: u64) -> i64 {
                         selection,
                         &paste_preview,
                                 layout,
-                            );
+                            
+        light_palette,
+        context_menu,
+    );
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                     continue;
                 }
@@ -997,7 +1047,10 @@ fn run(server_pid: u64) -> i64 {
                                 selection,
                                 &paste_preview,
                                 layout,
-                            );
+                            
+        light_palette,
+        context_menu,
+    );
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
                         }
@@ -1043,13 +1096,16 @@ fn run(server_pid: u64) -> i64 {
                                 selection,
                                 &paste_preview,
                                 layout,
-                            );
+                            
+        light_palette,
+        context_menu,
+    );
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
                         }
                     }
                 }
-                handle_key(event, &mut editor, &mut layout, input_write, &mut scrollback);
+                handle_key(event, &mut editor, &mut layout, &mut light_palette, input_write, &mut scrollback);
                 render(
                     &mut canvas,
                     &scrollback,
@@ -1060,7 +1116,10 @@ fn run(server_pid: u64) -> i64 {
                     selection,
                     &paste_preview,
                                 layout,
-                            );
+                            
+        light_palette,
+        context_menu,
+    );
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
