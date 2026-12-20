@@ -198,6 +198,11 @@ impl WindowManager {
         Ok(self.slot(id)?.owner_pid)
     }
 
+    /// Returns validated desktop-space geometry for a live window.
+    pub fn rect(&self, id: WindowId) -> Result<WindowRect, i64> {
+        Ok(self.slot(id)?.rect)
+    }
+
     fn authorize_owner(&self, id: WindowId, sender_pid: u64) -> Result<(), i64> {
         if sender_pid == 0 || self.slot(id)?.owner_pid != sender_pid {
             return Err(-13);
