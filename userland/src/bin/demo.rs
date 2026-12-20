@@ -189,6 +189,8 @@ fn run(server_pid: u64) -> i64 {
         local_handle,
         shared_base,
     };
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SECOND_APP_READY\n");
     let title = b"System Monitor";
     let mut title_message = WindowMessage::empty(WindowMessageKind::SetTitle);
     title_message.window_id = id;
@@ -266,7 +268,5 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let Some(server_pid) = parse_u64(unsafe { slice::from_raw_parts(server_argument, length) }) else {
         return -22;
     };
-    #[cfg(feature = "qemu-self-test")]
-    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SECOND_APP_READY\n");
     run(server_pid)
 }
