@@ -947,11 +947,8 @@ mod tests {
         const APP_PID: u64 = 42;
         const NON_TTY_CHILD_PID: u64 = 43;
 
-        let restored = tty_reader_owner_after_process_exit(
-            SHELL_PID,
-            NON_TTY_CHILD_PID,
-            Some(APP_PID),
-        );
+        let restored =
+            tty_reader_owner_after_process_exit(SHELL_PID, NON_TTY_CHILD_PID, Some(APP_PID));
         assert_eq!(restored, SHELL_PID);
         assert!(!tty_reader_accepts_focus_owner(0, APP_PID, restored));
         assert!(tty_reader_accepts_focus_owner(0, SHELL_PID, restored));
@@ -966,7 +963,10 @@ mod tests {
             tty_reader_owner_after_process_exit(CHILD_PID, CHILD_PID, Some(PARENT_PID)),
             PARENT_PID
         );
-        assert_eq!(tty_reader_owner_after_process_exit(CHILD_PID, CHILD_PID, None), 0);
+        assert_eq!(
+            tty_reader_owner_after_process_exit(CHILD_PID, CHILD_PID, None),
+            0
+        );
     }
 
     #[test]
