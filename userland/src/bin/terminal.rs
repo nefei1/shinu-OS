@@ -1174,6 +1174,7 @@ fn run(server_pid: u64) -> i64 {
                         break;
                     }
                 }
+                poll_frame_ack(&window);
             }
             let _ = close(input_write);
             let _ = close(output_read);
