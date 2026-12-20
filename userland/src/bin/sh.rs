@@ -999,6 +999,8 @@ fn execute_pipeline(
             write_error(b")\n");
         }
     }
+    #[cfg(feature = "qemu-self-test")]
+    let _ = runtime::write_all(STDERR, b"SHINU_DESK03_PIPELINE_STDIN_READY\n");
 
     let final_status = wait_for_pipeline_children(&process_ids, started, command_count - 1, true);
     if !terminal_managed_input {

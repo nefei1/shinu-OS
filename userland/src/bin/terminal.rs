@@ -1221,6 +1221,17 @@ fn run(server_pid: u64) -> i64 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
                     shell_output_reported = true;
                 }
+                #[cfg(feature = "qemu-self-test")]
+                if output[..count as usize]
+                    .windows(b"SHINU_DESK03_PIPELINE_STDIN_READY".len())
+                    .any(|window| window == b"SHINU_DESK03_PIPELINE_STDIN_READY")
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_PIPELINE_STDIN_READY_ROUTING_OK\n",
+                    );
+                }
+                #[cfg(feature = "qemu-self-test")]
                 if output[..count as usize]
                     .windows(b"SHINU_DESK03_PIPELINE_STDIN_OK".len())
                     .any(|window| window == b"SHINU_DESK03_PIPELINE_STDIN_OK")
@@ -1230,6 +1241,7 @@ fn run(server_pid: u64) -> i64 {
                         b"SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK\n",
                     );
                 }
+                #[cfg(feature = "qemu-self-test")]
                 if output[..count as usize]
                     .windows(b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK".len())
                     .any(|window| window == b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK")

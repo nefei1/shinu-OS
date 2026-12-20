@@ -638,6 +638,7 @@ def main() -> int:
 
         type_text(stream, "test pipe-stdin-line | test pipe-copy")
         press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY",), args.timeout)
         type_text(stream, "desk03_pipeline_stdin_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_OK",), args.timeout)
@@ -1186,6 +1187,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",), args.timeout)
         type_text(stream, "test pipe-stdin-line | test pipe-copy")
         press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY_ROUTING_OK",), args.timeout)
         type_text(stream, "desk03_pipeline_stdin_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK",), args.timeout)
