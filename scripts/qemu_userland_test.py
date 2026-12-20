@@ -978,19 +978,6 @@ def main() -> int:
         type_text(stream, "cd /")
         press_key(stream, "ret")
 
-        background_count = args.log.read_text(errors="replace").count("background PID:")
-        type_text(stream, "test background-spin &")
-        press_key(stream, "ret")
-        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
-        pending_pid = last_background_pid(args.log)
-        background_count = args.log.read_text(errors="replace").count("background PID:")
-        type_text(stream, "test background-spin &")
-        press_key(stream, "ret")
-        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
-        orphan_pid = last_background_pid(args.log)
-        type_text(stream, f"kill {pending_pid}")
-        press_key(stream, "ret")
-        wait_for_log(args.log, (f"termination requested for PID {pending_pid}",), args.timeout)
         # Exercise the ring-3 event service through real PS/2 IRQ delivery.
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test input-service-selftest")
@@ -1050,7 +1037,7 @@ def main() -> int:
             send_key_event(stream, "f1", False)
         wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
 
-        # Two sibling processes exercise parent-mediated focus transfer. The
+        # Two direct-child processes exercise parent-mediated focus transfer. The
         # Intermediate F3 events are queued for child one and must be discarded
         # by child two after the generation changes.
         wait_for_log(args.log, ("SHINU_INPUT_FOCUS_CHILD1_READY",), args.timeout)
@@ -1069,6 +1056,20 @@ def main() -> int:
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
 
+
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        pending_pid = last_background_pid(args.log)
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
+        orphan_pid = last_background_pid(args.log)
+        type_text(stream, f"kill {pending_pid}")
+        press_key(stream, "ret")
+        wait_for_log(args.log, (f"termination requested for PID {pending_pid}",), args.timeout)
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(

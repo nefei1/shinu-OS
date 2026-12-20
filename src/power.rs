@@ -542,7 +542,10 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
     deferred.store(false, Ordering::Release);
     release.store(false, Ordering::Release);
     failed.store(false, Ordering::Release);
-    armed.store(true, Ordering::Release);
+    // Wake the task while it is still disarmed. Otherwise it can observe
+    // ARMED and acquire the global kernel lock before wake_task_bounded does,
+    // making the BSP wait for the very lock that the test task is holding.
+    armed.store(false, Ordering::Release);
 
     let slot = task_slot.load(Ordering::Relaxed);
     let generation = task_generation.load(Ordering::Acquire);
@@ -557,6 +560,7 @@ fn arm_ap_safe_point_test(test: ApSafePointTest) -> bool {
         return false;
     }
 
+    armed.store(true, Ordering::Release);
     if wait_for_test_flags(ready, failed, AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
         true
     } else {
