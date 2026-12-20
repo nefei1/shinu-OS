@@ -191,12 +191,34 @@ def latest_task_table(path: Path) -> str:
     return output[start:end]
 
 
-def last_background_pid(path: Path) -> int:
-    output = path.read_text(errors="replace")
-    matches = re.findall(r"background PID: ([0-9]+)", output)
-    if not matches:
-        raise RuntimeError("background launch did not print a PID")
-    return int(matches[-1])
+def last_background_pid(path: Path, timeout: float = 60.0) -> int:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            time.sleep(0.05)
+            continue
+        expected = last.count("background PID:")
+        # A newly scheduled child may write to the shared serial stream between
+        # the parent's "background PID: " prefix and its numeric PID. Accept
+        # either a same-line PID or a standalone numeric continuation line, and
+        # do not return an older PID while the newest launch is still printing.
+        matches = re.findall(
+            r"background PID:\\s*([0-9]+)(?=\\s|$)|"
+            r"background PID:[^\\r\\n]*\\r?\\n\\s*([0-9]+)\\s*(?:\\r?\\n|$)",
+            last,
+        )
+        pids = [int(first or second) for first, second in matches]
+        if expected and len(pids) >= expected:
+            return pids[-1]
+        time.sleep(0.05)
+    raise TimeoutError(
+        f"background launch did not finish printing its PID; "
+        f"found {len(re.findall(r'background PID:', last))} launch prefixes; "
+        f"last output:\\n{last}"
+    )
 
 
 def kernel_package_version() -> str:
