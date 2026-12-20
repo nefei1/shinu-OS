@@ -582,7 +582,7 @@ fn input_set_focus(target_process_id: u64) -> u64 {
 }
 
 fn display_info(output: u64, size: u64) -> u64 {
-    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
     let expected = core::mem::size_of::<crate::display::DisplayInfo>();
     if size as usize != expected { return ERROR_INVALID_ARGUMENT; }
     if !paging::current_user_range_writable(output, expected) { return ERROR_BAD_ADDRESS; }
@@ -595,12 +595,14 @@ fn display_info(output: u64, size: u64) -> u64 {
 }
 
 fn create_display_surface(width: u64, height: u64, x: i64, y: i64) -> u64 {
+    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
     let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
     crate::display::create(owner, width, height, x, y)
         .map_or_else(map_display_error, |handle| handle)
 }
 
 fn present_display_surface(request_address: u64) -> u64 {
+    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
     let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
     let size = core::mem::size_of::<crate::display::SurfacePresentRequest>();
     if !paging::current_user_range_accessible(request_address, size) { return ERROR_BAD_ADDRESS; }
@@ -611,6 +613,7 @@ fn present_display_surface(request_address: u64) -> u64 {
 }
 
 fn destroy_display_surface(handle: u64) -> u64 {
+    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
     let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
     crate::display::destroy(owner, handle).map_or_else(map_display_error, |_| 0)
 }
