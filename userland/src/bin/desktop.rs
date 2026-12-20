@@ -923,6 +923,23 @@ fn run() -> i64 {
                 } else if event.kind == INPUT_EVENT_KEY {
                     if event.flags & INPUT_EVENT_PRESSED != 0
                         && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.key_code == InputKeyCode::F4 as u16
+                    {
+                        if let Some(id) = manager.focused() {
+                            if let Ok(owner) = manager.owner(id) {
+                                if let Some(slot) = client_index(&clients, owner, id.raw()) {
+                                    if let Some(client) = clients[slot] {
+                                        send_close_request(client);
+                                        #[cfg(feature = "qemu-self-test")]
+                                        let _ = write_all(STDERR, b"SHINU_DESK03_ALT_F4_CLOSE_OK\n");
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
                         && event.modifiers & shinu_userland::input::INPUT_MODIFIER_SHIFT != 0
                         && matches!(
                             event.key_code,
