@@ -480,6 +480,15 @@ impl Scrollback {
         self.view_offset = self.view_offset.min(self.len.saturating_sub(1));
     }
 
+    fn line_mut_from_bottom(&mut self, offset: usize) -> Option<&mut ScrollbackLine> {
+        if offset >= self.len {
+            return None;
+        }
+        let logical = self.len - 1 - offset;
+        let index = (self.head + logical) % TERMINAL_SCROLLBACK_LINES;
+        self.lines.get_mut(index)
+    }
+
     pub fn clear(&mut self) {
         self.lines.fill(ScrollbackLine::EMPTY);
         self.head = 0;
@@ -514,9 +523,8 @@ impl Scrollback {
     }
 }
 
-/// Fixed-size terminal screen with cursor-aware ANSI editing.
+/// Fixed-size terminal cursor operating over the newest rows in scrollback.
 pub struct TerminalScreen {
-    rows: [[TerminalCell; TERMINAL_COLUMNS_MAX]; TERMINAL_ROWS_MAX],
     cursor_row: usize,
     cursor_column: usize,
 }
@@ -524,39 +532,37 @@ pub struct TerminalScreen {
 impl TerminalScreen {
     pub const fn new() -> Self {
         Self {
-            rows: [[TerminalCell::EMPTY; TERMINAL_COLUMNS_MAX]; TERMINAL_ROWS_MAX],
             cursor_row: 0,
             cursor_column: 0,
         }
+    }
+
+    pub fn initialize(&mut self, scrollback: &mut Scrollback) {
+        scrollback.clear();
+        for _ in 0..TERMINAL_ROWS_MAX {
+            scrollback.push_cells(&[]);
+        }
+        self.cursor_row = 0;
+        self.cursor_column = 0;
     }
 
     pub const fn cursor(&self) -> (usize, usize) {
         (self.cursor_row, self.cursor_column)
     }
 
-    pub fn row(&self, index: usize) -> Option<&[TerminalCell; TERMINAL_COLUMNS_MAX]> {
-        self.rows.get(index)
+    fn current_line_mut<'a>(&self, scrollback: &'a mut Scrollback) -> Option<&'a mut ScrollbackLine> {
+        let offset = TERMINAL_ROWS_MAX - 1 - self.cursor_row;
+        scrollback.line_mut_from_bottom(offset)
     }
 
-    pub fn clear(&mut self) {
-        self.rows.fill([TerminalCell::EMPTY; TERMINAL_COLUMNS_MAX]);
-        self.cursor_row = 0;
-        self.cursor_column = 0;
-    }
-
-    fn scroll_one(&mut self, scrollback: &mut Scrollback) {
-        scrollback.push_cells(&self.rows[0]);
-        for row in 1..TERMINAL_ROWS_MAX {
-            self.rows[row - 1] = self.rows[row];
-        }
-        self.rows[TERMINAL_ROWS_MAX - 1].fill(TerminalCell::EMPTY);
-        self.cursor_row = TERMINAL_ROWS_MAX - 1;
+    pub fn clear(&mut self, scrollback: &mut Scrollback) {
+        self.initialize(scrollback);
     }
 
     pub fn line_feed(&mut self, scrollback: &mut Scrollback) {
         self.cursor_column = 0;
         if self.cursor_row + 1 >= TERMINAL_ROWS_MAX {
-            self.scroll_one(scrollback);
+            scrollback.push_cells(&[]);
         } else {
             self.cursor_row += 1;
         }
@@ -566,7 +572,7 @@ impl TerminalScreen {
         self.cursor_column = 0;
     }
 
-    pub fn backspace(&mut self) {
+    pub fn backspace(&mut self, scrollback: &mut Scrollback) {
         if self.cursor_column > 0 {
             self.cursor_column -= 1;
         } else if self.cursor_row > 0 {
@@ -575,7 +581,14 @@ impl TerminalScreen {
         } else {
             return;
         }
-        self.rows[self.cursor_row][self.cursor_column] = TerminalCell::EMPTY;
+        if let Some(line) = self.current_line_mut(scrollback) {
+            line.cells[self.cursor_column] = TerminalCell::EMPTY;
+            line.used = line
+                .cells
+                .iter()
+                .rposition(|cell| *cell != TerminalCell::EMPTY)
+                .map_or(0, |index| (index + 1) as u16);
+        }
     }
 
     pub fn move_cursor(&mut self, row: u16, column: u16) {
@@ -583,13 +596,19 @@ impl TerminalScreen {
         self.cursor_column = usize::from(column).min(TERMINAL_COLUMNS_MAX - 1);
     }
 
-    pub fn erase_line(&mut self, mode: u8) {
-        let row = &mut self.rows[self.cursor_row];
-        match mode {
-            0 => row[self.cursor_column..].fill(TerminalCell::EMPTY),
-            1 => row[..=self.cursor_column].fill(TerminalCell::EMPTY),
-            2 => row.fill(TerminalCell::EMPTY),
-            _ => {}
+    pub fn erase_line(&mut self, mode: u8, scrollback: &mut Scrollback) {
+        if let Some(line) = self.current_line_mut(scrollback) {
+            match mode {
+                0 => line.cells[self.cursor_column..].fill(TerminalCell::EMPTY),
+                1 => line.cells[..=self.cursor_column].fill(TerminalCell::EMPTY),
+                2 => line.cells.fill(TerminalCell::EMPTY),
+                _ => return,
+            }
+            line.used = line
+                .cells
+                .iter()
+                .rposition(|cell| *cell != TerminalCell::EMPTY)
+                .map_or(0, |index| (index + 1) as u16);
         }
     }
 
@@ -597,8 +616,11 @@ impl TerminalScreen {
         if self.cursor_column >= TERMINAL_COLUMNS_MAX {
             self.line_feed(scrollback);
         }
-        self.rows[self.cursor_row][self.cursor_column] = TerminalCell { character, style };
-        self.cursor_column += 1;
+        if let Some(line) = self.current_line_mut(scrollback) {
+            line.cells[self.cursor_column] = TerminalCell { character, style };
+            line.used = line.used.max((self.cursor_column + 1) as u16);
+            self.cursor_column += 1;
+        }
     }
 }
 
