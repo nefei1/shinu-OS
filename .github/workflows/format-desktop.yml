@@ -17,6 +17,8 @@ jobs:
         with:
           ref: ${{ github.ref_name }}
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install rustfmt for repository-pinned nightly
+        run: rustup component add rustfmt --toolchain nightly-2026-06-07
       - name: Format Rust sources
         run: cargo fmt --all
       - name: Commit formatting changes
