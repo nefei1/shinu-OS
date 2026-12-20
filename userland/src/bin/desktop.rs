@@ -269,7 +269,10 @@ fn run() -> i64 {
                                     let title_bottom = rect.y.saturating_add(22);
                                     let close_left = rect.x.saturating_add(rect.width as i32).saturating_sub(22);
                                     if event.pointer_y < title_bottom && event.pointer_x >= close_left {
-                                        let _ = shinu_userland::terminate_child(terminal_pid);
+                                        let mut close_request = WindowMessage::empty(WindowMessageKind::Close);
+                                        close_request.window_id = id.raw();
+                                        close_request.generation = id.generation() as u64;
+                                        let _ = ipc_send(terminal_pid, message_bytes(&close_request));
                                         drag = None;
                                     } else if event.pointer_y < title_bottom {
                                         drag = Some((
