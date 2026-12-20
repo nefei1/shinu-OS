@@ -4700,9 +4700,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHILD_INHERITANCE_FAILED\n");
         return 93;
     }
-    // USER_STACK_BASE is 0x0000_7FFF_FFFF_E000; this adjacent page is
-    // inside the user address range but intentionally has no user mapping.
-    let unmapped_user_address = 0x0000_7FFF_FFFF_D000;
+    // Keep this probe below the user ELF load window. It remains unmapped
+    // regardless of the configured user-stack size or stack placement.
+    let unmapped_user_address = 0x0000_0000_0000_1000;
     if raw_syscall(10, unmapped_user_address, 1) != -14 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHDIR_BAD_ADDRESS_FAILED\n");
         return 100;
