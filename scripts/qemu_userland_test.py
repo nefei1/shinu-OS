@@ -822,9 +822,11 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_EDITOR_NEWLINE_PRESERVED_OK", "exit status: 0"), args.timeout)
 
+        shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "test editor-oversized-fixture")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_EDITOR_OVERSIZED_FIXTURE_OK", "exit status: 0"), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
         type_text(stream, "edit /.shinu-editor-oversized")
         press_key(stream, "ret")
         wait_for_log(args.log, ("edit: cannot load file (errno 27)", "exit status: 1"), args.timeout)
