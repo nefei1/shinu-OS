@@ -52,7 +52,7 @@ pub use temporary_file_abi::{
 pub use process_abi::{
     ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
     PROCESS_ABI_VERSION, PROCESS_FLAG_EXIT_CODE_VALID, PROCESS_FLAG_TERMINATION_REQUESTED,
-    SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF,
+    SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF, SPAWN_DISPLAY_SERVICE,
 };
 
 pub use open_handle_abi::{
@@ -618,6 +618,32 @@ pub fn spawn_with_stdio(
 }
 
 /// Starts a direct child with a versioned set of standard-stream options.
+/// Starts the designated graphical server as a direct child. The kernel
+/// grants the exclusive display-service capability only to this process.
+pub fn spawn_display_service(path: &[u8], argv: &[*const u8]) -> i64 {
+    if path.is_empty()
+        || path.len() > MAX_PATH_LENGTH
+        || path.contains(&0)
+        || argv.is_empty()
+        || argv.len() > MAX_ARGUMENTS
+        || argv.iter().any(|pointer| pointer.is_null())
+    {
+        return -22;
+    }
+    let options = process_abi::SpawnOptions {
+        version: process_abi::SPAWN_OPTIONS_VERSION,
+        size: core::mem::size_of::<process_abi::SpawnOptions>() as u64,
+        flags: process_abi::SPAWN_DISPLAY_SERVICE,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv.as_ptr() as u64,
+        argc: argv.len() as u64,
+        stdin_read_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
+        stdout_write_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
+    };
+    syscall4(38, &options as *const _ as u64, 0, 0, 0)
+}
+
 pub fn spawn_with_options(
     path: &[u8],
     argv: &[*const u8],
