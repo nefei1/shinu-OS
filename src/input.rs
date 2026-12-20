@@ -342,6 +342,10 @@ static FOCUS_GENERATION: AtomicU64 = AtomicU64::new(1);
 pub(crate) const TTY_READER_KERNEL_OWNER: u64 = u64::MAX;
 const TTY_READER_CLEANUP_OWNER: u64 = u64::MAX - 1;
 static TTY_READER_OWNER: AtomicU64 = AtomicU64::new(0);
+// Preserve the identity of the last TTY reader across the gap between
+// completed reads. This lets the shell's first key after regaining focus
+// enter the canonical queue before its next read syscall acquires the gate.
+static TTY_LAST_READER_OWNER: AtomicU64 = AtomicU64::new(0);
 static KEY_DROPPED_BASELINE: AtomicUsize = AtomicUsize::new(0);
 static POINTER_DROPPED_BASELINE: AtomicUsize = AtomicUsize::new(0);
 static KEYBOARD_AVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -365,16 +369,26 @@ pub const fn bsp_irq_destination(local_apic_id: u8) -> u32 {
 
 fn tty_reader_accepts_focus_owner(reader_owner: u64, focus_owner: u64) -> bool {
     reader_owner != TTY_READER_CLEANUP_OWNER
-        && (focus_owner == 0 || (reader_owner != 0 && reader_owner == focus_owner))
+        && (focus_owner == 0
+            || reader_owner == focus_owner
+            || (reader_owner == 0
+                && TTY_LAST_READER_OWNER.load(Ordering::Acquire) == focus_owner))
 }
 
 /// Claims the single canonical TTY reader slot for a process or kernel reader.
 pub(crate) fn acquire_tty_reader(owner: u64) -> bool {
-    owner != 0
-        && owner != TTY_READER_CLEANUP_OWNER
-        && TTY_READER_OWNER
-            .compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+    if owner == 0 || owner == TTY_READER_CLEANUP_OWNER {
+        return false;
+    }
+    if TTY_READER_OWNER
+        .compare_exchange(0, owner, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        TTY_LAST_READER_OWNER.store(owner, Ordering::Release);
+        true
+    } else {
+        false
+    }
 }
 
 /// Releases the canonical TTY reader slot owned by the exact caller.
