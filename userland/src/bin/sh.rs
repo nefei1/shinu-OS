@@ -998,6 +998,7 @@ fn execute_external(
     count: usize,
     path: &mut [u8; PATH_CAPACITY],
     background: bool,
+    terminal_managed_input: bool,
 ) -> i64 {
     let command = command_argument(arguments, 0);
     let path_length = match build_executable_path(command, path) {
@@ -1051,11 +1052,17 @@ fn execute_external(
 
     // The shell is the session process: it grants the foreground child input
     // focus before waiting. Background jobs keep the shell as the focus owner.
-    let focus_result = runtime::input::set_focus(process_id as u64);
-    if focus_result < 0 {
-        write_error(b"sh: could not transfer input focus (errno ");
-        write_signed(focus_result);
-        write_error(b")\n");
+    if !terminal_managed_input {
+        let focus_result = runtime::input::set_focus(process_id as u64);
+        if focus_result < 0 {
+            write_error(b"sh: could not transfer input focus (errno ");
+            write_signed(focus_result);
+            write_error(b")\n");
+        }
+    }
+    #[cfg(feature = "qemu-self-test")]
+    if terminal_managed_input {
+        let _ = runtime::write_all(STDERR, b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK\n");
     }
 
     let mut status = 0i64;
@@ -1068,9 +1075,11 @@ fn execute_external(
     }
     // Process teardown normally restores focus atomically. This idempotent
     // parent-side restoration also covers a child that exited before transfer.
-    let shell_pid = runtime::getpid();
-    if shell_pid > 0 {
-        let _ = runtime::input::set_focus(shell_pid as u64);
+    if !terminal_managed_input {
+        let shell_pid = runtime::getpid();
+        if shell_pid > 0 {
+            let _ = runtime::input::set_focus(shell_pid as u64);
+        }
     }
     let _ = runtime::write_all(STDOUT, b"exit status: ");
     write_signed(status);
@@ -1555,7 +1564,11 @@ fn run_filesystem_mutation_self_test() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
+pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
+    let terminal_managed_input = argc > 1 && !argv.is_null() && {
+        let marker = unsafe { *argv.add(1) };
+        !marker.is_null() && argument_equals(marker, b"--terminal-managed-input")
+    };
     #[cfg(feature = "qemu-self-test")]
     {
         run_qemu_self_test();
@@ -1763,7 +1776,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         } else if argument_equals(arguments[0], b"kill") {
             execute_kill(arguments, count);
         } else {
-            command_status = execute_external(arguments, count, path, background);
+            command_status = execute_external(arguments, count, path, background, terminal_managed_input);
         }
         last_status = if COMMAND_ERROR.load(Ordering::Relaxed) && command_status == 0 {
             -1

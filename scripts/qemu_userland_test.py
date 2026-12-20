@@ -1171,6 +1171,9 @@ def main() -> int:
 
         press_keys(stream, ["alt", "tab"])
         wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 2, args.timeout)
+        type_text(stream, "test 'hello world' 42")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",), args.timeout)
         terminal_focused_screen = args.log.with_name("desk03-terminal-focused.ppm")
         capture_screen(stream, terminal_focused_screen)
         assert_screen_pixel(terminal_focused_screen, 200, 80, (56, 90, 134))

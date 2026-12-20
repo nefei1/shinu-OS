@@ -1122,7 +1122,8 @@ fn run(server_pid: u64) -> i64 {
     };
     let shell_path = b"/bin/sh.elf";
     let shell_name = b"sh\0";
-    let shell_argv = [shell_name.as_ptr()];
+    let shell_input_mode = b"--terminal-managed-input\0";
+    let shell_argv = [shell_name.as_ptr(), shell_input_mode.as_ptr()];
     let shell_pid = spawn_with_stdio_v2(
         shell_path,
         &shell_argv,
@@ -1219,6 +1220,15 @@ fn run(server_pid: u64) -> i64 {
                 if !shell_output_reported {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
                     shell_output_reported = true;
+                }
+                if output[..count as usize]
+                    .windows(b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK".len())
+                    .any(|window| window == b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK")
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK\n",
+                    );
                 }
                 if output[..count as usize]
                     .windows(b"desk03_input_ok".len())
