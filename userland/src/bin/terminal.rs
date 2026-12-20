@@ -382,6 +382,7 @@ fn send_clipboard_set(
             };
             break;
         }
+        poll_frame_ack(window);
     }
     poll_frame_ack(window);
     let _ = shm_revoke(handle);
@@ -428,6 +429,7 @@ fn request_clipboard(
             || !response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
             || response.sequence != request_id
         {
+            poll_frame_ack(window);
             continue;
         }
         poll_frame_ack(window);
