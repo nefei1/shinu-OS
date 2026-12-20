@@ -4899,56 +4899,53 @@ pub fn wait_any(mask: u64, pipe_descriptor: u64) -> Result<u64, WaitAnyError> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe { asm!("cli", options(nostack)); }
 
-    let setup = {
+    let setup = (|| {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_tasks[current_cpu_index()];
         if !state.active {
-            Err(WaitAnyError::SchedulerInactive)
-        } else if current >= state.task_count || state.tasks[current].state != TaskState::Running {
-            Err(WaitAnyError::InvalidCurrentTask)
-        } else if !state.tasks[current].user_mode || state.tasks[current].process_id == 0 {
-            Err(WaitAnyError::NotUserTask)
-        } else {
-            let pipe = if mask & WAIT_ANY_PIPE_READ != 0 {
-                let slot = usize::try_from(pipe_descriptor)
-                    .ok()
-                    .and_then(|fd| fd.checked_sub(USER_FILE_DESCRIPTOR_BASE))
-                    .filter(|&fd| fd < MAX_USER_FILES)
-                    .ok_or(WaitAnyError::InvalidPipeDescriptor);
-                match slot {
-                    Err(error) => return Err(error),
-                    Ok(slot) => match state.tasks[current].user_files[slot].as_ref() {
-                        Some(UserDescriptor::PipeRead(identity)) => Some(*identity),
-                        _ => return Err(WaitAnyError::InvalidPipeDescriptor),
-                    },
-                }
-            } else {
-                None
-            };
-            let ready = wait_any_ready_mask(state, current, mask, pipe);
-            if ready != 0 {
-                Ok((current, pipe, Some(ready)))
-            } else {
-                state.tasks[current].wait_any_pipe = pipe;
-                state.tasks[current].wait_any_mask = mask;
-                state.tasks[current].state = TaskState::WaitingAny;
-                Ok((current, pipe, None))
-            }
+            return Err(WaitAnyError::SchedulerInactive);
         }
-    };
+        if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+            return Err(WaitAnyError::InvalidCurrentTask);
+        }
+        if !state.tasks[current].user_mode || state.tasks[current].process_id == 0 {
+            return Err(WaitAnyError::NotUserTask);
+        }
+        let pipe = if mask & WAIT_ANY_PIPE_READ != 0 {
+            let slot = usize::try_from(pipe_descriptor)
+                .ok()
+                .and_then(|fd| fd.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+                .filter(|&fd| fd < MAX_USER_FILES)
+                .ok_or(WaitAnyError::InvalidPipeDescriptor)?;
+            match state.tasks[current].user_files[slot].as_ref() {
+                Some(UserDescriptor::PipeRead(identity)) => Some(*identity),
+                _ => return Err(WaitAnyError::InvalidPipeDescriptor),
+            }
+        } else {
+            None
+        };
+        let ready = wait_any_ready_mask(state, current, mask, pipe);
+        if ready != 0 {
+            Ok((current, pipe, Some(ready)))
+        } else {
+            state.tasks[current].wait_any_pipe = pipe;
+            state.tasks[current].wait_any_mask = mask;
+            state.tasks[current].state = TaskState::WaitingAny;
+            Ok((current, pipe, None))
+        }
+    })();
 
-    let (current, pipe, immediate) = match setup {
+    let (current, pipe) = match setup {
         Err(error) => {
             if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
             return Err(error);
         }
-        Ok((current, pipe, Some(ready))) => {
+        Ok((_, _, Some(ready))) => {
             if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
             return Ok(ready);
         }
-        Ok((current, pipe, None)) => (current, pipe, None),
+        Ok((current, pipe, None)) => (current, pipe),
     };
-    let _ = immediate;
 
     let mut lock_suspended = crate::kernel_lock::suspend_current();
     if !lock_suspended { crate::halt(); }
