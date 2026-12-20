@@ -57,7 +57,10 @@ struct DesktopOutput {
 
 impl DesktopOutput {
     fn create(info: shinu_userland::display_abi::DisplayInfo) -> Result<Self, i64> {
-        if info.width == 0
+        if info.version != shinu_userland::display_abi::DISPLAY_ABI_VERSION
+            || info.size as usize != core::mem::size_of::<shinu_userland::display_abi::DisplayInfo>()
+            || info.pixel_format != shinu_userland::display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888
+            || info.width == 0
             || info.height == 0
             || info.width > i32::MAX as u32
             || info.height > i32::MAX as u32
