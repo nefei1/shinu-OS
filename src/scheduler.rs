@@ -3020,8 +3020,11 @@ pub fn spawn_child_elf_with_options_v2(
     inherit_stdio: bool,
     take_input_focus: bool,
 ) -> Result<ProcessId, SchedulerError> {
-    let _kernel_lock =
-        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let _kernel_lock = if take_input_focus {
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt())
+    } else {
+        None
+    };
     let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
