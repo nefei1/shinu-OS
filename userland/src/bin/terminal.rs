@@ -29,6 +29,9 @@ struct Window {
     sequence: u64,
     local_handle: u64,
     shared_base: u64,
+    width: u32,
+    height: u32,
+    buffer_generation: u64,
 }
 
 fn message_bytes(message: &WindowMessage) -> &[u8] {
@@ -100,12 +103,18 @@ fn render(
     editor: &TerminalEditor,
     shared_base: u64,
 ) {
+    let width = canvas.width();
+    let height = canvas.height();
     canvas.clear(0x0012_1720);
-    for row in 0..DISPLAY_ROWS - 1 {
-        let offset = scrollback.view_offset().saturating_add(DISPLAY_ROWS - row - 2);
+    let visible_rows = height.saturating_sub(78).div_ceil(10).min(DISPLAY_ROWS).max(1);
+    let visible_columns = width.saturating_sub(24).div_ceil(6).min(127);
+    for row in 0..visible_rows.saturating_sub(1) {
+        let offset = scrollback
+            .view_offset()
+            .saturating_add(visible_rows.saturating_sub(row + 2));
         let Some(cells) = scrollback.line_from_bottom(offset) else { continue; };
         for (column, cell) in cells.iter().enumerate() {
-            if column > 126 { break; }
+            if column >= visible_columns { break; }
             let mut encoded = [0u8; 4];
             let character = cell.character.encode_utf8(&mut encoded);
             canvas.draw_text(
@@ -117,15 +126,18 @@ fn render(
         }
     }
     let live_line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
-    canvas.draw_text(LEFT_MARGIN, 402, live_line, 0x00F1_F3F5);
-    canvas.fill_rect(8, 432, (WIDTH - 16) as u32, 1, 0x0044_4C5A);
-    canvas.draw_text(LEFT_MARGIN, 444, "> ", 0x007D_DADA);
+    let live_y = height.saturating_sub(78) as i32;
+    canvas.draw_text(LEFT_MARGIN, live_y, live_line, 0x00F1_F3F5);
+    let divider_y = height.saturating_sub(48) as i32;
+    canvas.fill_rect(8, divider_y, width.saturating_sub(16) as u32, 1, 0x0044_4C5A);
+    let input_y = height.saturating_sub(36) as i32;
+    canvas.draw_text(LEFT_MARGIN, input_y, "> ", 0x007D_DADA);
     let line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
-    canvas.draw_text(LEFT_MARGIN + 12, 444, line, 0x00F1_F3F5);
+    canvas.draw_text(LEFT_MARGIN + 12, input_y, line, 0x00F1_F3F5);
     let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
-    canvas.fill_rect(cursor_x, 443, 2, 9, 0x00F1_F3F5);
+    canvas.fill_rect(cursor_x, input_y - 1, 2, 9, 0x00F1_F3F5);
 
-    let pixel_count = WIDTH * HEIGHT;
+    let pixel_count = width * height;
     unsafe {
         core::ptr::copy_nonoverlapping(
             canvas.pixels().as_ptr(),
@@ -146,15 +158,131 @@ fn present(window: &mut Window, canvas: &Canvas) -> i64 {
     message.sequence = next_sequence;
     message.payload[0..4].copy_from_slice(&0u32.to_le_bytes());
     message.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
-    message.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
-    message.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
-    message.payload[16..24].copy_from_slice(&BUFFER_GENERATION.to_le_bytes());
+    message.payload[8..12].copy_from_slice(&window.width.to_le_bytes());
+    message.payload[12..16].copy_from_slice(&window.height.to_le_bytes());
+    message.payload[16..24].copy_from_slice(&window.buffer_generation.to_le_bytes());
     let _ = canvas;
     let sent = ipc_send(window.server_pid, message_bytes(&message));
     if sent >= 0 {
         window.sequence = next_sequence;
     }
     sent
+}
+
+fn resize_window(
+    window: &mut Window,
+    canvas: &mut Canvas,
+    width: u32,
+    height: u32,
+    scrollback: &Scrollback,
+    current_line: &[u8; 1024],
+    current_length: usize,
+    editor: &TerminalEditor,
+) -> Result<(), i64> {
+    if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
+        || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
+    {
+        return Err(-22);
+    }
+    let pixel_count = (width as usize).checked_mul(height as usize).ok_or(-75i64)?;
+    let byte_count = pixel_count.checked_mul(4).ok_or(-75i64)?;
+    if byte_count > 4 * 1024 * 1024 {
+        return Err(-12);
+    }
+    let next_generation = window.buffer_generation.checked_add(1).ok_or(-75i64)?;
+    let next_sequence = window.sequence.checked_add(1).ok_or(-75i64)?;
+    let handle = shm_create(byte_count);
+    if handle < 0 { return Err(handle); }
+    let handle = handle as u64;
+    let mut base = 0u64;
+    let mut mapped_size = 0u64;
+    if shm_map(handle, &mut base, &mut mapped_size) < 0
+        || base == 0
+        || mapped_size < byte_count as u64
+    {
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return Err(-12);
+    }
+    let grant = shm_grant(window.server_pid, handle, SHM_RIGHT_READ);
+    if grant <= 0 {
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return Err(grant);
+    }
+    let mut replacement = match Canvas::new(width as usize, height as usize, 4 * 1024 * 1024) {
+        Ok(canvas) => canvas,
+        Err(error) => {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(error);
+        }
+    };
+    render(
+        &mut replacement,
+        scrollback,
+        current_line,
+        current_length,
+        editor,
+        base,
+    );
+    let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
+    ack.window_id = window.id;
+    ack.generation = window.generation;
+    ack.sequence = next_sequence;
+    ack.payload[0..8].copy_from_slice(&(grant as u64).to_le_bytes());
+    ack.payload[8..16].copy_from_slice(&next_generation.to_le_bytes());
+    ack.payload[16..20].copy_from_slice(&width.to_le_bytes());
+    ack.payload[20..24].copy_from_slice(&height.to_le_bytes());
+    if ipc_send(window.server_pid, message_bytes(&ack)) < 0 {
+        let _ = shm_revoke(handle);
+        let _ = shm_unmap(handle);
+        let _ = shm_close(handle);
+        return Err(-5);
+    }
+    loop {
+        let mut bytes = [0u8; 64];
+        let mut sender = 0u64;
+        let received = ipc_receive(&mut bytes, Some(&mut sender), 0);
+        if received < 0 {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(received);
+        }
+        if sender != window.server_pid || received as usize != 64 { continue; }
+        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && response.window_id == window.id
+            && response.generation == window.generation
+            && response.sequence == next_sequence
+        {
+            break;
+        }
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && response.sequence == 0
+        {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(-22);
+        }
+    }
+    let old_handle = window.local_handle;
+    window.local_handle = handle;
+    window.shared_base = base;
+    window.width = width;
+    window.height = height;
+    window.buffer_generation = next_generation;
+    window.sequence = next_sequence;
+    *canvas = replacement;
+    let _ = shm_revoke(old_handle);
+    let _ = shm_unmap(old_handle);
+    let _ = shm_close(old_handle);
+    Ok(())
 }
 
 fn push_character(line: &mut [u8; 1024], length: &mut usize, character: char) {
