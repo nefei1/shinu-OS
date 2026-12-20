@@ -1219,15 +1219,19 @@ mod screen_tests {
         assert_eq!(row[4].style, style);
         screen.move_cursor(2, 4);
         screen.erase_line(0, &mut scrollback);
-        assert_eq!(
-            scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 3).unwrap()[4],
-            TerminalCell::EMPTY
+        assert!(
+            scrollback
+                .line_from_bottom(TERMINAL_ROWS_MAX - 3)
+                .unwrap()
+                .is_empty()
         );
         screen.move_cursor(0, 0);
         screen.erase_line(1, &mut scrollback);
-        assert_eq!(
-            scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 1).unwrap()[0],
-            TerminalCell::EMPTY
+        assert!(
+            scrollback
+                .line_from_bottom(TERMINAL_ROWS_MAX - 1)
+                .unwrap()
+                .is_empty()
         );
     }
 
