@@ -1266,6 +1266,14 @@ def main() -> int:
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 4, args.timeout)
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CYRILLIC_OUTPUT_OK",), args.timeout)
+        press_keys(stream, ["ctrl", "shift", "m"])
+        wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_PREVIEW_OK",), args.timeout)
+        time.sleep(0.1)
+        paste_preview_screen = args.log.with_name("desk03-multiline-paste-preview.ppm")
+        capture_screen(stream, paste_preview_screen)
+        assert_screen_pixel(paste_preview_screen, 100, 510, (36, 53, 72))
+        press_key(stream, "esc")
+        wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), args.timeout)
         qmp_command(
             stream,
             "input-send-event",
