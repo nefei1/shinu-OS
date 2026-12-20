@@ -662,12 +662,13 @@ fn feed_output(
 
 fn submit_line(editor: &mut TerminalEditor, input_write: u64) {
     let Some(text) = editor.apply(EditKey::Enter) else { return; };
-    let mut bytes = [0u8; 256];
-    let length = text.len().min(bytes.len());
-    bytes[..length].copy_from_slice(&text.as_bytes()[..length]);
+    if write_all(input_write, text.as_bytes()) < 0 {
+        return;
+    }
+    if write_all(input_write, b"\n") < 0 {
+        return;
+    }
     editor.clear_after_submit();
-    let _ = write_all(input_write, &bytes[..length]);
-    let _ = write_all(input_write, b"\n");
 }
 
 fn handle_key(
