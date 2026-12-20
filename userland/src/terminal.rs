@@ -373,8 +373,8 @@ mod tests {
     #[test]
     fn ansi_parser_recognizes_backspace_del_and_tab_controls() {
         let mut parser = AnsiParser::new();
-        assert_eq!(parser.push(0x08), Some(TerminalAction::Backspace));
-        assert_eq!(parser.push(0x7F), Some(TerminalAction::Backspace));
+        assert_eq!(parser.push(0x08)[0], Some(TerminalAction::Backspace));
+        assert_eq!(parser.push(0x7F)[0], Some(TerminalAction::Backspace));
         assert_eq!(parser.push(b'\t'), Some(TerminalAction::Tab));
     }
 
@@ -382,7 +382,7 @@ mod tests {
     fn ansi_parser_handles_cursor_clear_and_line_erase() {
         let mut parser = AnsiParser::new();
         for byte in b"\x1B[12;4H" {
-            let action = parser.push(*byte);
+            let action = parser.push(*byte)[0];
             if *byte == b'H' {
                 assert_eq!(
                     action,
@@ -391,13 +391,13 @@ mod tests {
             }
         }
         for byte in b"\x1B[2J" {
-            let action = parser.push(*byte);
+            let action = parser.push(*byte)[0];
             if *byte == b'J' {
                 assert_eq!(action, Some(TerminalAction::ClearScreen));
             }
         }
         for byte in b"\x1B[1K" {
-            let action = parser.push(*byte);
+            let action = parser.push(*byte)[0];
             if *byte == b'K' {
                 assert_eq!(action, Some(TerminalAction::EraseLine(1)));
             }
@@ -409,8 +409,10 @@ mod tests {
         let mut parser = AnsiParser::new();
         let mut style = TerminalStyle::DEFAULT;
         for byte in b"\x1B[1;91;44m" {
-            if let Some(TerminalAction::Style(next)) = parser.push(*byte) {
-                style = next;
+            for action in parser.push(*byte).into_iter().flatten() {
+                if let TerminalAction::Style(next) = action {
+                    style = next;
+                }
             }
         }
         assert_eq!(
@@ -422,11 +424,35 @@ mod tests {
             }
         );
         for byte in b"\x1B[0m" {
-            if let Some(TerminalAction::Style(next)) = parser.push(*byte) {
-                style = next;
+            for action in parser.push(*byte).into_iter().flatten() {
+                if let TerminalAction::Style(next) = action {
+                    style = next;
+                }
             }
         }
         assert_eq!(style, TerminalStyle::DEFAULT);
+    }
+
+    #[test]
+    fn ansi_parser_retries_invalid_utf8_continuations_without_losing_text_or_controls() {
+        let mut parser = AnsiParser::new();
+        assert_eq!(parser.push(0xE2), [None, None]);
+        assert_eq!(
+            parser.push(b'A'),
+            [
+                Some(TerminalAction::Print(REPLACEMENT)),
+                Some(TerminalAction::Print('A')),
+            ]
+        );
+
+        assert_eq!(parser.push(0xE2), [None, None]);
+        assert_eq!(
+            parser.push(b'\\n'),
+            [
+                Some(TerminalAction::Print(REPLACEMENT)),
+                Some(TerminalAction::NewLine),
+            ]
+        );
     }
 
     #[test]
@@ -434,7 +460,7 @@ mod tests {
         let mut parser = AnsiParser::new();
         let mut action = None;
         for byte in b"\x1B[1;2;3;4;5;6;7;8;9m" {
-            action = parser.push(*byte).or(action);
+            action = parser.push(*byte).into_iter().flatten().last().or(action);
         }
         assert_eq!(action, None);
     }
