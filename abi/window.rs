@@ -90,9 +90,12 @@ impl WindowMessage {
 
     /// PRESENT payload: damage x/y/width/height followed by the shared-buffer
     /// generation. All fields are little-endian fixed-width integers.
-    pub fn present_damage(self, buffer_width: u32, buffer_height: u32, expected_buffer_generation: u64)
-        -> Option<(u32, u32, u32, u32)>
-    {
+    pub fn present_damage(
+        self,
+        buffer_width: u32,
+        buffer_height: u32,
+        expected_buffer_generation: u64,
+    ) -> Option<(u32, u32, u32, u32)> {
         if !self.header_valid()
             || self.kind != WindowMessageKind::Present as u16
             || self.sequence == 0
@@ -114,14 +117,22 @@ impl WindowMessage {
         let width = read_u32(8);
         let height = read_u32(12);
         let generation = u64::from_le_bytes([
-            self.payload[16], self.payload[17], self.payload[18], self.payload[19],
-            self.payload[20], self.payload[21], self.payload[22], self.payload[23],
+            self.payload[16],
+            self.payload[17],
+            self.payload[18],
+            self.payload[19],
+            self.payload[20],
+            self.payload[21],
+            self.payload[22],
+            self.payload[23],
         ]);
         if generation != expected_buffer_generation
             || width == 0
             || height == 0
-            || x.checked_add(width).is_none_or(|right| right > buffer_width)
-            || y.checked_add(height).is_none_or(|bottom| bottom > buffer_height)
+            || x.checked_add(width)
+                .is_none_or(|right| right > buffer_width)
+            || y.checked_add(height)
+                .is_none_or(|bottom| bottom > buffer_height)
         {
             return None;
         }
@@ -190,9 +201,15 @@ impl WindowId {
         }
     }
 
-    pub const fn raw(self) -> u64 { self.0 }
-    pub const fn slot(self) -> usize { (self.0 as u32) as usize }
-    pub const fn generation(self) -> u32 { (self.0 >> 32) as u32 }
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+    pub const fn slot(self) -> usize {
+        (self.0 as u32) as usize
+    }
+    pub const fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
     pub const fn matches(self, slot: usize, generation: u32) -> bool {
         self.slot() == slot && self.generation() == generation
     }
@@ -236,9 +253,27 @@ mod tests {
         assert_eq!(core::mem::offset_of!(WindowMessage, sequence), 24);
         assert_eq!(core::mem::offset_of!(WindowMessage, payload), 32);
         assert!(WindowMessage::empty(WindowMessageKind::Create).header_valid());
-        assert!(!WindowMessage { version: 2, ..WindowMessage::empty(WindowMessageKind::Create) }.header_valid());
-        assert!(!WindowMessage { size: 56, ..WindowMessage::empty(WindowMessageKind::Create) }.header_valid());
-        assert!(!WindowMessage { flags: 1, ..WindowMessage::empty(WindowMessageKind::Create) }.header_valid());
+        assert!(
+            !WindowMessage {
+                version: 2,
+                ..WindowMessage::empty(WindowMessageKind::Create)
+            }
+            .header_valid()
+        );
+        assert!(
+            !WindowMessage {
+                size: 56,
+                ..WindowMessage::empty(WindowMessageKind::Create)
+            }
+            .header_valid()
+        );
+        assert!(
+            !WindowMessage {
+                flags: 1,
+                ..WindowMessage::empty(WindowMessageKind::Create)
+            }
+            .header_valid()
+        );
     }
 
     #[test]
@@ -255,13 +290,33 @@ mod tests {
 
     #[test]
     fn geometry_uses_checked_arithmetic_and_enforces_storage_caps() {
-        let valid = WindowRect { x: 10, y: 20, width: 640, height: 480 };
+        let valid = WindowRect {
+            x: 10,
+            y: 20,
+            width: 640,
+            height: 480,
+        };
         assert_eq!(valid.pixel_bytes(), Some(640 * 480 * 4));
         assert!(valid.contains(10, 20));
         assert!(!valid.contains(650, 500));
-        assert!(WindowRect { x: i32::MAX, ..valid }.pixel_bytes().is_none());
+        assert!(
+            WindowRect {
+                x: i32::MAX,
+                ..valid
+            }
+            .pixel_bytes()
+            .is_none()
+        );
         assert!(WindowRect { width: 95, ..valid }.pixel_bytes().is_none());
-        assert!(WindowRect { width: 2048, height: 2048, ..valid }.pixel_bytes().is_none());
+        assert!(
+            WindowRect {
+                width: 2048,
+                height: 2048,
+                ..valid
+            }
+            .pixel_bytes()
+            .is_none()
+        );
     }
 
     #[test]
@@ -294,5 +349,4 @@ mod tests {
         assert_eq!(message.present_damage(25, 100, 9), None);
         assert_eq!(message.present_damage(100, 100, 10), None);
     }
-
 }

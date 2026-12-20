@@ -17,11 +17,24 @@ pub struct DisplayInfo {
 }
 
 pub fn display_info() -> Result<DisplayInfo, i64> {
-    Ok(DisplayInfo { pixel_format: display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888, max_surface_bytes: 4 * 1024 * 1024 })
+    Ok(DisplayInfo {
+        pixel_format: display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888,
+        max_surface_bytes: 4 * 1024 * 1024,
+    })
 }
-pub fn display_surface_create(_width: u32, _height: u32, _x: i32, _y: i32) -> Result<u64, i64> { Ok(1) }
-pub fn display_surface_present(_handle: u64, _pixels: &[u32], _damage: (u32, u32, u32, u32)) -> i64 { 0 }
-pub fn display_surface_destroy(_handle: u64) -> i64 { 0 }
+pub fn display_surface_create(_width: u32, _height: u32, _x: i32, _y: i32) -> Result<u64, i64> {
+    Ok(1)
+}
+pub fn display_surface_present(
+    _handle: u64,
+    _pixels: &[u32],
+    _damage: (u32, u32, u32, u32),
+) -> i64 {
+    0
+}
+pub fn display_surface_destroy(_handle: u64) -> i64 {
+    0
+}
 
 #[path = "../../../userland/src/graphics.rs"]
 pub mod graphics;

@@ -43,7 +43,9 @@ impl Canvas {
         if x >= self.width || y >= self.height {
             return None;
         }
-        self.pixels.get(y.checked_mul(self.width)?.checked_add(x)?).copied()
+        self.pixels
+            .get(y.checked_mul(self.width)?.checked_add(x)?)
+            .copied()
     }
 
     fn mark(&mut self, left: usize, top: usize, right: usize, bottom: usize) {
@@ -432,7 +434,7 @@ mod tests {
     #[test]
     fn text_draws_ascii_and_tracks_damage() {
         let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
-        canvas.draw_text(1, 1, "A\\nB", 0x00FF_FFFF);
+        canvas.draw_text(1, 1, "A\nB", 0x00FF_FFFF);
         assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
         let (left, top, right, bottom) = canvas.damage.unwrap();
         assert_eq!((left, top), (1, 1));
