@@ -145,6 +145,11 @@ def press_keys(stream, keys: list[str]) -> None:
 
 def press_key(stream, key: str) -> None:
     press_keys(stream, [key])
+    if key == "ret":
+        # The shell can still be dispatching the previous command after QMP
+        # acknowledges the Enter key. Give the guest time to consume the line
+        # and restore its input wait before the next command starts arriving.
+        time.sleep(0.25)
 
 
 def type_text(stream, text: str) -> None:
