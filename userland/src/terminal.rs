@@ -514,6 +514,7 @@ pub struct Scrollback {
     head: usize,
     len: usize,
     view_offset: usize,
+    viewport_rows: usize,
 }
 
 impl Scrollback {
@@ -528,6 +529,7 @@ impl Scrollback {
             head: 0,
             len: 0,
             view_offset: 0,
+            viewport_rows: TERMINAL_ROWS_MAX,
         })
     }
 
@@ -541,6 +543,13 @@ impl Scrollback {
 
     pub const fn view_offset(&self) -> usize {
         self.view_offset
+    }
+
+    pub fn set_viewport_rows(&mut self, rows: usize) {
+        self.viewport_rows = rows.clamp(1, TERMINAL_ROWS_MAX);
+        self.view_offset = self
+            .view_offset
+            .min(self.len.saturating_sub(self.viewport_rows));
     }
 
     pub fn push_line(&mut self, text: &str, style: TerminalStyle) {
@@ -573,7 +582,7 @@ impl Scrollback {
         line.used = used as u16;
         self.view_offset = self
             .view_offset
-            .min(self.len.saturating_sub(TERMINAL_ROWS_MAX));
+            .min(self.len.saturating_sub(self.viewport_rows));
     }
 
     fn line_mut_from_bottom(&mut self, offset: usize) -> Option<&mut ScrollbackLine> {
@@ -607,7 +616,7 @@ impl Scrollback {
         self.view_offset = self
             .view_offset
             .saturating_add(rows)
-            .min(self.len.saturating_sub(TERMINAL_ROWS_MAX));
+            .min(self.len.saturating_sub(self.viewport_rows));
     }
 
     pub fn page_down(&mut self, rows: usize) {
@@ -624,6 +633,7 @@ pub struct TerminalScreen {
     cursor_row: usize,
     cursor_column: usize,
     columns: usize,
+    rows: usize,
 }
 
 impl TerminalScreen {
@@ -632,12 +642,13 @@ impl TerminalScreen {
             cursor_row: 0,
             cursor_column: 0,
             columns: TERMINAL_COLUMNS_MAX,
+            rows: TERMINAL_ROWS_MAX,
         }
     }
 
     pub fn initialize(&mut self, scrollback: &mut Scrollback) {
         scrollback.clear();
-        for _ in 0..TERMINAL_ROWS_MAX {
+        for _ in 0..self.rows {
             scrollback.push_cells(&[]);
         }
         self.cursor_row = 0;
@@ -653,11 +664,19 @@ impl TerminalScreen {
         self.cursor_column = self.cursor_column.min(self.columns - 1);
     }
 
+    pub fn set_rows(&mut self, rows: usize) {
+        let rows = rows.clamp(1, TERMINAL_ROWS_MAX);
+        let offset_from_bottom = self.rows - 1 - self.cursor_row;
+        let offset_from_bottom = offset_from_bottom.min(rows - 1);
+        self.rows = rows;
+        self.cursor_row = rows - 1 - offset_from_bottom;
+    }
+
     fn current_line_mut<'a>(
         &self,
         scrollback: &'a mut Scrollback,
     ) -> Option<&'a mut ScrollbackLine> {
-        let offset = TERMINAL_ROWS_MAX - 1 - self.cursor_row;
+        let offset = self.rows - 1 - self.cursor_row;
         scrollback.line_mut_from_bottom(offset)
     }
 
@@ -667,7 +686,7 @@ impl TerminalScreen {
 
     pub fn line_feed(&mut self, scrollback: &mut Scrollback) {
         self.cursor_column = 0;
-        if self.cursor_row + 1 >= TERMINAL_ROWS_MAX {
+        if self.cursor_row + 1 >= self.rows {
             scrollback.push_cells(&[]);
         } else {
             self.cursor_row += 1;
@@ -706,7 +725,7 @@ impl TerminalScreen {
     }
 
     pub fn move_cursor(&mut self, row: u16, column: u16) {
-        self.cursor_row = usize::from(row).min(TERMINAL_ROWS_MAX - 1);
+        self.cursor_row = usize::from(row).min(self.rows - 1);
         self.cursor_column = usize::from(column).min(self.columns - 1);
     }
 
@@ -1331,6 +1350,27 @@ mod screen_tests {
         assert_eq!(
             scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 2).unwrap()[0].character,
             '9'
+        );
+    }
+
+    #[test]
+    fn terminal_screen_tracks_resized_row_count_and_scrollback_viewport() {
+        let mut screen = TerminalScreen::new();
+        let mut scrollback = Scrollback::new().unwrap();
+        screen.initialize(&mut scrollback);
+        screen.set_rows(5);
+        scrollback.set_viewport_rows(5);
+        assert_eq!(screen.cursor(), (4, 0));
+
+        screen.print('X', TerminalStyle::DEFAULT, &mut scrollback);
+        assert_eq!(scrollback.line_from_bottom(0).unwrap()[0].character, 'X');
+        screen.line_feed(&mut scrollback);
+        assert_eq!(scrollback.len(), TERMINAL_ROWS_MAX + 1);
+
+        scrollback.page_up(5);
+        assert_eq!(
+            scrollback.view_offset(),
+            scrollback.len().saturating_sub(5)
         );
     }
 
