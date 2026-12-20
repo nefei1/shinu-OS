@@ -1,11 +1,11 @@
 name: Build
 
 on:
+  # Default-branch integration is validated on push; feature revisions are
+  # validated by their pull_request event to avoid duplicate full CI matrices.
   push:
     branches:
       - main
-      - input-event-service-design
-      - window-system-compositor
   pull_request:
     # Validate completed PR revisions on open and every subsequent update.
     types: [opened, reopened, ready_for_review, synchronize]
