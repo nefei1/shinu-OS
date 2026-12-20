@@ -226,9 +226,7 @@ fn send_focus_notifications(
                 client.modifiers = snapshot.modifiers;
                 if let Ok(rect) = manager.rect(client.id) {
                     client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
-                    client.pointer_y = snapshot
-                        .pointer_y
-                        .saturating_sub(rect.y.saturating_add(22));
+                    client.pointer_y = snapshot.pointer_y.saturating_sub(rect.y.saturating_add(22));
                 }
             }
         } else {
@@ -1042,7 +1040,11 @@ fn run() -> i64 {
                                     drag = None;
                                     resize_drag = None;
                                     forward_pointer_event(&manager, &mut clients, id, event);
-                                    send_focus_notifications(&manager, &mut clients, manager.focused());
+                                    send_focus_notifications(
+                                        &manager,
+                                        &mut clients,
+                                        manager.focused(),
+                                    );
                                     let _ = render(&manager, &mut surface, cursor);
                                 }
                             }
