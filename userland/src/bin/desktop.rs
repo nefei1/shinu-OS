@@ -36,6 +36,63 @@ struct ClientWindow {
     last_input_sequence: u64,
 }
 
+struct OutputTile {
+    surface: Surface,
+    origin_x: u32,
+    origin_y: u32,
+}
+
+struct DesktopOutput {
+    tiles: [Option<OutputTile>; 4],
+}
+
+impl DesktopOutput {
+    fn create(info: shinu_userland::display_abi::DisplayInfo) -> Result<Self, i64> {
+        if info.width == 0
+            || info.height == 0
+            || info.width > i32::MAX as u32
+            || info.height > i32::MAX as u32
+            || info.max_surface_bytes < 4
+        {
+            return Err(-22);
+        }
+        let total_bytes = u64::from(info.width)
+            .checked_mul(u64::from(info.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(-75i64)?;
+        if total_bytes > u64::from(info.max_process_bytes) {
+            return Err(-12);
+        }
+        let max_pixels = info.max_surface_bytes as u64 / 4;
+        let tile_width = u64::from(info.width).min(max_pixels) as u32;
+        let tile_height = (max_pixels / u64::from(tile_width)).min(u64::from(info.height)) as u32;
+        if tile_width == 0 || tile_height == 0 {
+            return Err(-22);
+        }
+        let columns = info.width.div_ceil(tile_width);
+        let rows = info.height.div_ceil(tile_height);
+        let tile_count = columns.checked_mul(rows).ok_or(-75i64)?;
+        if tile_count == 0 || tile_count > 4 {
+            return Err(-12);
+        }
+
+        let mut tiles = core::array::from_fn(|_| None);
+        let mut index = 0usize;
+        for row in 0..rows {
+            for column in 0..columns {
+                let origin_x = column * tile_width;
+                let origin_y = row * tile_height;
+                let width = tile_width.min(info.width - origin_x);
+                let height = tile_height.min(info.height - origin_y);
+                let surface = Surface::create(width, height, origin_x as i32, origin_y as i32)?;
+                tiles[index] = Some(OutputTile { surface, origin_x, origin_y });
+                index += 1;
+            }
+        }
+        Ok(Self { tiles })
+    }
+}
+
 fn message_bytes(message: &WindowMessage) -> &[u8] {
     unsafe {
         slice::from_raw_parts(
@@ -147,10 +204,23 @@ fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
     canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
 }
 
-fn render(manager: &WindowManager, surface: &mut Surface, cursor: (i32, i32)) -> bool {
-    manager.composite(surface.canvas_mut());
-    draw_cursor(surface, cursor.0, cursor.1);
-    surface.present().is_ok()
+fn render(manager: &WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
+    for tile in output.tiles.iter_mut().flatten() {
+        manager.composite_region(
+            tile.surface.canvas_mut(),
+            tile.origin_x as i32,
+            tile.origin_y as i32,
+        );
+        draw_cursor(
+            &mut tile.surface,
+            cursor.0.saturating_sub(tile.origin_x as i32),
+            cursor.1.saturating_sub(tile.origin_y as i32),
+        );
+        if tile.surface.present().is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 fn client_index(
@@ -167,7 +237,7 @@ fn handle_message(
     bytes: &[u8; 64],
     sender: u64,
     manager: &mut WindowManager,
-    surface: &mut Surface,
+    surface: &mut DesktopOutput,
     cursor: (i32, i32),
     screen_width: u32,
     screen_height: u32,
@@ -533,7 +603,7 @@ fn run() -> i64 {
     if info.width == 0 || info.height == 0 {
         return -19;
     }
-    let mut surface = match Surface::create(info.width, info.height, 0, 0) {
+    let mut surface = match DesktopOutput::create(info) {
         Ok(surface) => surface,
         Err(error) => return error,
     };
