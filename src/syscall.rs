@@ -746,7 +746,7 @@ fn create_display_surface(width: u64, height: u64, x: i64, y: i64) -> u64 {
     if let Err(error) = crate::display::info() {
         return map_display_error(error);
     }
-    if !scheduler::current_user_has_display_capability() {
+    if !scheduler::display_syscall_allowed() {
         return ERROR_PERMISSION_DENIED;
     }
     let Some(owner) = scheduler::current_process_id() else {
@@ -764,14 +764,17 @@ fn present_display_surface(request_address: u64) -> u64 {
     if !paging::current_user_range_accessible(request_address, size) {
         return ERROR_BAD_ADDRESS;
     }
-    if !scheduler::current_user_has_display_capability() {
+    let request = unsafe {
+        core::ptr::read_unaligned(request_address as *const crate::display::SurfacePresentRequest)
+    };
+    if !crate::display::present_request_header_valid(&request) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !scheduler::display_syscall_allowed() {
         return ERROR_PERMISSION_DENIED;
     }
     let Some(owner) = scheduler::current_process_id() else {
         return ERROR_NOT_PERMITTED;
-    };
-    let request = unsafe {
-        core::ptr::read_unaligned(request_address as *const crate::display::SurfacePresentRequest)
     };
     crate::display::present(owner, request).map_or_else(map_display_error, |_| 0)
 }
@@ -780,7 +783,7 @@ fn destroy_display_surface(handle: u64) -> u64 {
     if let Err(error) = crate::display::info() {
         return map_display_error(error);
     }
-    if !scheduler::current_user_has_display_capability() {
+    if !scheduler::display_syscall_allowed() {
         return ERROR_PERMISSION_DENIED;
     }
     let Some(owner) = scheduler::current_process_id() else {
