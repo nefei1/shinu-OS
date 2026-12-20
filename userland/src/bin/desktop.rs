@@ -369,7 +369,9 @@ fn handle_message(
             close_pending: false,
         });
         send_focus_notifications(clients, manager.focused());
-        send_ack(sender, id, 0);
+        if send_ack(sender, id, 0) < 0 {
+            clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+        }
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
         return render(manager, surface, cursor);
@@ -481,7 +483,9 @@ fn handle_message(
             || height == 0
         {
             clients[slot].as_mut().unwrap().resize_pending = false;
-            send_ack(sender, active.id, 0);
+            if send_ack(sender, active.id, 0) < 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+            }
             return false;
         }
         let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
@@ -498,14 +502,18 @@ fn handle_message(
         {
             let _ = shm_close(token);
             clients[slot].as_mut().unwrap().resize_pending = false;
-            send_ack(sender, active.id, 0);
+            if send_ack(sender, active.id, 0) < 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+            }
             return false;
         }
         if manager.resize_clamped(active.id, width, height, screen_width, screen_height).is_err() {
             let _ = shm_unmap(token);
             let _ = shm_close(token);
             clients[slot].as_mut().unwrap().resize_pending = false;
-            send_ack(sender, active.id, 0);
+            if send_ack(sender, active.id, 0) < 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+            }
             return false;
         }
         let old_handle = active.shared_handle;
