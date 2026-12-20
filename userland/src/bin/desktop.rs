@@ -81,7 +81,11 @@ impl DesktopOutput {
         let columns = info.width.div_ceil(tile_width);
         let rows = info.height.div_ceil(tile_height);
         let tile_count = columns.checked_mul(rows).ok_or(-75i64)?;
-        if tile_count == 0 || tile_count > info.max_surfaces_per_process {
+        if tile_count == 0
+            || tile_count > info.max_surfaces_per_process.min(
+                shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS,
+            )
+        {
             return Err(-12);
         }
 
