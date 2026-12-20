@@ -455,15 +455,20 @@ fn pointer_position(
     if event.pointer_x < LEFT_MARGIN || event.pointer_y < TOP_MARGIN {
         return None;
     }
-    let visible_rows = canvas.height().saturating_sub(78).div_ceil(10).min(DISPLAY_ROWS).max(1);
+    let visible_rows = canvas
+        .height()
+        .saturating_sub(78)
+        .div_ceil(10)
+        .min(TERMINAL_ROWS_MAX)
+        .max(1);
     let row = ((event.pointer_y - TOP_MARGIN) as usize) / 10;
-    if row >= visible_rows.saturating_sub(1) {
+    if row >= visible_rows {
         return None;
     }
-    let column = ((event.pointer_x - LEFT_MARGIN) as usize / 6).min(159);
+    let column = ((event.pointer_x - LEFT_MARGIN) as usize / 6).min(TERMINAL_COLUMNS_MAX - 1);
     let offset = scrollback
         .view_offset()
-        .saturating_add(visible_rows.saturating_sub(row + 2))
+        .saturating_add(visible_rows.saturating_sub(row + 1))
         .min(u16::MAX as usize) as u16;
     Some((u16::MAX.saturating_sub(offset), column as u16))
 }
