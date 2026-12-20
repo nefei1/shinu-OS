@@ -541,10 +541,14 @@ pub fn handle_scancode(byte: u8) -> bool {
     let Some(event) = event else {
         return false;
     };
+    let focus = input::focus_snapshot();
     let _ = input::publish_key_event(event, key_down, modifiers);
     let tty_input = event.state == KeyState::Pressed
         && (event.character.is_some() || matches!(event.code, KeyCode::Up | KeyCode::Down));
-    if tty_input {
+    // The focused ring-3 process owns keyboard input exclusively. Keep the
+    // canonical TTY queue independent by admitting characters only while its
+    // focus generation remains unchanged across event publication.
+    if tty_input && focus.0 == 0 && input::focus_snapshot() == focus {
         let _ = input::TTY_EVENTS.push(event);
     }
     true
