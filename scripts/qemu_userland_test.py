@@ -1182,9 +1182,32 @@ def main() -> int:
                 "SHINU_DESK03_WAIT_ANY_OK",
                 "SHINU_DESK03_SHELL_PIPE_OK",
                 "SHINU_DESK03_FRAME_ACK_OK",
+                "SHINU_DESK03_TERMINAL_FOCUS_OK",
             ),
             args.timeout,
         )
+        initial_screen = args.log.with_name("desk03-initial.ppm")
+        screen_width, screen_height = capture_screen(stream, initial_screen)
+        if screen_width < 920 or screen_height < 620:
+            raise RuntimeError(f"DESK-03 graphical session requires at least 920x620, got {screen_width}x{screen_height}")
+        assert_screen_pixel(initial_screen, 200, 80, (56, 90, 134))
+        assert_screen_pixel(initial_screen, 700, 570, (48, 52, 61))
+        assert_screen_pixel(initial_screen, 24, 24, (255, 255, 255))
+
+        press_keys(stream, ["alt", "tab"])
+        wait_for_log(args.log, ("SHINU_DESK03_DEMO_FOCUS_OK",), args.timeout)
+        demo_focused_screen = args.log.with_name("desk03-demo-focused.ppm")
+        capture_screen(stream, demo_focused_screen)
+        assert_screen_pixel(demo_focused_screen, 200, 80, (48, 52, 61))
+        assert_screen_pixel(demo_focused_screen, 700, 570, (56, 90, 134))
+
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 2, args.timeout)
+        terminal_focused_screen = args.log.with_name("desk03-terminal-focused.ppm")
+        capture_screen(stream, terminal_focused_screen)
+        assert_screen_pixel(terminal_focused_screen, 200, 80, (56, 90, 134))
+        assert_screen_pixel(terminal_focused_screen, 700, 570, (48, 52, 61))
+
         qmp_command(
             stream,
             "input-send-event",
@@ -1213,6 +1236,9 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_THEME_TOGGLE_OK",), args.timeout)
         press_keys(stream, ["alt", "shift", "right"])
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), args.timeout)
+        resized_screen = args.log.with_name("desk03-resized.ppm")
+        capture_screen(stream, resized_screen)
+        assert_screen_pixel(resized_screen, 885, 80, (56, 90, 134))
         type_text(stream, "echo desk03_input_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), args.timeout)
@@ -1227,12 +1253,54 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_PASTE_OK",), args.timeout)
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK",), args.timeout)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [
+                {"type": "rel", "data": {"axis": "x", "value": 366}},
+                {"type": "rel", "data": {"axis": "y", "value": 436}},
+            ]},
+        )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        )
+        time.sleep(0.05)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [
+                {"type": "rel", "data": {"axis": "x", "value": -300}},
+                {"type": "rel", "data": {"axis": "y", "value": -350}},
+            ]},
+        )
+        time.sleep(0.05)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+        )
+        time.sleep(0.2)
+        moved_demo_screen = args.log.with_name("desk03-moved-demo.ppm")
+        capture_screen(stream, moved_demo_screen)
+        assert_screen_pixel(moved_demo_screen, 480, 220, (56, 90, 134))
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 3, args.timeout)
+        stacked_screen = args.log.with_name("desk03-stacked.ppm")
+        capture_screen(stream, stacked_screen)
+        assert_screen_pixel(stacked_screen, 200, 80, (56, 90, 134))
+        assert_screen_pixel(stacked_screen, 480, 220, (48, 52, 61))
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), args.timeout)
         press_keys(stream, ["alt", "f4"])
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), args.timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
+        restored_screen = args.log.with_name("desk03-console-restored.ppm")
+        restored_width, restored_height = capture_screen(stream, restored_screen)
+        assert_screen_pixel(restored_screen, restored_width - 16, restored_height - 16, (11, 16, 30))
 
     final_log = args.log.read_text(errors="replace")
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
