@@ -47,7 +47,7 @@ pub fn spawn_with_options(
     path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
 ) -> Result<ProcessId, ProcessError> {
-    spawn_with_options_internal(path, argv, stdin_read_fd, stdout_write_fd, stdin_at_eof, false)
+    spawn_with_options_internal(path, argv, stdin_read_fd, stdout_write_fd, crate::pipe_abi::NO_PIPE_DESCRIPTOR, stdin_at_eof, false, false)
 }
 
 /// Starts one direct child with the exclusive graphical display-service capability.
@@ -55,12 +55,34 @@ pub fn spawn_display_service_with_options(
     path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
 ) -> Result<ProcessId, ProcessError> {
-    spawn_with_options_internal(path, argv, stdin_read_fd, stdout_write_fd, stdin_at_eof, true)
+    spawn_with_options_internal(path, argv, stdin_read_fd, stdout_write_fd, crate::pipe_abi::NO_PIPE_DESCRIPTOR, stdin_at_eof, false, true)
+}
+
+/// Version-2 launch with explicit stderr and opt-in standard-stream inheritance.
+pub fn spawn_with_options_v2(
+    path: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+    stderr_write_fd: u64,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+) -> Result<ProcessId, ProcessError> {
+    spawn_with_options_internal(
+        path,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        stderr_write_fd,
+        stdin_at_eof,
+        inherit_stdio,
+        false,
+    )
 }
 
 fn spawn_with_options_internal(
     path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
-    stdin_at_eof: bool, display_service: bool,
+    stderr_write_fd: u64, stdin_at_eof: bool, inherit_stdio: bool, display_service: bool,
 ) -> Result<ProcessId, ProcessError> {
     if scheduler::current_user_task_id().is_none() {
         return Err(ProcessError::NotUserTask);
@@ -143,12 +165,14 @@ fn spawn_with_options_internal(
             stdin_at_eof,
         )
     } else {
-        scheduler::spawn_child_elf_with_options(
+        scheduler::spawn_child_elf_with_options_v2(
             &image,
             argv,
             stdin_read_fd,
             stdout_write_fd,
+            stderr_write_fd,
             stdin_at_eof,
+            inherit_stdio,
         )
     };
     spawned.map_err(ProcessError::Scheduler)
