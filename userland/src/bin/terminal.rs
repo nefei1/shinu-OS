@@ -169,6 +169,16 @@ fn present(window: &mut Window, canvas: &Canvas) -> i64 {
     sent
 }
 
+fn send_resize_failure(window: &Window) {
+    let mut message = WindowMessage::empty(WindowMessageKind::ResizeAck);
+    message.window_id = window.id;
+    message.generation = window.generation;
+    message.sequence = window.sequence.saturating_add(1);
+    message.payload[0..8].copy_from_slice(&0u64.to_le_bytes());
+    message.payload[8..16].copy_from_slice(&window.buffer_generation.to_le_bytes());
+    let _ = ipc_send(window.server_pid, message_bytes(&message));
+}
+
 fn resize_window(
     window: &mut Window,
     canvas: &mut Canvas,
@@ -464,6 +474,9 @@ fn run(server_pid: u64) -> i64 {
         sequence: 0,
         local_handle,
         shared_base,
+        width: WIDTH as u32,
+        height: HEIGHT as u32,
+        buffer_generation: BUFFER_GENERATION,
     };
     let mut canvas = match Canvas::new(WIDTH, HEIGHT, 4 * 1024 * 1024) {
         Ok(canvas) => canvas,
@@ -585,10 +598,33 @@ fn run(server_pid: u64) -> i64 {
                 if received as usize == core::mem::size_of::<WindowMessage>() {
                     let request = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
                     if request.header_valid()
-                        && request.kind == WindowMessageKind::Close as u16
                         && request.valid_for(server_pid, server_pid, window.id, window.generation)
                     {
-                        let _ = shinu_userland::terminate_child(shell_pid);
+                        if request.kind == WindowMessageKind::Close as u16 {
+                            let _ = shinu_userland::terminate_child(shell_pid);
+                        } else if request.kind == WindowMessageKind::Resize as u16 {
+                            let width = u32::from_le_bytes(request.payload[0..4].try_into().unwrap_or([0; 4]));
+                            let height = u32::from_le_bytes(request.payload[4..8].try_into().unwrap_or([0; 4]));
+                            if request.sequence == window.sequence.saturating_add(1) {
+                                if resize_window(
+                                    &mut window,
+                                    &mut canvas,
+                                    width,
+                                    height,
+                                    &scrollback,
+                                    &current_line,
+                                    current_length,
+                                    &editor,
+                                ).is_ok() {
+                                    render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base);
+                                    let _ = present(&mut window, &canvas);
+                                } else {
+                                    send_resize_failure(&window);
+                                }
+                            } else {
+                                send_resize_failure(&window);
+                            }
+                        }
                     }
                     continue;
                 }
