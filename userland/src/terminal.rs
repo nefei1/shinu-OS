@@ -463,6 +463,9 @@ impl Scrollback {
     }
 
     pub fn push_cells(&mut self, cells: &[TerminalCell]) {
+        if self.view_offset > 0 {
+            self.view_offset = self.view_offset.saturating_add(1);
+        }
         let index = if self.len < TERMINAL_SCROLLBACK_LINES {
             let index = (self.head + self.len) % TERMINAL_SCROLLBACK_LINES;
             self.len += 1;
