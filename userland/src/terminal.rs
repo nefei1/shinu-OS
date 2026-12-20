@@ -1372,7 +1372,7 @@ mod screen_tests {
         }
         assert_eq!(scrollback.len(), TERMINAL_ROWS_MAX + 1);
 
-        scrollback.page_up(5);
+        scrollback.page_up(usize::MAX);
         assert_eq!(
             scrollback.view_offset(),
             scrollback.len().saturating_sub(5)
