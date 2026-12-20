@@ -47,6 +47,21 @@ pub fn spawn_with_options(
     path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
     stdin_at_eof: bool,
 ) -> Result<ProcessId, ProcessError> {
+    spawn_with_options_internal(path, argv, stdin_read_fd, stdout_write_fd, stdin_at_eof, false)
+}
+
+/// Starts one direct child with the exclusive graphical display-service capability.
+pub fn spawn_display_service_with_options(
+    path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+    stdin_at_eof: bool,
+) -> Result<ProcessId, ProcessError> {
+    spawn_with_options_internal(path, argv, stdin_read_fd, stdout_write_fd, stdin_at_eof, true)
+}
+
+fn spawn_with_options_internal(
+    path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+    stdin_at_eof: bool, display_service: bool,
+) -> Result<ProcessId, ProcessError> {
     if scheduler::current_user_task_id().is_none() {
         return Err(ProcessError::NotUserTask);
     }
@@ -119,12 +134,22 @@ pub fn spawn_with_options(
     }
     drop(file);
 
-    scheduler::spawn_child_elf_with_options(
-        &image,
-        argv,
-        stdin_read_fd,
-        stdout_write_fd,
-        stdin_at_eof,
-    )
-    .map_err(ProcessError::Scheduler)
+    let spawned = if display_service {
+        scheduler::spawn_child_elf_as_display_service(
+            &image,
+            argv,
+            stdin_read_fd,
+            stdout_write_fd,
+            stdin_at_eof,
+        )
+    } else {
+        scheduler::spawn_child_elf_with_options(
+            &image,
+            argv,
+            stdin_read_fd,
+            stdout_write_fd,
+            stdin_at_eof,
+        )
+    };
+    spawned.map_err(ProcessError::Scheduler)
 }
