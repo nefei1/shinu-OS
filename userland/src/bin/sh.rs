@@ -1012,8 +1012,8 @@ fn execute_external(
         return 0;
     }
 
-    // The shell is the session process: it grants the foreground child input
-    // focus before waiting. Background jobs keep the shell as the focus owner.
+    // The shell grants focus only to a foreground child. Background jobs
+    // leave input with the canonical TTY and do not steal application focus.
     let focus_result = runtime::input::set_focus(process_id as u64);
     if focus_result < 0 {
         write_error(b"sh: could not transfer input focus (errno ");
@@ -1029,12 +1029,10 @@ fn execute_external(
         write_error(b")\n");
         return result;
     }
-    // Process teardown normally restores focus atomically. This idempotent
-    // parent-side restoration also covers a child that exited before transfer.
-    let shell_pid = runtime::getpid();
-    if shell_pid > 0 {
-        let _ = runtime::input::set_focus(shell_pid as u64);
-    }
+    // Process teardown restores focus to the shell. Release application
+    // focus afterward so the canonical TTY owns input while the shell reads
+    // the next command.
+    let _ = runtime::input::set_focus(0);
     let _ = runtime::write_all(STDOUT, b"exit status: ");
     write_signed(status);
     let _ = runtime::write_all(STDOUT, b"\n");

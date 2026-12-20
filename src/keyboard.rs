@@ -548,8 +548,7 @@ pub fn handle_scancode(byte: u8) -> bool {
     // The focused ring-3 process owns keyboard input exclusively. Keep the
     // canonical TTY queue independent by admitting characters only while its
     // focus generation remains unchanged across event publication.
-    if tty_input && crate::tty::accepts_keyboard_event(focus.0) && input::focus_snapshot() == focus
-    {
+    if tty_input && focus.0 == 0 && input::focus_snapshot() == focus {
         let _ = input::TTY_EVENTS.push(event);
     }
     true

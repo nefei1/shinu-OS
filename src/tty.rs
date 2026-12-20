@@ -74,16 +74,6 @@ static STATE: TtyCell = TtyCell(UnsafeCell::new(TtyState::new()));
 // kernel-context reader, which is not subject to user-process cancellation.
 static READER_OWNER: AtomicU64 = AtomicU64::new(0);
 
-fn reader_accepts_focus(reader_owner: u64, focus_owner: u64) -> bool {
-    reader_owner != 0 && (focus_owner == 0 || reader_owner == focus_owner)
-}
-
-/// The canonical TTY receives a key only while its active reader owns focus,
-/// or while focus has been released to the kernel/TTY environment.
-pub(crate) fn accepts_keyboard_event(focus_owner: u64) -> bool {
-    reader_accepts_focus(READER_OWNER.load(Ordering::Acquire), focus_owner)
-}
-
 struct ReaderGuard {
     owner: u64,
 }
@@ -283,25 +273,4 @@ pub fn self_test_passed() -> bool {
     }
     state.clear_committed_line();
     state.line_length == 0 && state.committed_length == 0 && state.read_offset == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::reader_accepts_focus;
-
-    #[test]
-    fn canonical_tty_input_follows_the_active_reader_and_focus_owner() {
-        const NO_READER: u64 = 0;
-        const KERNEL_READER: u64 = u64::MAX;
-        const SHELL_PID: u64 = 41;
-        const APP_PID: u64 = 42;
-
-        assert!(!reader_accepts_focus(NO_READER, 0));
-        assert!(!reader_accepts_focus(NO_READER, SHELL_PID));
-        assert!(reader_accepts_focus(KERNEL_READER, 0));
-        assert!(reader_accepts_focus(SHELL_PID, 0));
-        assert!(reader_accepts_focus(SHELL_PID, SHELL_PID));
-        assert!(!reader_accepts_focus(SHELL_PID, APP_PID));
-        assert!(!reader_accepts_focus(KERNEL_READER, APP_PID));
-    }
 }
