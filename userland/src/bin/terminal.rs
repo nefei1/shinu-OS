@@ -314,6 +314,8 @@ fn run(server_pid: u64) -> i64 {
         }
     };
 
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_TERMINAL_READY\n");
     let mut window = Window {
         server_pid,
         id: window_id,
@@ -365,6 +367,8 @@ fn run(server_pid: u64) -> i64 {
     let _ = present(&mut window, &canvas);
 
     let mut output = [0u8; 256];
+    #[cfg(feature = "qemu-self-test")]
+    let mut shell_output_reported = false;
     loop {
         let ready = wait_any(
             WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD,
@@ -383,6 +387,11 @@ fn run(server_pid: u64) -> i64 {
                 let count = read_nonblocking(output_read, &mut output);
                 if count == -11 || count == 0 { break; }
                 if count < 0 { break; }
+                #[cfg(feature = "qemu-self-test")]
+                if !shell_output_reported {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
+                    shell_output_reported = true;
+                }
                 feed_output(
                     &output[..count as usize],
                     &mut parser,
