@@ -413,7 +413,7 @@ fn glyph(character: char) -> [u8; 7] {
         ':' => [0, 12, 12, 0, 12, 12, 0],
         '-' => [0, 0, 0, 31, 0, 0, 0],
         ' ' => [0; 7],
-        _ => [14, 17, 1, 2, 4, 0, 4],
+        _ => [31, 17, 17, 17, 17, 17, 31],
     }
 }
 
@@ -447,6 +447,11 @@ mod tests {
         let (left, top, right, bottom) = canvas.damage.unwrap();
         assert_eq!((left, top), (1, 1));
         assert!(right > left && bottom > 8);
+    }
+
+    #[test]
+    fn unsupported_glyph_uses_visible_replacement_box() {
+        assert_eq!(glyph('🛰'), [31, 17, 17, 17, 17, 17, 31]);
     }
 
     #[test]
