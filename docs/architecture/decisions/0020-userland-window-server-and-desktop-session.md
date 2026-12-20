@@ -12,7 +12,7 @@
 
 DESK-01 provides a kernel-owned display coordinator and validated application surfaces. DESK-02 provides one process-level input focus and a bounded ordered input stream. Neither defines windows, z-order, pointer hit-testing, clipboard ownership, or a graphical terminal.
 
-The desktop must preserve scanout ownership, process isolation, IRQ constraints, memory quotas, and the recovery console. The DESK-02 baseline also has an unresolved single-vCPU Ring-3 background-process/wait regression. DESK-03 implementation includes a targeted correction and regression coverage; the failed baseline run is not acceptance evidence.
+The desktop must preserve scanout ownership, process isolation, IRQ constraints, memory quotas, and the recovery console. The DESK-02 PR-head acceptance gate was rechecked against GitHub Actions: Build #1474 completed successfully, although the roadmap still records its earlier failure and needs reconciliation by the architect. Independent review of PR #55 remains pending. The separate post-merge Build #1475 AP power-transition failure remains a recorded integration follow-up, not a passing result or a DESK-03 implementation blocker under Brief 033.
 
 ## Decision
 
@@ -38,7 +38,7 @@ The desktop server supervises its session tree. GUI sessions use an explicit des
 
 ### Window protocol and shared frame ownership
 
-Add a versioned fixed-width ABI in abi/window.rs and typed userland wrappers. Messages fit the existing 64-byte IPC limit and define create, present, frame acknowledgement, title update, close, resize notification/acknowledgement, focus notification, and clipboard transfer.
+Add a versioned fixed-width ABI in abi/window.rs and typed userland wrappers. Messages fit the existing 64-byte IPC limit and define create, present, frame acknowledgement, title update, close, resize notification/acknowledgement, focus notification, and clipboard transfer. UTF-8 titles are limited to 64 bytes; title updates use sequence-tagged contiguous 30-byte chunks and are applied only after the complete title passes validation.
 
 Clients create bounded shared-memory pixel buffers and grant the server read-only access. A present message identifies the window, buffer generation/frame sequence, and clipped damage rectangle. The server validates the live sender and grant, then composites only the registered damage region.
 
@@ -60,7 +60,7 @@ It creates bounded input/output pipes and starts sh.elf with pipe-backed stdin a
 
 Support US English and Russian ЙЦУКЕН, including Shift, Caps Lock, punctuation, key release, and repeat. Convert Unicode scalar values to UTF-8 and edit only at code-point boundaries.
 
-Replace the uppercase-only ASCII renderer with a bounded bitmap font covering printable ASCII and the required Cyrillic range. Implement a bounded ANSI/VT subset: SGR reset/bold/16 colours, cursor positioning, line erase, clear, CR/LF, and backspace. Decode UTF-8 incrementally across reads; malformed sequences use a visible replacement fallback. Scrollback stores at least 2,000 logical lines within an explicit memory cap.
+Replace the uppercase-only ASCII renderer with a bounded bitmap font covering printable ASCII and the required Cyrillic range. Implement a bounded ANSI/VT subset: SGR reset/bold/16 colours, cursor positioning, line erase, clear, CR/LF, and backspace. Decode UTF-8 incrementally across reads; malformed sequences use a visible replacement fallback without consuming a following valid byte, and a truncated scalar is flushed at stream EOF. Scrollback stores at least 2,000 logical lines within an explicit memory cap; the logical row count and scrollback viewport follow successful window resizes.
 
 Selection and clipboard use a session-local broker. Clipboard text is UTF-8, capped at 1 MiB, and transferred through validated shared-memory grants. Single-line paste inserts without submitting. Multi-line paste always displays a preview and requires an explicit user choice before insertion or submission; it must never silently execute multiple commands.
 
@@ -103,7 +103,8 @@ The feature branch now contains the main DESK-03 implementation:
 - The kernel gates display-surface operations through a single display-service owner; the userland shell delegates that capability to one designated desktop-server child.
 - GUI-session membership and session-leader teardown are tracked separately from ordinary parent/child detach semantics. The server uses a bounded wait-any loop for input, IPC, and child lifecycle notifications.
 - The server composes up to four independent client windows through DESK-01 output surfaces. Clients use the versioned window IPC ABI and shared-memory grants for frame buffers, with generation checks and frame acknowledgements.
-- The terminal is a separate client with pipe-backed shell stdin/stdout/stderr, nonblocking output draining, UTF-8 editing and rendering, US/Russian keyboard layouts, ANSI/VT handling, bounded scrollback, selection, clipboard, and multi-line paste review.
+- The terminal is a separate client with pipe-backed shell stdin/stdout/stderr, nonblocking output draining, UTF-8 editing and rendering, US/Russian keyboard layouts, ANSI/VT handling, a resize-aware bounded scrollback viewport, selection, clipboard, and a visible multi-line content preview.
+- Window titles support the full 64-byte UTF-8 limit through sequence-tagged chunks. Pointer hover is routed to the window under the cursor; server-side move/resize capture remains until all held buttons are released. Input overflow triggers an authoritative state resynchronization, and desktop startup rejects missing input devices rather than entering a ready-loop.
 - The QEMU harness includes a two-client desktop scenario and framebuffer capture assertions for focus, stacking, movement, resize, context menu, terminal rendering/input, clipboard, paste preview, application close, and recovery-console restoration.
 
-This checkpoint records implementation presence, not acceptance. The previously reported formatting and source-compilation failures have been corrected, and the final full CI run is pending on the updated branch head. No QEMU desktop acceptance pass, independent review, or ADR acceptance is claimed here. The ADR remains **proposed** until the complete required CI matrix and the remaining failure-path acceptance evidence are conclusive.
+This checkpoint records implementation presence, not acceptance. The latest branch revision is under the full required CI matrix; the last completed run found formatting differences in the title-chunk implementation, which were corrected in a follow-up commit. Userland compilation succeeded in that run. No QEMU desktop acceptance pass, independent review, or ADR acceptance is claimed here. The ADR remains **proposed** until the complete required CI matrix and the remaining failure-path acceptance evidence are conclusive.
