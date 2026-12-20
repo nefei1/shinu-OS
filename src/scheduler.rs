@@ -2392,8 +2392,6 @@ pub fn spawn(entry: ThreadEntry, argument: usize) -> Result<TaskId, SchedulerErr
         let state = unsafe { &mut *SCHEDULER.0.get() };
         if !state.initialized {
             Err(SchedulerError::NotInitialized)
-        } else if parent.is_some_and(|parent_id| state.tasks[parent_id.slot].session_closed) {
-            Err(SchedulerError::SessionClosed)
         } else {
             match find_available_task_slot(state) {
                 None => Err(SchedulerError::TaskCapacityReached),
@@ -2506,6 +2504,12 @@ fn enqueue_user_task(
             Err(SchedulerError::NotInitialized)
         } else if !state.active || !crate::power::process_launch_allowed() {
             Err(SchedulerError::SchedulerInactive)
+        } else if parent.is_some_and(|parent_id| {
+            parent_id.slot < state.task_count
+                && state.tasks[parent_id.slot].generation == parent_id.generation
+                && state.tasks[parent_id.slot].session_closed
+        }) {
+            Err(SchedulerError::SessionClosed)
         } else if parent.is_some_and(|parent_id| {
             parent_id.slot >= state.task_count
                 || state.current_tasks[current_cpu_index()] != parent_id.slot
