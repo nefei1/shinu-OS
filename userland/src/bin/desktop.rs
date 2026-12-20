@@ -35,6 +35,13 @@ struct ClientWindow {
     pointer_y: i32,
     last_input_sequence: u64,
     pending_frame_ack: Option<u64>,
+    pending_clipboard_reply: Option<PendingClientReply>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingClientReply {
+    message: WindowMessage,
+    close_handle: Option<u64>,
 }
 
 struct OutputTile {
@@ -111,15 +118,39 @@ fn send_ack(process_id: u64, id: WindowId, sequence: u64) -> i64 {
     ipc_send(process_id, message_bytes(&ack))
 }
 
-fn flush_pending_frame_acks(
-    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
-) {
-    for slot in clients.iter_mut() {
-        let Some(client) = slot.as_mut() else { continue; };
-        let Some(sequence) = client.pending_frame_ack else { continue; };
+fn flush_pending_client_replies(client: &mut ClientWindow) {
+    if let Some(sequence) = client.pending_frame_ack {
         if send_ack(client.process_id, client.id, sequence) >= 0 {
             client.pending_frame_ack = None;
         }
+    }
+    if let Some(reply) = client.pending_clipboard_reply {
+        if ipc_send(client.process_id, message_bytes(&reply.message)) >= 0 {
+            if let Some(handle) = reply.close_handle {
+                let _ = shm_close(handle);
+            }
+            client.pending_clipboard_reply = None;
+        }
+    }
+}
+
+fn send_or_queue_client_reply(
+    client: &mut ClientWindow,
+    message: WindowMessage,
+    close_handle: Option<u64>,
+) {
+    if ipc_send(client.process_id, message_bytes(&message)) < 0 {
+        client.pending_clipboard_reply = Some(PendingClientReply { message, close_handle });
+    } else if let Some(handle) = close_handle {
+        let _ = shm_close(handle);
+    }
+}
+
+fn flush_pending_frame_acks(
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+) {
+    for client in clients.iter_mut().flatten() {
+        flush_pending_client_replies(client);
     }
 }
 
@@ -332,6 +363,7 @@ fn handle_message(
             pointer_y: 0,
             last_input_sequence: 0,
             pending_frame_ack: None,
+            pending_clipboard_reply: None,
         });
         send_focus_notifications(clients, manager.focused());
         send_ack(sender, id, 0);
@@ -356,11 +388,7 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::FrameAckPoll as u16 {
-        if let Some(sequence) = active.pending_frame_ack {
-            if send_ack(sender, active.id, sequence) >= 0 {
-                clients[slot].as_mut().unwrap().pending_frame_ack = None;
-            }
-        }
+        flush_pending_client_replies(clients[slot].as_mut().unwrap());
         return false;
     }
 
@@ -491,7 +519,7 @@ fn handle_message(
         ack.generation = active.id.generation() as u64;
         ack.sequence = message.sequence;
         ack.payload[0..8].copy_from_slice(&generation.to_le_bytes());
-        let _ = ipc_send(sender, message_bytes(&ack));
+        send_or_queue_client_reply(clients[slot].as_mut().unwrap(), ack, None);
         return true;
     }
 
@@ -530,7 +558,7 @@ fn handle_message(
         data.payload[0..8].copy_from_slice(&token.to_le_bytes());
         data.payload[8..12].copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
         data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
-        let _ = ipc_send(sender, message_bytes(&data));
+        send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, None);
         return true;
     }
 
