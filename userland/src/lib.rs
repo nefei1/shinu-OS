@@ -304,6 +304,15 @@ pub fn read(descriptor: u64, output: &mut [u8]) -> i64 {
     syscall4(3, descriptor, output.as_mut_ptr() as u64, output.len() as u64, 0)
 }
 
+/// Reads without parking the process. Returns -EAGAIN when a pipe or TTY
+/// currently has no data; regular files complete immediately.
+pub fn read_nonblocking(descriptor: u64, output: &mut [u8]) -> i64 {
+    if output.len() > MAX_SYSCALL_IO {
+        return -22;
+    }
+    syscall4(3, descriptor, output.as_mut_ptr() as u64, output.len() as u64, 1)
+}
+
 /// Opens a VFS path using the kernel's existing open flags.
 pub fn open(path: &[u8], flags: u64) -> i64 {
     if path.is_empty() || path.len() > MAX_PATH_LENGTH || path.contains(&0) {
