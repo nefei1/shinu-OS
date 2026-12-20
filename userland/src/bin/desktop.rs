@@ -472,6 +472,10 @@ fn run() -> i64 {
                         exit_status = status;
                     }
                     cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    #[cfg(feature = "qemu-self-test")]
+                    if *child == terminal_pid {
+                        let _ = write_all(STDERR, b"SHINU_DESK03_TERMINAL_EXITED\n");
+                    }
                     *child = 0;
                 } else if result != -11 {
                     cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
