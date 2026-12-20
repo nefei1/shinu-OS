@@ -1168,6 +1168,28 @@ def main() -> int:
         else:
             raise RuntimeError("recovery shell termination did not reap the detached user process")
 
+        shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        type_text(stream, "desktop")
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_DESK03_SERVER_READY",
+                "SHINU_DESK03_WINDOW_READY",
+                "SHINU_DESK03_TERMINAL_READY",
+                "SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK",
+                "SHINU_DESK03_WAIT_ANY_OK",
+                "SHINU_DESK03_SHELL_PIPE_OK",
+            ),
+            args.timeout,
+        )
+        type_text(stream, "echo desk03_input_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), args.timeout)
+        type_text(stream, "exit")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
 
     final_log = args.log.read_text(errors="replace")
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:
