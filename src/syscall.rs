@@ -1267,7 +1267,7 @@ fn spawn_user_process_with_options(options_address: u64) -> u64 {
                 crate::pipe_abi::NO_PIPE_DESCRIPTOR,
                 options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
                 false,
-                options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
+                false,
             )
         }
         (crate::process_abi::SPAWN_OPTIONS_V2_VERSION, size)
