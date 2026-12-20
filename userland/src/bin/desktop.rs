@@ -353,17 +353,19 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::Create as u16 {
-        if sender == 0
-            || message.sequence == 0
-            || message.generation == 0
-            || clients
-                .iter()
-                .flatten()
-                .any(|client| client.process_id == sender)
+        if sender == 0 || message.sequence == 0 || message.generation == 0 {
+            return false;
+        }
+        if clients
+            .iter()
+            .flatten()
+            .any(|client| client.process_id == sender)
         {
+            let _ = shm_close(message.sequence);
             return false;
         }
         let Some(slot) = clients.iter().position(Option::is_none) else {
+            let _ = shm_close(message.sequence);
             return false;
         };
         let x = read_u32(&message.payload, 0) as i32;
