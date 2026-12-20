@@ -845,6 +845,28 @@ mod tests {
     }
 
     #[test]
+    fn canonical_tty_reader_gate_is_single_owner_and_reusable() {
+        const FIRST_OWNER: u64 = 41;
+        const SECOND_OWNER: u64 = 42;
+
+        assert!(acquire_tty_reader(FIRST_OWNER));
+        assert!(!acquire_tty_reader(SECOND_OWNER));
+        assert!(tty_reader_accepts_focus(0));
+        assert!(tty_reader_accepts_focus(FIRST_OWNER));
+        assert!(!tty_reader_accepts_focus(SECOND_OWNER));
+        assert!(release_tty_reader(FIRST_OWNER));
+        assert!(!release_tty_reader(FIRST_OWNER));
+
+        assert!(acquire_tty_reader(SECOND_OWNER));
+        assert!(begin_tty_reader_cleanup(SECOND_OWNER));
+        assert!(!tty_reader_accepts_focus(0));
+        assert!(!acquire_tty_reader(FIRST_OWNER));
+        finish_tty_reader_cleanup();
+        assert!(acquire_tty_reader(SECOND_OWNER));
+        assert!(release_tty_reader(SECOND_OWNER));
+    }
+
+    #[test]
     fn canonical_tty_reader_receives_only_its_focused_input() {
         assert!(!tty_reader_accepts_focus_owner(0, 0));
         assert!(tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 0));

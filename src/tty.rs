@@ -199,21 +199,23 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
 }
 
 fn reader_gate_self_test() -> bool {
-    let Ok(first) = ReaderGuard::acquire() else {
+    const FIRST_OWNER: u64 = input::TTY_READER_KERNEL_OWNER;
+    const SECOND_OWNER: u64 = input::TTY_READER_KERNEL_OWNER - 2;
+
+    if !input::acquire_tty_reader(FIRST_OWNER) {
         return false;
-    };
-    let second = ReaderGuard::acquire();
-    let busy = matches!(second, Err(TtyError::ReaderBusy));
-    drop(second);
-    let released = input::release_tty_reader(first.owner);
+    }
+    let busy = !input::acquire_tty_reader(SECOND_OWNER);
+    let released = input::release_tty_reader(FIRST_OWNER);
     if released {
         unsafe {
             *STATE.0.get() = TtyState::new();
         }
     }
-    drop(first);
+    let reacquired = input::acquire_tty_reader(FIRST_OWNER);
+    let released_again = input::release_tty_reader(FIRST_OWNER);
 
-    busy && released && ReaderGuard::acquire().is_ok()
+    busy && released && reacquired && released_again
 }
 
 /// Pure boundary checks for the fixed-size canonical line representation.
