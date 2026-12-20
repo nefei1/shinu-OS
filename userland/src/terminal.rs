@@ -249,14 +249,14 @@ impl AnsiParser {
                         (None, true)
                     }
                 }
-                b'\${token}' => {
+                b'\n' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
                         (Some(TerminalAction::NewLine), true)
                     }
                 }
-                b'\${token}' => {
+                b'\n' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
@@ -270,7 +270,7 @@ impl AnsiParser {
                         (Some(TerminalAction::Backspace), true)
                     }
                 }
-                b'\${token}' => {
+                b'\n' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
@@ -447,7 +447,7 @@ mod tests {
 
         assert_eq!(parser.push(0xE2), [None, None]);
         assert_eq!(
-            parser.push(b'\${token}'),
+            parser.push(b'\n'),
             [
                 Some(TerminalAction::Print(REPLACEMENT)),
                 Some(TerminalAction::NewLine),
