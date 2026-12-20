@@ -249,14 +249,14 @@ impl AnsiParser {
                         (None, true)
                     }
                 }
-                b'\\n' => {
+                b'\${token}' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
                         (Some(TerminalAction::NewLine), true)
                     }
                 }
-                b'\\r' => {
+                b'\${token}' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
@@ -270,7 +270,7 @@ impl AnsiParser {
                         (Some(TerminalAction::Backspace), true)
                     }
                 }
-                b'\\t' => {
+                b'\${token}' => {
                     if let Some(character) = self.utf8.finish() {
                         (Some(TerminalAction::Print(character)), false)
                     } else {
@@ -375,7 +375,7 @@ mod tests {
         let mut parser = AnsiParser::new();
         assert_eq!(parser.push(0x08)[0], Some(TerminalAction::Backspace));
         assert_eq!(parser.push(0x7F)[0], Some(TerminalAction::Backspace));
-        assert_eq!(parser.push(b'\t'), Some(TerminalAction::Tab));
+        assert_eq!(parser.push(b'\t')[0], Some(TerminalAction::Tab));
     }
 
     #[test]
@@ -447,7 +447,7 @@ mod tests {
 
         assert_eq!(parser.push(0xE2), [None, None]);
         assert_eq!(
-            parser.push(b'\\n'),
+            parser.push(b'\${token}'),
             [
                 Some(TerminalAction::Print(REPLACEMENT)),
                 Some(TerminalAction::NewLine),
