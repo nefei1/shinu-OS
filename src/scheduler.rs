@@ -220,6 +220,7 @@ struct Task {
     input_wait_context: u64,
     waiting_pipe: Option<crate::pipe_abi::PipeIdentity>,
     wait_any_mask: u64,
+    wait_any_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdout_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_at_eof: bool,
@@ -266,6 +267,7 @@ impl Task {
             input_wait_context: 0,
             waiting_pipe: None,
             wait_any_mask: 0,
+            wait_any_pipe: None,
             stdin_pipe: None,
             stdout_pipe: None,
             stdin_at_eof: false,
@@ -744,6 +746,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.waiting_for = None;
     task.waiting_pipe = None;
     task.wait_any_mask = 0;
+    task.wait_any_pipe = None;
     task.stdin_pipe = None;
     task.stdout_pipe = None;
     task.stdin_at_eof = false;
@@ -953,7 +956,8 @@ fn wake_pipe_waiters(state: &mut SchedulerState, identity: crate::pipe_abi::Pipe
         if task.waiting_pipe == Some(identity)
             && (matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
                 || (task.state == TaskState::WaitingAny
-                    && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0))
+                    && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0
+                    && task.wait_any_pipe == Some(identity)))
         {
             task.state = TaskState::Ready;
             if task.owner_cpu != current_cpu_index() {
@@ -1958,7 +1962,7 @@ fn wake_wait_any_tasks(
         if task.state != TaskState::WaitingAny || task.wait_any_mask & source == 0 {
             continue;
         }
-        if source == WAIT_ANY_PIPE_READ && task.waiting_pipe != pipe {
+        if source == WAIT_ANY_PIPE_READ && task.wait_any_pipe != pipe {
             continue;
         }
         task.state = TaskState::Ready;
@@ -1992,7 +1996,8 @@ pub fn notify_pipe_ready(identity: crate::pipe_abi::PipeIdentity) {
             if task.waiting_pipe == Some(identity)
                 && (matches!(task.state, TaskState::WaitingPipeRead | TaskState::WaitingPipeWrite)
                     || (task.state == TaskState::WaitingAny
-                        && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0))
+                        && task.wait_any_mask & WAIT_ANY_PIPE_READ != 0
+                        && task.wait_any_pipe == Some(identity)))
             {
                 task.state = TaskState::Ready;
                 if task.owner_cpu != current_cpu_index() {
@@ -4825,7 +4830,7 @@ pub fn wait_any(mask: u64, pipe_descriptor: u64) -> Result<u64, WaitAnyError> {
             if ready != 0 {
                 Ok((current, pipe, Some(ready)))
             } else {
-                state.tasks[current].waiting_pipe = pipe;
+                state.tasks[current].wait_any_pipe = pipe;
                 state.tasks[current].wait_any_mask = mask;
                 state.tasks[current].state = TaskState::WaitingAny;
                 Ok((current, pipe, None))
@@ -4862,7 +4867,7 @@ pub fn wait_any(mask: u64, pipe_descriptor: u64) -> Result<u64, WaitAnyError> {
                 let ready = wait_any_ready_mask(state, current, mask, pipe);
                 if ready != 0 {
                     state.tasks[current].wait_any_mask = 0;
-                    state.tasks[current].waiting_pipe = None;
+                    state.tasks[current].wait_any_pipe = None;
                     Some(ready)
                 } else {
                     state.tasks[current].state = TaskState::WaitingAny;
