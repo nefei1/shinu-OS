@@ -146,8 +146,6 @@ class UserlandBootstrapBuildTests(unittest.TestCase):
             ("/bin/.shinu-edit.elf.stage", "/bin/edit.elf"),
             ("/bin/.shinu-desktop.elf.stage", "/bin/desktop.elf"),
             ("/bin/.shinu-terminal.elf.stage", "/bin/terminal.elf"),
-            ("/bin/.shinu-desktop.elf.stage", "/bin/desktop.elf"),
-            ("/bin/.shinu-terminal.elf.stage", "/bin/terminal.elf"),
         ):
             self.assertIn(f'stage_path: b"{stage}"', source)
             self.assertIn(f'path: b"{destination}"', source)
