@@ -38,6 +38,10 @@ path = "src/bin/desktop.rs"
 name = "terminal"
 path = "src/bin/terminal.rs"
 
+[[bin]]
+name = "demo"
+path = "src/bin/demo.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2
