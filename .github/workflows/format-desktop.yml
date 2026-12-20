@@ -1,0 +1,49 @@
+name: Temporary DESK-03 formatter
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install rustfmt for repository-pinned nightly
+        run: rustup component add rustfmt --toolchain nightly-2026-06-07
+      - name: Format the exact Rust files checked by CI
+        run: |
+          rustfmt +nightly-2026-06-07 --edition 2024 --config skip_children=true \
+            src/path.rs src/graphics.rs src/main.rs src/display.rs abi/display.rs userland/src/graphics.rs tools/display-tests/src/lib.rs src/power.rs src/storage_sync_policy.rs src/uefi_runtime.rs src/apic.rs src/pic.rs src/interrupts.rs src/tty.rs \
+            src/i8042.rs src/input.rs src/keyboard.rs src/mouse.rs src/ipc.rs abi/input.rs userland/src/input.rs \
+            src/gdt.rs src/smp.rs src/smp_validation.rs src/kernel_lock.rs \
+            tools/smp-tests/src/lib.rs tools/path-tests/src/lib.rs tools/graphics-tests/src/lib.rs tools/input-tests/src/lib.rs \
+            tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
+            src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
+            abi/temporary_file.rs abi/tty_history.rs abi/editor_document.rs abi/terminal_cursor.rs \
+            src/vfs_publication.rs src/vfs_temporary.rs userland/src/bin/edit.rs userland/src/bin/desktop.rs userland/src/bin/terminal.rs userland/src/bin/demo.rs \
+            tools/tty-history-tests/src/lib.rs tools/publication-tests/src/lib.rs \
+            tools/editor-document-tests/src/lib.rs \
+            src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
+            tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
+            src/virtio_lifecycle.rs tools/virtio-lifecycle-tests/src/lib.rs \
+            abi/pipe.rs abi/shell_pipeline.rs abi/process.rs \
+            tools/process-abi-tests/src/lib.rs \
+            tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs \
+            abi/window.rs userland/src/window.rs userland/src/keyboard_layout.rs userland/src/terminal.rs \
+            tools/window-tests/src/lib.rs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+nefei1@users.noreply.github.com"
+          if ! git diff --quiet; then
+            git add -u
+            git commit -m "style: format DESK-03 implementation"
+            git push origin "HEAD:${{ github.head_ref }}"
+          fi
