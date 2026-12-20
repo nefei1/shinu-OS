@@ -8,7 +8,7 @@ use core::slice;
 
 use shinu_userland::{
     graphics::Canvas,
-    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT},
+    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT},
     keyboard_layout::{self, KeyboardLayout},
     terminal::{AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TerminalAction, TerminalEditor, TerminalStyle, TextSelection, TERMINAL_CLIPBOARD_MAX_BYTES},
     ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
@@ -997,7 +997,54 @@ fn run(server_pid: u64) -> i64 {
                 }
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
                 if event.kind == INPUT_EVENT_POINTER {
-                    handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.buttons & INPUT_POINTER_BUTTON_RIGHT != 0
+                    {
+                        context_menu = Some((event.pointer_x, event.pointer_y));
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CONTEXT_MENU_OK\n");
+                    } else if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0
+                    {
+                        if let Some((menu_x, menu_y)) = context_menu.take() {
+                            let menu_left = menu_x.clamp(0, (canvas.width() as i32 - 112).max(0));
+                            let menu_top = menu_y.clamp(0, (canvas.height() as i32 - 66).max(0));
+                            let local_x = event.pointer_x.saturating_sub(menu_left);
+                            let local_y = event.pointer_y.saturating_sub(menu_top);
+                            if (0..112).contains(&local_x) && (0..66).contains(&local_y) {
+                                match local_y / 22 {
+                                    0 => {
+                                        let copied = if let Some(active) = selection.filter(|active| !active.is_empty()) {
+                                            selected_text(&scrollback, active)
+                                        } else {
+                                            let mut text = Vec::new();
+                                            text.extend_from_slice(editor.text().as_bytes());
+                                            Ok(text)
+                                        };
+                                        if let Ok(text) = copied {
+                                            let _ = send_clipboard_set(&mut window, &text, &canvas, &mut frame_pending, &mut frame_dirty);
+                                        }
+                                    }
+                                    1 => {
+                                        if let Ok(text) = request_clipboard(&mut window, &canvas, &mut frame_pending, &mut frame_dirty) {
+                                            if paste_preview.begin(&text).is_ok()
+                                                && paste_preview.decision() == PasteDecision::InsertAsOneLine
+                                            {
+                                                let _ = editor.insert_paste_as_one_line(paste_preview.text());
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                            }
+                        } else {
+                            handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                        }
+                    } else {
+                        handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
+                    }
                     render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                     continue;
@@ -1010,6 +1057,12 @@ fn run(server_pid: u64) -> i64 {
                     }
                     if event.key_code <= 99 {
                         let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
+                        if key == InputKeyCode::Escape && context_menu.is_some() {
+                            context_menu = None;
+                            render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
+                            try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                            continue;
+                        }
                         if paste_preview.decision() == PasteDecision::PendingReview {
                             if key == InputKeyCode::Escape {
                                 let _ = paste_preview.decide(PasteDecision::Cancelled);
