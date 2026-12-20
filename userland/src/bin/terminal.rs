@@ -21,7 +21,6 @@ const WIDTH: usize = 800;
 const HEIGHT: usize = 480;
 const PIXEL_BYTES: usize = WIDTH * HEIGHT * 4;
 const BUFFER_GENERATION: u64 = 1;
-const DISPLAY_ROWS: usize = 40;
 const LEFT_MARGIN: i32 = 12;
 const TOP_MARGIN: i32 = 12;
 
