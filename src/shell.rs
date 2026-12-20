@@ -2841,6 +2841,15 @@ fn serial_write_i64(value: i64) {
 
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
+#[cfg(feature = "smp-test-hooks")]
+fn report_scheduler_active(stage: &[u8]) {
+    serial_write(b"SHINU_SCHEDULER_ACTIVE_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write(if scheduler::is_active_for_test() { b"1" } else { b"0" });
+    serial_write(b"\r\n");
+}
+
 fn run_user_shell_if_available() -> UserShellOutcome {
     let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
@@ -2909,7 +2918,11 @@ fn run_user_shell_if_available() -> UserShellOutcome {
             return UserShellOutcome::StartFailed;
         }
     };
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_USER_SHELL_SPAWN");
     serial_write(b"SHINU_USER_SHELL_STARTED\r\n");
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"BEFORE_USER_SHELL_WAIT");
     let outcome = match scheduler::wait_for(task) {
         Ok(status) => {
             serial_write(b"User shell exited with status ");
@@ -2928,6 +2941,8 @@ fn run_user_shell_if_available() -> UserShellOutcome {
             UserShellOutcome::WaitFailed
         }
     };
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_USER_SHELL_WAIT");
 
     let mut ap_user_execution = false;
     for cpu in 0..crate::smp::MAX_CPUS {
@@ -2971,6 +2986,8 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     let mut input = [0u8; INPUT_CAPACITY];
     interrupts::enable();
     let storage_outcome = initialize_vfs(vfs_test, provisioning_test);
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_VFS");
     if block_test {
         run_block_self_test();
     }
@@ -3030,6 +3047,8 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         BootstrapStartupOutcome::NotRequired
     };
 
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_BOOTSTRAP");
     let calibrated_aps = crate::smp::prepare_scheduler_aps();
     let scheduler_online_cpus = crate::smp::start_scheduler_aps();
     serial_write(b"SMP scheduler-online CPUs: ");
@@ -3039,6 +3058,8 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     serial_write(b")\r\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
     serial_write_u64(scheduler_online_cpus as u64);
     serial_write(b"\r\n");
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_AP_START");
     if let Some(passed) = crate::smp::finish_ap_timer_failure_test() {
         serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_RESULT=");
         serial_write(if passed { b"PASS" } else { b"FAIL" });

@@ -2349,6 +2349,12 @@ pub fn initialize() -> Result<(), SchedulerError> {
     Ok(())
 }
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn is_active_for_test() -> bool {
+    let state = unsafe { &*SCHEDULER.0.get() };
+    state.initialized && state.active
+}
+
 /// Returns the kernel page-table root captured before scheduler startup.
 pub fn kernel_root_physical() -> Option<u64> {
     let state = unsafe { &*SCHEDULER.0.get() };
