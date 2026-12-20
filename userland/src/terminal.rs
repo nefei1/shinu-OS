@@ -920,6 +920,7 @@ pub struct ClipboardBroker {
     owner_process: u64,
     generation: u64,
     expires_at_millis: u64,
+    writer_process: Option<u64>,
     bytes: alloc::vec::Vec<u8>,
 }
 
@@ -937,6 +938,7 @@ impl ClipboardBroker {
             owner_process,
             generation: 1,
             expires_at_millis: 0,
+            writer_process: None,
             bytes,
         })
     }
@@ -962,6 +964,7 @@ impl ClipboardBroker {
         self.bytes.clear();
         self.bytes.extend_from_slice(text);
         self.expires_at_millis = u64::MAX;
+        self.writer_process = Some(caller);
         self.generation = next;
         Ok(next)
     }
@@ -996,9 +999,14 @@ impl ClipboardBroker {
         {
             self.bytes.clear();
             self.expires_at_millis = 0;
+            self.writer_process = None;
             self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
         }
         Ok((self.generation, &self.bytes))
+    }
+
+    pub const fn writer_process(&self) -> Option<u64> {
+        self.writer_process
     }
 
     pub fn clear(&mut self, session_id: u64, caller: u64) -> Result<(), i64> {
@@ -1007,6 +1015,7 @@ impl ClipboardBroker {
         }
         self.bytes.clear();
         self.expires_at_millis = 0;
+        self.writer_process = None;
         self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
         Ok(())
     }
