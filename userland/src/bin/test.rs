@@ -13,6 +13,9 @@ use shinu_userland::{Box, String, Vec};
 
 use shinu_userland::{write_all, STDERR, STDOUT};
 
+// Below the ELF loader's minimum user address, independent of stack layout.
+const UNMAPPED_USER_ADDRESS: u64 = 0x0000_0000_0000_1000;
+
 /// Issues a raw syscall so the kernel, rather than the safe runtime wrapper,
 /// validates the deliberately unmapped user address.
 fn raw_syscall4(number: u64, first: u64, second: u64, third: u64, fourth: u64) -> i64 {
@@ -4326,7 +4329,7 @@ fn run_input_service_self_test() -> i64 {
         return 280;
     }
 
-    let bad_user_address = 0x0000_7FFF_FFFF_D000u64;
+    let bad_user_address = UNMAPPED_USER_ADDRESS;
     let mut info_output = shinu_userland::input::InputInfo::default();
     let mut event_output = shinu_userland::input::InputEvent::default();
     if raw_syscall4(
@@ -4734,7 +4737,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     }
     // Keep this probe below the user ELF load window. It remains unmapped
     // regardless of the configured user-stack size or stack placement.
-    let unmapped_user_address = 0x0000_0000_0000_1000;
+    let unmapped_user_address = UNMAPPED_USER_ADDRESS;
     if raw_syscall(10, unmapped_user_address, 1) != -14 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHDIR_BAD_ADDRESS_FAILED\n");
         return 100;
