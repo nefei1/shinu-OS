@@ -1145,7 +1145,30 @@ fn run(server_pid: u64) -> i64 {
         if ready & WAIT_ANY_PIPE_READ != 0 {
             loop {
                 let count = read_nonblocking(output_read, &mut output);
-                if count == -11 || count == 0 {
+                if count == -11 {
+                    break;
+                }
+                if count == 0 {
+                    if let Some(TerminalAction::Print(character)) = parser.finish() {
+                        screen.print(character, parser.style(), &mut scrollback);
+                        render(
+                            &mut canvas,
+                            &scrollback,
+                            &screen,
+                            &editor,
+                            selection,
+                            &paste_preview,
+                            layout,
+                            light_palette,
+                            context_menu,
+                        );
+                        try_publish_frame(
+                            &mut window,
+                            &canvas,
+                            &mut frame_pending,
+                            &mut frame_dirty,
+                        );
+                    }
                     break;
                 }
                 if count < 0 {
