@@ -252,6 +252,65 @@ impl WindowManager {
         Ok(())
     }
 
+    /// Moves a window fully inside the current display bounds. The caller
+    /// receives both rectangles so the compositor can damage old and new
+    /// regions in the same frame.
+    pub fn move_clamped(
+        &mut self,
+        id: WindowId,
+        requested_x: i32,
+        requested_y: i32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Result<(WindowRect, WindowRect), i64> {
+        let slot = self.slot(id)?;
+        if screen_width == 0 || screen_height == 0
+            || slot.rect.width > screen_width || slot.rect.height > screen_height
+            || screen_width > i32::MAX as u32 || screen_height > i32::MAX as u32
+        {
+            return Err(-22);
+        }
+        let old = slot.rect;
+        let max_x = (screen_width - old.width) as i32;
+        let max_y = (screen_height - old.height) as i32;
+        let new = WindowRect {
+            x: requested_x.clamp(0, max_x),
+            y: requested_y.clamp(0, max_y),
+            ..old
+        };
+        self.slot_mut(id)?.rect = new;
+        Ok((old, new))
+    }
+
+    /// Resizes within display bounds and the per-window/session storage caps.
+    /// Allocation and accounting remain transactional through resize().
+    pub fn resize_clamped(
+        &mut self,
+        id: WindowId,
+        requested_width: u32,
+        requested_height: u32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Result<(WindowRect, WindowRect), i64> {
+        if screen_width < window_abi::MIN_WINDOW_WIDTH
+            || screen_height < window_abi::MIN_WINDOW_HEIGHT
+            || screen_width > i32::MAX as u32
+            || screen_height > i32::MAX as u32
+            || requested_width == 0
+            || requested_height == 0
+        {
+            return Err(-22);
+        }
+        let old = self.slot(id)?.rect;
+        let width = requested_width.clamp(window_abi::MIN_WINDOW_WIDTH, screen_width);
+        let height = requested_height.clamp(window_abi::MIN_WINDOW_HEIGHT, screen_height);
+        let x = old.x.clamp(0, (screen_width - width) as i32);
+        let y = old.y.clamp(0, (screen_height - height) as i32);
+        let new = WindowRect { x, y, width, height };
+        self.resize(id, new)?;
+        Ok((old, new))
+    }
+
     pub fn set_title(&mut self, id: WindowId, title: &[u8]) -> Result<(), i64> {
         if !window_abi::title_valid(title) {
             return Err(-22);
@@ -299,6 +358,23 @@ impl WindowManager {
     /// Accepts a complete client frame. The sequence must increase exactly
     /// once, preventing stale or replayed frame submissions.
     pub fn present(&mut self, id: WindowId, sequence: u64, pixels: &[u32]) -> Result<(), i64> {
+        let (width, height) = {
+            let slot = self.slot(id)?;
+            (slot.rect.width, slot.rect.height)
+        };
+        self.present_damage(id, sequence, pixels, (0, 0, width, height))
+    }
+
+    /// Copies only the validated damage rectangle from a complete client
+    /// buffer. The last accepted frame remains intact on every validation
+    /// failure; callers can acknowledge only after this returns success.
+    pub fn present_damage(
+        &mut self,
+        id: WindowId,
+        sequence: u64,
+        pixels: &[u32],
+        damage: (u32, u32, u32, u32),
+    ) -> Result<(), i64> {
         let slot = self.slot_mut(id)?;
         if sequence == 0 || sequence != slot.frame_sequence.checked_add(1).ok_or(-75i64)? {
             return Err(-22);
@@ -306,7 +382,22 @@ impl WindowManager {
         if pixels.len() != slot.pixels.len() {
             return Err(-22);
         }
-        slot.pixels.copy_from_slice(pixels);
+        let (x, y, width, height) = damage;
+        if width == 0 || height == 0
+            || x.checked_add(width).is_none_or(|right| right > slot.rect.width)
+            || y.checked_add(height).is_none_or(|bottom| bottom > slot.rect.height)
+        {
+            return Err(-22);
+        }
+        let stride = slot.rect.width as usize;
+        let x = x as usize;
+        let y = y as usize;
+        let width = width as usize;
+        let height = height as usize;
+        for row in y..y + height {
+            let start = row * stride + x;
+            slot.pixels[start..start + width].copy_from_slice(&pixels[start..start + width]);
+        }
         slot.frame_sequence = sequence;
         Ok(())
     }
@@ -474,6 +565,42 @@ mod tests {
         assert_eq!(manager.title(first), Err(-9));
         assert_eq!(manager.owner(other), Ok(101));
         assert_eq!(manager.window_count(), 1);
+    }
+
+    #[test]
+    fn present_damage_updates_only_clipped_region_and_rejects_bad_damage() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(0, 0, 100, 80), b"Damage").unwrap();
+        let initial = alloc::vec![0x0011_1111; 100 * 80];
+        manager.present(id, 1, &initial).unwrap();
+        let next = alloc::vec![0x0022_2222; 100 * 80];
+        assert_eq!(manager.present_damage(id, 2, &next, (10, 10, 20, 20)), Ok(()));
+        assert_eq!(manager.slots[id.slot()].pixels[10 * 100 + 10], 0x0022_2222);
+        assert_eq!(manager.slots[id.slot()].pixels[9 * 100 + 10], 0x0011_1111);
+        assert_eq!(manager.present_damage(id, 3, &next, (90, 70, 20, 20)), Err(-22));
+        assert_eq!(manager.frame_sequence(id), Ok(2));
+    }
+
+    #[test]
+    fn move_clamped_returns_old_and_new_damage_bounds() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(10, 12, 100, 80), b"Move").unwrap();
+        let (old, new) = manager.move_clamped(id, i32::MAX, -100, 640, 480).unwrap();
+        assert_eq!(old, rect(10, 12, 100, 80));
+        assert_eq!(new, rect(540, 0, 100, 80));
+        assert_eq!(manager.slot(id).unwrap().rect, new);
+        assert_eq!(manager.move_clamped(id, 0, 0, 50, 50), Err(-22));
+    }
+
+    #[test]
+    fn resize_clamped_enforces_minimum_and_display_bounds_transactionally() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(500, 400, 100, 80), b"Resize").unwrap();
+        let (old, new) = manager.resize_clamped(id, 4096, 4096, 640, 480).unwrap();
+        assert_eq!(old, rect(500, 400, 100, 80));
+        assert_eq!(new, rect(0, 0, 640, 480));
+        assert_eq!(manager.slot(id).unwrap().rect, new);
+        assert_eq!(manager.resize_clamped(id, 0, 10, 640, 480), Err(-22));
     }
 
 }

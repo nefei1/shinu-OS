@@ -70,6 +70,63 @@ impl WindowMessage {
             && self.kind >= WindowMessageKind::Create as u16
             && self.kind <= WindowMessageKind::ClipboardSet as u16
     }
+
+    /// Binds an IPC message to the exact live sender and registered window.
+    /// The kernel IPC sender PID is supplied separately and must never be
+    /// trusted from client-controlled payload bytes.
+    pub const fn valid_for(
+        self,
+        sender_pid: u64,
+        expected_sender_pid: u64,
+        expected_window_id: u64,
+        expected_generation: u64,
+    ) -> bool {
+        self.header_valid()
+            && sender_pid != 0
+            && sender_pid == expected_sender_pid
+            && self.window_id == expected_window_id
+            && self.generation == expected_generation
+    }
+
+    /// PRESENT payload: damage x/y/width/height followed by the shared-buffer
+    /// generation. All fields are little-endian fixed-width integers.
+    pub fn present_damage(self, buffer_width: u32, buffer_height: u32, expected_buffer_generation: u64)
+        -> Option<(u32, u32, u32, u32)>
+    {
+        if !self.header_valid()
+            || self.kind != WindowMessageKind::Present as u16
+            || self.sequence == 0
+            || buffer_width == 0
+            || buffer_height == 0
+        {
+            return None;
+        }
+        let read_u32 = |offset: usize| -> u32 {
+            u32::from_le_bytes([
+                self.payload[offset],
+                self.payload[offset + 1],
+                self.payload[offset + 2],
+                self.payload[offset + 3],
+            ])
+        };
+        let x = read_u32(0);
+        let y = read_u32(4);
+        let width = read_u32(8);
+        let height = read_u32(12);
+        let generation = u64::from_le_bytes([
+            self.payload[16], self.payload[17], self.payload[18], self.payload[19],
+            self.payload[20], self.payload[21], self.payload[22], self.payload[23],
+        ]);
+        if generation != expected_buffer_generation
+            || width == 0
+            || height == 0
+            || x.checked_add(width).is_none_or(|right| right > buffer_width)
+            || y.checked_add(height).is_none_or(|bottom| bottom > buffer_height)
+        {
+            return None;
+        }
+        Some((x, y, width, height))
+    }
 }
 
 #[repr(C)]
@@ -217,4 +274,23 @@ mod tests {
         assert!(!session_quota_allows(MAX_SESSION_WINDOW_BYTES, 1));
         assert!(!session_quota_allows(usize::MAX, 1));
     }
+    #[test]
+    fn messages_are_bound_to_live_sender_window_and_buffer_generation() {
+        let mut message = WindowMessage::empty(WindowMessageKind::Present);
+        message.window_id = 0x0000_0002_0000_0001;
+        message.generation = 2;
+        message.sequence = 7;
+        message.payload[0..4].copy_from_slice(&10u32.to_le_bytes());
+        message.payload[4..8].copy_from_slice(&12u32.to_le_bytes());
+        message.payload[8..12].copy_from_slice(&20u32.to_le_bytes());
+        message.payload[12..16].copy_from_slice(&30u32.to_le_bytes());
+        message.payload[16..24].copy_from_slice(&9u64.to_le_bytes());
+        assert!(message.valid_for(44, 44, message.window_id, 2));
+        assert!(!message.valid_for(45, 44, message.window_id, 2));
+        assert!(!message.valid_for(44, 44, message.window_id, 3));
+        assert_eq!(message.present_damage(100, 100, 9), Some((10, 12, 20, 30)));
+        assert_eq!(message.present_damage(25, 100, 9), None);
+        assert_eq!(message.present_damage(100, 100, 10), None);
+    }
+
 }
