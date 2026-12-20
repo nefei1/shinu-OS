@@ -480,7 +480,7 @@ impl Scrollback {
         let used = cells.len().min(TERMINAL_COLUMNS_MAX);
         line.cells[..used].copy_from_slice(&cells[..used]);
         line.used = used as u16;
-        self.view_offset = self.view_offset.min(self.len.saturating_sub(1));
+        self.view_offset = self.view_offset.min(self.len.saturating_sub(TERMINAL_ROWS_MAX));
     }
 
     fn line_mut_from_bottom(&mut self, offset: usize) -> Option<&mut ScrollbackLine> {
@@ -514,7 +514,7 @@ impl Scrollback {
         self.view_offset = self
             .view_offset
             .saturating_add(rows)
-            .min(self.len.saturating_sub(1));
+            .min(self.len.saturating_sub(TERMINAL_ROWS_MAX));
     }
 
     pub fn page_down(&mut self, rows: usize) {
