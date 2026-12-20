@@ -5305,6 +5305,64 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
     }
 }
 
+/// Nonblocking direct-child wait used after WAIT_ANY_CHILD notification.
+/// Completion is consumed immediately; resource reclamation remains deferred
+/// until the child is no longer current on any CPU.
+pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
+    if interrupts_are_disabled() {
+        return Err(WaitError::InterruptsDisabled);
+    }
+    unsafe { asm!("cli", options(nostack)); }
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_tasks[current_cpu_index()];
+        if !state.active {
+            Err(WaitError::SchedulerInactive)
+        } else if current >= state.task_count || state.tasks[current].state != TaskState::Running {
+            Err(WaitError::InvalidCurrentTask)
+        } else if !state.tasks[current].user_mode || state.tasks[current].process_id == 0 {
+            Err(WaitError::NotUserTask)
+        } else {
+            let parent = TaskId {
+                slot: current,
+                generation: state.tasks[current].generation,
+            };
+            let child_slot = state.tasks.iter().take(state.task_count).position(|task| {
+                task.user_mode
+                    && task.process_id == process_id.as_raw()
+                    && task.state != TaskState::Empty
+            });
+            match child_slot {
+                None => Err(WaitError::InvalidTaskId),
+                Some(slot) if slot == current => Err(WaitError::SelfWait),
+                Some(slot) => {
+                    let child = &state.tasks[slot];
+                    if child.parent != Some(parent) || child.completion_consumed {
+                        Err(WaitError::NotChild)
+                    } else if child.state != TaskState::Terminated {
+                        Ok(None)
+                    } else {
+                        let exit_code = child.exit_code.ok_or(WaitError::MissingExitCode)?;
+                        if crate::smp::cpu_failed(child.owner_cpu)
+                            || state.current_tasks.contains(&slot)
+                        {
+                            state.tasks[slot].completion_consumed = true;
+                            REAP_PENDING.store(true, Ordering::Release);
+                        } else {
+                            let _ = release_user_resources(state, slot);
+                        }
+                        Ok(Some(exit_code))
+                    }
+                }
+            }
+        }
+    };
+    unsafe { asm!("sti", options(nostack)); }
+    result
+}
+
 /// Blocks the current thread until the exact task generation has terminated.
 ///
 /// Returns the exit code captured while the target slot is still protected from
