@@ -24,11 +24,11 @@ mod shell_pipeline_abi;
 #[path = "../../abi/temporary_file.rs"]
 mod temporary_file_abi;
 #[path = "../../abi/display.rs"]
-mod display_abi;
+pub mod display_abi;
 #[path = "../../abi/input.rs"]
 mod input_abi;
 #[path = "../../abi/window.rs"]
-mod window_abi;
+pub mod window_abi;
 
 pub use window_abi::{WindowMessage, WindowMessageKind};
 
