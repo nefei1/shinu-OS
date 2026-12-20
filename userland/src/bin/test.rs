@@ -4086,7 +4086,10 @@ fn run_input_focus_switch_self_test() -> bool {
         parent_argument.as_ptr(),
     ];
     let child_one = shinu_userland::spawn(b"/bin/test.elf", &child_one_arguments);
-    if child_one <= 0 { return input_focus_test_failed(2); }
+    if child_one <= 0 {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_SPAWN_ERROR=", child_one);
+        return input_focus_test_failed(2);
+    }
     if shinu_userland::ipc_allow(child_one as u64) != 0 {
         return input_focus_test_failed(3);
     }
