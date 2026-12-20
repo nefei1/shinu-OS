@@ -731,6 +731,11 @@ pub fn wait(process_id: u64, status: &mut i64) -> i64 {
     syscall4(7, process_id, status as *mut i64 as u64, 0, 0)
 }
 
+/// Consumes a completed direct-child status without blocking.
+pub fn wait_nonblocking(process_id: u64, status: &mut i64) -> i64 {
+    syscall4(52, process_id, status as *mut i64 as u64, 0, 0)
+}
+
 /// Returns the current process ID, or a negative errno value.
 pub fn getpid() -> i64 {
     syscall4(8, 0, 0, 0, 0)
