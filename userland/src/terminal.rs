@@ -1360,11 +1360,16 @@ mod screen_tests {
         screen.initialize(&mut scrollback);
         screen.set_rows(5);
         scrollback.set_viewport_rows(5);
-        assert_eq!(screen.cursor(), (4, 0));
+        assert_eq!(screen.cursor(), (0, 0));
 
         screen.print('X', TerminalStyle::DEFAULT, &mut scrollback);
-        assert_eq!(scrollback.line_from_bottom(0).unwrap()[0].character, 'X');
-        screen.line_feed(&mut scrollback);
+        assert_eq!(
+            scrollback.line_from_bottom(4).unwrap()[0].character,
+            'X'
+        );
+        for _ in 0..5 {
+            screen.line_feed(&mut scrollback);
+        }
         assert_eq!(scrollback.len(), TERMINAL_ROWS_MAX + 1);
 
         scrollback.page_up(5);
