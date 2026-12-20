@@ -847,7 +847,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut current_line,
                     &mut current_length,
                 );
-                render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base, selection, &paste_preview);
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor,  selection, &paste_preview);
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
@@ -872,7 +872,7 @@ fn run(server_pid: u64) -> i64 {
                             frame_pending = false;
                             #[cfg(feature = "qemu-self-test")]
                             if !frame_ack_reported {
-                                let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_FRAME_ACK_OK\\n");
+                                let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_FRAME_ACK_OK\n");
                                 frame_ack_reported = true;
                             }
                             if frame_dirty {
@@ -985,7 +985,7 @@ fn run(server_pid: u64) -> i64 {
                                 &current_line,
                                 current_length,
                                 &editor,
-                                window.shared_base,
+                                
                                 selection,
                                 &paste_preview,
                             );
@@ -1030,7 +1030,7 @@ fn run(server_pid: u64) -> i64 {
                                 &current_line,
                                 current_length,
                                 &editor,
-                                window.shared_base,
+                                
                                 selection,
                                 &paste_preview,
                             );
@@ -1046,7 +1046,7 @@ fn run(server_pid: u64) -> i64 {
                     &current_line,
                     current_length,
                     &editor,
-                    window.shared_base,
+                    
                     selection,
                     &paste_preview,
                 );
