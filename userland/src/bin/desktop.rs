@@ -156,9 +156,15 @@ fn flush_pending_frame_acks(
 }
 
 fn send_close_request(client: &mut ClientWindow) {
+    if let Some(reply) = client.pending_clipboard_reply.take() {
+        if let Some(handle) = reply.close_handle {
+            let _ = shm_revoke(handle);
+            let _ = shm_close(handle);
+        }
+    }
     let mut request = WindowMessage::empty(WindowMessageKind::Close);
     request.window_id = client.id.raw();
-    request.generation = client.id.generation() as u64;
+    request.generation = client.generation as u64;
     send_or_queue_client_reply(client, request, None);
 }
 
