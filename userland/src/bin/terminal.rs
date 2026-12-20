@@ -101,8 +101,8 @@ fn render(
     shared_base: u64,
 ) {
     canvas.clear(0x0012_1720);
-    for row in 0..DISPLAY_ROWS {
-        let offset = scrollback.view_offset().saturating_add(DISPLAY_ROWS - row - 1);
+    for row in 0..DISPLAY_ROWS - 1 {
+        let offset = scrollback.view_offset().saturating_add(DISPLAY_ROWS - row - 2);
         let Some(cells) = scrollback.line_from_bottom(offset) else { continue; };
         for (column, cell) in cells.iter().enumerate() {
             if column > 126 { break; }
@@ -116,6 +116,8 @@ fn render(
             );
         }
     }
+    let live_line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
+    canvas.draw_text(LEFT_MARGIN, 402, live_line, 0x00F1_F3F5);
     canvas.fill_rect(8, 432, (WIDTH - 16) as u32, 1, 0x0044_4C5A);
     canvas.draw_text(LEFT_MARGIN, 444, "> ", 0x007D_DADA);
     let line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
@@ -134,21 +136,25 @@ fn render(
 }
 
 fn present(window: &mut Window, canvas: &Canvas) -> i64 {
-    window.sequence = match window.sequence.checked_add(1) {
+    let next_sequence = match window.sequence.checked_add(1) {
         Some(sequence) => sequence,
         None => return -75,
     };
     let mut message = WindowMessage::empty(WindowMessageKind::Present);
     message.window_id = window.id;
     message.generation = window.generation;
-    message.sequence = window.sequence;
+    message.sequence = next_sequence;
     message.payload[0..4].copy_from_slice(&0u32.to_le_bytes());
     message.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
     message.payload[8..12].copy_from_slice(&(WIDTH as u32).to_le_bytes());
     message.payload[12..16].copy_from_slice(&(HEIGHT as u32).to_le_bytes());
     message.payload[16..24].copy_from_slice(&BUFFER_GENERATION.to_le_bytes());
     let _ = canvas;
-    ipc_send(window.server_pid, message_bytes(&message))
+    let sent = ipc_send(window.server_pid, message_bytes(&message));
+    if sent >= 0 {
+        window.sequence = next_sequence;
+    }
+    sent
 }
 
 fn push_character(line: &mut [u8; 1024], length: &mut usize, character: char) {
