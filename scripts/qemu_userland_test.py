@@ -1184,6 +1184,8 @@ def main() -> int:
             ),
             args.timeout,
         )
+        press_keys(stream, ["alt", "shift", "right"])
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), args.timeout)
         type_text(stream, "echo desk03_input_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), args.timeout)
