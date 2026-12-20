@@ -107,10 +107,13 @@ fn render(
     editor: &TerminalEditor,
     selection: Option<TextSelection>,
     paste_preview: &PastePreview,
+    layout: KeyboardLayout,
 ) {
     let width = canvas.width();
     let height = canvas.height();
     canvas.clear(0x0012_1720);
+    let layout_label = if layout == KeyboardLayout::Us { "US" } else { "RU" };
+    canvas.draw_text(width as i32 - 28, 8, layout_label, 0x007D_DADA);
     let visible_rows = height.saturating_sub(78).div_ceil(10).min(DISPLAY_ROWS).max(1);
     let visible_columns = width.saturating_sub(24).div_ceil(6).min(127);
     for row in 0..visible_rows.saturating_sub(1) {
@@ -150,7 +153,7 @@ fn render(
     canvas.fill_rect(8, divider_y, width.saturating_sub(16) as u32, 1, 0x0044_4C5A);
     let input_y = height.saturating_sub(36) as i32;
     canvas.draw_text(LEFT_MARGIN, input_y, "> ", 0x007D_DADA);
-    let line = core::str::from_utf8(&current_line[..current_length]).unwrap_or("");
+    let line = editor.text();
     canvas.draw_text(LEFT_MARGIN + 12, input_y, line, 0x00F1_F3F5);
     let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
     canvas.fill_rect(cursor_x, input_y - 1, 2, 9, 0x00F1_F3F5);
@@ -440,6 +443,7 @@ fn resize_window(
     editor: &TerminalEditor,
     selection: Option<TextSelection>,
     paste_preview: &PastePreview,
+    layout: KeyboardLayout,
 ) -> Result<(), i64> {
     if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
         || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
@@ -489,6 +493,7 @@ fn resize_window(
         editor,
         selection,
         paste_preview,
+        layout,
     );
     copy_canvas_to_shared(&replacement, base);
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
@@ -913,6 +918,7 @@ fn run(server_pid: u64) -> i64 {
                                 &editor,
                                 selection,
                                 &paste_preview,
+                                layout,
                             ).is_ok()
                         {
                             render(
@@ -923,6 +929,7 @@ fn run(server_pid: u64) -> i64 {
                                 &editor,
                                 selection,
                                 &paste_preview,
+                                layout,
                             );
                             frame_pending = false;
                             frame_dirty = false;
@@ -949,7 +956,8 @@ fn run(server_pid: u64) -> i64 {
                         &editor,
                         selection,
                         &paste_preview,
-                    );
+                                layout,
+                            );
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                     continue;
                 }
@@ -988,6 +996,7 @@ fn run(server_pid: u64) -> i64 {
                                 
                                 selection,
                                 &paste_preview,
+                                layout,
                             );
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
@@ -1033,6 +1042,7 @@ fn run(server_pid: u64) -> i64 {
                                 
                                 selection,
                                 &paste_preview,
+                                layout,
                             );
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
@@ -1049,7 +1059,8 @@ fn run(server_pid: u64) -> i64 {
                     
                     selection,
                     &paste_preview,
-                );
+                                layout,
+                            );
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
