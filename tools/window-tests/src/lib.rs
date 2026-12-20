@@ -1,7 +1,5 @@
 extern crate alloc;
 
-extern crate alloc;
-
 #[path = "../../../abi/window.rs"]
 mod window_abi;
 
