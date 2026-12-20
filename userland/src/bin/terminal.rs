@@ -42,6 +42,7 @@ struct Window {
     local_handle: u64,
     shared_base: u64,
     clipboard_sequence: u64,
+    title_sequence: u64,
     width: u32,
     height: u32,
     buffer_generation: u64,
@@ -56,17 +57,34 @@ fn message_bytes(message: &WindowMessage) -> &[u8] {
     }
 }
 
-fn set_window_title(window: &Window, title: &[u8]) -> i64 {
-    if title.is_empty() || title.len() > 31 {
+fn set_window_title(window: &mut Window, title: &[u8]) -> i64 {
+    if title.is_empty()
+        || title.len() > shinu_userland::window_abi::MAX_TITLE_BYTES
+        || title.contains(&0)
+        || core::str::from_utf8(title).is_err()
+    {
         return -22;
     }
-    let mut message = WindowMessage::empty(WindowMessageKind::SetTitle);
-    message.window_id = window.id;
-    message.generation = window.generation;
-    message.sequence = 1;
-    message.payload[0] = title.len() as u8;
-    message.payload[1..1 + title.len()].copy_from_slice(title);
-    ipc_send(window.server_pid, message_bytes(&message))
+    let Some(sequence) = window.title_sequence.checked_add(1) else {
+        return -75;
+    };
+    for offset in (0..title.len()).step_by(30) {
+        let chunk_length = (title.len() - offset).min(30);
+        let mut message = WindowMessage::empty(WindowMessageKind::SetTitle);
+        message.window_id = window.id;
+        message.generation = window.generation;
+        message.sequence = sequence;
+        message.payload[0] = title.len() as u8;
+        message.payload[1] = offset as u8;
+        message.payload[2..2 + chunk_length]
+            .copy_from_slice(&title[offset..offset + chunk_length]);
+        let sent = ipc_send(window.server_pid, message_bytes(&message));
+        if sent < 0 {
+            return sent;
+        }
+    }
+    window.title_sequence = sequence;
+    0
 }
 
 fn parse_u64(bytes: &[u8]) -> Option<u64> {
@@ -1056,11 +1074,12 @@ fn run(server_pid: u64) -> i64 {
         local_handle,
         shared_base,
         clipboard_sequence: 0,
+        title_sequence: 0,
         width: WIDTH as u32,
         height: HEIGHT as u32,
         buffer_generation: BUFFER_GENERATION,
     };
-    let title_result = set_window_title(&window, b"Terminal");
+    let title_result = set_window_title(&mut window, b"Terminal");
     if title_result < 0 {
         return title_result;
     }
