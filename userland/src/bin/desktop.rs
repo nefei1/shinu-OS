@@ -3,10 +3,12 @@
 
 use core::slice;
 
+use shinu_userland::graphics::Surface;
+
 use shinu_userland::{
     display_info, input, ipc_receive, ipc_send, shm_close, shm_map, shm_unmap,
     wait, wait_any, WindowManager, WindowMessage, WindowMessageKind, WindowRect,
-    Surface, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, IPC_RECEIVE_NONBLOCK,
+    WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC, IPC_RECEIVE_NONBLOCK,
 };
 
 struct ClientWindow {
@@ -79,7 +81,11 @@ fn handle_message(
         let Some(byte_count) = pixel_count.checked_mul(4) else {
             return false;
         };
-        if width == 0 || height == 0 || byte_count > shinu_userland::window::window_abi::MAX_WINDOW_BYTES {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let rect = WindowRect { x, y, width, height };
+        if rect.pixel_bytes().is_none() || rect.pixel_bytes().is_some_and(|bytes| bytes > byte_count) {
             return false;
         }
 
@@ -92,7 +98,6 @@ fn handle_message(
             let _ = shm_close(message.sequence);
             return false;
         }
-        let rect = WindowRect { x, y, width, height };
         let id = match manager.create_for_process(sender, rect, b"Terminal") {
             Ok(id) => id,
             Err(_) => {
