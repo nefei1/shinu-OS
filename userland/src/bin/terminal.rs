@@ -628,7 +628,7 @@ fn feed_output(
             TerminalAction::NewLine => screen.line_feed(scrollback),
             TerminalAction::CarriageReturn => screen.carriage_return(),
             TerminalAction::Backspace => screen.backspace(scrollback),
-            TerminalAction::Tab => screen.tab(),
+            TerminalAction::Tab => screen.tab(scrollback),
             TerminalAction::ClearScreen => screen.clear(scrollback),
             TerminalAction::MoveCursor { row, column } => screen.move_cursor(row, column),
             TerminalAction::EraseLine(mode) => screen.erase_line(mode, scrollback),
