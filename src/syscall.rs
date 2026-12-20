@@ -477,6 +477,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             unsafe { frame.add(14).write_volatile(result); }
         }
         SYSCALL_WAIT_NONBLOCK => {
+            interrupts::enable();
             let result = try_wait_for_user_child(first_argument, second_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
