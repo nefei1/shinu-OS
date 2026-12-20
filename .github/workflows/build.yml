@@ -2291,6 +2291,14 @@ jobs:
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/desktop", "::/BIN/DESKTOP.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/terminal", "::/BIN/TERMINAL.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
                   "build/invalid-user-program.elf", "::/BIN/BAD.ELF",
               ], check=True)
 
