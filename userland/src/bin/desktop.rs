@@ -578,7 +578,7 @@ fn cleanup_process(
     process_id: u64,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     manager: &mut WindowManager,
-    surface: &mut Surface,
+    surface: &mut DesktopOutput,
     cursor: (i32, i32),
 ) {
     for slot in 0..clients.len() {
