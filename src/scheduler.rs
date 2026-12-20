@@ -69,7 +69,8 @@ const WORKER_SLEEP_TEST_TICKS: u64 = 3;
 const USER_CODE_BASE: u64 = 0x0040_0000;
 const USER_STACK_BASE: u64 = crate::user_layout::USER_STACK_BASE;
 const USER_STACK_TOP: u64 = crate::user_layout::USER_STACK_END;
-const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + 1;
+const USER_STACK_PAGES: usize = crate::user_layout::USER_STACK_PAGES;
+const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + USER_STACK_PAGES;
 const MAX_USER_HEAP_PAGES: usize = crate::user_layout::MAX_USER_HEAP_PAGES;
 const MAX_USER_MAPPINGS: usize = crate::user_mapping_abi::MAX_MAPPINGS;
 const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
@@ -819,7 +820,8 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     true
 }
 
-/// Builds the minimal System V AMD64 process-entry stack inside the private user page.
+/// Builds the minimal System V AMD64 process-entry stack in the top page of
+/// the private multi-page user stack.
 ///
 /// Layout: argc, argv pointers and terminator, envp terminator, then auxiliary
 /// vector entries for AT_PAGESZ, AT_ENTRY, and AT_NULL.
@@ -851,10 +853,13 @@ fn build_initial_user_stack(
     }
 
     let page_size = memory::PAGE_SIZE as usize;
+    let stack_page_base = USER_STACK_TOP
+        .checked_sub(memory::PAGE_SIZE as u64)
+        .ok_or(SchedulerError::InvalidUserProgram)?;
     let mut string_cursor = page_size;
     let mut argument_addresses = [0u64; MAX_PROCESS_ARGUMENTS];
 
-    // Copy strings from the top of the child's private stack page downwards.
+    // Copy strings from the top page of the child's private stack downwards.
     for index in (0..argv.len()).rev() {
         let argument = argv[index];
         let string_size = argument
@@ -864,7 +869,7 @@ fn build_initial_user_stack(
         string_cursor = string_cursor
             .checked_sub(string_size)
             .ok_or(SchedulerError::InvalidUserProgram)?;
-        argument_addresses[index] = USER_STACK_BASE
+        argument_addresses[index] = stack_page_base
             .checked_add(string_cursor as u64)
             .ok_or(SchedulerError::InvalidUserProgram)?;
 
@@ -894,7 +899,7 @@ fn build_initial_user_stack(
         .checked_sub(table_size)
         .ok_or(SchedulerError::InvalidUserProgram)?;
     let table_offset = unaligned_offset & !0xF;
-    let stack_pointer = USER_STACK_BASE
+    let stack_pointer = stack_page_base
         .checked_add(table_offset as u64)
         .ok_or(SchedulerError::InvalidUserProgram)?;
 
@@ -2689,7 +2694,7 @@ fn enqueue_user_task(
     result
 }
 
-/// Creates an isolated single-page user program with a private writable stack.
+/// Creates an isolated single-page user program with a private multi-page stack.
 ///
 /// This small built-in test path remains useful for validating privilege
 /// transitions independently of the filesystem-backed ELF loader.
@@ -2703,7 +2708,6 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
 
     let mut address_space = paging::AddressSpace::new().map_err(SchedulerError::Paging)?;
     let code_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
-    let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
 
     unsafe {
         core::ptr::copy_nonoverlapping(program.as_ptr(), code_page.0.as_ptr(), program.len());
@@ -2712,19 +2716,25 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     let code_physical = code_page
         .physical_address()
         .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
-    let stack_physical = stack_page
-        .physical_address()
-        .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
     address_space
         .map_user_code_page(USER_CODE_BASE, code_physical)
-        .map_err(SchedulerError::Paging)?;
-    address_space
-        .map_user_page(USER_STACK_BASE, stack_physical)
         .map_err(SchedulerError::Paging)?;
 
     let mut user_pages = core::array::from_fn(|_| None);
     user_pages[0] = Some(code_page);
-    user_pages[1] = Some(stack_page);
+    for stack_index in 0..USER_STACK_PAGES {
+        let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+        let stack_virtual = USER_STACK_BASE
+            + (stack_index as u64) * memory::PAGE_SIZE as u64;
+        let stack_physical = stack_page
+            .physical_address()
+            .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+        address_space
+            .map_user_page(stack_virtual, stack_physical)
+            .map_err(SchedulerError::Paging)?;
+        user_pages[stack_index + 1] = Some(stack_page);
+    }
+
     enqueue_user_task(
         address_space,
         user_pages,
@@ -3207,17 +3217,30 @@ fn spawn_elf_with_parent(
         return Err(SchedulerError::InvalidUserProgram);
     }
 
-    let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
-    let user_stack_pointer = build_initial_user_stack(&stack_page, argv, image.entry_point)?;
-    let stack_physical = stack_page
-        .physical_address()
+    if page_index
+        .checked_add(USER_STACK_PAGES)
+        .is_none_or(|end| end > MAX_USER_PAGES)
+    {
+        return Err(SchedulerError::InvalidUserProgram);
+    }
+    // Reserve the complete private stack range. All stack pages share one
+    // page-table path, independent of the maximum ELF load-segment footprint.
+    for stack_index in 0..USER_STACK_PAGES {
+        let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
+        let stack_virtual = USER_STACK_BASE
+            + (stack_index as u64) * memory::PAGE_SIZE as u64;
+        let stack_physical = stack_page
+            .physical_address()
+            .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
+        address_space
+            .map_user_page(stack_virtual, stack_physical)
+            .map_err(SchedulerError::Paging)?;
+        user_pages[page_index + stack_index] = Some(stack_page);
+    }
+    let top_stack_page = user_pages[page_index + USER_STACK_PAGES - 1]
+        .as_ref()
         .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
-    // AddressSpace reserves an independent three-table path for this stack,
-    // even when the ELF segments occupy the maximum number of PML4 regions.
-    address_space
-        .map_user_page(USER_STACK_BASE, stack_physical)
-        .map_err(SchedulerError::Paging)?;
-    user_pages[page_index] = Some(stack_page);
+    let user_stack_pointer = build_initial_user_stack(top_stack_page, argv, image.entry_point)?;
 
     enqueue_user_task(
         address_space,
