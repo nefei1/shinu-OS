@@ -207,6 +207,14 @@ fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
     }
 }
 
+fn poll_frame_ack(window: &Window) {
+    let mut poll = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
+    poll.window_id = window.id;
+    poll.generation = window.generation;
+    poll.sequence = window.sequence;
+    let _ = ipc_send(window.server_pid, message_bytes(&poll));
+}
+
 fn present(window: &mut Window) -> i64 {
     let next_sequence = match window.sequence.checked_add(1) {
         Some(sequence) => sequence,
@@ -1118,6 +1126,10 @@ fn run(server_pid: u64) -> i64 {
                 render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
+        }
+
+        if ready & WAIT_ANY_IPC != 0 {
+            poll_frame_ack(&window);
         }
 
         if ready & WAIT_ANY_CHILD != 0 {
