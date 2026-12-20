@@ -389,9 +389,15 @@ fn handle_message(
             let _ = shm_close(message.sequence);
             return false;
         }
+        if width > screen_width || height > screen_height {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+        let max_x = screen_width.saturating_sub(width).min(i32::MAX as u32) as i32;
+        let max_y = screen_height.saturating_sub(height).min(i32::MAX as u32) as i32;
         let rect = WindowRect {
-            x,
-            y,
+            x: x.clamp(0, max_x),
+            y: y.clamp(0, max_y),
             width,
             height,
         };
