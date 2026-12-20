@@ -335,6 +335,16 @@ mod tests {
         assert!(!session_quota_allows(usize::MAX, 1));
     }
     #[test]
+    fn frame_ack_poll_is_a_valid_versioned_control_message() {
+        let mut message = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
+        message.window_id = 7;
+        message.generation = 3;
+        assert!(message.header_valid());
+        assert!(message.valid_for(11, 11, 7, 3));
+        assert!(!message.valid_for(12, 11, 7, 3));
+    }
+
+    #[test]
     fn messages_are_bound_to_live_sender_window_and_buffer_generation() {
         let mut message = WindowMessage::empty(WindowMessageKind::Present);
         message.window_id = 0x0000_0002_0000_0001;
