@@ -111,6 +111,7 @@ pub enum TerminalAction {
     NewLine,
     CarriageReturn,
     Backspace,
+    Tab,
     ClearScreen,
     MoveCursor { row: u16, column: u16 },
     EraseLine(u8),
@@ -247,6 +248,7 @@ impl AnsiParser {
                     Some(TerminalAction::CarriageReturn)
                 }
                 0x08 | 0x7F => Some(TerminalAction::Backspace),
+                b'\t' => Some(TerminalAction::Tab),
                 0x20..=0x7E => self.utf8.push(byte).map(TerminalAction::Print),
                 _ => self.utf8.push(byte).map(TerminalAction::Print),
             },
@@ -580,6 +582,11 @@ impl TerminalScreen {
 
     pub fn carriage_return(&mut self) {
         self.cursor_column = 0;
+    }
+
+    pub fn tab(&mut self) {
+        let next = self.cursor_column.saturating_div(8).saturating_add(1).saturating_mul(8);
+        self.cursor_column = next.min(self.columns - 1);
     }
 
     pub fn backspace(&mut self, scrollback: &mut Scrollback) {
