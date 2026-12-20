@@ -760,16 +760,16 @@ fn present_display_surface(request_address: u64) -> u64 {
     if let Err(error) = crate::display::info() {
         return map_display_error(error);
     }
+    let size = core::mem::size_of::<crate::display::SurfacePresentRequest>();
+    if !paging::current_user_range_accessible(request_address, size) {
+        return ERROR_BAD_ADDRESS;
+    }
     if !scheduler::current_user_has_display_capability() {
         return ERROR_PERMISSION_DENIED;
     }
     let Some(owner) = scheduler::current_process_id() else {
         return ERROR_NOT_PERMITTED;
     };
-    let size = core::mem::size_of::<crate::display::SurfacePresentRequest>();
-    if !paging::current_user_range_accessible(request_address, size) {
-        return ERROR_BAD_ADDRESS;
-    }
     let request = unsafe {
         core::ptr::read_unaligned(request_address as *const crate::display::SurfacePresentRequest)
     };
