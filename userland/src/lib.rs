@@ -35,6 +35,7 @@ pub use window_abi::{WindowMessage, WindowMessageKind};
 pub mod graphics;
 pub mod input;
 pub mod keyboard_layout;
+pub mod terminal;
 pub mod window;
 pub use window::{WindowId, WindowManager, WindowRect};
 pub use display_abi::DisplayInfo;
