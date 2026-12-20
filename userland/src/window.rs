@@ -767,6 +767,26 @@ mod tests {
     }
 
     #[test]
+    fn alt_tab_focus_cycle_visits_each_visible_client_window() {
+        let mut manager = WindowManager::new();
+        let first = manager
+            .create_for_process(100, rect(0, 0, 320, 240), b"First")
+            .unwrap();
+        let second = manager
+            .create_for_process(101, rect(340, 0, 320, 240), b"Second")
+            .unwrap();
+        let third = manager
+            .create_for_process(102, rect(0, 260, 320, 240), b"Third")
+            .unwrap();
+        manager.focus(first).unwrap();
+        assert_eq!(manager.cycle_focus(), Some(second));
+        assert_eq!(manager.cycle_focus(), Some(third));
+        assert_eq!(manager.cycle_focus(), Some(first));
+        manager.set_visible(second, false).unwrap();
+        assert_eq!(manager.cycle_focus(), Some(third));
+    }
+
+    #[test]
     fn foreign_process_cannot_mutate_or_close_an_owned_window() {
         let mut manager = WindowManager::new();
         let id = manager
