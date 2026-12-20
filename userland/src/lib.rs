@@ -741,7 +741,7 @@ pub fn terminate_child(process_id: u64) -> i64 {
 /// Sleeps the current process for at least the requested number of milliseconds.
 /// Returns monotonic uptime in milliseconds.
 pub fn uptime_millis() -> u64 {
-    syscall4(54, 0, 0, 0, 0)
+    syscall4(54, 0, 0, 0, 0).max(0) as u64
 }
 
 pub fn sleep_millis(milliseconds: u64) -> i64 {
