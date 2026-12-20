@@ -1040,6 +1040,16 @@ mod clipboard_tests {
     }
 
     #[test]
+    fn clipboard_expiry_clears_content_and_writer_ownership() {
+        let mut clipboard = ClipboardBroker::new(7, 11).unwrap();
+        assert_eq!(clipboard.set_expiring(7, 19, b"temporary", 100, 500), Ok(2));
+        assert_eq!(clipboard.writer_process(), Some(19));
+        assert_eq!(clipboard.get_at(7, 599).unwrap(), (2, b"temporary".as_slice()));
+        assert_eq!(clipboard.get_at(7, 600).unwrap(), (3, b"".as_slice()));
+        assert_eq!(clipboard.writer_process(), None);
+    }
+
+    #[test]
     fn clipboard_rejects_payloads_above_one_mebibyte() {
         assert!(!clipboard_payload_valid(TERMINAL_CLIPBOARD_MAX_BYTES + 1));
         let mut clipboard = ClipboardBroker::new(1, 2).unwrap();
