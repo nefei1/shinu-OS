@@ -480,7 +480,6 @@ pub struct TerminalEditor {
     cursor: usize,
     history: [HistoryEntry; TERMINAL_HISTORY_ENTRIES],
     history_len: usize,
-    history_next: usize,
     history_view: Option<usize>,
 }
 
@@ -492,7 +491,6 @@ impl TerminalEditor {
             cursor: 0,
             history: [HistoryEntry::EMPTY; TERMINAL_HISTORY_ENTRIES],
             history_len: 0,
-            history_next: 0,
             history_view: None,
         }
     }
@@ -500,6 +498,8 @@ impl TerminalEditor {
     pub fn text(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
     }
+    pub const fn len(&self) -> usize { self.len }
+    pub const fn is_empty(&self) -> bool { self.len == 0 }
     pub const fn cursor_byte(&self) -> usize { self.cursor }
     pub fn cursor_column(&self) -> usize {
         self.text()[..self.cursor].chars().count()
@@ -581,7 +581,6 @@ impl TerminalEditor {
         entry.bytes.fill(0);
         entry.bytes[..self.len].copy_from_slice(&self.bytes[..self.len]);
         entry.len = self.len as u16;
-        self.history_next = self.history_len;
         self.history_view = None;
     }
 
