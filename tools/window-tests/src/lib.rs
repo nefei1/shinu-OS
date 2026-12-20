@@ -33,3 +33,6 @@ pub mod window;
 
 #[path = "../../../userland/src/keyboard_layout.rs"]
 pub mod keyboard_layout;
+
+#[path = "../../../userland/src/terminal.rs"]
+pub mod terminal;
