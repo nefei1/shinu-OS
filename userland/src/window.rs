@@ -8,7 +8,9 @@ use alloc::vec::Vec;
 
 use crate::{graphics::Canvas, window_abi};
 
-pub use window_abi::{MAX_WINDOWS_PER_SESSION, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowId, WindowRect};
+pub use window_abi::{
+    MAX_WINDOWS_PER_SESSION, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowId, WindowRect,
+};
 
 const BACKGROUND: u32 = 0x0018_1B22;
 
