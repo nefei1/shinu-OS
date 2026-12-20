@@ -54,8 +54,10 @@ pub const fn validate_heap_growth(
     }
     Ok(process_end)
 }
-pub const USER_STACK_BASE: u64 = 0x0000_7FFF_FFFF_E000;
-pub const USER_STACK_END: u64 = USER_STACK_BASE + PAGE_SIZE;
+pub const USER_STACK_END: u64 = 0x0000_7FFF_FFFF_F000;
+pub const USER_STACK_SIZE: u64 = 16 * 1024;
+pub const USER_STACK_BASE: u64 = USER_STACK_END - USER_STACK_SIZE;
+pub const USER_STACK_PAGES: usize = (USER_STACK_SIZE / PAGE_SIZE) as usize;
 pub const USER_ELF_ADDRESS_END: u64 = 0x0000_7FFF_FFFF_A000;
 const _: () = assert!(SHARED_ARENA_BASE % PAGE_SIZE == 0);
 const _: () = assert!(SHARED_ARENA_SIZE % PAGE_SIZE == 0);
@@ -74,6 +76,10 @@ const _: () = assert!(USER_MAPPING_ARENA_END < USER_MAPPING_TRAILING_GUARD_END);
 const _: () = assert!(USER_MAPPING_TRAILING_GUARD_END < USER_STACK_BASE);
 const _: () = assert!(USER_MAPPING_ARENA_PAGES == 262_144);
 const _: () = assert!(USER_HEAP_TRAILING_GUARD_END < USER_STACK_BASE);
+const _: () = assert!(USER_STACK_SIZE % PAGE_SIZE == 0);
+const _: () = assert!(USER_STACK_PAGES >= 4);
+const _: () = assert!(USER_STACK_END - USER_STACK_BASE == USER_STACK_SIZE);
+const _: () = assert!(USER_ELF_ADDRESS_END + PAGE_SIZE <= USER_STACK_BASE);
 const _: () = assert!(USER_STACK_END <= USER_CANONICAL_LIMIT);
 const _: () = assert!(USER_HEAP_TRAILING_GUARD_END < USER_ELF_ADDRESS_END);
 const fn overlaps(start: u64, end: u64, region_start: u64, region_end: u64) -> bool {
