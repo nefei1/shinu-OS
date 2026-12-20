@@ -438,7 +438,20 @@ fn run(server_pid: u64) -> i64 {
                 let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
                 if received == -11 { break; }
                 if received < 0 { break; }
-                if sender != server_pid || received as usize != core::mem::size_of::<InputEvent>() {
+                if sender != server_pid {
+                    continue;
+                }
+                if received as usize == core::mem::size_of::<WindowMessage>() {
+                    let request = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+                    if request.header_valid()
+                        && request.kind == WindowMessageKind::Close as u16
+                        && request.valid_for(server_pid, server_pid, window.id, window.generation)
+                    {
+                        let _ = shinu_userland::terminate_child(shell_pid);
+                    }
+                    continue;
+                }
+                if received as usize != core::mem::size_of::<InputEvent>() {
                     continue;
                 }
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
