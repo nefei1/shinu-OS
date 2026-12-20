@@ -169,6 +169,7 @@ fn handle_message(
             width,
             height,
         });
+        send_focus_notifications(clients, manager.focused());
         send_ack(sender, id, 0);
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
@@ -271,6 +272,7 @@ fn cleanup_process(
         }
     }
     let _ = manager.close_process(process_id);
+    send_focus_notifications(clients, manager.focused());
     let _ = render(manager, surface, cursor);
 }
 
