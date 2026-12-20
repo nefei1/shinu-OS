@@ -530,6 +530,11 @@ impl WindowManager {
     /// Software-composites visible client buffers in ascending z-order.
     /// Window coordinates are clipped by the destination canvas.
     pub fn composite(&self, output: &mut Canvas) {
+        self.composite_region(output, 0, 0);
+    }
+
+    /// Composites one output tile in global desktop coordinates.
+    pub fn composite_region(&self, output: &mut Canvas, origin_x: i32, origin_y: i32) {
         output.clear(BACKGROUND);
         let mut drawn = [false; window_abi::MAX_WINDOWS_PER_SESSION];
         for _ in 0..self.window_count() {
@@ -548,12 +553,12 @@ impl WindowManager {
             drawn[index] = true;
             let slot = &self.slots[index];
             for source_y in 0..slot.rect.height as usize {
-                let destination_y = slot.rect.y as i64 + source_y as i64;
+                let destination_y = slot.rect.y as i64 + source_y as i64 - origin_y as i64;
                 if destination_y < 0 || destination_y >= output.height() as i64 {
                     continue;
                 }
                 for source_x in 0..slot.rect.width as usize {
-                    let destination_x = slot.rect.x as i64 + source_x as i64;
+                    let destination_x = slot.rect.x as i64 + source_x as i64 - origin_x as i64;
                     if destination_x < 0 || destination_x >= output.width() as i64 {
                         continue;
                     }
@@ -569,8 +574,8 @@ impl WindowManager {
             // Decorations are part of the userland compositor, never the
             // kernel scanout layer. They are drawn after client pixels so a
             // client cannot overwrite its own title bar or close affordance.
-            let x = slot.rect.x;
-            let y = slot.rect.y;
+            let x = slot.rect.x.saturating_sub(origin_x);
+            let y = slot.rect.y.saturating_sub(origin_y);
             let width = slot.rect.width;
             let height = slot.rect.height;
             let title_color = if slot.focused {
