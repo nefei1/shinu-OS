@@ -8,7 +8,7 @@ use core::slice;
 
 use shinu_userland::{
     graphics::Canvas,
-    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT},
+    input::{self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_ALT, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT},
     keyboard_layout::{self, KeyboardLayout},
     terminal::{AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TerminalAction, TerminalEditor, TerminalStyle, TextSelection, TERMINAL_CLIPBOARD_MAX_BYTES},
     ipc_receive, ipc_send, pipe_create, read_nonblocking, shm_close, shm_create,
@@ -684,10 +684,15 @@ fn handle_key(
     if event.key_code > 99 { return; }
     let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
 
-    if matches!(key, InputKeyCode::LeftAlt | InputKeyCode::RightAlt)
-        && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+    if matches!(
+        key,
+        InputKeyCode::LeftAlt | InputKeyCode::RightAlt | InputKeyCode::LeftShift | InputKeyCode::RightShift
+    ) && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+        && event.modifiers & INPUT_MODIFIER_ALT != 0
     {
         *layout = if *layout == KeyboardLayout::Us { KeyboardLayout::Russian } else { KeyboardLayout::Us };
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_LAYOUT_TOGGLE_OK\n");
         return;
     }
 
@@ -696,6 +701,8 @@ fn handle_key(
         && key == InputKeyCode::P
     {
         *light_palette = !*light_palette;
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_THEME_TOGGLE_OK\n");
         return;
     }
 
