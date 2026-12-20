@@ -84,6 +84,36 @@ impl SpawnOptions {
     }
 }
 
+pub const SPAWN_OPTIONS_V2_VERSION: u64 = 2;
+pub const SPAWN_INHERIT_STDIO: u64 = 1 << 2;
+
+/// Version-2 spawn options add an explicit stderr pipe and opt-in inheritance.
+/// Version 1 remains byte-for-byte unchanged for existing callers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpawnOptionsV2 {
+    pub version: u64,
+    pub size: u64,
+    pub flags: u64,
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub argv_ptr: u64,
+    pub argc: u64,
+    pub stdin_read_fd: u64,
+    pub stdout_write_fd: u64,
+    pub stderr_write_fd: u64,
+}
+
+impl SpawnOptionsV2 {
+    pub const fn valid_header(self) -> bool {
+        self.version == SPAWN_OPTIONS_V2_VERSION
+            && self.size == core::mem::size_of::<Self>() as u64
+            && self.flags
+                & !(SPAWN_STDIN_AT_EOF | SPAWN_DISPLAY_SERVICE | SPAWN_INHERIT_STDIO)
+                == 0
+    }
+}
+
 // Fail every kernel/userland build if the shared syscall ABI layout drifts.
 const _: () = {
     assert!(core::mem::size_of::<ProcessRecord>() == 32);
@@ -101,6 +131,8 @@ const _: () = {
     assert!(core::mem::offset_of!(SpawnOptions, path_ptr) == 24);
     assert!(core::mem::offset_of!(SpawnOptions, stdin_read_fd) == 56);
     assert!(core::mem::offset_of!(SpawnOptions, stdout_write_fd) == 64);
+    assert!(core::mem::size_of::<SpawnOptionsV2>() == 80);
+    assert!(core::mem::offset_of!(SpawnOptionsV2, stderr_write_fd) == 72);
 };
 
 #[cfg(test)]
@@ -118,6 +150,26 @@ mod tests {
         assert_eq!(snapshot.size, 280);
         assert_eq!(snapshot.record_size, 32);
         assert_eq!(snapshot.count, 0);
+    }
+
+    #[test]
+    fn spawn_v2_layout_and_flags_are_versioned() {
+        let options = SpawnOptionsV2 {
+            version: SPAWN_OPTIONS_V2_VERSION,
+            size: 80,
+            flags: SPAWN_INHERIT_STDIO,
+            path_ptr: 1,
+            path_len: 1,
+            argv_ptr: 1,
+            argc: 1,
+            stdin_read_fd: u64::MAX,
+            stdout_write_fd: u64::MAX,
+            stderr_write_fd: u64::MAX,
+        };
+        assert!(options.valid_header());
+        assert_eq!(core::mem::size_of::<SpawnOptionsV2>(), 80);
+        assert!(!SpawnOptionsV2 { flags: 1 << 8, ..options }.valid_header());
+        assert!(!SpawnOptionsV2 { version: 1, ..options }.valid_header());
     }
 
     #[test]
