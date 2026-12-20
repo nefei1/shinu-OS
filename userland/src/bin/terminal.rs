@@ -275,7 +275,13 @@ fn selected_text(scrollback: &Scrollback, selection: TextSelection) -> Result<Ve
     Ok(output)
 }
 
-fn send_clipboard_set(window: &mut Window, text: &[u8]) -> i64 {
+fn send_clipboard_set(
+    window: &mut Window,
+    text: &[u8],
+    canvas: &Canvas,
+    frame_pending: &mut bool,
+    frame_dirty: &mut bool,
+) -> i64 {
     if text.is_empty() || text.len() > TERMINAL_CLIPBOARD_MAX_BYTES {
         return -22;
     }
@@ -328,6 +334,18 @@ fn send_clipboard_set(window: &mut Window, text: &[u8]) -> i64 {
         if sender != window.server_pid || received as usize != 64 { continue; }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
         if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && *frame_pending
+            && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            && response.sequence == window.sequence
+        {
+            *frame_pending = false;
+            if *frame_dirty {
+                try_publish_frame(window, canvas, frame_pending, frame_dirty);
+            }
+            continue;
+        }
+        if response.header_valid()
             && response.kind == WindowMessageKind::ClipboardAck as u16
             && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
             && response.sequence == request_id
@@ -346,7 +364,12 @@ fn send_clipboard_set(window: &mut Window, text: &[u8]) -> i64 {
     status
 }
 
-fn request_clipboard(window: &mut Window) -> Result<Vec<u8>, i64> {
+fn request_clipboard(
+    window: &mut Window,
+    canvas: &Canvas,
+    frame_pending: &mut bool,
+    frame_dirty: &mut bool,
+) -> Result<Vec<u8>, i64> {
     let request_id = window.clipboard_sequence.checked_add(1).ok_or(-75i64)?;
     window.clipboard_sequence = request_id;
     let mut request = WindowMessage::empty(WindowMessageKind::ClipboardGet);
@@ -362,6 +385,18 @@ fn request_clipboard(window: &mut Window) -> Result<Vec<u8>, i64> {
         if received < 0 { return Err(received); }
         if sender != window.server_pid || received as usize != 64 { continue; }
         let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+        if response.header_valid()
+            && response.kind == WindowMessageKind::FrameAck as u16
+            && *frame_pending
+            && response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
+            && response.sequence == window.sequence
+        {
+            *frame_pending = false;
+            if *frame_dirty {
+                try_publish_frame(window, canvas, frame_pending, frame_dirty);
+            }
+            continue;
+        }
         if !response.header_valid()
             || response.kind != WindowMessageKind::ClipboardData as u16
             || !response.valid_for(window.server_pid, window.server_pid, window.id, window.generation)
@@ -1066,7 +1101,7 @@ fn run(server_pid: u64) -> i64 {
                                 Ok(text)
                             };
                             if let Ok(text) = copied {
-                                if send_clipboard_set(&mut window, &text) == 0 {
+                                if send_clipboard_set(&mut window, &text, &canvas, &mut frame_pending, &mut frame_dirty) == 0 {
                                     #[cfg(feature = "qemu-self-test")]
                                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_SET_OK\n");
                                 }
@@ -1077,7 +1112,7 @@ fn run(server_pid: u64) -> i64 {
                             && event.modifiers & INPUT_MODIFIER_SHIFT != 0
                             && key == InputKeyCode::V
                         {
-                            if let Ok(text) = request_clipboard(&mut window) {
+                            if let Ok(text) = request_clipboard(&mut window, &canvas, &mut frame_pending, &mut frame_dirty) {
                                 if paste_preview.begin(&text).is_ok() {
                                     if paste_preview.decision() == PasteDecision::InsertAsOneLine {
                                         let _ = editor.insert_paste_as_one_line(paste_preview.text());
