@@ -23,51 +23,61 @@ impl Utf8Decoder {
     /// Feeds one byte. A completed scalar or replacement character is
     /// returned; None means the current multibyte sequence is incomplete.
     pub fn push(&mut self, byte: u8) -> Option<char> {
+        self.push_recovering(byte).0
+    }
+
+    /// Returns whether an invalid continuation byte should be retried as a
+    /// new scalar after the replacement character has been emitted.
+    fn push_recovering(&mut self, byte: u8) -> (Option<char>, bool) {
         if self.remaining == 0 {
-            return match byte {
-                0x00..=0x7F => Some(byte as char),
-                0xC2..=0xDF => {
-                    self.value = (byte & 0x1F) as u32;
-                    self.minimum = 0x80;
-                    self.remaining = 1;
-                    None
-                }
-                0xE0..=0xEF => {
-                    self.value = (byte & 0x0F) as u32;
-                    self.minimum = 0x800;
-                    self.remaining = 2;
-                    None
-                }
-                0xF0..=0xF4 => {
-                    self.value = (byte & 0x07) as u32;
-                    self.minimum = 0x10000;
-                    self.remaining = 3;
-                    None
-                }
-                _ => Some(REPLACEMENT),
-            };
+            return (
+                match byte {
+                    0x00..=0x7F => Some(byte as char),
+                    0xC2..=0xDF => {
+                        self.value = (byte & 0x1F) as u32;
+                        self.minimum = 0x80;
+                        self.remaining = 1;
+                        None
+                    }
+                    0xE0..=0xEF => {
+                        self.value = (byte & 0x0F) as u32;
+                        self.minimum = 0x800;
+                        self.remaining = 2;
+                        None
+                    }
+                    0xF0..=0xF4 => {
+                        self.value = (byte & 0x07) as u32;
+                        self.minimum = 0x10000;
+                        self.remaining = 3;
+                        None
+                    }
+                    _ => Some(REPLACEMENT),
+                },
+                false,
+            );
         }
 
         if byte & 0xC0 != 0x80 {
             self.reset();
-            return Some(REPLACEMENT);
+            return (Some(REPLACEMENT), true);
         }
 
         self.value = (self.value << 6) | (byte & 0x3F) as u32;
         self.remaining -= 1;
         if self.remaining != 0 {
-            return None;
+            return (None, false);
         }
 
         let value = self.value;
         let minimum = self.minimum;
         self.reset();
-        if value < minimum {
-            return Some(REPLACEMENT);
-        }
-        char::from_u32(value).or(Some(REPLACEMENT))
+        let character = if value < minimum {
+            Some(REPLACEMENT)
+        } else {
+            char::from_u32(value).or(Some(REPLACEMENT))
+        };
+        (character, false)
     }
-
     pub fn finish(&mut self) -> Option<char> {
         if self.remaining == 0 {
             None
@@ -226,31 +236,51 @@ impl AnsiParser {
         }
     }
 
-    /// Feeds one output byte and returns at most one terminal action.
-    pub fn push(&mut self, byte: u8) -> Option<TerminalAction> {
+    /// Processes one byte and reports whether it must be retried after
+    /// flushing an incomplete UTF-8 scalar.
+    fn push_byte(&mut self, byte: u8) -> (Option<TerminalAction>, bool) {
         match self.state {
             ParseState::Ground => match byte {
                 0x1B => {
                     if let Some(character) = self.utf8.finish() {
-                        self.state = ParseState::Escape;
-                        Some(TerminalAction::Print(character))
+                        (Some(TerminalAction::Print(character)), false)
                     } else {
                         self.state = ParseState::Escape;
-                        None
+                        (None, true)
                     }
                 }
-                b'\n' => {
-                    self.utf8.finish();
-                    Some(TerminalAction::NewLine)
+                b'\\n' => {
+                    if let Some(character) = self.utf8.finish() {
+                        (Some(TerminalAction::Print(character)), false)
+                    } else {
+                        (Some(TerminalAction::NewLine), true)
+                    }
                 }
-                b'\r' => {
-                    self.utf8.finish();
-                    Some(TerminalAction::CarriageReturn)
+                b'\\r' => {
+                    if let Some(character) = self.utf8.finish() {
+                        (Some(TerminalAction::Print(character)), false)
+                    } else {
+                        (Some(TerminalAction::CarriageReturn), true)
+                    }
                 }
-                0x08 | 0x7F => Some(TerminalAction::Backspace),
-                b'\t' => Some(TerminalAction::Tab),
-                0x20..=0x7E => self.utf8.push(byte).map(TerminalAction::Print),
-                _ => self.utf8.push(byte).map(TerminalAction::Print),
+                0x08 | 0x7F => {
+                    if let Some(character) = self.utf8.finish() {
+                        (Some(TerminalAction::Print(character)), false)
+                    } else {
+                        (Some(TerminalAction::Backspace), true)
+                    }
+                }
+                b'\\t' => {
+                    if let Some(character) = self.utf8.finish() {
+                        (Some(TerminalAction::Print(character)), false)
+                    } else {
+                        (Some(TerminalAction::Tab), true)
+                    }
+                }
+                _ => {
+                    let (character, reprocess) = self.utf8.push_recovering(byte);
+                    (character.map(TerminalAction::Print), !reprocess)
+                }
             },
             ParseState::Escape => {
                 if byte == b'[' {
@@ -259,7 +289,7 @@ impl AnsiParser {
                 } else {
                     self.state = ParseState::Ground;
                 }
-                None
+                (None, true)
             }
             ParseState::Csi => match byte {
                 b'0'..=b'9' => {
@@ -269,19 +299,37 @@ impl AnsiParser {
                         .saturating_mul(10)
                         .saturating_add((byte - b'0') as u16)
                         .min(MAX_CSI_PARAMETER);
-                    None
+                    (None, true)
                 }
                 b';' => {
                     self.finish_parameter();
-                    None
+                    (None, true)
                 }
-                0x40..=0x7E => self.finish_csi(byte),
+                0x40..=0x7E => (self.finish_csi(byte), true),
                 _ => {
                     self.state = ParseState::Ground;
-                    None
+                    (None, true)
                 }
             },
         }
+    }
+
+    /// Feeds one byte and returns up to two actions. A malformed UTF-8
+    /// continuation emits U+FFFD and retries the same byte as the start of
+    /// the next scalar, so valid following text and control sequences survive.
+    pub fn push(&mut self, byte: u8) -> [Option<TerminalAction>; 2] {
+        let mut actions = [None, None];
+        let mut action_count = 0;
+        let mut retry = true;
+        while retry && action_count < actions.len() {
+            let (action, consumed) = self.push_byte(byte);
+            if let Some(action) = action {
+                actions[action_count] = Some(action);
+                action_count += 1;
+            }
+            retry = !consumed;
+        }
+        actions
     }
 
     /// Flushes a truncated UTF-8 scalar as U+FFFD. Incomplete ANSI sequences
