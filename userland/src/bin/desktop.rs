@@ -52,7 +52,7 @@ struct OutputTile {
 }
 
 struct DesktopOutput {
-    tiles: [Option<OutputTile>; 4],
+    tiles: [Option<OutputTile>; shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS as usize],
 }
 
 impl DesktopOutput {
@@ -81,7 +81,7 @@ impl DesktopOutput {
         let columns = info.width.div_ceil(tile_width);
         let rows = info.height.div_ceil(tile_height);
         let tile_count = columns.checked_mul(rows).ok_or(-75i64)?;
-        if tile_count == 0 || tile_count > 4 {
+        if tile_count == 0 || tile_count > info.max_surfaces_per_process {
             return Err(-12);
         }
 
