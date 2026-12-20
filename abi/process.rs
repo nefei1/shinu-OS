@@ -134,6 +134,7 @@ mod tests {
             stdout_write_fd: u64::MAX,
         };
         assert!(options.valid_header());
+        assert!(SpawnOptions { flags: SPAWN_DISPLAY_SERVICE, ..options }.valid_header());
         assert!(
             !SpawnOptions {
                 version: 2,
@@ -143,7 +144,7 @@ mod tests {
         );
         assert!(
             !SpawnOptions {
-                flags: 2,
+                flags: 4,
                 ..options
             }
             .valid_header()
