@@ -633,7 +633,7 @@ fn run() -> i64 {
                             let max_width = info.width.saturating_sub(origin_x.max(0) as u32);
                             let max_height = info.height.saturating_sub(origin_y.max(0) as u32).saturating_sub(22);
                             let width = event.pointer_x.saturating_sub(origin_x).max(0) as u32;
-                            let height = event.pointer_y.saturating_sub(origin_y).max(0) as u32;
+                            let height = event.pointer_y.saturating_sub(origin_y).saturating_sub(22).max(0) as u32;
                             let width = width.clamp(
                                 shinu_userland::window_abi::MIN_WINDOW_WIDTH,
                                 max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH),
