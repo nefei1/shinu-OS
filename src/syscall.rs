@@ -1585,7 +1585,11 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
                 .map_or_else(map_pipe_io_error, |written| written as u64),
             None => { serial_write(input); length as u64 }
         },
-        2 => { serial_write(input); length as u64 }
+        2 => match scheduler::current_stderr_pipe() {
+            Some(identity) => crate::pipes::write(identity, input)
+                .map_or_else(map_pipe_io_error, |written| written as u64),
+            None => { serial_write(input); length as u64 }
+        },
         _ => match scheduler::write_user_file(descriptor, input) {
             Ok(written) => written as u64,
             Err(error) => map_user_file_error(error),
