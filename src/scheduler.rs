@@ -3293,6 +3293,47 @@ pub fn read_user_file(descriptor: u64, output: &mut [u8]) -> Result<usize, UserF
     vfs::read(&mut file.file, output).map_err(UserFileError::Vfs)
 }
 
+/// Reads one chunk without parking. Pipe descriptors return `Ok(None)`
+/// while empty and still connected; regular files complete immediately.
+pub fn read_user_file_nonblocking(
+    descriptor: u64,
+    output: &mut [u8],
+) -> Result<Option<usize>, UserFileError> {
+    let descriptor = usize::try_from(descriptor)
+        .ok()
+        .and_then(|value| value.checked_sub(USER_FILE_DESCRIPTOR_BASE))
+        .filter(|&slot| slot < MAX_USER_FILES)
+        .ok_or(UserFileError::InvalidDescriptor)?;
+
+    let _preemption = PreemptionGuard::new();
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    if current >= state.task_count || !state.tasks[current].user_mode {
+        return Err(UserFileError::NotUserTask);
+    }
+    let entry = state.tasks[current].user_files[descriptor]
+        .as_mut()
+        .ok_or(UserFileError::InvalidDescriptor)?;
+    match entry {
+        UserDescriptor::PipeRead(identity) => {
+            crate::pipes::try_read(*identity, output).map_err(map_pipe_io_error)
+        }
+        UserDescriptor::PipeWrite(_) => Err(UserFileError::PipeDirectionMismatch),
+        UserDescriptor::File(file) => {
+            if !file.readable {
+                return Err(UserFileError::PermissionDenied);
+            }
+            if output.is_empty() {
+                return Ok(Some(0));
+            }
+            vfs::read(&mut file.file, output)
+                .map(Some)
+                .map_err(UserFileError::Vfs)
+        }
+        UserDescriptor::Directory(_) => Err(UserFileError::IsDirectory),
+    }
+}
+
 /// Writes to a writable file or pipe descriptor owned by the current process.
 pub fn write_user_file(descriptor: u64, input: &[u8]) -> Result<usize, UserFileError> {
     let descriptor = usize::try_from(descriptor)
