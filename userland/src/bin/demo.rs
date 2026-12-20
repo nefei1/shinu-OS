@@ -7,7 +7,7 @@ use shinu_userland::graphics::Canvas;
 use shinu_userland::input::{InputEvent, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED};
 use shinu_userland::{
     ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
-    wait_any, write_all, Canvas as _, WindowMessage, WindowMessageKind,
+    wait_any, write_all, WindowMessage, WindowMessageKind,
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_IPC,
 };
 
@@ -189,6 +189,13 @@ fn run(server_pid: u64) -> i64 {
         local_handle,
         shared_base,
     };
+    let title = b"System Monitor";
+    let mut title_message = WindowMessage::empty(WindowMessageKind::SetTitle);
+    title_message.window_id = id;
+    title_message.generation = generation;
+    title_message.payload[0] = title.len() as u8;
+    title_message.payload[1..1 + title.len()].copy_from_slice(title);
+    let _ = ipc_send(server_pid, message_bytes(&title_message));
     let mut canvas = match Canvas::new(WIDTH, HEIGHT, 4 * 1024 * 1024) {
         Ok(canvas) => canvas,
         Err(error) => return error,
