@@ -55,6 +55,7 @@ const SYSCALL_DISPLAY_INFO: u64 = 44;
 const SYSCALL_SURFACE_CREATE: u64 = 45;
 const SYSCALL_SURFACE_PRESENT: u64 = 46;
 const SYSCALL_SURFACE_DESTROY: u64 = 47;
+const SYSCALL_WAIT_ANY: u64 = 51;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -467,6 +468,11 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         crate::input_abi::SYSCALL_INPUT_SET_FOCUS => {
             let result = input_set_focus(first_argument);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_WAIT_ANY => {
+            let result = scheduler::wait_any(first_argument, second_argument)
+                .map_or_else(map_wait_any_error, |ready| ready);
             unsafe { frame.add(14).write_volatile(result); }
         }
         _ => unsafe {
@@ -1039,6 +1045,16 @@ fn snapshot_user_processes(address: u64, raw_size: u64) -> u64 {
             snapshot.count as u64
         }
         Err(error) => map_wait_error(error),
+    }
+}
+
+fn map_wait_any_error(error: scheduler::WaitAnyError) -> u64 {
+    match error {
+        scheduler::WaitAnyError::SchedulerInactive
+        | scheduler::WaitAnyError::InvalidCurrentTask => ERROR_IO,
+        scheduler::WaitAnyError::NotUserTask => ERROR_NOT_PERMITTED,
+        scheduler::WaitAnyError::InvalidMask => ERROR_INVALID_ARGUMENT,
+        scheduler::WaitAnyError::InvalidPipeDescriptor => ERROR_BAD_FILE_DESCRIPTOR,
     }
 }
 
