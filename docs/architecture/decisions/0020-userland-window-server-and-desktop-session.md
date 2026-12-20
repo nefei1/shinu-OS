@@ -94,3 +94,14 @@ The kernel remains the only physical scanout owner and retains recovery. Window 
 - src/display.rs, src/input.rs, src/syscall.rs, src/scheduler.rs, src/process.rs, src/pipes.rs
 - abi/display.rs and abi/input.rs
 - ADR 0007, ADR 0008, ADR 0012, ADR 0018, and ADR 0019
+
+
+## Implementation checkpoint — 2026-12-20
+
+This record remains **proposed**. The feature branch now contains a versioned 64-byte window-message ABI with sender/window/buffer-generation validation, checked damage rectangles, a bounded four-window manager, per-process one-window ownership checks, transactional frame updates, display-bound move/resize clamping, software title-bar/border/close-control rendering, and host-test coverage for those models.
+
+The graphical-terminal foundation now includes UTF-8-aware editing and cursor movement, bounded command history, a 2,000-line scrollback ring, ANSI/VT parsing, US/Russian layout translation with Ctrl+Shift+Space switching, a bounded clipboard model, and explicit multi-line paste review state. These are reusable models and are not evidence of a running terminal application.
+
+The following architectural obligations remain unimplemented and are not waived by this checkpoint: kernel-enforced exclusive display-service capability and revocation; session-leader descendant teardown; shared-memory frame grants and acknowledgement transport; a running desktop-server process and separate application clients; scheduler wait-any and nonblocking pipe readiness; terminal.elf and shell stdio integration; pointer capture/event resynchronization; QEMU framebuffer assertions and failure-injection coverage. ADR acceptance and DESK-03 completion are therefore not claimed.
+
+The owner authorized DESK-03 implementation to proceed while the DESK-02 single-core Ring-3 PR-head regression remains unresolved. That authorization permits implementation work only; it does not convert the failed DESK-02 result into a pass or waive DESK-03 acceptance tests.
