@@ -591,9 +591,12 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
 
+        status_count = args.log.read_text(errors="replace").count("exit status: 0")
         type_text(stream, "test process-abi-selftest")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK", "exit status: 0"), args.timeout)
+        wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK",), args.timeout)
+        wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+        wait_for_log(args.log, ("shinu$ ",), args.timeout)
         type_text(stream, "wait 0")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Usage: wait [PID] (PID must be a positive decimal integer)",), args.timeout)
