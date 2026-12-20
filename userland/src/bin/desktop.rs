@@ -185,6 +185,8 @@ fn send_focus_notifications(
         fill_input_snapshot(&mut message, client, focused == Some(client.id));
         if ipc_send(client.process_id, message_bytes(&message)) < 0 {
             client.input_overflow = true;
+        } else {
+            client.input_overflow = false;
         }
     }
 }
@@ -396,6 +398,15 @@ fn handle_message(
         let close_pending = {
             let client = clients[slot].as_mut().unwrap();
             flush_pending_client_replies(client);
+            if client.input_overflow && !client.close_pending {
+                let mut snapshot = WindowMessage::empty(WindowMessageKind::Focus);
+                snapshot.window_id = client.id.raw();
+                snapshot.generation = client.id.generation() as u64;
+                fill_input_snapshot(&mut snapshot, client, manager.focused() == Some(client.id));
+                if ipc_send(client.process_id, message_bytes(&snapshot)) >= 0 {
+                    client.input_overflow = false;
+                }
+            }
             client.close_pending && client.pending_frame_ack.is_none()
         };
         if close_pending {
