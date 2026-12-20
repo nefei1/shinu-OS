@@ -56,7 +56,7 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
         time.sleep(0.1)
     raise TimeoutError(
         f"serial log contained {last.count(marker)} occurrences of {marker!r}, expected {count}; "
-        f"last output:\\n{last}"
+        f"last output:\n{last}"
     )
 
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
@@ -206,8 +206,8 @@ def last_background_pid(path: Path, timeout: float = 60.0) -> int:
         # either a same-line PID or a standalone numeric continuation line, and
         # do not return an older PID while the newest launch is still printing.
         matches = re.findall(
-            r"background PID:\\s*([0-9]+)(?=\\s|$)|"
-            r"background PID:[^\\r\\n]*\\r?\\n\\s*([0-9]+)\\s*(?:\\r?\\n|$)",
+            r"background PID:\s*([0-9]+)(?=\s|$)|"
+            r"background PID:[^\r\n]*\r?\n\s*([0-9]+)\s*(?:\r?\n|$)",
             last,
         )
         pids = [int(first or second) for first, second in matches]
