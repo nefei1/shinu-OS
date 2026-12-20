@@ -66,6 +66,7 @@ const MAX_GETDENTS_LENGTH: u64 = crate::directory_abi::MAX_BUFFER_SIZE as u64;
 const MAX_IPC_MESSAGE_LENGTH: usize = crate::ipc::MAX_MESSAGE_LENGTH;
 const IPC_RECEIVE_NONBLOCK: u64 = 1;
 const INPUT_WAIT_NONBLOCK: u64 = crate::input_abi::INPUT_READ_NONBLOCK;
+const READ_NONBLOCK: u64 = 1;
 const MAX_PROCESS_PATH_LENGTH: usize = 255;
 const ERROR_INVALID_ARGUMENT: u64 = (-22i64) as u64;
 const ERROR_BAD_ADDRESS: u64 = (-14i64) as u64;
@@ -164,7 +165,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_READ => {
-            let result = read_user_descriptor(first_argument, second_argument, third_argument);
+            let result = read_user_descriptor(first_argument, second_argument, third_argument, fourth_argument);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -1443,10 +1444,11 @@ fn getdents_user_directory(descriptor: u64, address: u64, raw_length: u64) -> u6
         .map_or_else(map_user_file_error, |written| written as u64)
 }
 
-fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
-    if raw_length > MAX_READ_LENGTH {
+fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64, flags: u64) -> u64 {
+    if raw_length > MAX_READ_LENGTH || flags & !READ_NONBLOCK != 0 {
         return ERROR_INVALID_ARGUMENT;
     }
+    let nonblocking = flags & READ_NONBLOCK != 0;
     // Standard output and error are never readable, including zero-byte reads.
     if descriptor == 1 || descriptor == 2 {
         return ERROR_BAD_FILE_DESCRIPTOR;
@@ -1467,12 +1469,17 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 {
     let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
     match descriptor {
         0 => match scheduler::current_stdin_pipe() {
+            Some(identity) if nonblocking => crate::pipes::try_read(identity, output)
+                .map_or_else(map_pipe_io_error, |read| read.map_or(ERROR_TRY_AGAIN, |count| count as u64)),
             Some(identity) => crate::pipes::read(identity, output)
                 .map_or_else(map_pipe_io_error, |read| read as u64),
             None if scheduler::current_stdin_at_eof() => 0,
+            None if nonblocking => ERROR_TRY_AGAIN,
             None => tty::read(output).map_or_else(map_tty_error, |read| read as u64),
         },
         1 | 2 => ERROR_BAD_FILE_DESCRIPTOR,
+        _ if nonblocking => scheduler::read_user_file_nonblocking(descriptor, output)
+            .map_or_else(map_user_file_error, |read| read.map_or(ERROR_TRY_AGAIN, |count| count as u64)),
         _ => match scheduler::read_user_file(descriptor, output) {
             Ok(read) => read as u64,
             Err(error) => map_user_file_error(error),
