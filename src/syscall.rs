@@ -56,6 +56,7 @@ const SYSCALL_SURFACE_CREATE: u64 = 45;
 const SYSCALL_SURFACE_PRESENT: u64 = 46;
 const SYSCALL_SURFACE_DESTROY: u64 = 47;
 const SYSCALL_WAIT_ANY: u64 = 51;
+const SYSCALL_WAIT_NONBLOCK: u64 = 52;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -473,6 +474,10 @@ pub extern "C" fn dispatch(frame: *const u64) {
         SYSCALL_WAIT_ANY => {
             let result = scheduler::wait_any(first_argument, second_argument)
                 .map_or_else(map_wait_any_error, |ready| ready);
+            unsafe { frame.add(14).write_volatile(result); }
+        }
+        SYSCALL_WAIT_NONBLOCK => {
+            let result = try_wait_for_user_child(first_argument, second_argument);
             unsafe { frame.add(14).write_volatile(result); }
         }
         _ => unsafe {
@@ -1112,6 +1117,30 @@ fn wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
             }
             0
         }
+        Err(error) => map_wait_error(error),
+    }
+}
+
+fn try_wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
+    let Some(process_id) = scheduler::ProcessId::from_raw(raw_process_id) else {
+        return ERROR_NO_CHILD;
+    };
+    if status_address != 0
+        && !paging::current_user_range_writable(status_address, core::mem::size_of::<i64>())
+    {
+        return ERROR_BAD_ADDRESS;
+    }
+    match scheduler::try_wait_for_child(process_id) {
+        Ok(Some(exit_code)) => {
+            if status_address != 0 {
+                unsafe { core::ptr::write_unaligned(status_address as *mut i64, exit_code); }
+            }
+            0
+        }
+        Ok(None) => ERROR_TRY_AGAIN,
         Err(error) => map_wait_error(error),
     }
 }
