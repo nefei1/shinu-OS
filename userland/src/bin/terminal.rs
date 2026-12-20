@@ -68,8 +68,8 @@ fn set_window_title(window: &mut Window, title: &[u8]) -> i64 {
     let Some(sequence) = window.title_sequence.checked_add(1) else {
         return -75;
     };
-    for offset in (0..title.len()).step_by(30) {
-        let chunk_length = (title.len() - offset).min(30);
+    for offset in (0..title.len()).step_by(shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES) {
+        let chunk_length = (title.len() - offset).min(shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES);
         let mut message = WindowMessage::empty(WindowMessageKind::SetTitle);
         message.window_id = window.id;
         message.generation = window.generation;
