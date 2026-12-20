@@ -786,6 +786,7 @@ fn run(server_pid: u64) -> i64 {
         Err(error) => return error,
     };
     let mut screen = TerminalScreen::new();
+    screen.set_columns(WIDTH.saturating_sub(24).div_ceil(6).min(TERMINAL_COLUMNS_MAX));
     screen.initialize(&mut scrollback);
     let mut parser = AnsiParser::new();
     let mut editor = TerminalEditor::new();
@@ -966,6 +967,9 @@ fn run(server_pid: u64) -> i64 {
                                 context_menu,
                             ).is_ok()
                         {
+                            screen.set_columns(
+                                (width as usize).saturating_sub(24).div_ceil(6).min(TERMINAL_COLUMNS_MAX),
+                            );
                             render(&mut canvas, &scrollback, &screen, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                             frame_pending = false;
                             frame_dirty = false;
