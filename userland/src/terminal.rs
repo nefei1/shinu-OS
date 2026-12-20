@@ -530,6 +530,7 @@ impl Scrollback {
 pub struct TerminalScreen {
     cursor_row: usize,
     cursor_column: usize,
+    columns: usize,
 }
 
 impl TerminalScreen {
@@ -537,6 +538,7 @@ impl TerminalScreen {
         Self {
             cursor_row: 0,
             cursor_column: 0,
+            columns: TERMINAL_COLUMNS_MAX,
         }
     }
 
@@ -551,6 +553,11 @@ impl TerminalScreen {
 
     pub const fn cursor(&self) -> (usize, usize) {
         (self.cursor_row, self.cursor_column)
+    }
+
+    pub fn set_columns(&mut self, columns: usize) {
+        self.columns = columns.clamp(1, TERMINAL_COLUMNS_MAX);
+        self.cursor_column = self.cursor_column.min(self.columns - 1);
     }
 
     fn current_line_mut<'a>(&self, scrollback: &'a mut Scrollback) -> Option<&'a mut ScrollbackLine> {
@@ -580,7 +587,7 @@ impl TerminalScreen {
             self.cursor_column -= 1;
         } else if self.cursor_row > 0 {
             self.cursor_row -= 1;
-            self.cursor_column = TERMINAL_COLUMNS_MAX - 1;
+            self.cursor_column = self.columns - 1;
         } else {
             return;
         }
@@ -596,15 +603,15 @@ impl TerminalScreen {
 
     pub fn move_cursor(&mut self, row: u16, column: u16) {
         self.cursor_row = usize::from(row).min(TERMINAL_ROWS_MAX - 1);
-        self.cursor_column = usize::from(column).min(TERMINAL_COLUMNS_MAX - 1);
+        self.cursor_column = usize::from(column).min(self.columns - 1);
     }
 
     pub fn erase_line(&mut self, mode: u8, scrollback: &mut Scrollback) {
         if let Some(line) = self.current_line_mut(scrollback) {
             match mode {
-                0 => line.cells[self.cursor_column..].fill(TerminalCell::EMPTY),
+                0 => line.cells[self.cursor_column..self.columns].fill(TerminalCell::EMPTY),
                 1 => line.cells[..=self.cursor_column].fill(TerminalCell::EMPTY),
-                2 => line.cells.fill(TerminalCell::EMPTY),
+                2 => line.cells[..self.columns].fill(TerminalCell::EMPTY),
                 _ => return,
             }
             line.used = line
@@ -616,7 +623,7 @@ impl TerminalScreen {
     }
 
     pub fn print(&mut self, character: char, style: TerminalStyle, scrollback: &mut Scrollback) {
-        if self.cursor_column >= TERMINAL_COLUMNS_MAX {
+        if self.cursor_column >= self.columns {
             self.line_feed(scrollback);
         }
         if let Some(line) = self.current_line_mut(scrollback) {
