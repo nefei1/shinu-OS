@@ -546,6 +546,9 @@ fn handle_message(
         }
         if token == 0 || buffer_generation <= active.buffer_generation || width == 0 || height == 0
         {
+            if token != 0 {
+                let _ = shm_close(token);
+            }
             clients[slot].as_mut().unwrap().resize_pending = false;
             if send_ack(sender, active.id, 0) < 0 {
                 clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
