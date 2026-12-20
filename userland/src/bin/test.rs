@@ -4276,11 +4276,11 @@ fn run_input_service_self_test() -> i64 {
         return 277;
     }
 
-    // The focused child cannot revoke its own focus; its direct parent owns
-    // the transfer/revocation authority.
-    if input::set_focus(0) != 0
-        || input::set_focus(process_id as u64) != 0
-    {
+    // Keep focus continuously owned by this test process while exercising
+    // the event stream. Releasing it to owner 0 would briefly route keyboard
+    // input into the canonical TTY queue, allowing the same test keystrokes
+    // to become the next shell command after this process exits.
+    if input::set_focus(process_id as u64) != 0 {
         return 278;
     }
 
