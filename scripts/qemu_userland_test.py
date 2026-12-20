@@ -636,6 +636,20 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
 
+        pipeline_spawn_failures = args.log.read_text(errors="replace").count(
+            "sh: pipeline spawn failed (errno -2)"
+        )
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        type_text(stream, "test pipe-stdin-line | missing")
+        press_key(stream, "ret")
+        wait_for_occurrences(
+            args.log,
+            "sh: pipeline spawn failed (errno -2)",
+            pipeline_spawn_failures + 1,
+            args.timeout,
+        )
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
+
         type_text(stream, "test pipe-stdin-line | test pipe-copy")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY",), args.timeout)

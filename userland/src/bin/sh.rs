@@ -912,6 +912,15 @@ fn wait_for_pipeline_children(
     if final_status_available { final_status } else if wait_error < 0 { wait_error } else { 0 }
 }
 
+fn terminate_pipeline_children(
+    process_ids: &[u64; runtime::MAX_PIPE_COMMANDS],
+    started: usize,
+) {
+    for process_id in process_ids.iter().take(started) {
+        let _ = runtime::terminate_child(*process_id);
+    }
+}
+
 fn execute_pipeline(
     arguments: &[[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
     argument_counts: &[usize; runtime::MAX_PIPE_COMMANDS],
@@ -937,6 +946,7 @@ fn execute_pipeline(
             Err(()) => {
                 write_error(b"sh: executable path is too long\n");
                 if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+                terminate_pipeline_children(&process_ids, started);
                 wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
                 return -36;
             }
@@ -950,6 +960,7 @@ fn execute_pipeline(
                     write_signed(error);
                     write_error(b")\n");
                     if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+                    terminate_pipeline_children(&process_ids, started);
                     wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
                     return error;
                 }
@@ -977,6 +988,7 @@ fn execute_pipeline(
                 let _ = runtime::close(read_fd);
                 let _ = runtime::close(write_fd);
             }
+            terminate_pipeline_children(&process_ids, started);
             wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
             return process_id;
         }
