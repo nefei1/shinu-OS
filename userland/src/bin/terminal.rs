@@ -809,7 +809,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut current_line,
                     &mut current_length,
                 );
-                render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base, selection, &paste_preview);
                 let _ = present(&mut window, &canvas);
             }
         }
@@ -821,40 +821,46 @@ fn run(server_pid: u64) -> i64 {
                 let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
                 if received == -11 { break; }
                 if received < 0 { break; }
-                if sender != server_pid {
-                    continue;
-                }
+                if sender != server_pid { continue; }
                 if received as usize == core::mem::size_of::<WindowMessage>() {
                     let request = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-                    if request.header_valid()
-                        && request.valid_for(server_pid, server_pid, window.id, window.generation)
+                    if !request.header_valid()
+                        || !request.valid_for(server_pid, server_pid, window.id, window.generation)
                     {
-                        if request.kind == WindowMessageKind::Close as u16 {
-                            let _ = shinu_userland::terminate_child(shell_pid);
-                        } else if request.kind == WindowMessageKind::Resize as u16 {
-                            let width = u32::from_le_bytes(request.payload[0..4].try_into().unwrap_or([0; 4]));
-                            let height = u32::from_le_bytes(request.payload[4..8].try_into().unwrap_or([0; 4]));
-                            if request.sequence == window.sequence.saturating_add(1) {
-                                if resize_window(
-                                    &mut window,
-                                    &mut canvas,
-                                    width,
-                                    height,
-                                    &scrollback,
-                                    &current_line,
-                                    current_length,
-                                    &editor,
-                                    selection,
-                                    &paste_preview,
-                                ).is_ok() {
-                                    render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base, selection, &paste_preview);
-                                    let _ = present(&mut window, &canvas);
-                                } else {
-                                    send_resize_failure(&window);
-                                }
-                            } else {
-                                send_resize_failure(&window);
-                            }
+                        continue;
+                    }
+                    if request.kind == WindowMessageKind::Close as u16 {
+                        let _ = shinu_userland::terminate_child(shell_pid);
+                    } else if request.kind == WindowMessageKind::Resize as u16 {
+                        let width = u32::from_le_bytes(request.payload[0..4].try_into().unwrap_or([0; 4]));
+                        let height = u32::from_le_bytes(request.payload[4..8].try_into().unwrap_or([0; 4]));
+                        if request.sequence == window.sequence.saturating_add(1)
+                            && resize_window(
+                                &mut window,
+                                &mut canvas,
+                                width,
+                                height,
+                                &scrollback,
+                                &current_line,
+                                current_length,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                            ).is_ok()
+                        {
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &current_line,
+                                current_length,
+                                &editor,
+                                window.shared_base,
+                                selection,
+                                &paste_preview,
+                            );
+                            let _ = present(&mut window, &canvas);
+                        } else {
+                            send_resize_failure(&window);
                         }
                     }
                     continue;
@@ -863,13 +869,110 @@ fn run(server_pid: u64) -> i64 {
                     continue;
                 }
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
-                handle_key(event, &mut editor, &mut layout, input_write, &mut scrollback);
-                #[cfg(feature = "qemu-self-test")]
-                if !input_routing_reported && event.kind == INPUT_EVENT_KEY {
-                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_INPUT_ROUTING_OK\n");
-                    input_routing_reported = true;
+                if event.kind == INPUT_EVENT_POINTER {
+                    handle_pointer(event, &canvas, &scrollback, &mut selection);
+                    render(
+                        &mut canvas,
+                        &scrollback,
+                        &current_line,
+                        current_length,
+                        &editor,
+                        window.shared_base,
+                        selection,
+                        &paste_preview,
+                    );
+                    let _ = present(&mut window, &canvas);
+                    continue;
                 }
-                render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
+                if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
+                    #[cfg(feature = "qemu-self-test")]
+                    if !input_routing_reported {
+                        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_INPUT_ROUTING_OK\n");
+                        input_routing_reported = true;
+                    }
+                    if event.key_code <= 99 {
+                        let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
+                        if paste_preview.decision() == PasteDecision::PendingReview {
+                            if key == InputKeyCode::Escape {
+                                let _ = paste_preview.decide(PasteDecision::Cancelled);
+                            } else if key == InputKeyCode::Enter
+                                && event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                            {
+                                if let Ok(text) = paste_preview.decide(PasteDecision::SubmitReviewedLines) {
+                                    for line in text.split_terminator('\n') {
+                                        let _ = write_all(input_write, line.as_bytes());
+                                        let _ = write_all(input_write, b"\n");
+                                    }
+                                    editor.clear_after_submit();
+                                }
+                            } else if key == InputKeyCode::Enter {
+                                if let Ok(text) = paste_preview.decide(PasteDecision::InsertAsOneLine) {
+                                    let _ = editor.insert_paste_as_one_line(text);
+                                }
+                            }
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &current_line,
+                                current_length,
+                                &editor,
+                                window.shared_base,
+                                selection,
+                                &paste_preview,
+                            );
+                            let _ = present(&mut window, &canvas);
+                            continue;
+                        }
+                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                            && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                            && key == InputKeyCode::C
+                        {
+                            if let Some(active) = selection {
+                                if !active.is_empty() {
+                                    if let Ok(text) = selected_text(&scrollback, active) {
+                                        let _ = send_clipboard_set(&mut window, &text);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                            && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                            && key == InputKeyCode::V
+                        {
+                            if let Ok(text) = request_clipboard(&mut window) {
+                                if paste_preview.begin(&text).is_ok()
+                                    && paste_preview.decision() == PasteDecision::InsertAsOneLine
+                                {
+                                    let _ = editor.insert_paste_as_one_line(paste_preview.text());
+                                }
+                            }
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &current_line,
+                                current_length,
+                                &editor,
+                                window.shared_base,
+                                selection,
+                                &paste_preview,
+                            );
+                            let _ = present(&mut window, &canvas);
+                            continue;
+                        }
+                    }
+                }
+                handle_key(event, &mut editor, &mut layout, input_write, &mut scrollback);
+                render(
+                    &mut canvas,
+                    &scrollback,
+                    &current_line,
+                    current_length,
+                    &editor,
+                    window.shared_base,
+                    selection,
+                    &paste_preview,
+                );
                 let _ = present(&mut window, &canvas);
             }
         }
