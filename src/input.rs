@@ -487,6 +487,21 @@ pub fn set_focus(owner: u64) -> bool {
     true
 }
 
+fn tty_reader_owner_after_process_exit(
+    last_reader_owner: u64,
+    process_id: u64,
+    parent_process_id: Option<u64>,
+) -> u64 {
+    // Only transfer the canonical TTY session when the exiting process itself
+    // was its last reader. A non-TTY child must not become the parent's TTY
+    // ownership merely because process focus is restored to that parent.
+    if last_reader_owner == process_id {
+        parent_process_id.unwrap_or(0)
+    } else {
+        last_reader_owner
+    }
+}
+
 /// A terminated focused process returns input to its live parent, or to the TTY.
 pub fn process_exited(process_id: u64, parent_process_id: Option<u64>) {
     if process_id == 0 {
@@ -494,11 +509,11 @@ pub fn process_exited(process_id: u64, parent_process_id: Option<u64>) {
     }
 
     let next_owner = parent_process_id.unwrap_or(0);
-    // Restore the canonical TTY recipient even if another lifecycle path has
-    // already cleared focus. The shell can print its next prompt before its
-    // next read syscall acquires the reader gate.
-    if next_owner != 0 {
-        TTY_LAST_READER_OWNER.store(next_owner, Ordering::Release);
+    let last_reader_owner = TTY_LAST_READER_OWNER.load(Ordering::Acquire);
+    let restored_tty_owner =
+        tty_reader_owner_after_process_exit(last_reader_owner, process_id, parent_process_id);
+    if restored_tty_owner != last_reader_owner {
+        TTY_LAST_READER_OWNER.store(restored_tty_owner, Ordering::Release);
     }
 
     if focus_snapshot().0 == process_id {
@@ -924,6 +939,34 @@ mod tests {
         // the first key after focus returns before the next read syscall runs.
         assert!(tty_reader_accepts_focus_owner(0, 41, 41));
         assert!(!tty_reader_accepts_focus_owner(0, 42, 41));
+    }
+
+    #[test]
+    fn non_tty_child_exit_does_not_steal_canonical_tty_ownership() {
+        const SHELL_PID: u64 = 41;
+        const APP_PID: u64 = 42;
+        const NON_TTY_CHILD_PID: u64 = 43;
+
+        let restored = tty_reader_owner_after_process_exit(
+            SHELL_PID,
+            NON_TTY_CHILD_PID,
+            Some(APP_PID),
+        );
+        assert_eq!(restored, SHELL_PID);
+        assert!(!tty_reader_accepts_focus_owner(0, APP_PID, restored));
+        assert!(tty_reader_accepts_focus_owner(0, SHELL_PID, restored));
+    }
+
+    #[test]
+    fn exiting_tty_reader_transfers_canonical_ownership_to_its_parent() {
+        const PARENT_PID: u64 = 41;
+        const CHILD_PID: u64 = 42;
+
+        assert_eq!(
+            tty_reader_owner_after_process_exit(CHILD_PID, CHILD_PID, Some(PARENT_PID)),
+            PARENT_PID
+        );
+        assert_eq!(tty_reader_owner_after_process_exit(CHILD_PID, CHILD_PID, None), 0);
     }
 
     #[test]
