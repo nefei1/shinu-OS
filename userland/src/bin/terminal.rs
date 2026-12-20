@@ -106,6 +106,8 @@ fn render(
     current_length: usize,
     editor: &TerminalEditor,
     shared_base: u64,
+    selection: Option<TextSelection>,
+    paste_preview: &PastePreview,
 ) {
     let width = canvas.width();
     let height = canvas.height();
@@ -117,13 +119,26 @@ fn render(
             .view_offset()
             .saturating_add(visible_rows.saturating_sub(row + 2));
         let Some(cells) = scrollback.line_from_bottom(offset) else { continue; };
+        let line_key = u16::MAX.saturating_sub(offset.min(u16::MAX as usize) as u16);
+        let selected_range = selection.map(TextSelection::ordered);
         for (column, cell) in cells.iter().enumerate() {
             if column >= visible_columns { break; }
+            let selected = selected_range.is_some_and(|(start, end)| {
+                line_key >= start.0
+                    && line_key <= end.0
+                    && column >= if line_key == start.0 { start.1 as usize } else { 0 }
+                    && column < if line_key == end.0 { end.1 as usize } else { cells.len() }
+            });
+            let x = LEFT_MARGIN + column as i32 * 6;
+            let y = TOP_MARGIN + row as i32 * 10;
+            if selected {
+                canvas.fill_rect(x, y, 6, 10, 0x0030_4C68);
+            }
             let mut encoded = [0u8; 4];
             let character = cell.character.encode_utf8(&mut encoded);
             canvas.draw_text(
-                LEFT_MARGIN + column as i32 * 6,
-                TOP_MARGIN + row as i32 * 10,
+                x,
+                y,
                 character,
                 color(cell.style.foreground, cell.style.bold),
             );
@@ -140,6 +155,13 @@ fn render(
     canvas.draw_text(LEFT_MARGIN + 12, input_y, line, 0x00F1_F3F5);
     let cursor_x = LEFT_MARGIN + 12 + editor.cursor_column() as i32 * 6;
     canvas.fill_rect(cursor_x, input_y - 1, 2, 9, 0x00F1_F3F5);
+    if paste_preview.decision() == PasteDecision::PendingReview {
+        let overlay_y = height.saturating_sub(72) as i32;
+        canvas.fill_rect(8, overlay_y, width.saturating_sub(16) as u32, 58, 0x0024_3548);
+        canvas.draw_text(16, overlay_y + 8, "PASTE REVIEW", 0x00FF_FFFF);
+        canvas.draw_text(16, overlay_y + 24, "Multiple lines detected", 0x00E1_E7EE);
+        canvas.draw_text(16, overlay_y + 40, "Enter: one line | Ctrl+Enter: submit | Esc: cancel", 0x007D_DADA);
+    }
 
     let pixel_count = width * height;
     unsafe {
