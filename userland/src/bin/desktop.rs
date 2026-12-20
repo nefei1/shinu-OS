@@ -202,6 +202,10 @@ fn send_focus_notifications(
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     focused: Option<WindowId>,
 ) {
+    let input_snapshot = input::info()
+        .ok()
+        .filter(|info| info.flags & input::INPUT_INFO_FOCUSED != 0);
+
     for slot in clients.iter_mut() {
         let Some(client) = slot.as_mut() else {
             continue;
@@ -209,10 +213,29 @@ fn send_focus_notifications(
         if client.close_pending {
             continue;
         }
+
+        let is_focused = focused == Some(client.id);
+        if is_focused {
+            if let Some(snapshot) = input_snapshot {
+                for (index, state_byte) in client.keys_down.iter_mut().enumerate() {
+                    let word = snapshot.key_down[index / 8].to_le_bytes();
+                    *state_byte = word[index % 8];
+                }
+                client.buttons = snapshot.pointer_buttons;
+                client.modifiers = snapshot.modifiers;
+                client.pointer_x = snapshot.pointer_x;
+                client.pointer_y = snapshot.pointer_y;
+            }
+        } else {
+            client.keys_down.fill(0);
+            client.buttons = 0;
+            client.modifiers = 0;
+        }
+
         let mut message = WindowMessage::empty(WindowMessageKind::Focus);
         message.window_id = client.id.raw();
         message.generation = client.id.generation() as u64;
-        fill_input_snapshot(&mut message, client, focused == Some(client.id));
+        fill_input_snapshot(&mut message, client, is_focused);
         if ipc_send(client.process_id, message_bytes(&message)) < 0 {
             client.input_overflow = true;
         } else {
@@ -906,6 +929,13 @@ fn run() -> i64 {
                 let event = match input::read_event(true) {
                     Ok(event) => event,
                     Err(-11) => break,
+                    Err(-75) => {
+                        // The kernel discarded an overflowing event prefix.
+                        // Rebuild client key/button state from the authoritative
+                        // snapshot before accepting any later input events.
+                        send_focus_notifications(&mut clients, manager.focused());
+                        break;
+                    }
                     Err(_) => break,
                 };
                 if event.kind == INPUT_EVENT_POINTER {
