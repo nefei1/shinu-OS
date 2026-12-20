@@ -1229,6 +1229,10 @@ def main() -> int:
             {"events": [{"type": "btn", "data": {"down": False, "button": "right"}}]},
         )
         wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
+        time.sleep(0.1)
+        context_menu_screen = args.log.with_name("desk03-context-menu.ppm")
+        capture_screen(stream, context_menu_screen)
+        assert_screen_pixel(context_menu_screen, 100, 140, (36, 53, 72))
         press_key(stream, "esc")
         press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 1, args.timeout)
