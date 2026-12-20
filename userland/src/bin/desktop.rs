@@ -141,12 +141,12 @@ fn flush_pending_client_replies(client: &mut ClientWindow) {
             client.pending_clipboard_reply = None;
         }
     }
-}
     if let Some(request) = client.pending_close_request {
         if ipc_send(client.process_id, message_bytes(&request)) >= 0 {
             client.pending_close_request = None;
         }
     }
+}
 
 fn send_or_queue_client_reply(
     client: &mut ClientWindow,
