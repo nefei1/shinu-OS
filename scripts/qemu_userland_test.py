@@ -1177,6 +1177,7 @@ def main() -> int:
                 "SHINU_DESK03_SERVER_READY",
                 "SHINU_DESK03_WINDOW_READY",
                 "SHINU_DESK03_TERMINAL_READY",
+                "SHINU_DESK03_SECOND_APP_READY",
                 "SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK",
                 "SHINU_DESK03_WAIT_ANY_OK",
                 "SHINU_DESK03_SHELL_PIPE_OK",
@@ -1188,6 +1189,8 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), args.timeout)
         type_text(stream, "exit")
         press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), args.timeout)
+        press_keys(stream, ["alt", "f4"])
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), args.timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
 
