@@ -427,6 +427,11 @@ fn run(server_pid: u64) -> i64 {
                 {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_KEYBOARD_PIPE_OK\n");
                 }
+                if output[..count as usize].windows(b"sh: spawn failed".len())
+                    .any(|window| window == b"sh: spawn failed")
+                {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_STDERR_PIPE_OK\n");
+                }
                 feed_output(
                     &output[..count as usize],
                     &mut parser,
