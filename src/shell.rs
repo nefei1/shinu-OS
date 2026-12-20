@@ -2989,6 +2989,8 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];
     interrupts::enable();
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"BEFORE_VFS");
     let storage_outcome = initialize_vfs(vfs_test, provisioning_test);
     #[cfg(feature = "smp-test-hooks")]
     report_scheduler_active(b"AFTER_VFS");
