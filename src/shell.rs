@@ -38,6 +38,20 @@ fn scheduler_error_name(error: scheduler::SchedulerError) -> &'static [u8] {
     }
 }
 
+fn wait_error_name(error: scheduler::WaitError) -> &'static [u8] {
+    use scheduler::WaitError;
+    match error {
+        WaitError::InterruptsDisabled => b"InterruptsDisabled",
+        WaitError::SchedulerInactive => b"SchedulerInactive",
+        WaitError::InvalidCurrentTask => b"InvalidCurrentTask",
+        WaitError::InvalidTaskId => b"InvalidTaskId",
+        WaitError::SelfWait => b"SelfWait",
+        WaitError::NotUserTask => b"NotUserTask",
+        WaitError::NotChild => b"NotChild",
+        WaitError::MissingExitCode => b"MissingExitCode",
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecoveryReason {
     NoRootVolume,
@@ -2906,7 +2920,10 @@ fn run_user_shell_if_available() -> UserShellOutcome {
             serial_write(b"\r\n");
             UserShellOutcome::Exited
         }
-        Err(_) => {
+        Err(error) => {
+            serial_write(b"SHINU_USER_SHELL_WAIT_ERROR=");
+            serial_write(wait_error_name(error));
+            serial_write(b"\r\n");
             serial_write(b"User shell wait failed; using kernel shell.\r\n");
             UserShellOutcome::WaitFailed
         }
