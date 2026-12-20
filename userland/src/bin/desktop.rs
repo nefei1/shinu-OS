@@ -36,6 +36,7 @@ struct ClientWindow {
     last_input_sequence: u64,
     pending_frame_ack: Option<u64>,
     pending_clipboard_reply: Option<PendingClientReply>,
+    pending_close_request: Option<WindowMessage>,
     close_pending: bool,
 }
 
@@ -141,6 +142,11 @@ fn flush_pending_client_replies(client: &mut ClientWindow) {
         }
     }
 }
+    if let Some(request) = client.pending_close_request {
+        if ipc_send(client.process_id, message_bytes(&request)) >= 0 {
+            client.pending_close_request = None;
+        }
+    }
 
 fn send_or_queue_client_reply(
     client: &mut ClientWindow,
@@ -163,16 +169,12 @@ fn flush_pending_frame_acks(
 }
 
 fn send_close_request(client: &mut ClientWindow) {
-    if let Some(reply) = client.pending_clipboard_reply.take() {
-        if let Some(handle) = reply.close_handle {
-            let _ = shm_revoke(handle);
-            let _ = shm_close(handle);
-        }
-    }
     let mut request = WindowMessage::empty(WindowMessageKind::Close);
     request.window_id = client.id.raw();
     request.generation = client.id.generation() as u64;
-    send_or_queue_client_reply(client, request, None);
+    if ipc_send(client.process_id, message_bytes(&request)) < 0 {
+        client.pending_close_request = Some(request);
+    }
 }
 
 fn fill_input_snapshot(message: &mut WindowMessage, client: &ClientWindow, focused: bool) {
@@ -381,6 +383,7 @@ fn handle_message(
             last_input_sequence: 0,
             pending_frame_ack: None,
             pending_clipboard_reply: None,
+            pending_close_request: None,
             close_pending: false,
         });
         send_focus_notifications(clients, manager.focused());
@@ -454,6 +457,7 @@ fn handle_message(
             if let Some(client) = clients[slot].as_mut() {
                 client.shared_handle = 0;
                 client.pending_clipboard_reply = None;
+                client.pending_close_request = None;
                 client.pending_frame_ack = Some(message.sequence);
                 client.close_pending = true;
             }
