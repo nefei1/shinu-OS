@@ -60,6 +60,7 @@ pub fn spawn_with_options(
         stdin_at_eof,
         false,
         false,
+        false,
     )
 }
 
@@ -79,6 +80,7 @@ pub fn spawn_display_service_with_options(
         crate::pipe_abi::NO_PIPE_DESCRIPTOR,
         stdin_at_eof,
         false,
+        false,
         true,
     )
 }
@@ -92,6 +94,7 @@ pub fn spawn_with_options_v2(
     stderr_write_fd: u64,
     stdin_at_eof: bool,
     inherit_stdio: bool,
+    take_input_focus: bool,
 ) -> Result<ProcessId, ProcessError> {
     spawn_with_options_internal(
         path,
@@ -101,6 +104,7 @@ pub fn spawn_with_options_v2(
         stderr_write_fd,
         stdin_at_eof,
         inherit_stdio,
+        take_input_focus,
         false,
     )
 }
@@ -113,6 +117,7 @@ fn spawn_with_options_internal(
     stderr_write_fd: u64,
     stdin_at_eof: bool,
     inherit_stdio: bool,
+    take_input_focus: bool,
     display_service: bool,
 ) -> Result<ProcessId, ProcessError> {
     if scheduler::current_user_task_id().is_none() {
@@ -186,6 +191,10 @@ fn spawn_with_options_internal(
     }
     drop(file);
 
+    if display_service && take_input_focus {
+        return Err(ProcessError::InvalidArguments);
+    }
+
     let spawned = if display_service {
         scheduler::spawn_child_elf_as_display_service(
             &image,
@@ -203,6 +212,7 @@ fn spawn_with_options_internal(
             stderr_write_fd,
             stdin_at_eof,
             inherit_stdio,
+            take_input_focus,
         )
     };
     spawned.map_err(ProcessError::Scheduler)

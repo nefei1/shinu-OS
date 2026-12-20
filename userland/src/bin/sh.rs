@@ -969,7 +969,7 @@ fn execute_pipeline(
 
         let stdin_fd = previous_read;
         let stdout_fd = next_pipe.map(|(_, write_fd)| write_fd);
-        let process_id = runtime::spawn_with_stdio_v2(
+        let process_id = runtime::spawn_with_stdio_v2_with_focus(
             &path[..path_length],
             &arguments[stage][..argument_counts[stage]],
             stdin_fd,
@@ -977,6 +977,7 @@ fn execute_pipeline(
             None,
             false,
             true,
+            stage == 0 && !terminal_managed_input,
         );
 
         if process_id < 0 {
@@ -1054,19 +1055,16 @@ fn execute_external(
         return -1;
     }
 
-    let process_id = if background {
-        runtime::spawn_with_stdio_v2(
-            &path[..path_length],
-            &arguments[..count],
-            None,
-            None,
-            None,
-            true,
-            true,
-        )
-    } else {
-        runtime::spawn_inheriting_stdio(&path[..path_length], &arguments[..count])
-    };
+    let process_id = runtime::spawn_with_stdio_v2_with_focus(
+        &path[..path_length],
+        &arguments[..count],
+        None,
+        None,
+        None,
+        background,
+        true,
+        !background && !terminal_managed_input,
+    );
     if process_id < 0 {
         write_error(b"sh: spawn failed (errno ");
         write_signed(process_id);

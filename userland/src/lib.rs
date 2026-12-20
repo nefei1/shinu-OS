@@ -53,7 +53,7 @@ pub use process_abi::{
     ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
     PROCESS_ABI_VERSION, PROCESS_FLAG_EXIT_CODE_VALID, PROCESS_FLAG_TERMINATION_REQUESTED,
     SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF, SPAWN_DISPLAY_SERVICE,
-    SPAWN_OPTIONS_V2_VERSION, SPAWN_INHERIT_STDIO, SpawnOptionsV2,
+    SPAWN_OPTIONS_V2_VERSION, SPAWN_INHERIT_STDIO, SPAWN_TAKE_INPUT_FOCUS, SpawnOptionsV2,
 };
 
 pub use open_handle_abi::{
@@ -631,6 +631,30 @@ pub fn spawn_with_stdio_v2(
     stdin_at_eof: bool,
     inherit_stdio: bool,
 ) -> i64 {
+    spawn_with_stdio_v2_with_focus(
+        path,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        stderr_write_fd,
+        stdin_at_eof,
+        inherit_stdio,
+        false,
+    )
+}
+
+/// Starts a version-2 child and transfers input focus before it can enter
+/// its first syscall on another CPU.
+pub fn spawn_with_stdio_v2_with_focus(
+    path: &[u8],
+    argv: &[*const u8],
+    stdin_read_fd: Option<u64>,
+    stdout_write_fd: Option<u64>,
+    stderr_write_fd: Option<u64>,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+    take_input_focus: bool,
+) -> i64 {
     if path.is_empty()
         || path.len() > MAX_PATH_LENGTH
         || path.contains(&0)
@@ -644,6 +668,7 @@ pub fn spawn_with_stdio_v2(
     let mut flags = 0;
     if stdin_at_eof { flags |= SPAWN_STDIN_AT_EOF; }
     if inherit_stdio { flags |= SPAWN_INHERIT_STDIO; }
+    if take_input_focus { flags |= SPAWN_TAKE_INPUT_FOCUS; }
     let options = SpawnOptionsV2 {
         version: SPAWN_OPTIONS_V2_VERSION,
         size: core::mem::size_of::<SpawnOptionsV2>() as u64,

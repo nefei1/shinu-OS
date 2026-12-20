@@ -1124,6 +1124,7 @@ fn spawn_user_process_with_bindings(
     stderr_write_fd: u64,
     stdin_at_eof: bool,
     inherit_stdio: bool,
+    take_input_focus: bool,
     display_service: bool,
 ) -> u64 {
     // Reject kernel-owned ring-3 workers before allocating the large bounded
@@ -1226,6 +1227,7 @@ fn spawn_user_process_with_bindings(
             stderr_write_fd,
             stdin_at_eof,
             inherit_stdio,
+            take_input_focus,
         )
     };
     spawned.map_or_else(map_process_error, |pid| pid.as_raw())
@@ -1268,6 +1270,7 @@ fn spawn_user_process_with_options(options_address: u64) -> u64 {
                 options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
                 false,
                 false,
+                false,
             )
         }
         (crate::process_abi::SPAWN_OPTIONS_V2_VERSION, size)
@@ -1296,6 +1299,7 @@ fn spawn_user_process_with_options(options_address: u64) -> u64 {
                 options.stderr_write_fd,
                 options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
                 options.flags & crate::process_abi::SPAWN_INHERIT_STDIO != 0,
+                options.flags & crate::process_abi::SPAWN_TAKE_INPUT_FOCUS != 0,
                 options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
             )
         }

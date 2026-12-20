@@ -3018,7 +3018,10 @@ pub fn spawn_child_elf_with_options_v2(
     stderr_write_fd: u64,
     stdin_at_eof: bool,
     inherit_stdio: bool,
+    take_input_focus: bool,
 ) -> Result<ProcessId, SchedulerError> {
+    let _kernel_lock =
+        crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
     let parent = current_user_task_id().ok_or(SchedulerError::NotUserTask)?;
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
@@ -3094,8 +3097,17 @@ pub fn spawn_child_elf_with_options_v2(
         }
     }
     let bindings = bindings_result?;
-    spawn_elf_with_parent(bytes, argv, Some(parent), bindings, false)
-        .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
+    let (_, process_id) = spawn_elf_with_parent(bytes, argv, Some(parent), bindings, false)?;
+    let process_id = process_id.ok_or(SchedulerError::NotUserTask)?;
+    if take_input_focus {
+        let current_owner = crate::input::focus_snapshot().0;
+        if authorize_input_focus(process_id.as_raw(), current_owner).is_err() {
+            let _ = request_child_termination(parent, process_id.as_raw());
+            return Err(SchedulerError::NotUserTask);
+        }
+        crate::input::set_focus(process_id.as_raw());
+    }
+    Ok(process_id)
 }
 
 /// Starts one designated direct child as the exclusive graphical display service.

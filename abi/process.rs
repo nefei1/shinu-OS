@@ -86,6 +86,7 @@ impl SpawnOptions {
 
 pub const SPAWN_OPTIONS_V2_VERSION: u64 = 2;
 pub const SPAWN_INHERIT_STDIO: u64 = 1 << 2;
+pub const SPAWN_TAKE_INPUT_FOCUS: u64 = 1 << 3;
 
 /// Version-2 spawn options add an explicit stderr pipe and opt-in inheritance.
 /// Version 1 remains byte-for-byte unchanged for existing callers.
@@ -108,7 +109,12 @@ impl SpawnOptionsV2 {
     pub const fn valid_header(self) -> bool {
         self.version == SPAWN_OPTIONS_V2_VERSION
             && self.size == core::mem::size_of::<Self>() as u64
-            && self.flags & !(SPAWN_STDIN_AT_EOF | SPAWN_DISPLAY_SERVICE | SPAWN_INHERIT_STDIO) == 0
+            && self.flags
+                & !(SPAWN_STDIN_AT_EOF
+                    | SPAWN_DISPLAY_SERVICE
+                    | SPAWN_INHERIT_STDIO
+                    | SPAWN_TAKE_INPUT_FOCUS)
+                == 0
     }
 }
 
