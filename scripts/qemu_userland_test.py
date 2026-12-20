@@ -1181,9 +1181,35 @@ def main() -> int:
                 "SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK",
                 "SHINU_DESK03_WAIT_ANY_OK",
                 "SHINU_DESK03_SHELL_PIPE_OK",
+                "SHINU_DESK03_FRAME_ACK_OK",
             ),
             args.timeout,
         )
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [
+                {"type": "rel", "data": {"axis": "x", "value": 70}},
+                {"type": "rel", "data": {"axis": "y", "value": 110}},
+            ]},
+        )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "right"}}]},
+        )
+        time.sleep(0.05)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "right"}}]},
+        )
+        wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
+        press_keys(stream, ["alt", "shift"])
+        wait_for_log(args.log, ("SHINU_DESK03_LAYOUT_TOGGLE_OK",), args.timeout)
+        press_keys(stream, ["ctrl", "shift", "p"])
+        wait_for_log(args.log, ("SHINU_DESK03_THEME_TOGGLE_OK",), args.timeout)
         press_keys(stream, ["alt", "shift", "right"])
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), args.timeout)
         type_text(stream, "echo desk03_input_ok")
