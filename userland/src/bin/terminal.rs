@@ -951,6 +951,10 @@ fn run(server_pid: u64) -> i64 {
                     } else if request.kind == WindowMessageKind::Close as u16 {
                         let _ = shinu_userland::terminate_child(shell_pid);
                     } else if request.kind == WindowMessageKind::Focus as u16 {
+                        #[cfg(feature = "qemu-self-test")]
+                        if request.payload[0] != 0 {
+                            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_TERMINAL_FOCUS_OK\n");
+                        }
                         let buttons = u32::from_le_bytes(request.payload[14..18].try_into().unwrap_or([0; 4])) as u8;
                         let pointer_x = i32::from_le_bytes(request.payload[22..26].try_into().unwrap_or([0; 4]));
                         let pointer_y = i32::from_le_bytes(request.payload[26..30].try_into().unwrap_or([0; 4]));
