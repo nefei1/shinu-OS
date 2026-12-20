@@ -316,6 +316,10 @@ fn run(server_pid: u64) -> i64 {
 
     #[cfg(feature = "qemu-self-test")]
     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_TERMINAL_READY\n");
+    #[cfg(feature = "qemu-self-test")]
+    if shinu_userland::display_surface_create(1, 1, 0, 0).is_err() {
+        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK\n");
+    }
     let mut window = Window {
         server_pid,
         id: window_id,
@@ -369,6 +373,10 @@ fn run(server_pid: u64) -> i64 {
     let mut output = [0u8; 256];
     #[cfg(feature = "qemu-self-test")]
     let mut shell_output_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut wait_any_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut input_routing_reported = false;
     loop {
         let ready = wait_any(
             WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD,
@@ -381,6 +389,11 @@ fn run(server_pid: u64) -> i64 {
             break;
         }
         let ready = ready as u64;
+        #[cfg(feature = "qemu-self-test")]
+        if !wait_any_reported {
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_WAIT_ANY_OK\n");
+            wait_any_reported = true;
+        }
 
         if ready & WAIT_ANY_PIPE_READ != 0 {
             loop {
@@ -391,6 +404,11 @@ fn run(server_pid: u64) -> i64 {
                 if !shell_output_reported {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
                     shell_output_reported = true;
+                }
+                if output[..count as usize].windows(b"DESK03_INPUT_OK".len())
+                    .any(|window| window == b"DESK03_INPUT_OK")
+                {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_KEYBOARD_PIPE_OK\n");
                 }
                 feed_output(
                     &output[..count as usize],
@@ -416,6 +434,11 @@ fn run(server_pid: u64) -> i64 {
                 }
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
                 handle_key(event, &mut editor, &mut layout, input_write, &mut scrollback);
+                #[cfg(feature = "qemu-self-test")]
+                if !input_routing_reported && event.kind == INPUT_EVENT_KEY {
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_INPUT_ROUTING_OK\n");
+                    input_routing_reported = true;
+                }
                 render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
                 let _ = present(&mut window, &canvas);
             }
