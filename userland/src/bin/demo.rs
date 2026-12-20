@@ -130,6 +130,16 @@ fn send_present(window: &mut Window) -> i64 {
     result
 }
 
+fn send_resize_failure(window: &Window) {
+    let mut message = WindowMessage::empty(WindowMessageKind::ResizeAck);
+    message.window_id = window.id;
+    message.generation = window.generation;
+    message.sequence = window.sequence.saturating_add(1);
+    message.payload[0..8].copy_from_slice(&0u64.to_le_bytes());
+    message.payload[8..16].copy_from_slice(&window.buffer_generation.to_le_bytes());
+    let _ = ipc_send(window.server_pid, message_bytes(&message));
+}
+
 fn resize_window(window: &mut Window, canvas: &mut Canvas, width: u32, height: u32, focused: bool, input_count: u64) -> Result<(), i64> {
     if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
         || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
@@ -286,6 +296,9 @@ fn run(server_pid: u64) -> i64 {
         sequence: 0,
         local_handle,
         shared_base,
+        width: WIDTH as u32,
+        height: HEIGHT as u32,
+        buffer_generation: BUFFER_GENERATION,
     };
     #[cfg(feature = "qemu-self-test")]
     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SECOND_APP_READY\n");
@@ -326,9 +339,23 @@ fn run(server_pid: u64) -> i64 {
                     close_requested = true;
                     break;
                 }
+                if message.kind == WindowMessageKind::Resize as u16 {
+                    let width = u32::from_le_bytes(message.payload[0..4].try_into().unwrap_or([0; 4]));
+                    let height = u32::from_le_bytes(message.payload[4..8].try_into().unwrap_or([0; 4]));
+                    if message.sequence == window.sequence.saturating_add(1) {
+                        if resize_window(&mut window, &mut canvas, width, height, focused, input_count).is_ok() {
+                            render(&mut canvas, window.shared_base, focused, input_count);
+                            let _ = send_present(&mut window);
+                        } else {
+                            send_resize_failure(&window);
+                        }
+                    } else {
+                        send_resize_failure(&window);
+                    }
+                }
                 if message.kind == WindowMessageKind::Focus as u16 {
                     focused = message.payload[0] != 0;
-                    render(&mut canvas, shared_base, focused, input_count);
+                    render(&mut canvas, window.shared_base, focused, input_count);
                     let _ = send_present(&mut window);
                 }
             } else if received as usize == core::mem::size_of::<InputEvent>() {
