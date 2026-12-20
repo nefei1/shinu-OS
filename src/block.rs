@@ -31,12 +31,10 @@ pub trait BlockDevice {
     fn info(&self) -> Result<BlockDeviceInfo, BlockError>;
 
     /// Reads complete 512-byte sectors into a caller-owned buffer.
-    fn read_sectors(&mut self, first_sector: u64, output: &mut [u8])
-        -> Result<(), BlockError>;
+    fn read_sectors(&mut self, first_sector: u64, output: &mut [u8]) -> Result<(), BlockError>;
 
     /// Writes complete 512-byte sectors from a caller-owned buffer.
-    fn write_sectors(&mut self, first_sector: u64, input: &[u8])
-        -> Result<(), BlockError>;
+    fn write_sectors(&mut self, first_sector: u64, input: &[u8]) -> Result<(), BlockError>;
 
     /// Commits completed writes to the device's persistent backend when supported.
     fn flush(&mut self) -> Result<(), BlockError>;

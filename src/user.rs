@@ -126,7 +126,6 @@ pub const fn fault_program() -> &'static [u8] {
     &[0x0F, 0x0B] // UD2
 }
 
-
 /// Writes UD2 into the user stack and jumps to it. The stack is deliberately
 /// mapped writable but NX, so the instruction fetch must raise #PF (vector 14).
 pub const fn nx_fault_program() -> &'static [u8] {

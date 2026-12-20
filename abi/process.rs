@@ -108,9 +108,7 @@ impl SpawnOptionsV2 {
     pub const fn valid_header(self) -> bool {
         self.version == SPAWN_OPTIONS_V2_VERSION
             && self.size == core::mem::size_of::<Self>() as u64
-            && self.flags
-                & !(SPAWN_STDIN_AT_EOF | SPAWN_DISPLAY_SERVICE | SPAWN_INHERIT_STDIO)
-                == 0
+            && self.flags & !(SPAWN_STDIN_AT_EOF | SPAWN_DISPLAY_SERVICE | SPAWN_INHERIT_STDIO) == 0
     }
 }
 
@@ -168,8 +166,20 @@ mod tests {
         };
         assert!(options.valid_header());
         assert_eq!(core::mem::size_of::<SpawnOptionsV2>(), 80);
-        assert!(!SpawnOptionsV2 { flags: 1 << 8, ..options }.valid_header());
-        assert!(!SpawnOptionsV2 { version: 1, ..options }.valid_header());
+        assert!(
+            !SpawnOptionsV2 {
+                flags: 1 << 8,
+                ..options
+            }
+            .valid_header()
+        );
+        assert!(
+            !SpawnOptionsV2 {
+                version: 1,
+                ..options
+            }
+            .valid_header()
+        );
     }
 
     #[test]
@@ -186,7 +196,13 @@ mod tests {
             stdout_write_fd: u64::MAX,
         };
         assert!(options.valid_header());
-        assert!(SpawnOptions { flags: SPAWN_DISPLAY_SERVICE, ..options }.valid_header());
+        assert!(
+            SpawnOptions {
+                flags: SPAWN_DISPLAY_SERVICE,
+                ..options
+            }
+            .valid_header()
+        );
         assert!(
             !SpawnOptions {
                 version: 2,

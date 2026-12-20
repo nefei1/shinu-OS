@@ -43,9 +43,9 @@ pub fn initialize(invariant_tsc: bool, frequency_hz: Option<u64>) -> bool {
         return false;
     }
 
-    let Some(frequency_hz) = frequency_hz.filter(|frequency| {
-        (MIN_TSC_FREQUENCY_HZ..=MAX_TSC_FREQUENCY_HZ).contains(frequency)
-    }) else {
+    let Some(frequency_hz) = frequency_hz
+        .filter(|frequency| (MIN_TSC_FREQUENCY_HZ..=MAX_TSC_FREQUENCY_HZ).contains(frequency))
+    else {
         return false;
     };
 

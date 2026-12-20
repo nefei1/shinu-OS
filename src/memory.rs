@@ -1,9 +1,7 @@
 use core::{
     arch::asm,
-    ptr::{null_mut, NonNull},
-    sync::atomic::{
-        AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
-    },
+    ptr::{NonNull, null_mut},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
 
 use limine::memmap::{Entry, MEMMAP_USABLE};
@@ -78,10 +76,7 @@ pub struct MemorySummary {
     pub usable_bytes: u64,
 }
 
-pub fn initialize(
-    entries: &[&Entry],
-    hhdm_offset: u64,
-) -> Result<MemorySummary, InitError> {
+pub fn initialize(entries: &[&Entry], hhdm_offset: u64) -> Result<MemorySummary, InitError> {
     INITIALIZATION_STATE
         .compare_exchange(
             UNINITIALIZED,
@@ -105,10 +100,7 @@ pub fn initialize(
     result
 }
 
-fn initialize_inner(
-    entries: &[&Entry],
-    hhdm_offset: u64,
-) -> Result<MemorySummary, InitError> {
+fn initialize_inner(entries: &[&Entry], hhdm_offset: u64) -> Result<MemorySummary, InitError> {
     let mut region_count = 0usize;
     let mut usable_bytes = 0u64;
 
@@ -350,7 +342,10 @@ pub fn allocate_zeroed_pages_below(
     let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
 
     for region in REGIONS.iter().take(region_count) {
-        let end = region.end.load(Ordering::Relaxed).min(max_physical_exclusive);
+        let end = region
+            .end
+            .load(Ordering::Relaxed)
+            .min(max_physical_exclusive);
         let mut current = region.next.load(Ordering::Relaxed);
 
         loop {
@@ -513,11 +508,9 @@ pub fn hhdm_offset() -> u64 {
     HHDM_OFFSET.load(Ordering::Acquire)
 }
 
-
 pub fn usable_bytes() -> u64 {
     USABLE_BYTES.load(Ordering::Acquire)
 }
-
 
 /// Number of page frames currently owned by kernel subsystems.
 #[cfg(feature = "smp-test-hooks")]

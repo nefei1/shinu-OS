@@ -323,8 +323,8 @@ fn decode_bars(header_type: u8, registers: [u32; 6]) -> [Option<PciBar>; 6] {
                 index += 1;
             }
             2 if index + 1 < slot_count => {
-                let base_address = (u64::from(registers[index + 1]) << 32)
-                    | u64::from(raw & 0xFFFF_FFF0);
+                let base_address =
+                    (u64::from(registers[index + 1]) << 32) | u64::from(raw & 0xFFFF_FFF0);
                 bars[index] = Some(PciBar {
                     index: index as u8,
                     kind: PciBarKind::Memory64,
@@ -374,9 +374,7 @@ pub fn bar_decode_self_test() -> bool {
             && bar.base_address == 0xFEA0_0000
             && bar.prefetchable
     }) && endpoint[2].is_some_and(|bar| {
-        bar.index == 2
-            && bar.kind == PciBarKind::Memory64
-            && bar.base_address == 0x12_0000_0000
+        bar.index == 2 && bar.kind == PciBarKind::Memory64 && bar.base_address == 0x12_0000_0000
     }) && endpoint[3].is_none()
         && endpoint[4].is_some_and(|bar| {
             bar.kind == PciBarKind::MemoryBelow1M && bar.base_address == 0xAB000
@@ -385,7 +383,14 @@ pub fn bar_decode_self_test() -> bool {
 
     let bridge = decode_bars(
         0x01,
-        [0x0000_D001, 0xFEB0_0000, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF],
+        [
+            0x0000_D001,
+            0xFEB0_0000,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+        ],
     );
     let bridge_valid = bridge[0].is_some_and(|bar| bar.kind == PciBarKind::Io)
         && bridge[1].is_some_and(|bar| bar.kind == PciBarKind::Memory32)
@@ -635,9 +640,8 @@ pub fn extended_capability_decode_self_test() -> bool {
     let invalid_offset_detected = !invalid_next.chain_valid && invalid_next.count == 1;
 
     let highest_offset = decode_extended_capability_chain(0x0FFC, 0x0018 | (1 << 16), |_| 0);
-    let highest_offset_valid = highest_offset.chain_valid
-        && highest_offset.count == 1
-        && highest_offset.ltr_count == 1;
+    let highest_offset_valid =
+        highest_offset.chain_valid && highest_offset.count == 1 && highest_offset.ltr_count == 1;
 
     let absent_zero = is_absent_extended_capability_header(0);
     let absent_ones = is_absent_extended_capability_header(u32::MAX);
@@ -717,9 +721,7 @@ fn enumerate_segment(
         state.summary.bus_count = state.summary.bus_count.saturating_add(1);
 
         for device_number in 0..DEVICES_PER_BUS {
-            let function_zero = unsafe {
-                bus_config.add(function_offset(device_number, 0))
-            };
+            let function_zero = unsafe { bus_config.add(function_offset(device_number, 0)) };
             let identity = unsafe { read_config_u32(function_zero, 0x00) };
             if identity as u16 == u16::MAX {
                 continue;
@@ -734,9 +736,8 @@ fn enumerate_segment(
             };
 
             for function_number in 0..function_count {
-                let function = unsafe {
-                    bus_config.add(function_offset(device_number, function_number))
-                };
+                let function =
+                    unsafe { bus_config.add(function_offset(device_number, function_number)) };
                 let identity = unsafe { read_config_u32(function, 0x00) };
                 let vendor_id = identity as u16;
                 if vendor_id == u16::MAX {
@@ -834,9 +835,7 @@ fn enumerate_segment(
                             state.summary.io_bar_count =
                                 state.summary.io_bar_count.saturating_add(1);
                         }
-                        PciBarKind::Memory32
-                        | PciBarKind::MemoryBelow1M
-                        | PciBarKind::Memory64 => {
+                        PciBarKind::Memory32 | PciBarKind::MemoryBelow1M | PciBarKind::Memory64 => {
                             state.summary.memory_bar_count =
                                 state.summary.memory_bar_count.saturating_add(1);
                             if bar.kind == PciBarKind::Memory64 {
@@ -879,8 +878,7 @@ fn enumerate_segment(
                         && subordinate_bus >= secondary_bus
                         && subordinate_bus <= segment.end_bus
                     {
-                        state.summary.bridge_count =
-                            state.summary.bridge_count.saturating_add(1);
+                        state.summary.bridge_count = state.summary.bridge_count.saturating_add(1);
                         enqueue_bus(
                             secondary_bus,
                             segment,

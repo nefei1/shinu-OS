@@ -185,10 +185,7 @@ fn write_ready(identity: PipeIdentity, required: usize) -> bool {
 ///
 /// `Ok(None)` means the pipe is currently empty but still has writers;
 /// `Ok(Some(0))` means EOF; and `Ok(Some(n))` returns the bytes copied.
-pub fn try_read(
-    identity: PipeIdentity,
-    output: &mut [u8],
-) -> Result<Option<usize>, PipeIoError> {
+pub fn try_read(identity: PipeIdentity, output: &mut [u8]) -> Result<Option<usize>, PipeIoError> {
     if output.is_empty() {
         return Ok(Some(0));
     }

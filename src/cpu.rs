@@ -27,9 +27,8 @@ fn tsc_frequency_from_ratio(denominator: u32, numerator: u32, crystal_hz: u32) -
         return None;
     }
 
-    let frequency_hz = u64::from(crystal_hz)
-        .checked_mul(u64::from(numerator))?
-        / u64::from(denominator);
+    let frequency_hz =
+        u64::from(crystal_hz).checked_mul(u64::from(numerator))? / u64::from(denominator);
 
     (1_000_000..=10_000_000_000)
         .contains(&frequency_hz)
@@ -176,18 +175,13 @@ pub fn identify() -> CpuInfo {
     };
     let stepping = (leaf1.eax & 0x0F) as u8;
 
-    let tsc_frequency_hz =
-        tsc_frequency_from_ratio(tsc_ratio.eax, tsc_ratio.ebx, tsc_ratio.ecx);
+    let tsc_frequency_hz = tsc_frequency_from_ratio(tsc_ratio.eax, tsc_ratio.ebx, tsc_ratio.ecx);
 
     let mut brand_bytes = [0u8; 48];
     if max_extended_leaf >= 0x8000_0004 {
         for index in 0..3 {
-            let registers = query_if_supported(
-                0x8000_0002 + index,
-                0,
-                max_basic_leaf,
-                max_extended_leaf,
-            );
+            let registers =
+                query_if_supported(0x8000_0002 + index, 0, max_basic_leaf, max_extended_leaf);
             let start = (index as usize) * 16;
             brand_bytes[start..start + 4].copy_from_slice(&registers.eax.to_le_bytes());
             brand_bytes[start + 4..start + 8].copy_from_slice(&registers.ebx.to_le_bytes());
@@ -253,7 +247,6 @@ pub fn identify() -> CpuInfo {
         features,
     }
 }
-
 
 const IA32_EFER_MSR: u32 = 0xC000_0080;
 const EFER_NXE: u64 = 1 << 11;

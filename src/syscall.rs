@@ -134,14 +134,18 @@ pub extern "C" fn dispatch(frame: *const u64) {
             2 => crate::power::request_user(false).map_or_else(|error| error as i64 as u64, |_| 0),
             _ => ERROR_INVALID_ARGUMENT,
         };
-        unsafe { frame.add(14).write_volatile(result); }
+        unsafe {
+            frame.add(14).write_volatile(result);
+        }
         return;
     }
 
     let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
         Err(_) => {
-            unsafe { frame.add(14).write_volatile(ERROR_BUSY); }
+            unsafe {
+                frame.add(14).write_volatile(ERROR_BUSY);
+            }
             return;
         }
     };
@@ -168,7 +172,12 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_READ => {
-            let result = read_user_descriptor(first_argument, second_argument, third_argument, fourth_argument);
+            let result = read_user_descriptor(
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
+            );
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -202,23 +211,31 @@ pub extern "C" fn dispatch(frame: *const u64) {
         SYSCALL_SPAWN_WITH_STDIO => {
             interrupts::enable();
             let result = spawn_user_process_with_stdio(first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_PROCESS_SNAPSHOT => {
             let result = snapshot_user_processes(first_argument, second_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_PROCESS_TERMINATE => {
             let result = scheduler::ProcessId::from_raw(first_argument)
                 .ok_or(scheduler::WaitError::InvalidTaskId)
                 .and_then(scheduler::request_child_termination)
                 .map_or_else(map_wait_error, |_| 0);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SPAWN_OPTIONS => {
             interrupts::enable();
             let result = spawn_user_process_with_options(first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_WAIT => {
             interrupts::enable();
@@ -230,7 +247,9 @@ pub extern "C" fn dispatch(frame: *const u64) {
         SYSCALL_SLEEP => {
             interrupts::enable();
             let result = scheduler::sleep_millis(first_argument).map_or(ERROR_IO, |_| 0);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_GETPID => {
             let result = scheduler::current_process_id()
@@ -259,7 +278,9 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_IPC_SEND => {
             let result = send_ipc_message(first_argument, second_argument, third_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_IPC_RECEIVE => {
             let result = receive_ipc_message(
@@ -268,55 +289,79 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 third_argument,
                 fourth_argument,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_IPC_ALLOW => {
             let result = scheduler::ipc_allow_sender(first_argument)
                 .map_or_else(map_ipc_permission_error, |_| 0);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_IPC_DENY => {
             let result = scheduler::ipc_deny_sender(first_argument)
                 .map_or_else(map_ipc_permission_error, |_| 0);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_HEAP_EXTEND => {
-            let result = usize::try_from(first_argument).ok().map_or(
-                ERROR_INVALID_ARGUMENT,
-                |page_count| scheduler::extend_user_heap(page_count)
-                    .map_or_else(map_user_heap_error, |base| base),
-            );
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                usize::try_from(first_argument)
+                    .ok()
+                    .map_or(ERROR_INVALID_ARGUMENT, |page_count| {
+                        scheduler::extend_user_heap(page_count)
+                            .map_or_else(map_user_heap_error, |base| base)
+                    });
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_VM_MAP => {
             interrupts::enable();
-            let result = usize::try_from(first_argument).ok().map_or(
-                ERROR_INVALID_ARGUMENT,
-                |length| scheduler::map_user_memory(length, second_argument)
-                    .map_or_else(map_user_mapping_error, |base| base),
-            );
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                usize::try_from(first_argument)
+                    .ok()
+                    .map_or(ERROR_INVALID_ARGUMENT, |length| {
+                        scheduler::map_user_memory(length, second_argument)
+                            .map_or_else(map_user_mapping_error, |base| base)
+                    });
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_VM_UNMAP => {
             interrupts::enable();
-            let result = usize::try_from(second_argument).ok().map_or(
-                ERROR_INVALID_ARGUMENT,
-                |length| scheduler::unmap_user_memory(first_argument, length)
-                    .map_or_else(map_user_mapping_error, |_| 0),
-            );
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                usize::try_from(second_argument)
+                    .ok()
+                    .map_or(ERROR_INVALID_ARGUMENT, |length| {
+                        scheduler::unmap_user_memory(first_argument, length)
+                            .map_or_else(map_user_mapping_error, |_| 0)
+                    });
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_PIPE => {
             let result = create_user_pipe(first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_TEMPORARY_CREATE => {
             let result = create_user_temporary_file(first_argument, second_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_TEMPORARY_PUBLISH => {
             let result = publish_user_temporary_file(first_argument, second_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_TEMPORARY_DISCARD => {
             let result = mutate_user_path(
@@ -324,74 +369,109 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 second_argument,
                 scheduler::discard_user_temporary_file,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SHM_CREATE => {
             interrupts::enable();
-            let result = usize::try_from(first_argument).ok().map_or(
-                ERROR_INVALID_ARGUMENT,
-                |size| scheduler::shared_memory_create(size)
-                    .map_or_else(map_shared_error, |token| token),
-            );
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                usize::try_from(first_argument)
+                    .ok()
+                    .map_or(ERROR_INVALID_ARGUMENT, |size| {
+                        scheduler::shared_memory_create(size)
+                            .map_or_else(map_shared_error, |token| token)
+                    });
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SHM_GRANT => {
             interrupts::enable();
             let result = scheduler::ProcessId::from_raw(first_argument)
                 .ok_or(scheduler::SharedMemoryError::TargetNotFound)
-                .and_then(|pid| scheduler::shared_memory_grant(
-                    pid, second_argument, third_argument,
-                ))
+                .and_then(|pid| {
+                    scheduler::shared_memory_grant(pid, second_argument, third_argument)
+                })
                 .map_or_else(map_shared_error, |token| token);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SHM_MAP => {
             interrupts::enable();
             let result = map_shared_memory(second_argument, third_argument, first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SHM_UNMAP => {
             interrupts::enable();
-            let result = scheduler::shared_memory_unmap(first_argument)
-                .map_or_else(map_shared_error, |_| 0);
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                scheduler::shared_memory_unmap(first_argument).map_or_else(map_shared_error, |_| 0);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SHM_CLOSE => {
             interrupts::enable();
-            let result = scheduler::shared_memory_close(first_argument)
-                .map_or_else(map_shared_error, |_| 0);
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                scheduler::shared_memory_close(first_argument).map_or_else(map_shared_error, |_| 0);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SHM_REVOKE => {
             interrupts::enable();
             let result = scheduler::shared_memory_revoke(first_argument)
                 .map_or_else(map_shared_error, |count| count as u64);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_MKDIR => {
-            let result = mutate_user_path(first_argument, second_argument, scheduler::mkdir_user_path);
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                mutate_user_path(first_argument, second_argument, scheduler::mkdir_user_path);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_UNLINK => {
-            let result = mutate_user_path(first_argument, second_argument, scheduler::unlink_user_path);
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                mutate_user_path(first_argument, second_argument, scheduler::unlink_user_path);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_RMDIR => {
-            let result = mutate_user_path(first_argument, second_argument, scheduler::rmdir_user_path);
-            unsafe { frame.add(14).write_volatile(result); }
+            let result =
+                mutate_user_path(first_argument, second_argument, scheduler::rmdir_user_path);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_RENAME => {
             let result = mutate_user_two_paths(
-                first_argument, second_argument, third_argument, fourth_argument,
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
                 scheduler::rename_user_path,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_COPY => {
             let result = copy_user_two_paths(
-                first_argument, second_argument, third_argument, fourth_argument,
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_FTRUNCATE => {
             let result = if scheduler::current_user_task_id().is_none() {
@@ -400,98 +480,148 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 scheduler::truncate_user_file(first_argument, second_argument)
                     .map_or_else(map_user_file_error, |_| 0)
             };
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_LSOF => {
             let result = list_user_open_handles(
-                first_argument, second_argument, third_argument, fourth_argument,
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SMP_INFO => {
             let result = match first_argument {
-                0 => crate::smp::current_cpu_index()
-                    .map_or(ERROR_NOT_PERMITTED, |cpu| cpu as u64),
+                0 => crate::smp::current_cpu_index().map_or(ERROR_NOT_PERMITTED, |cpu| cpu as u64),
                 1 => crate::smp::scheduler_online_cpu_count() as u64,
                 2 => crate::smp::scheduler_online_cpu_mask(),
                 _ => ERROR_INVALID_ARGUMENT,
             };
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         #[cfg(feature = "smp-test-hooks")]
         SYSCALL_SMP_TEST_HOOK => {
             let result = match first_argument {
-                1 => if crate::smp::arm_tlb_ack_timeout_test() { 0 } else { ERROR_NOT_PERMITTED },
+                1 => {
+                    if crate::smp::arm_tlb_ack_timeout_test() {
+                        0
+                    } else {
+                        ERROR_NOT_PERMITTED
+                    }
+                }
                 2 => {
                     if crate::smp::tlb_ack_timeout_test_suppressed()
-                        && scheduler::tlb_ack_timeout_quarantine_valid() { 0 } else { ERROR_IO }
+                        && scheduler::tlb_ack_timeout_quarantine_valid()
+                    {
+                        0
+                    } else {
+                        ERROR_IO
+                    }
                 }
-                3 => if scheduler::arm_next_user_spawn_on_remote_cpu() {
-                    0
-                } else {
-                    ERROR_NOT_PERMITTED
-                },
-                4 => if scheduler::arm_next_user_spawn_on_current_cpu() {
-                    0
-                } else {
-                    ERROR_NOT_PERMITTED
-                },
+                3 => {
+                    if scheduler::arm_next_user_spawn_on_remote_cpu() {
+                        0
+                    } else {
+                        ERROR_NOT_PERMITTED
+                    }
+                }
+                4 => {
+                    if scheduler::arm_next_user_spawn_on_current_cpu() {
+                        0
+                    } else {
+                        ERROR_NOT_PERMITTED
+                    }
+                }
                 _ => ERROR_INVALID_ARGUMENT,
             };
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_DISPLAY_INFO => {
             let result = display_info(first_argument, second_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SURFACE_CREATE => {
             let result = create_display_surface(
-                first_argument, second_argument, third_argument as i64, fourth_argument as i64,
+                first_argument,
+                second_argument,
+                third_argument as i64,
+                fourth_argument as i64,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SURFACE_PRESENT => {
             let result = present_display_surface(first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_SURFACE_DESTROY => {
             let result = destroy_display_surface(first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         crate::input_abi::SYSCALL_INPUT_INFO => {
             let result = input_info(first_argument, second_argument, third_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         crate::input_abi::SYSCALL_INPUT_READ_EVENT => {
             let result = input_read_event(
-                first_argument, second_argument, third_argument, fourth_argument,
+                first_argument,
+                second_argument,
+                third_argument,
+                fourth_argument,
             );
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         crate::input_abi::SYSCALL_INPUT_SET_FOCUS => {
             let result = input_set_focus(first_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_WAIT_ANY => {
             let result = scheduler::wait_any(first_argument, second_argument)
                 .map_or_else(map_wait_any_error, |ready| ready);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_WAIT_NONBLOCK => {
             interrupts::enable();
             let result = try_wait_for_user_child(first_argument, second_argument);
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         SYSCALL_UPTIME_MILLIS => {
             let result = crate::clock::uptime_millis();
-            unsafe { frame.add(14).write_volatile(result); }
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
         }
         _ => unsafe {
             frame.add(14).write_volatile(ERROR_NOT_IMPLEMENTED);
         },
     }
 }
-
 
 fn map_display_error(error: crate::display::DisplayError) -> u64 {
     match error {
@@ -511,7 +641,8 @@ fn input_info(output: u64, size: u64, version: u64) -> u64 {
         return ERROR_NOT_PERMITTED;
     }
     let expected = core::mem::size_of::<crate::input_abi::InputInfo>();
-    if size != expected as u64 || version != crate::input_abi::INPUT_ABI_VERSION as u64
+    if size != expected as u64
+        || version != crate::input_abi::INPUT_ABI_VERSION as u64
         || output as usize % core::mem::align_of::<crate::input_abi::InputInfo>() != 0
     {
         return ERROR_INVALID_ARGUMENT;
@@ -556,17 +687,13 @@ fn input_read_event(output: u64, size: u64, flags: u64, version: u64) -> u64 {
         match crate::input::read_event(caller.as_raw()) {
             Ok(Some(event)) => {
                 unsafe {
-                    core::ptr::write_unaligned(
-                        output as *mut crate::input_abi::InputEvent,
-                        event,
-                    );
+                    core::ptr::write_unaligned(output as *mut crate::input_abi::InputEvent, event);
                 }
                 return 0;
             }
             Ok(None) if flags & INPUT_WAIT_NONBLOCK != 0 => return ERROR_TRY_AGAIN,
             Ok(None) => {
-                let wait_result =
-                    scheduler::wait_for_input(input_wait_ready, caller.as_raw());
+                let wait_result = scheduler::wait_for_input(input_wait_ready, caller.as_raw());
                 if wait_result.is_err() {
                     return ERROR_IO;
                 }
@@ -593,30 +720,48 @@ fn input_set_focus(target_process_id: u64) -> u64 {
 }
 
 fn display_info(output: u64, size: u64) -> u64 {
-    if !scheduler::display_syscall_allowed() { return ERROR_PERMISSION_DENIED; }
+    if !scheduler::display_syscall_allowed() {
+        return ERROR_PERMISSION_DENIED;
+    }
     let expected = core::mem::size_of::<crate::display::DisplayInfo>();
-    if size as usize != expected { return ERROR_INVALID_ARGUMENT; }
-    if !paging::current_user_range_writable(output, expected) { return ERROR_BAD_ADDRESS; }
+    if size as usize != expected {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(output, expected) {
+        return ERROR_BAD_ADDRESS;
+    }
     let info = match crate::display::info() {
         Ok(info) => info,
         Err(error) => return map_display_error(error),
     };
-    unsafe { core::ptr::write_unaligned(output as *mut crate::display::DisplayInfo, info); }
+    unsafe {
+        core::ptr::write_unaligned(output as *mut crate::display::DisplayInfo, info);
+    }
     0
 }
 
 fn create_display_surface(width: u64, height: u64, x: i64, y: i64) -> u64 {
-    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
-    let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
+    if !scheduler::current_user_has_display_capability() {
+        return ERROR_PERMISSION_DENIED;
+    }
+    let Some(owner) = scheduler::current_process_id() else {
+        return ERROR_NOT_PERMITTED;
+    };
     crate::display::create(owner, width, height, x, y)
         .map_or_else(map_display_error, |handle| handle)
 }
 
 fn present_display_surface(request_address: u64) -> u64 {
-    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
-    let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
+    if !scheduler::current_user_has_display_capability() {
+        return ERROR_PERMISSION_DENIED;
+    }
+    let Some(owner) = scheduler::current_process_id() else {
+        return ERROR_NOT_PERMITTED;
+    };
     let size = core::mem::size_of::<crate::display::SurfacePresentRequest>();
-    if !paging::current_user_range_accessible(request_address, size) { return ERROR_BAD_ADDRESS; }
+    if !paging::current_user_range_accessible(request_address, size) {
+        return ERROR_BAD_ADDRESS;
+    }
     let request = unsafe {
         core::ptr::read_unaligned(request_address as *const crate::display::SurfacePresentRequest)
     };
@@ -624,8 +769,12 @@ fn present_display_surface(request_address: u64) -> u64 {
 }
 
 fn destroy_display_surface(handle: u64) -> u64 {
-    if !scheduler::current_user_has_display_capability() { return ERROR_PERMISSION_DENIED; }
-    let Some(owner) = scheduler::current_process_id() else { return ERROR_NOT_PERMITTED; };
+    if !scheduler::current_user_has_display_capability() {
+        return ERROR_PERMISSION_DENIED;
+    }
+    let Some(owner) = scheduler::current_process_id() else {
+        return ERROR_NOT_PERMITTED;
+    };
     crate::display::destroy(owner, handle).map_or_else(map_display_error, |_| 0)
 }
 
@@ -652,20 +801,26 @@ fn map_shared_error(error: scheduler::SharedMemoryError) -> u64 {
         scheduler::SharedMemoryError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::SharedMemoryError::InvalidArgument => ERROR_INVALID_ARGUMENT,
         scheduler::SharedMemoryError::InvalidHandle => ERROR_BAD_FILE_DESCRIPTOR,
-        scheduler::SharedMemoryError::HandleTableFull | scheduler::SharedMemoryError::ObjectTableFull => ERROR_TOO_MANY_FILES,
+        scheduler::SharedMemoryError::HandleTableFull
+        | scheduler::SharedMemoryError::ObjectTableFull => ERROR_TOO_MANY_FILES,
         scheduler::SharedMemoryError::OutOfMemory => ERROR_NO_MEMORY,
         scheduler::SharedMemoryError::TokenExhausted => ERROR_TOO_MANY_TRIES,
         scheduler::SharedMemoryError::TargetNotFound => ERROR_NO_SUCH_PROCESS,
         scheduler::SharedMemoryError::PermissionDenied => ERROR_PERMISSION_DENIED,
         scheduler::SharedMemoryError::AlreadyMapped => ERROR_BUSY,
         scheduler::SharedMemoryError::NotMapped => ERROR_INVALID_ARGUMENT,
-        scheduler::SharedMemoryError::Paging(crate::paging::PagingError::OutOfMemory | crate::paging::PagingError::NoVirtualRegion) => ERROR_NO_MEMORY,
-        scheduler::SharedMemoryError::Paging(_) | scheduler::SharedMemoryError::MappingInconsistent => ERROR_IO,
+        scheduler::SharedMemoryError::Paging(
+            crate::paging::PagingError::OutOfMemory | crate::paging::PagingError::NoVirtualRegion,
+        ) => ERROR_NO_MEMORY,
+        scheduler::SharedMemoryError::Paging(_)
+        | scheduler::SharedMemoryError::MappingInconsistent => ERROR_IO,
     }
 }
 
 fn map_shared_memory(base_output: u64, size_output: u64, handle: u64) -> u64 {
-    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
     // Keep mapping publication and copy-out in one non-preemptible operation.
     // Otherwise a GRANT holder could revoke the handle after the PTEs are
     // installed but before this process receives the returned virtual address.
@@ -674,12 +829,19 @@ fn map_shared_memory(base_output: u64, size_output: u64, handle: u64) -> u64 {
     // resume while the mapping and its output pointers are handled atomically.
     interrupts::enable();
     if !paging::current_user_range_writable(base_output, core::mem::size_of::<u64>())
-        || !paging::current_user_range_writable(size_output, core::mem::size_of::<u64>()) {
+        || !paging::current_user_range_writable(size_output, core::mem::size_of::<u64>())
+    {
         return ERROR_BAD_ADDRESS;
     }
-    let Some(base_end) = base_output.checked_add(8) else { return ERROR_BAD_ADDRESS; };
-    let Some(size_end) = size_output.checked_add(8) else { return ERROR_BAD_ADDRESS; };
-    if base_output < size_end && size_output < base_end { return ERROR_BAD_ADDRESS; }
+    let Some(base_end) = base_output.checked_add(8) else {
+        return ERROR_BAD_ADDRESS;
+    };
+    let Some(size_end) = size_output.checked_add(8) else {
+        return ERROR_BAD_ADDRESS;
+    };
+    if base_output < size_end && size_output < base_end {
+        return ERROR_BAD_ADDRESS;
+    }
     match scheduler::shared_memory_map(handle) {
         Ok((base, size)) => unsafe {
             core::ptr::write_unaligned(base_output as *mut u64, base);
@@ -765,17 +927,13 @@ fn receive_ipc_message(
         return ERROR_BAD_ADDRESS;
     }
     if sender_pid_address != 0 {
-        if !paging::current_user_range_writable(
-            sender_pid_address,
-            core::mem::size_of::<u64>(),
-        ) {
+        if !paging::current_user_range_writable(sender_pid_address, core::mem::size_of::<u64>()) {
             return ERROR_BAD_ADDRESS;
         }
         let Some(output_end) = address.checked_add(capacity as u64) else {
             return ERROR_BAD_ADDRESS;
         };
-        let Some(sender_end) =
-            sender_pid_address.checked_add(core::mem::size_of::<u64>() as u64)
+        let Some(sender_end) = sender_pid_address.checked_add(core::mem::size_of::<u64>() as u64)
         else {
             return ERROR_BAD_ADDRESS;
         };
@@ -844,14 +1002,18 @@ fn map_process_error(error: process::ProcessError) -> u64 {
         }
         process::ProcessError::Scheduler(SchedulerError::OutOfMemory)
         | process::ProcessError::Scheduler(SchedulerError::AddressSpaceCreationFailed)
-        | process::ProcessError::Scheduler(SchedulerError::Paging(crate::paging::PagingError::OutOfMemory)) => {
-            ERROR_NO_MEMORY
-        }
+        | process::ProcessError::Scheduler(SchedulerError::Paging(
+            crate::paging::PagingError::OutOfMemory,
+        )) => ERROR_NO_MEMORY,
         process::ProcessError::Scheduler(SchedulerError::NotUserTask) => ERROR_NOT_PERMITTED,
         process::ProcessError::Scheduler(SchedulerError::DisplayServiceBusy) => ERROR_BUSY,
         process::ProcessError::Scheduler(SchedulerError::SessionClosed) => ERROR_BUSY,
-        process::ProcessError::Scheduler(SchedulerError::InvalidPipeDescriptor) => ERROR_BAD_FILE_DESCRIPTOR,
-        process::ProcessError::Scheduler(SchedulerError::PipeDirectionMismatch) => ERROR_INVALID_ARGUMENT,
+        process::ProcessError::Scheduler(SchedulerError::InvalidPipeDescriptor) => {
+            ERROR_BAD_FILE_DESCRIPTOR
+        }
+        process::ProcessError::Scheduler(SchedulerError::PipeDirectionMismatch) => {
+            ERROR_INVALID_ARGUMENT
+        }
         process::ProcessError::Scheduler(SchedulerError::PipeInvariant) => ERROR_IO,
         process::ProcessError::Scheduler(SchedulerError::IpcPermissionCapacity) => ERROR_NO_SPACE,
         process::ProcessError::Scheduler(SchedulerError::Elf(_))
@@ -868,9 +1030,7 @@ fn map_process_error(error: process::ProcessError) -> u64 {
 fn copy_user_string(address: u64, destination: &mut [u8; 256]) -> Result<usize, u64> {
     let mut checked_page = u64::MAX;
     for index in 0..destination.len() {
-        let current = address
-            .checked_add(index as u64)
-            .ok_or(ERROR_BAD_ADDRESS)?;
+        let current = address.checked_add(index as u64).ok_or(ERROR_BAD_ADDRESS)?;
         let page = current & !((crate::memory::PAGE_SIZE as u64) - 1);
         if page != checked_page {
             if !paging::current_user_range_accessible(current, 1) {
@@ -899,13 +1059,23 @@ fn spawn_user_process(
     raw_argc: u64,
 ) -> u64 {
     spawn_user_process_with_bindings(
-        path_address, raw_path_length, argv_address, raw_argc,
-        crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false, false, false,
+        path_address,
+        raw_path_length,
+        argv_address,
+        raw_argc,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        false,
+        false,
+        false,
     )
 }
 
 fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
-    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
     let options_size = core::mem::size_of::<crate::pipe_abi::SpawnWithStdioOptions>();
     if !paging::current_user_range_accessible(options_address, options_size) {
         return ERROR_BAD_ADDRESS;
@@ -913,10 +1083,20 @@ fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
     let options = unsafe {
         (options_address as *const crate::pipe_abi::SpawnWithStdioOptions).read_unaligned()
     };
-    if !options.version_valid() { return ERROR_INVALID_ARGUMENT; }
+    if !options.version_valid() {
+        return ERROR_INVALID_ARGUMENT;
+    }
     spawn_user_process_with_bindings(
-        options.path_ptr, options.path_len, options.argv_ptr, options.argc,
-        options.stdin_read_fd, options.stdout_write_fd, crate::pipe_abi::NO_PIPE_DESCRIPTOR, false, false, false,
+        options.path_ptr,
+        options.path_len,
+        options.argv_ptr,
+        options.argc,
+        options.stdin_read_fd,
+        options.stdout_write_fd,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        false,
+        false,
+        false,
     )
 }
 
@@ -991,9 +1171,7 @@ fn spawn_user_process_with_bindings(
         let Some(pointer_address) = argv_address.checked_add(pointer_offset as u64) else {
             return ERROR_BAD_ADDRESS;
         };
-        let argument_address = unsafe {
-            (pointer_address as *const u64).read_unaligned()
-        };
+        let argument_address = unsafe { (pointer_address as *const u64).read_unaligned() };
         let length = match copy_user_string(argument_address, &mut argument_storage[index]) {
             Ok(length) => length,
             Err(error) => return error,
@@ -1111,13 +1289,18 @@ fn spawn_user_process_with_options(options_address: u64) -> u64 {
     }
 }
 fn snapshot_user_processes(address: u64, raw_size: u64) -> u64 {
-    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
     let size = core::mem::size_of::<crate::process_abi::ProcessSnapshot>();
-    if raw_size != size as u64 { return ERROR_INVALID_ARGUMENT; }
-    if address & 7 != 0 || !paging::current_user_range_writable(address, size) { return ERROR_BAD_ADDRESS; }
-    let requested = unsafe {
-        (address as *const crate::process_abi::ProcessSnapshot).read_unaligned()
-    };
+    if raw_size != size as u64 {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if address & 7 != 0 || !paging::current_user_range_writable(address, size) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let requested =
+        unsafe { (address as *const crate::process_abi::ProcessSnapshot).read_unaligned() };
     if requested.version != crate::process_abi::PROCESS_ABI_VERSION
         || requested.size != size as u64
         || requested.record_size != core::mem::size_of::<crate::process_abi::ProcessRecord>() as u32
@@ -1126,7 +1309,12 @@ fn snapshot_user_processes(address: u64, raw_size: u64) -> u64 {
     }
     match scheduler::snapshot_direct_children() {
         Ok(snapshot) => {
-            unsafe { core::ptr::write_unaligned(address as *mut crate::process_abi::ProcessSnapshot, snapshot); }
+            unsafe {
+                core::ptr::write_unaligned(
+                    address as *mut crate::process_abi::ProcessSnapshot,
+                    snapshot,
+                );
+            }
             snapshot.count as u64
         }
         Err(error) => map_wait_error(error),
@@ -1198,7 +1386,9 @@ fn try_wait_for_user_child(raw_process_id: u64, status_address: u64) -> u64 {
     match scheduler::try_wait_for_child(process_id) {
         Ok(Some(exit_code)) => {
             if status_address != 0 {
-                unsafe { core::ptr::write_unaligned(status_address as *mut i64, exit_code); }
+                unsafe {
+                    core::ptr::write_unaligned(status_address as *mut i64, exit_code);
+                }
             }
             0
         }
@@ -1221,7 +1411,9 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::UserFileError::InvalidDescriptor => ERROR_BAD_FILE_DESCRIPTOR,
         scheduler::UserFileError::DescriptorTableFull => ERROR_TOO_MANY_FILES,
-        scheduler::UserFileError::InvalidFlags | scheduler::UserFileError::InvalidPath => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::InvalidFlags | scheduler::UserFileError::InvalidPath => {
+            ERROR_INVALID_ARGUMENT
+        }
         scheduler::UserFileError::NameTooLong => ERROR_NAME_TOO_LONG,
         scheduler::UserFileError::PermissionDenied => ERROR_PERMISSION_DENIED,
         scheduler::UserFileError::IsDirectory => ERROR_IS_DIRECTORY,
@@ -1233,50 +1425,70 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::PipeGenerationExhausted => (-11i64) as u64,
         scheduler::UserFileError::PipeDirectionMismatch => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::NotMounted) => ERROR_NO_DEVICE,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::PermissionDenied) => ERROR_PERMISSION_DENIED,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => ERROR_TOO_MANY_FILES,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryRegistryFull) => ERROR_NO_SPACE,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryPathTooLong) => ERROR_NAME_TOO_LONG,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => ERROR_INVALID_ARGUMENT,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::InvalidPath)) => ERROR_INVALID_ARGUMENT,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::PermissionDenied) => {
+            ERROR_PERMISSION_DENIED
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TooManyOpenFiles) => {
+            ERROR_TOO_MANY_FILES
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryRegistryFull) => {
+            ERROR_NO_SPACE
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::TemporaryPathTooLong) => {
+            ERROR_NAME_TOO_LONG
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::DirectoryBufferTooSmall) => {
+            ERROR_INVALID_ARGUMENT
+        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::InvalidPath,
+        )) => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NotFound)) => {
             (-2i64) as u64
         }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotFound)) => {
-            (-2i64) as u64
-        }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NotDirectory)) => ERROR_NOT_DIRECTORY,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::IsDirectory)) => ERROR_IS_DIRECTORY,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::AlreadyExists))
-        | scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::AlreadyExists)) => {
-            ERROR_FILE_EXISTS
-        }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::NoSpace))
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::NotFound,
+        )) => (-2i64) as u64,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::NotDirectory,
+        )) => ERROR_NOT_DIRECTORY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::IsDirectory,
+        )) => ERROR_IS_DIRECTORY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::AlreadyExists,
+        ))
+        | scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(
+            crate::jfs::Error::AlreadyExists,
+        )) => ERROR_FILE_EXISTS,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::NoSpace,
+        ))
         | scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NoSpace)) => {
             ERROR_NO_SPACE
         }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::DirectoryNotEmpty)) => {
-            ERROR_DIRECTORY_NOT_EMPTY
-        }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::FileTooLarge)) => {
-            ERROR_FILE_TOO_LARGE
-        }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::IsDirectory)) => {
-            ERROR_IS_DIRECTORY
-        }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::NotDirectory)) => {
-            ERROR_NOT_DIRECTORY
-        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(
+            crate::jfs::Error::DirectoryNotEmpty,
+        )) => ERROR_DIRECTORY_NOT_EMPTY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(
+            crate::jfs::Error::FileTooLarge,
+        )) => ERROR_FILE_TOO_LARGE,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(
+            crate::jfs::Error::IsDirectory,
+        )) => ERROR_IS_DIRECTORY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(
+            crate::jfs::Error::NotDirectory,
+        )) => ERROR_NOT_DIRECTORY,
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Jfs(crate::jfs::Error::ReadOnly)) => {
             ERROR_PERMISSION_DENIED
         }
         scheduler::UserFileError::Vfs(crate::vfs::VfsError::Busy) => ERROR_BUSY,
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::DirectoryNotEmpty)) => {
-            ERROR_DIRECTORY_NOT_EMPTY
-        }
-        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(crate::fat32::Fat32Error::FileTooLarge)) => {
-            ERROR_FILE_TOO_LARGE
-        }
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::DirectoryNotEmpty,
+        )) => ERROR_DIRECTORY_NOT_EMPTY,
+        scheduler::UserFileError::Vfs(crate::vfs::VfsError::Fat32(
+            crate::fat32::Fat32Error::FileTooLarge,
+        )) => ERROR_FILE_TOO_LARGE,
         scheduler::UserFileError::Vfs(_) => ERROR_IO,
     }
 }
@@ -1285,7 +1497,8 @@ fn publish_user_temporary_file(request_address: u64, raw_request_length: u64) ->
     if scheduler::current_user_task_id().is_none() {
         return ERROR_NOT_PERMITTED;
     }
-    let expected_request_size = core::mem::size_of::<crate::temporary_file_abi::TemporaryPublicationRequest>();
+    let expected_request_size =
+        core::mem::size_of::<crate::temporary_file_abi::TemporaryPublicationRequest>();
     if raw_request_length != expected_request_size as u64
         || !paging::current_user_range_accessible(request_address, expected_request_size)
     {
@@ -1395,7 +1608,15 @@ fn capture_user_two_paths(
     first_length: u64,
     second_address: u64,
     second_length: u64,
-) -> Result<([u8; MAX_PROCESS_PATH_LENGTH], usize, [u8; MAX_PROCESS_PATH_LENGTH], usize), u64> {
+) -> Result<
+    (
+        [u8; MAX_PROCESS_PATH_LENGTH],
+        usize,
+        [u8; MAX_PROCESS_PATH_LENGTH],
+        usize,
+    ),
+    u64,
+> {
     let mut first = [0u8; MAX_PROCESS_PATH_LENGTH];
     let first_length = copy_user_path(first_address, first_length, &mut first)?;
     let mut second = [0u8; MAX_PROCESS_PATH_LENGTH];
@@ -1413,12 +1634,11 @@ fn mutate_user_two_paths(
     if scheduler::current_user_task_id().is_none() {
         return ERROR_NOT_PERMITTED;
     }
-    let (first, first_length, second, second_length) = match capture_user_two_paths(
-        first_address, first_length, second_address, second_length,
-    ) {
-        Ok(paths) => paths,
-        Err(error) => return error,
-    };
+    let (first, first_length, second, second_length) =
+        match capture_user_two_paths(first_address, first_length, second_address, second_length) {
+            Ok(paths) => paths,
+            Err(error) => return error,
+        };
     operation(&first[..first_length], &second[..second_length])
         .map_or_else(map_user_file_error, |_| 0)
 }
@@ -1432,12 +1652,11 @@ fn copy_user_two_paths(
     if scheduler::current_user_task_id().is_none() {
         return ERROR_NOT_PERMITTED;
     }
-    let (first, first_length, second, second_length) = match capture_user_two_paths(
-        first_address, first_length, second_address, second_length,
-    ) {
-        Ok(paths) => paths,
-        Err(error) => return error,
-    };
+    let (first, first_length, second, second_length) =
+        match capture_user_two_paths(first_address, first_length, second_address, second_length) {
+            Ok(paths) => paths,
+            Err(error) => return error,
+        };
     scheduler::copy_user_path(&first[..first_length], &second[..second_length])
         .map_or_else(map_user_file_error, |copied| copied)
 }
@@ -1595,7 +1814,9 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64, flags: u
     match descriptor {
         0 => match scheduler::current_stdin_pipe() {
             Some(identity) if nonblocking => crate::pipes::try_read(identity, output)
-                .map_or_else(map_pipe_io_error, |read| read.map_or(ERROR_TRY_AGAIN, |count| count as u64)),
+                .map_or_else(map_pipe_io_error, |read| {
+                    read.map_or(ERROR_TRY_AGAIN, |count| count as u64)
+                }),
             Some(identity) => crate::pipes::read(identity, output)
                 .map_or_else(map_pipe_io_error, |read| read as u64),
             None if scheduler::current_stdin_at_eof() => 0,
@@ -1604,7 +1825,9 @@ fn read_user_descriptor(descriptor: u64, address: u64, raw_length: u64, flags: u
         },
         1 | 2 => ERROR_BAD_FILE_DESCRIPTOR,
         _ if nonblocking => scheduler::read_user_file_nonblocking(descriptor, output)
-            .map_or_else(map_user_file_error, |read| read.map_or(ERROR_TRY_AGAIN, |count| count as u64)),
+            .map_or_else(map_user_file_error, |read| {
+                read.map_or(ERROR_TRY_AGAIN, |count| count as u64)
+            }),
         _ => match scheduler::read_user_file(descriptor, output) {
             Ok(read) => read as u64,
             Err(error) => map_user_file_error(error),
@@ -1645,12 +1868,18 @@ fn write_user_descriptor(descriptor: u64, address: u64, raw_length: u64) -> u64 
         1 => match scheduler::current_stdout_pipe() {
             Some(identity) => crate::pipes::write(identity, input)
                 .map_or_else(map_pipe_io_error, |written| written as u64),
-            None => { serial_write(input); length as u64 }
+            None => {
+                serial_write(input);
+                length as u64
+            }
         },
         2 => match scheduler::current_stderr_pipe() {
             Some(identity) => crate::pipes::write(identity, input)
                 .map_or_else(map_pipe_io_error, |written| written as u64),
-            None => { serial_write(input); length as u64 }
+            None => {
+                serial_write(input);
+                length as u64
+            }
         },
         _ => match scheduler::write_user_file(descriptor, input) {
             Ok(written) => written as u64,
@@ -1665,14 +1894,18 @@ fn map_pipe_io_error(error: crate::pipes::PipeIoError) -> u64 {
         crate::pipes::PipeIoError::DirectionMismatch => ERROR_INVALID_ARGUMENT,
         crate::pipes::PipeIoError::InvalidWriteSize => ERROR_INVALID_ARGUMENT,
         crate::pipes::PipeIoError::BrokenPipe => ERROR_BROKEN_PIPE,
-        crate::pipes::PipeIoError::Invariant | crate::pipes::PipeIoError::SchedulerUnavailable => ERROR_IO,
+        crate::pipes::PipeIoError::Invariant | crate::pipes::PipeIoError::SchedulerUnavailable => {
+            ERROR_IO
+        }
         crate::pipes::PipeIoError::NoCapacity => ERROR_NO_MEMORY,
         crate::pipes::PipeIoError::GenerationExhausted => (-11i64) as u64,
     }
 }
 
 fn create_user_pipe(address: u64) -> u64 {
-    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
+    }
     if address & 7 != 0 || !paging::current_user_range_writable(address, 16) {
         return ERROR_BAD_ADDRESS;
     }
@@ -1691,8 +1924,7 @@ fn close_user_file(descriptor: u64) -> u64 {
     if descriptor < 3 {
         return ERROR_BAD_FILE_DESCRIPTOR;
     }
-    scheduler::close_user_file(descriptor)
-        .map_or_else(map_user_file_error, |_| 0)
+    scheduler::close_user_file(descriptor).map_or_else(map_user_file_error, |_| 0)
 }
 
 fn write_user_buffer(address: u64, raw_length: u64) -> u64 {

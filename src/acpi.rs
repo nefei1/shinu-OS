@@ -182,35 +182,17 @@ unsafe fn read_u8(pointer: *const u8, offset: usize) -> u8 {
 
 #[inline]
 unsafe fn read_u16(pointer: *const u8, offset: usize) -> u16 {
-    unsafe {
-        pointer
-            .add(offset)
-            .cast::<u16>()
-            .read_unaligned()
-    }
-    .to_le()
+    unsafe { pointer.add(offset).cast::<u16>().read_unaligned() }.to_le()
 }
 
 #[inline]
 unsafe fn read_u32(pointer: *const u8, offset: usize) -> u32 {
-    unsafe {
-        pointer
-            .add(offset)
-            .cast::<u32>()
-            .read_unaligned()
-    }
-    .to_le()
+    unsafe { pointer.add(offset).cast::<u32>().read_unaligned() }.to_le()
 }
 
 #[inline]
 unsafe fn read_u64(pointer: *const u8, offset: usize) -> u64 {
-    unsafe {
-        pointer
-            .add(offset)
-            .cast::<u64>()
-            .read_unaligned()
-    }
-    .to_le()
+    unsafe { pointer.add(offset).cast::<u64>().read_unaligned() }.to_le()
 }
 
 fn checksum_is_zero(pointer: *const u8, length: usize) -> bool {
@@ -265,10 +247,9 @@ fn read_rsdp(
             return Err(AcpiError::RsdpChecksumFailed);
         }
 
-        (
-            unsafe { read_u8(pointer, 15) },
-            unsafe { read_u32(pointer, 16) },
-        )
+        (unsafe { read_u8(pointer, 15) }, unsafe {
+            read_u32(pointer, 16)
+        })
     };
 
     if revision < 2 {
@@ -297,9 +278,7 @@ fn read_rsdp(
         return Err(AcpiError::InvalidRsdpRange);
     }
 
-    let full = window
-        .map(physical_address, length)
-        .map_err(map_error)?;
+    let full = window.map(physical_address, length).map_err(map_error)?;
 
     if !checksum_is_zero(full.as_ptr(), length) {
         return Err(AcpiError::RsdpChecksumFailed);
@@ -336,9 +315,7 @@ fn read_sdt(
         return Err(AcpiError::InvalidSdtRange);
     }
 
-    let table = window
-        .map(physical_address, length)
-        .map_err(map_error)?;
+    let table = window.map(physical_address, length).map_err(map_error)?;
     let pointer = table.as_ptr();
 
     if !checksum_is_zero(pointer, length) {
@@ -380,8 +357,7 @@ fn parse_mcfg(
         .map(table.physical_address, table.length)
         .map_err(map_error)?;
     let pointer = mapping.as_ptr();
-    let mut segments: [Option<PciSegmentInfo>; MAX_PCI_SEGMENTS] =
-        [None; MAX_PCI_SEGMENTS];
+    let mut segments: [Option<PciSegmentInfo>; MAX_PCI_SEGMENTS] = [None; MAX_PCI_SEGMENTS];
     let mut ranges = [(0u64, 0u64); MAX_PCI_SEGMENTS];
 
     for index in 0..allocation_count {
@@ -412,12 +388,7 @@ fn parse_mcfg(
             .checked_add(region_length as u64)
             .ok_or(AcpiError::AddressOverflow)?;
 
-        if !mmio_range_is_valid(
-            entries,
-            region_start,
-            region_length,
-            physical_address_bits,
-        ) {
+        if !mmio_range_is_valid(entries, region_start, region_length, physical_address_bits) {
             return Err(AcpiError::MalformedMcfg);
         }
 
@@ -427,8 +398,8 @@ fn parse_mcfg(
             let bus_ranges_overlap = previous_segment.segment_group == segment_group
                 && start_bus <= previous_segment.end_bus
                 && previous_segment.start_bus <= end_bus;
-            let physical_ranges_overlap = region_start < previous_end
-                && previous_start < region_end;
+            let physical_ranges_overlap =
+                region_start < previous_end && previous_start < region_end;
 
             if bus_ranges_overlap || physical_ranges_overlap {
                 return Err(AcpiError::MalformedMcfg);
@@ -546,14 +517,12 @@ fn parse_madt(
                     global_irq_base: unsafe { read_u32(pointer, offset + 8) },
                 };
 
-                if io_apics[..io_apic_count as usize]
-                    .iter()
-                    .flatten()
-                    .any(|existing: &IoApicInfo| {
+                if io_apics[..io_apic_count as usize].iter().flatten().any(
+                    |existing: &IoApicInfo| {
                         existing.id == io_apic.id
                             || existing.physical_address == io_apic.physical_address
-                    })
-                {
+                    },
+                ) {
                     return Err(AcpiError::MalformedMadt);
                 }
 
@@ -617,9 +586,7 @@ fn parse_madt(
                     || nmi_sources[..nmi_source_count as usize]
                         .iter()
                         .flatten()
-                        .any(|existing: &NmiSource| {
-                            existing.global_irq == source.global_irq
-                        })
+                        .any(|existing: &NmiSource| existing.global_irq == source.global_irq)
                 {
                     return Err(AcpiError::MalformedMadt);
                 }
@@ -630,9 +597,7 @@ fn parse_madt(
 
             // Local APIC NMI structure.
             4 => {
-                if entry_length < 6
-                    || local_apic_nmi_count as usize == MAX_LOCAL_APIC_NMIS
-                {
+                if entry_length < 6 || local_apic_nmi_count as usize == MAX_LOCAL_APIC_NMIS {
                     return Err(AcpiError::MalformedMadt);
                 }
 
@@ -649,8 +614,7 @@ fn parse_madt(
                         .iter()
                         .flatten()
                         .any(|existing: &LocalApicNmi| {
-                            existing.processor_uid == nmi.processor_uid
-                                && existing.lint == nmi.lint
+                            existing.processor_uid == nmi.processor_uid && existing.lint == nmi.lint
                         })
                 {
                     return Err(AcpiError::MalformedMadt);
@@ -674,9 +638,7 @@ fn parse_madt(
 
             // Processor Local x2APIC structure.
             9 => {
-                if entry_length < 16
-                    || unsafe { read_u16(pointer, offset + 2) } != 0
-                {
+                if entry_length < 16 || unsafe { read_u16(pointer, offset + 2) } != 0 {
                     return Err(AcpiError::MalformedMadt);
                 }
 
@@ -715,8 +677,7 @@ fn parse_madt(
                         .iter()
                         .flatten()
                         .any(|existing: &LocalApicNmi| {
-                            existing.processor_uid == nmi.processor_uid
-                                && existing.lint == nmi.lint
+                            existing.processor_uid == nmi.processor_uid && existing.lint == nmi.lint
                         })
                 {
                     return Err(AcpiError::MalformedMadt);
@@ -732,12 +693,7 @@ fn parse_madt(
         offset += entry_length;
     }
 
-    if !mmio_range_is_valid(
-        entries,
-        local_apic_address,
-        4096,
-        physical_address_bits,
-    ) {
+    if !mmio_range_is_valid(entries, local_apic_address, 4096, physical_address_bits) {
         return Err(AcpiError::MalformedMadt);
     }
 
@@ -787,39 +743,36 @@ pub fn discover(
     let (rsdp_revision, rsdt_address, xsdt_address) =
         read_rsdp(rsdp_physical, &rsdp_window, entries)?;
 
-    let (root_physical, used_xsdt, root_signature, entry_width) =
-        if let Some(xsdt) = xsdt_address {
-            match read_sdt(xsdt, &child_window, entries) {
-                Ok(root) if root.signature == *b"XSDT" => {
-                    (xsdt, true, root.signature, 8usize)
+    let (root_physical, used_xsdt, root_signature, entry_width) = if let Some(xsdt) = xsdt_address {
+        match read_sdt(xsdt, &child_window, entries) {
+            Ok(root) if root.signature == *b"XSDT" => (xsdt, true, root.signature, 8usize),
+            _ if rsdt_address != 0 => {
+                let root = read_sdt(rsdt_address as u64, &child_window, entries)
+                    .map_err(|_| AcpiError::InvalidRootTable)?;
+                if root.signature != *b"RSDT" {
+                    return Err(AcpiError::InvalidRootTable);
                 }
-                _ if rsdt_address != 0 => {
-                    let root = read_sdt(rsdt_address as u64, &child_window, entries)
-                        .map_err(|_| AcpiError::InvalidRootTable)?;
-                    if root.signature != *b"RSDT" {
-                        return Err(AcpiError::InvalidRootTable);
-                    }
-                    (rsdt_address as u64, false, root.signature, 4usize)
-                }
-                _ => return Err(AcpiError::InvalidRootTable),
+                (rsdt_address as u64, false, root.signature, 4usize)
             }
-        } else {
-            if rsdt_address == 0 {
-                return Err(AcpiError::InvalidRootTable);
-            }
+            _ => return Err(AcpiError::InvalidRootTable),
+        }
+    } else {
+        if rsdt_address == 0 {
+            return Err(AcpiError::InvalidRootTable);
+        }
 
-            let root = read_sdt(rsdt_address as u64, &child_window, entries)
-                .map_err(|_| AcpiError::InvalidRootTable)?;
+        let root = read_sdt(rsdt_address as u64, &child_window, entries)
+            .map_err(|_| AcpiError::InvalidRootTable)?;
 
-            if root.signature != *b"RSDT" {
-                return Err(AcpiError::InvalidRootTable);
-            }
+        if root.signature != *b"RSDT" {
+            return Err(AcpiError::InvalidRootTable);
+        }
 
-            (rsdt_address as u64, false, root.signature, 4usize)
-        };
+        (rsdt_address as u64, false, root.signature, 4usize)
+    };
 
-    let root = read_sdt(root_physical, &root_window, entries)
-        .map_err(|_| AcpiError::InvalidRootTable)?;
+    let root =
+        read_sdt(root_physical, &root_window, entries).map_err(|_| AcpiError::InvalidRootTable)?;
 
     let entries_length = root.length - SDT_HEADER_LENGTH;
     if entries_length % entry_width != 0 {
