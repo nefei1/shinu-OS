@@ -1083,6 +1083,7 @@ fn spawn_user_process(
         false,
         false,
         false,
+        false,
     )
 }
 
@@ -1108,6 +1109,7 @@ fn spawn_user_process_with_stdio(options_address: u64) -> u64 {
         options.stdin_read_fd,
         options.stdout_write_fd,
         crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        false,
         false,
         false,
         false,
