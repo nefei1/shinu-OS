@@ -890,12 +890,24 @@ mod tests {
     fn canonical_tty_reader_receives_only_its_focused_input() {
         assert!(tty_reader_accepts_focus_owner(0, 0, 0));
         assert!(!tty_reader_accepts_focus_owner(0, 41, 0));
-        assert!(tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 0, 0));
-        assert!(!tty_reader_accepts_focus_owner(TTY_READER_KERNEL_OWNER, 41, 0));
+        assert!(tty_reader_accepts_focus_owner(
+            TTY_READER_KERNEL_OWNER,
+            0,
+            0
+        ));
+        assert!(!tty_reader_accepts_focus_owner(
+            TTY_READER_KERNEL_OWNER,
+            41,
+            0
+        ));
         assert!(tty_reader_accepts_focus_owner(41, 0, 0));
         assert!(tty_reader_accepts_focus_owner(41, 41, 0));
         assert!(!tty_reader_accepts_focus_owner(41, 42, 0));
-        assert!(!tty_reader_accepts_focus_owner(TTY_READER_CLEANUP_OWNER, 0, 0));
+        assert!(!tty_reader_accepts_focus_owner(
+            TTY_READER_CLEANUP_OWNER,
+            0,
+            0
+        ));
         // The shell keeps ownership between completed reads, so it can accept
         // the first key after focus returns before the next read syscall runs.
         assert!(tty_reader_accepts_focus_owner(0, 41, 41));
