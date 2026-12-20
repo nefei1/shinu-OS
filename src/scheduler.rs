@@ -5344,16 +5344,21 @@ pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitErro
                     } else if child.state != TaskState::Terminated {
                         Ok(None)
                     } else {
-                        let exit_code = child.exit_code.ok_or(WaitError::MissingExitCode)?;
-                        if crate::smp::cpu_failed(child.owner_cpu)
-                            || state.current_tasks.contains(&slot)
-                        {
-                            state.tasks[slot].completion_consumed = true;
-                            REAP_PENDING.store(true, Ordering::Release);
-                        } else {
-                            let _ = release_user_resources(state, slot);
+                        match child.exit_code {
+                            None => Err(WaitError::MissingExitCode),
+                            Some(exit_code) => {
+                                let owner_cpu = child.owner_cpu;
+                                if crate::smp::cpu_failed(owner_cpu)
+                                    || state.current_tasks.contains(&slot)
+                                {
+                                    state.tasks[slot].completion_consumed = true;
+                                    REAP_PENDING.store(true, Ordering::Release);
+                                } else {
+                                    let _ = release_user_resources(state, slot);
+                                }
+                                Ok(Some(exit_code))
+                            }
                         }
-                        Ok(Some(exit_code))
                     }
                 }
             }
