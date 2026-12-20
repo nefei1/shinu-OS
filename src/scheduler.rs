@@ -1029,6 +1029,10 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
 fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
     let process_id = state.tasks[slot].process_id;
     if process_id != 0 {
+        // Release a terminated child's abandoned TTY read before restoring
+        // parent focus. Otherwise the first key typed at the returned prompt
+        // can arrive while the dead child's reader gate is still held.
+        crate::tty::release_reader_for_process(process_id);
         let parent_process_id = state.tasks[slot].parent.and_then(|parent_id| {
             if parent_id.slot >= state.task_count {
                 return None;
