@@ -80,7 +80,7 @@ impl SpawnOptions {
     pub const fn valid_header(self) -> bool {
         self.version == SPAWN_OPTIONS_VERSION
             && self.size == core::mem::size_of::<Self>() as u64
-            && self.flags & !(SPAWN_STDIN_AT_EOF | SPAWN_DISPLAY_SERVICE) == 0
+            && self.flags & !SPAWN_STDIN_AT_EOF == 0
     }
 }
 
@@ -155,7 +155,7 @@ mod tests {
         let options = SpawnOptionsV2 {
             version: SPAWN_OPTIONS_V2_VERSION,
             size: 80,
-            flags: SPAWN_INHERIT_STDIO,
+            flags: SPAWN_INHERIT_STDIO | SPAWN_DISPLAY_SERVICE,
             path_ptr: 1,
             path_len: 1,
             argv_ptr: 1,
@@ -197,7 +197,7 @@ mod tests {
         };
         assert!(options.valid_header());
         assert!(
-            SpawnOptions {
+            !SpawnOptions {
                 flags: SPAWN_DISPLAY_SERVICE,
                 ..options
             }
