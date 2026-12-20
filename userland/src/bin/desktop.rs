@@ -1135,7 +1135,7 @@ fn run() -> i64 {
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     run()
 }
