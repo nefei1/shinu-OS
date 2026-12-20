@@ -35,6 +35,14 @@ impl Canvas {
     pub fn height(&self) -> usize {
         self.height
     }
+    pub const fn width(&self) -> usize {
+        self.width
+    }
+
+    pub const fn height(&self) -> usize {
+        self.height
+    }
+
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
