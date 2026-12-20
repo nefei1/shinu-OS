@@ -540,19 +540,7 @@ fn resize_window(
             return Err(error);
         }
     };
-    render(
-        &mut replacement,
-        scrollback,
-        current_line,
-        current_length,
-        editor,
-        selection,
-        paste_preview,
-        layout,
-    
-        light_palette,
-        context_menu,
-    );
+    render(&mut replacement, scrollback, current_line, current_length, editor, selection, paste_preview, layout, light_palette, context_menu);
     copy_canvas_to_shared(&replacement, base);
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
     ack.window_id = window.id;
@@ -859,11 +847,7 @@ fn run(server_pid: u64) -> i64 {
 
     let mut frame_pending = false;
     let mut frame_dirty = false;
-    render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview
-        layout,
-        light_palette,
-        context_menu,
-    );
+    render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
 
     let mut output = [0u8; 256];
@@ -925,11 +909,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut current_line,
                     &mut current_length,
                 );
-                render(&mut canvas, &scrollback, &current_line, current_length, &editor,  selection, &paste_preview
-        layout,
-        light_palette,
-        context_menu,
-    );
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
@@ -1000,19 +980,7 @@ fn run(server_pid: u64) -> i64 {
                                 context_menu,
                             ).is_ok()
                         {
-                            render(
-                                &mut canvas,
-                                &scrollback,
-                                &current_line,
-                                current_length,
-                                &editor,
-                                selection,
-                                &paste_preview,
-                                layout,
-                            
-        light_palette,
-        context_menu,
-    );
+                            render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                             frame_pending = false;
                             frame_dirty = false;
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
@@ -1030,19 +998,7 @@ fn run(server_pid: u64) -> i64 {
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
                 if event.kind == INPUT_EVENT_POINTER {
                     handle_pointer(event, &canvas, &scrollback, &mut selection, &mut pointer_selecting);
-                    render(
-                        &mut canvas,
-                        &scrollback,
-                        &current_line,
-                        current_length,
-                        &editor,
-                        selection,
-                        &paste_preview,
-                                layout,
-                            
-        light_palette,
-        context_menu,
-    );
+                    render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                     continue;
                 }
@@ -1072,20 +1028,7 @@ fn run(server_pid: u64) -> i64 {
                                     let _ = editor.insert_paste_as_one_line(text);
                                 }
                             }
-                            render(
-                                &mut canvas,
-                                &scrollback,
-                                &current_line,
-                                current_length,
-                                &editor,
-                                
-                                selection,
-                                &paste_preview,
-                                layout,
-                            
-        light_palette,
-        context_menu,
-    );
+                            render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
                         }
@@ -1121,40 +1064,14 @@ fn run(server_pid: u64) -> i64 {
                                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_CLIPBOARD_PASTE_OK\n");
                                 }
                             }
-                            render(
-                                &mut canvas,
-                                &scrollback,
-                                &current_line,
-                                current_length,
-                                &editor,
-                                
-                                selection,
-                                &paste_preview,
-                                layout,
-                            
-        light_palette,
-        context_menu,
-    );
+                            render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                             try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
                             continue;
                         }
                     }
                 }
                 handle_key(event, &mut editor, &mut layout, &mut light_palette, input_write, &mut scrollback);
-                render(
-                    &mut canvas,
-                    &scrollback,
-                    &current_line,
-                    current_length,
-                    &editor,
-                    
-                    selection,
-                    &paste_preview,
-                                layout,
-                            
-        light_palette,
-        context_menu,
-    );
+                render(&mut canvas, &scrollback, &current_line, current_length, &editor, selection, &paste_preview, layout, light_palette, context_menu);
                 try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
