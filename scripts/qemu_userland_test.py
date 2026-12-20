@@ -1206,6 +1206,7 @@ def main() -> int:
             {"events": [{"type": "btn", "data": {"down": False, "button": "right"}}]},
         )
         wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
+        press_key(stream, "esc")
         press_keys(stream, ["alt", "shift"])
         wait_for_log(args.log, ("SHINU_DESK03_LAYOUT_TOGGLE_OK",), args.timeout)
         press_keys(stream, ["ctrl", "shift", "p"])
