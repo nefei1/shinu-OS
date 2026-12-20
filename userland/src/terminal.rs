@@ -1217,6 +1217,7 @@ mod screen_tests {
         let row = scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 3).unwrap();
         assert_eq!(row[4].character, 'B');
         assert_eq!(row[4].style, style);
+        screen.move_cursor(2, 4);
         screen.erase_line(0, &mut scrollback);
         assert_eq!(
             scrollback.line_from_bottom(TERMINAL_ROWS_MAX - 3).unwrap()[4],
