@@ -12,6 +12,7 @@ pub const MAX_WINDOWS_PER_SESSION: usize = 4;
 pub const MAX_WINDOW_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_SESSION_WINDOW_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TITLE_BYTES: usize = 64;
+pub const WINDOW_TITLE_CHUNK_BYTES: usize = 30;
 pub const MIN_WINDOW_WIDTH: u32 = 96;
 pub const MIN_WINDOW_HEIGHT: u32 = 64;
 
@@ -27,6 +28,9 @@ pub enum WindowMessageKind {
     Create = 1,
     Present = 2,
     FrameAck = 3,
+    /// Title chunks: payload[0] is total UTF-8 byte length, payload[1] is
+    /// the contiguous byte offset, and payload[2..32] carries up to 30 bytes.
+    /// The sequence field identifies all chunks in one title update.
     SetTitle = 4,
     Close = 5,
     Resize = 6,
