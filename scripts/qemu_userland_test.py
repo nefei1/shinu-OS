@@ -153,6 +153,10 @@ def press_key(stream, key: str) -> None:
 
 
 def type_text(stream, text: str) -> None:
+    # Completion markers can be emitted just before the shell/editor returns
+    # to its blocking input loop. Let the guest finish that transition before
+    # the first QMP key event so it cannot be dropped during the hand-off.
+    time.sleep(0.2)
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
     for character in text:
