@@ -685,7 +685,7 @@ fn run() -> i64 {
                                         pointer_capture = None;
                                     } else {
                                         pointer_capture = Some(id);
-                                        forward_pointer_event(&manager, &clients, id, event);
+                                        forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
                                 send_focus_notifications(&mut clients, manager.focused());
@@ -728,7 +728,7 @@ fn run() -> i64 {
                         && event.key_code == InputKeyCode::Tab as u16
                     {
                         let _ = manager.cycle_focus();
-                        send_focus_notifications(&clients, manager.focused());
+                        send_focus_notifications(&mut clients, manager.focused());
                         let _ = render(&manager, &mut surface, cursor);
                         continue;
                     }
