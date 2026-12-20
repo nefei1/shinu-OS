@@ -377,9 +377,36 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
             scheduler::sleep_ticks(10);
             continue;
         }
+
+        // Keep this task pinned while it deliberately holds the global lock,
+        // but leave maskable interrupts enabled so the power IPI can be
+        // observed and deferred at the lock-held safe point.
+        let flags: u64;
+        unsafe {
+            core::arch::asm!(
+                "pushfq",
+                "pop {}",
+                out(reg) flags,
+                options(nomem, preserves_flags)
+            );
+        }
+        let interrupts_were_enabled = flags & (1 << 9) != 0;
+        let preemption = scheduler::PreemptionGuard::new();
+        if !interrupts_were_enabled {
+            unsafe {
+                core::arch::asm!("sti", options(nomem, nostack));
+            }
+        }
+
         let guard = match crate::kernel_lock::acquire_bounded(AP_SAFE_POINT_TEST_TIMEOUT_TICKS) {
             Ok(guard) => guard,
             Err(error) => {
+                if !interrupts_were_enabled {
+                    unsafe {
+                        core::arch::asm!("cli", options(nomem, nostack));
+                    }
+                }
+                drop(preemption);
                 let error_code = match error {
                     crate::kernel_lock::LockError::InterruptContext => 1,
                     crate::kernel_lock::LockError::RecursiveAcquisition => 2,
@@ -402,10 +429,8 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
                 continue;
             }
         };
+
         AP_LOCK_TEST_READY.store(true, Ordering::Release);
-        // The BSP performs sequential bounded waits for IPI observation and
-        // deferred handling. Give the AP task a larger hold budget than either
-        // individual wait so SMP scheduling latency cannot expire it early.
         let deadline = clock::ticks().saturating_add(AP_LOCK_TEST_HOLD_TIMEOUT_TICKS);
         while !AP_LOCK_TEST_RELEASE.load(Ordering::Acquire) && clock::ticks() < deadline {
             core::hint::spin_loop();
@@ -422,11 +447,19 @@ extern "C" fn ap_lock_safe_point_test_task(_argument: usize) {
             );
             AP_LOCK_TEST_FAILED.store(true, Ordering::Release);
         }
+
+        if !interrupts_were_enabled {
+            unsafe {
+                core::arch::asm!("cli", options(nomem, nostack));
+            }
+        }
         drop(guard);
+        // Releasing preemption after the lock lets the deferred AP safe point
+        // enter the generation-tagged park loop before another task can run.
+        drop(preemption);
         AP_LOCK_TEST_ARMED.store(false, Ordering::Release);
     }
 }
-
 #[cfg(feature = "smp-test-hooks")]
 extern "C" fn ap_nested_interrupt_test_task(_argument: usize) {
     loop {
