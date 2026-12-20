@@ -3102,7 +3102,7 @@ pub fn spawn_child_elf_with_options_v2(
     if take_input_focus {
         let current_owner = crate::input::focus_snapshot().0;
         if authorize_input_focus(process_id.as_raw(), current_owner).is_err() {
-            let _ = request_child_termination(parent, process_id.as_raw());
+            let _ = request_child_termination(process_id);
             return Err(SchedulerError::NotUserTask);
         }
         crate::input::set_focus(process_id.as_raw());
