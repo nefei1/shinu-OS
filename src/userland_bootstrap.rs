@@ -34,6 +34,8 @@ const BUNDLE_MANIFEST: &[u8] = concat!(
     "/bin/capacity.elf\n",
     "/bin/fault.elf\n",
     "/bin/edit.elf\n",
+    "/bin/desktop.elf\n",
+    "/bin/terminal.elf\n",
 )
 .as_bytes();
 
@@ -49,13 +51,15 @@ const TEST: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR")
 const CAPACITY: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/capacity"));
 const FAULT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/fault"));
 const EDIT: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/edit"));
+const DESKTOP: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/desktop"));
+const TERMINAL: &[u8] = include_bytes!(concat!(env!("SHINU_USERLAND_NORMAL_BIN_DIR"), "/terminal"));
 
 #[cfg(feature = "smp-test-hooks")]
 pub fn shell_binary_for_test() -> &'static [u8] {
     SH
 }
 
-const SYSTEM_FILES: [BundleFile; 6] = [
+const SYSTEM_FILES: [BundleFile; 8] = [
     BundleFile {
         path: b"/etc/os-release",
         stage_path: b"/etc/.shinu-os-release.stage",
@@ -91,6 +95,18 @@ const SYSTEM_FILES: [BundleFile; 6] = [
         stage_path: b"/bin/.shinu-edit.elf.stage",
         contents: EDIT,
         expected_len: EDIT.len(),
+    },
+    BundleFile {
+        path: b"/bin/desktop.elf",
+        stage_path: b"/bin/.shinu-desktop.elf.stage",
+        contents: DESKTOP,
+        expected_len: DESKTOP.len(),
+    },
+    BundleFile {
+        path: b"/bin/terminal.elf",
+        stage_path: b"/bin/.shinu-terminal.elf.stage",
+        contents: TERMINAL,
+        expected_len: TERMINAL.len(),
     },
 ];
 
