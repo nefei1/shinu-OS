@@ -245,6 +245,7 @@ struct Task {
     shared_handles: [Option<SharedHandle>; MAX_SHARED_HANDLES],
     user_mode: bool,
     power_capability: bool,
+    display_capability: bool,
     exit_code: Option<i64>,
     state: TaskState,
     owner_cpu: usize,
@@ -292,6 +293,7 @@ impl Task {
             shared_handles: [None; MAX_SHARED_HANDLES],
             user_mode: false,
             power_capability: false,
+            display_capability: false,
             exit_code: None,
             state: TaskState::Empty,
             owner_cpu: 0,
@@ -320,6 +322,7 @@ struct SchedulerState {
     user_mapping_pages: usize,
     dynamic_user_pages: usize,
     next_shared_handle_token: u64,
+    display_service_owner: u64,
 }
 
 impl SchedulerState {
@@ -341,6 +344,7 @@ impl SchedulerState {
             user_mapping_pages: 0,
             dynamic_user_pages: 0,
             next_shared_handle_token: 1,
+            display_service_owner: 0,
             tasks: [
                 Task::new(),
                 Task::new(),
@@ -588,6 +592,7 @@ pub enum SchedulerError {
     ProcessIdExhausted,
     IpcPermissionCapacity,
     PipeInvariant,
+    DisplayServiceBusy,
     InvalidPipeDescriptor,
     PipeDirectionMismatch,
     NotUserTask,
@@ -758,6 +763,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.completion_consumed = true;
     task.user_mode = false;
     task.power_capability = false;
+    task.display_capability = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     #[cfg(feature = "smp-test-hooks")]
@@ -941,6 +947,7 @@ fn prepare_user_task(
     task.ipc_senders.clear();
     task.completion_consumed = true;
     task.user_mode = true;
+    task.display_capability = false;
     task.terminated_cleanup_done = false;
     task.exit_code = None;
     #[cfg(feature = "smp-test-hooks")]
@@ -1549,6 +1556,10 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 }
             }
 
+            if state.display_service_owner == state.tasks[current].process_id {
+                state.display_service_owner = 0;
+                state.tasks[current].display_capability = false;
+            }
             close_terminated_user_io(state, current);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
@@ -2696,6 +2707,61 @@ pub fn spawn_child_elf_with_options(
         .and_then(|(_, process_id)| process_id.ok_or(SchedulerError::NotUserTask))
 }
 
+/// Starts one designated direct child as the exclusive graphical display service.
+///
+/// Only the original power-capable shell may delegate this capability. The
+/// kernel lock remains held until the child task is marked, so it cannot run
+/// with an incomplete capability state.
+pub fn spawn_child_elf_as_display_service(
+    bytes: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+    stdin_at_eof: bool,
+) -> Result<ProcessId, SchedulerError> {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed()
+        .unwrap_or_else(|_| crate::halt());
+    if !current_user_has_power_capability() {
+        return Err(SchedulerError::NotUserTask);
+    }
+    {
+        let _preemption = PreemptionGuard::new();
+        let state = unsafe { &*SCHEDULER.0.get() };
+        if state.display_service_owner != 0 {
+            return Err(SchedulerError::DisplayServiceBusy);
+        }
+    }
+
+    let process_id = spawn_child_elf_with_options(
+        bytes,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        stdin_at_eof,
+    )?;
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &mut *SCHEDULER.0.get() };
+    let slot = state.tasks.iter().take(state.task_count).position(|task| {
+        task.user_mode
+            && task.process_id == process_id.as_raw()
+            && task.state != TaskState::Empty
+    });
+    let result = if let Some(slot) = slot {
+        if state.display_service_owner != 0 {
+            Err(SchedulerError::DisplayServiceBusy)
+        } else {
+            state.tasks[slot].display_capability = true;
+            state.display_service_owner = process_id.as_raw();
+            Ok(process_id)
+        }
+    } else {
+        Err(SchedulerError::NotUserTask)
+    };
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    result
+}
+
 fn spawn_elf_with_parent(
     bytes: &[u8],
     argv: &[&[u8]],
@@ -3541,6 +3607,22 @@ pub fn current_stdout_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
     };
     if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
     result
+}
+
+/// Returns true only for the exact live owner of the exclusive display service.
+pub fn current_user_has_display_capability() -> bool {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let allowed = current < state.task_count
+        && state.tasks[current].user_mode
+        && state.tasks[current].process_id != 0
+        && state.tasks[current].state == TaskState::Running
+        && state.tasks[current].display_capability
+        && state.display_service_owner == state.tasks[current].process_id;
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    allowed
 }
 
 /// Returns the current user task's generation-safe internal identity.
