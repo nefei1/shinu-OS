@@ -490,7 +490,13 @@ pub fn set_focus(owner: u64) -> bool {
 /// A terminated focused process returns input to its live parent, or to the TTY.
 pub fn process_exited(process_id: u64, parent_process_id: Option<u64>) {
     if process_id != 0 && focus_snapshot().0 == process_id {
-        set_focus(parent_process_id.unwrap_or(0));
+        let next_owner = parent_process_id.unwrap_or(0);
+        // A returning parent is the canonical TTY recipient as soon as child
+        // focus is revoked. The next key may arrive before its next read call.
+        if next_owner != 0 {
+            TTY_LAST_READER_OWNER.store(next_owner, Ordering::Release);
+        }
+        set_focus(next_owner);
     }
 }
 
