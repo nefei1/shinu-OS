@@ -1050,8 +1050,8 @@ fn execute_external(
         return 0;
     }
 
-    // The shell is the session process: it grants the foreground child input
-    // focus before waiting. Background jobs keep the shell as the focus owner.
+    // The standalone shell transfers kernel input focus to its foreground child.
+    // A graphical terminal keeps focus in its window server and routes input by pipe.
     if !terminal_managed_input {
         let focus_result = runtime::input::set_focus(process_id as u64);
         if focus_result < 0 {
@@ -1776,7 +1776,13 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         } else if argument_equals(arguments[0], b"kill") {
             execute_kill(arguments, count);
         } else {
-            command_status = execute_external(arguments, count, path, background, terminal_managed_input);
+            command_status = execute_external(
+                arguments,
+                count,
+                path,
+                background,
+                terminal_managed_input,
+            );
         }
         last_status = if COMMAND_ERROR.load(Ordering::Relaxed) && command_status == 0 {
             -1
