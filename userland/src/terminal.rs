@@ -595,17 +595,25 @@ impl TerminalEditor {
     /// Inserts reviewed paste as one line. Newlines are normalized to spaces;
     /// this operation never submits the line to the shell.
     pub fn insert_paste_as_one_line(&mut self, text: &str) -> Result<(), i64> {
-        let normalized: alloc::string::String = text.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect();
-        if normalized.len() > TERMINAL_PASTE_PREVIEW_BYTES { return Err(-22); }
-        let mut encoded = [0u8; TERMINAL_PASTE_PREVIEW_BYTES];
-        encoded[..normalized.len()].copy_from_slice(normalized.as_bytes());
-        if self.len.checked_add(normalized.len()).is_none_or(|end| end > TERMINAL_LINE_BYTES) {
+        if text.len() > TERMINAL_PASTE_PREVIEW_BYTES { return Err(-22); }
+        let mut normalized = [0u8; TERMINAL_PASTE_PREVIEW_BYTES];
+        let mut normalized_len = 0usize;
+        for character in text.chars() {
+            let character = if character == '\r' || character == '\n' { ' ' } else { character };
+            let mut encoded = [0u8; 4];
+            let encoded = character.encode_utf8(&mut encoded).as_bytes();
+            let end = normalized_len.checked_add(encoded.len()).ok_or(-22i64)?;
+            if end > normalized.len() { return Err(-22); }
+            normalized[normalized_len..end].copy_from_slice(encoded);
+            normalized_len = end;
+        }
+        if self.len.checked_add(normalized_len).is_none_or(|end| end > TERMINAL_LINE_BYTES) {
             return Err(-7);
         }
-        self.bytes.copy_within(self.cursor..self.len, self.cursor + normalized.len());
-        self.bytes[self.cursor..self.cursor + normalized.len()].copy_from_slice(&encoded[..normalized.len()]);
-        self.len += normalized.len();
-        self.cursor += normalized.len();
+        self.bytes.copy_within(self.cursor..self.len, self.cursor + normalized_len);
+        self.bytes[self.cursor..self.cursor + normalized_len].copy_from_slice(&normalized[..normalized_len]);
+        self.len += normalized_len;
+        self.cursor += normalized_len;
         Ok(())
     }
 }
@@ -828,4 +836,14 @@ mod clipboard_tests {
         assert_eq!(clipboard.set(1, 3, &oversized), Err(-22));
         assert!(clipboard.is_empty());
     }
+    #[test]
+    fn one_line_paste_normalizes_newlines_without_submitting() {
+        let mut editor = TerminalEditor::new();
+        editor.apply(EditKey::Insert('>'));
+        editor.insert_paste_as_one_line("echo one\necho two\r").unwrap();
+        assert_eq!(editor.text(), ">echo one echo two ");
+        assert_eq!(editor.apply(EditKey::Enter), Some(">echo one echo two "));
+        assert_eq!(editor.insert_paste_as_one_line(&"x".repeat(TERMINAL_PASTE_PREVIEW_BYTES + 1)), Err(-22));
+    }
+
 }
