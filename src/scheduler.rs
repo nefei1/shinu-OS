@@ -3609,6 +3609,23 @@ pub fn current_stdout_pipe() -> Option<crate::pipe_abi::PipeIdentity> {
     result
 }
 
+/// Allows legacy non-desktop display use only while no graphical session owns scanout.
+pub fn display_syscall_allowed() -> bool {
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe { asm!("cli", options(nostack)); }
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let current = state.current_tasks[current_cpu_index()];
+    let allowed = state.display_service_owner == 0
+        || (current < state.task_count
+            && state.tasks[current].user_mode
+            && state.tasks[current].process_id != 0
+            && state.tasks[current].state == TaskState::Running
+            && state.tasks[current].display_capability
+            && state.display_service_owner == state.tasks[current].process_id);
+    if restore_interrupts { unsafe { asm!("sti", options(nostack)); } }
+    allowed
+}
+
 /// Returns true only for the exact live owner of the exclusive display service.
 pub fn current_user_has_display_capability() -> bool {
     let restore_interrupts = !interrupts_are_disabled();
