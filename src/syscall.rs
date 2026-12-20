@@ -1034,26 +1034,76 @@ fn spawn_user_process_with_bindings(
 }
 
 fn spawn_user_process_with_options(options_address: u64) -> u64 {
-    if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
-    let size = core::mem::size_of::<crate::process_abi::SpawnOptions>();
-    if !paging::current_user_range_accessible(options_address, size) { return ERROR_BAD_ADDRESS; }
-    let options = unsafe { (options_address as *const crate::process_abi::SpawnOptions).read_unaligned() };
-    if !options.valid_header()
-        || (options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0
-            && options.stdin_read_fd != crate::pipe_abi::NO_PIPE_DESCRIPTOR)
-    {
-        return ERROR_INVALID_ARGUMENT;
+    if scheduler::current_user_task_id().is_none() {
+        return ERROR_NOT_PERMITTED;
     }
-    spawn_user_process_with_bindings(
-        options.path_ptr, options.path_len, options.argv_ptr, options.argc,
-        options.stdin_read_fd, options.stdout_write_fd,
-        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
-        options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
-        false,
-        options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
-    )
+    let header_size = core::mem::size_of::<[u64; 2]>();
+    if !paging::current_user_range_accessible(options_address, header_size) {
+        return ERROR_BAD_ADDRESS;
+    }
+    let header = unsafe { (options_address as *const [u64; 2]).read_unaligned() };
+    match (header[0], header[1]) {
+        (crate::process_abi::SPAWN_OPTIONS_VERSION, size)
+            if size == core::mem::size_of::<crate::process_abi::SpawnOptions>() as u64 =>
+        {
+            let options_size = core::mem::size_of::<crate::process_abi::SpawnOptions>();
+            if !paging::current_user_range_accessible(options_address, options_size) {
+                return ERROR_BAD_ADDRESS;
+            }
+            let options = unsafe {
+                (options_address as *const crate::process_abi::SpawnOptions).read_unaligned()
+            };
+            if !options.valid_header()
+                || (options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0
+                    && options.stdin_read_fd != crate::pipe_abi::NO_PIPE_DESCRIPTOR)
+            {
+                return ERROR_INVALID_ARGUMENT;
+            }
+            spawn_user_process_with_bindings(
+                options.path_ptr,
+                options.path_len,
+                options.argv_ptr,
+                options.argc,
+                options.stdin_read_fd,
+                options.stdout_write_fd,
+                crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+                options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
+                false,
+                options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
+            )
+        }
+        (crate::process_abi::SPAWN_OPTIONS_V2_VERSION, size)
+            if size == core::mem::size_of::<crate::process_abi::SpawnOptionsV2>() as u64 =>
+        {
+            let options_size = core::mem::size_of::<crate::process_abi::SpawnOptionsV2>();
+            if !paging::current_user_range_accessible(options_address, options_size) {
+                return ERROR_BAD_ADDRESS;
+            }
+            let options = unsafe {
+                (options_address as *const crate::process_abi::SpawnOptionsV2).read_unaligned()
+            };
+            if !options.valid_header()
+                || (options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0
+                    && options.stdin_read_fd != crate::pipe_abi::NO_PIPE_DESCRIPTOR)
+            {
+                return ERROR_INVALID_ARGUMENT;
+            }
+            spawn_user_process_with_bindings(
+                options.path_ptr,
+                options.path_len,
+                options.argv_ptr,
+                options.argc,
+                options.stdin_read_fd,
+                options.stdout_write_fd,
+                options.stderr_write_fd,
+                options.flags & crate::process_abi::SPAWN_STDIN_AT_EOF != 0,
+                options.flags & crate::process_abi::SPAWN_INHERIT_STDIO != 0,
+                options.flags & crate::process_abi::SPAWN_DISPLAY_SERVICE != 0,
+            )
+        }
+        _ => ERROR_INVALID_ARGUMENT,
+    }
 }
-
 fn snapshot_user_processes(address: u64, raw_size: u64) -> u64 {
     if scheduler::current_user_task_id().is_none() { return ERROR_NOT_PERMITTED; }
     let size = core::mem::size_of::<crate::process_abi::ProcessSnapshot>();
