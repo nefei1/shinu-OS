@@ -741,6 +741,9 @@ fn display_info(output: u64, size: u64) -> u64 {
 }
 
 fn create_display_surface(width: u64, height: u64, x: i64, y: i64) -> u64 {
+    if let Err(error) = crate::display::info() {
+        return map_display_error(error);
+    }
     if !scheduler::current_user_has_display_capability() {
         return ERROR_PERMISSION_DENIED;
     }
@@ -752,6 +755,9 @@ fn create_display_surface(width: u64, height: u64, x: i64, y: i64) -> u64 {
 }
 
 fn present_display_surface(request_address: u64) -> u64 {
+    if let Err(error) = crate::display::info() {
+        return map_display_error(error);
+    }
     if !scheduler::current_user_has_display_capability() {
         return ERROR_PERMISSION_DENIED;
     }
@@ -769,6 +775,9 @@ fn present_display_surface(request_address: u64) -> u64 {
 }
 
 fn destroy_display_surface(handle: u64) -> u64 {
+    if let Err(error) = crate::display::info() {
+        return map_display_error(error);
+    }
     if !scheduler::current_user_has_display_capability() {
         return ERROR_PERMISSION_DENIED;
     }
