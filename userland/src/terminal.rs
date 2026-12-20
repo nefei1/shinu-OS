@@ -456,6 +456,16 @@ mod tests {
     }
 
     #[test]
+    fn ansi_parser_flushes_truncated_utf8_at_end_of_stream() {
+        let mut parser = AnsiParser::new();
+        assert_eq!(parser.push(0xE2), [None, None]);
+        assert_eq!(
+            parser.finish(),
+            Some(TerminalAction::Print(REPLACEMENT))
+        );
+    }
+
+    #[test]
     fn ansi_parser_ignores_overflowing_parameter_lists() {
         let mut parser = AnsiParser::new();
         let mut action = None;
