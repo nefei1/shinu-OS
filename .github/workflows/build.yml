@@ -164,7 +164,7 @@ jobs:
           mkdir -p "$kernel_tmp/src" "$userland_tmp/src/bin"
           : > "$kernel_tmp/src/main.rs"
           : > "$userland_tmp/src/lib.rs"
-          for binary in sh test capacity fault edit desktop terminal; do
+          for binary in sh test capacity fault edit desktop terminal demo; do
             : > "$userland_tmp/src/bin/$binary.rs"
           done
           cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$kernel_tmp/Cargo.toml"
@@ -303,6 +303,7 @@ jobs:
             target/userland/test/x86_64-unknown-none/release/edit
             target/userland/test/x86_64-unknown-none/release/desktop
             target/userland/test/x86_64-unknown-none/release/terminal
+            target/userland/test/x86_64-unknown-none/release/demo
           if-no-files-found: error
 
   qemu-fixtures:
@@ -2296,6 +2297,10 @@ jobs:
               subprocess.run([
                   "mcopy", "-i", image_spec,
                   "target/userland/test/x86_64-unknown-none/release/terminal", "::/BIN/TERMINAL.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/demo", "::/BIN/DEMO.ELF",
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
