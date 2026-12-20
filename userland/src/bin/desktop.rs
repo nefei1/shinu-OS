@@ -85,7 +85,7 @@ fn handle_message(
             return false;
         }
         let rect = WindowRect { x, y, width, height };
-        if rect.pixel_bytes().is_none() || rect.pixel_bytes().is_some_and(|bytes| bytes > byte_count) {
+        if rect.pixel_bytes().is_none() {
             return false;
         }
 
@@ -170,9 +170,9 @@ fn handle_message(
 
 fn start_terminal(server_pid: u64) -> i64 {
     let path = b"/bin/terminal.elf";
-    let mut pid_text = [0u8; 20];
+    let mut pid_text = [0u8; 21];
     let mut value = server_pid;
-    let mut cursor = pid_text.len();
+    let mut cursor = pid_text.len() - 1;
     loop {
         cursor -= 1;
         pid_text[cursor] = b'0' + (value % 10) as u8;
@@ -276,7 +276,6 @@ fn run() -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn _start() -> ! {
-    let status = run();
-    shinu_userland::exit(status);
+pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
+    run()
 }
