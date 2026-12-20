@@ -946,7 +946,7 @@ fn run() -> i64 {
                         send_focus_notifications(&mut clients, manager.focused());
                         break;
                     }
-                    Err(_) => break,
+                    Err(error) => return error,
                 };
                 if event.kind == INPUT_EVENT_POINTER {
                     cursor = (event.pointer_x, event.pointer_y);
