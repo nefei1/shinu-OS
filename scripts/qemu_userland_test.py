@@ -632,10 +632,11 @@ def main() -> int:
         type_text(stream, "test pipe-producer | missing")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: pipeline spawn failed (errno -2)",), args.timeout)
+        recovered_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "echo pipeline-recovered")
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
-        wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", recovered_prompt_count + 1, args.timeout)
 
         pipeline_spawn_failures = args.log.read_text(errors="replace").count(
             "sh: pipeline spawn failed (errno -2)"
