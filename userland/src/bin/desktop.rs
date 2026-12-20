@@ -155,11 +155,11 @@ fn flush_pending_frame_acks(
     }
 }
 
-fn send_close_request(client: ClientWindow) {
+fn send_close_request(client: &mut ClientWindow) {
     let mut request = WindowMessage::empty(WindowMessageKind::Close);
     request.window_id = client.id.raw();
     request.generation = client.id.generation() as u64;
-    let _ = ipc_send(client.process_id, message_bytes(&request));
+    send_or_queue_client_reply(client, request, None);
 }
 
 fn fill_input_snapshot(message: &mut WindowMessage, client: &ClientWindow, focused: bool) {
@@ -847,7 +847,7 @@ fn run() -> i64 {
                                         .saturating_sub(16);
                                     if event.pointer_y < title_bottom && event.pointer_x >= close_left {
                                         if let Some(slot) = client_index(&clients, manager.owner(id).unwrap_or(0), id.raw()) {
-                                            if let Some(client) = clients[slot] {
+                                            if let Some(client) = clients[slot].as_mut() {
                                                 send_close_request(client);
                                             }
                                         }
@@ -928,7 +928,7 @@ fn run() -> i64 {
                         if let Some(id) = manager.focused() {
                             if let Ok(owner) = manager.owner(id) {
                                 if let Some(slot) = client_index(&clients, owner, id.raw()) {
-                                    if let Some(client) = clients[slot] {
+                                    if let Some(client) = clients[slot].as_mut() {
                                         send_close_request(client);
                                         #[cfg(feature = "qemu-self-test")]
                                         let _ = write_all(STDERR, b"SHINU_DESK03_ALT_F4_CLOSE_OK\n");
