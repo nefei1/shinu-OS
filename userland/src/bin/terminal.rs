@@ -410,6 +410,8 @@ fn resize_window(
     current_line: &[u8; 1024],
     current_length: usize,
     editor: &TerminalEditor,
+    selection: Option<TextSelection>,
+    paste_preview: &PastePreview,
 ) -> Result<(), i64> {
     if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
         || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
@@ -458,6 +460,8 @@ fn resize_window(
         current_length,
         editor,
         base,
+        selection,
+        paste_preview,
     );
     let mut ack = WindowMessage::empty(WindowMessageKind::ResizeAck);
     ack.window_id = window.id;
@@ -696,6 +700,7 @@ fn run(server_pid: u64) -> i64 {
         sequence: 0,
         local_handle,
         shared_base,
+        clipboard_sequence: 0,
         width: WIDTH as u32,
         height: HEIGHT as u32,
         buffer_generation: BUFFER_GENERATION,
@@ -711,6 +716,8 @@ fn run(server_pid: u64) -> i64 {
     let mut parser = AnsiParser::new();
     let mut editor = TerminalEditor::new();
     let mut layout = KeyboardLayout::Us;
+    let mut selection: Option<TextSelection> = None;
+    let mut paste_preview = PastePreview::new();
     let mut current_line = [0u8; 1024];
     let mut current_length = 0usize;
 
@@ -747,7 +754,7 @@ fn run(server_pid: u64) -> i64 {
     }
     let shell_pid = shell_pid as u64;
 
-    render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base);
+    render(&mut canvas, &scrollback, &current_line, current_length, &editor, shared_base, selection, &paste_preview);
     let _ = present(&mut window, &canvas);
 
     let mut output = [0u8; 256];
@@ -837,8 +844,10 @@ fn run(server_pid: u64) -> i64 {
                                     &current_line,
                                     current_length,
                                     &editor,
+                                    selection,
+                                    &paste_preview,
                                 ).is_ok() {
-                                    render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base);
+                                    render(&mut canvas, &scrollback, &current_line, current_length, &editor, window.shared_base, selection, &paste_preview);
                                     let _ = present(&mut window, &canvas);
                                 } else {
                                     send_resize_failure(&window);
