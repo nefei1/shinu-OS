@@ -720,9 +720,12 @@ fn input_set_focus(target_process_id: u64) -> u64 {
 }
 
 fn display_info(output: u64, size: u64) -> u64 {
-    if !scheduler::display_syscall_allowed() {
-        return ERROR_PERMISSION_DENIED;
-    }
+    // Report an unavailable display consistently, even to processes that do
+    // not own the active desktop display capability.
+    let info = match crate::display::info() {
+        Ok(info) => info,
+        Err(error) => return map_display_error(error),
+    };
     let expected = core::mem::size_of::<crate::display::DisplayInfo>();
     if size as usize != expected {
         return ERROR_INVALID_ARGUMENT;
@@ -730,10 +733,9 @@ fn display_info(output: u64, size: u64) -> u64 {
     if !paging::current_user_range_writable(output, expected) {
         return ERROR_BAD_ADDRESS;
     }
-    let info = match crate::display::info() {
-        Ok(info) => info,
-        Err(error) => return map_display_error(error),
-    };
+    if !scheduler::display_syscall_allowed() {
+        return ERROR_PERMISSION_DENIED;
+    }
     unsafe {
         core::ptr::write_unaligned(output as *mut crate::display::DisplayInfo, info);
     }
