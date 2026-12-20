@@ -111,6 +111,18 @@ fn send_ack(process_id: u64, id: WindowId, sequence: u64) -> i64 {
     ipc_send(process_id, message_bytes(&ack))
 }
 
+fn flush_pending_frame_acks(
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+) {
+    for slot in clients.iter_mut() {
+        let Some(client) = slot.as_mut() else { continue; };
+        let Some(sequence) = client.pending_frame_ack else { continue; };
+        if send_ack(client.process_id, client.id, sequence) >= 0 {
+            client.pending_frame_ack = None;
+        }
+    }
+}
+
 fn send_close_request(client: ClientWindow) {
     let mut request = WindowMessage::empty(WindowMessageKind::Close);
     request.window_id = client.id.raw();
@@ -925,6 +937,7 @@ fn run() -> i64 {
                 return exit_status;
             }
         }
+        flush_pending_frame_acks(&mut clients);
     }
 }
 
