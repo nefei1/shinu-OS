@@ -657,18 +657,17 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::SetTitle as u16 {
-        const TITLE_CHUNK_BYTES: usize = 30;
         let title_length = message.payload[0] as usize;
         let offset = message.payload[1] as usize;
         if title_length == 0
             || title_length > shinu_userland::window_abi::MAX_TITLE_BYTES
             || offset >= title_length
-            || offset % TITLE_CHUNK_BYTES != 0
+            || offset % shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES != 0
             || message.sequence == 0
         {
             return false;
         }
-        let chunk_length = (title_length - offset).min(TITLE_CHUNK_BYTES);
+        let chunk_length = (title_length - offset).min(shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES);
         if message.payload[2 + chunk_length..].iter().any(|byte| *byte != 0) {
             return false;
         }
