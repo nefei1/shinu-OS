@@ -11,7 +11,7 @@ pub const WINDOW_IPC_LIMIT: usize = 64;
 pub const MAX_WINDOWS_PER_SESSION: usize = 4;
 pub const MAX_WINDOW_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_SESSION_WINDOW_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_TITLE_BYTES: usize = 48;
+pub const MAX_TITLE_BYTES: usize = 64;
 pub const MIN_WINDOW_WIDTH: u32 = 96;
 pub const MIN_WINDOW_HEIGHT: u32 = 64;
 
@@ -267,6 +267,8 @@ mod tests {
     #[test]
     fn titles_and_session_quota_are_bounded() {
         assert!(title_valid(b"Terminal"));
+        assert!(title_valid(&[b'a'; MAX_TITLE_BYTES]));
+        assert!(!title_valid(&[b'a'; MAX_TITLE_BYTES + 1]));
         assert!(!title_valid(b""));
         assert!(!title_valid(b"bad\0title"));
         assert!(!title_valid(&[0xFF]));

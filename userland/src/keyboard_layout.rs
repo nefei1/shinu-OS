@@ -67,7 +67,7 @@ pub fn translate(layout: KeyboardLayout, key: Key, modifiers: u8) -> Option<char
         Key::Enter | Key::KeypadEnter => '\n',
         Key::Backspace => '\u{8}',
         Key::LeftBracket => if layout == KeyboardLayout::Us { if shift { '{' } else { '[' } } else { letter('х', 'Х', modifiers) },
-        Key::RightBracket => if layout == KeyboardLayout::Us { if shift { '}' } else { ']' } else { letter('ъ', 'Ъ', modifiers) },
+        Key::RightBracket => if layout == KeyboardLayout::Us { if shift { '}' } else { ']' } } else { letter('ъ', 'Ъ', modifiers) },
         Key::Semicolon => if layout == KeyboardLayout::Us { if shift { ':' } else { ';' } } else { letter('ж', 'Ж', modifiers) },
         Key::Apostrophe => if layout == KeyboardLayout::Us { if shift { '"' } else { '\'' } } else { letter('э', 'Э', modifiers) },
         Key::Grave => if layout == KeyboardLayout::Us { if shift { '~' } else { '`' } } else { letter('ё', 'Ё', modifiers) },

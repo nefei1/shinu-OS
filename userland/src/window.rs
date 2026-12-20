@@ -174,6 +174,35 @@ impl WindowManager {
         Ok(self.slot(id)?.owner_pid)
     }
 
+    fn authorize_owner(&self, id: WindowId, sender_pid: u64) -> Result<(), i64> {
+        if sender_pid == 0 || self.slot(id)?.owner_pid != sender_pid {
+            return Err(-13);
+        }
+        Ok(())
+    }
+
+    pub fn set_title_for_process(&mut self, sender_pid: u64, id: WindowId, title: &[u8]) -> Result<(), i64> {
+        self.authorize_owner(id, sender_pid)?;
+        self.set_title(id, title)
+    }
+
+    pub fn present_for_process(
+        &mut self,
+        sender_pid: u64,
+        id: WindowId,
+        sequence: u64,
+        pixels: &[u32],
+        damage: (u32, u32, u32, u32),
+    ) -> Result<(), i64> {
+        self.authorize_owner(id, sender_pid)?;
+        self.present_damage(id, sequence, pixels, damage)
+    }
+
+    pub fn close_owned(&mut self, sender_pid: u64, id: WindowId) -> Result<(), i64> {
+        self.authorize_owner(id, sender_pid)?;
+        self.close(id)
+    }
+
     /// Removes every window belonging to a process. This is idempotent and
     /// makes process-exit cleanup independent of client cooperation.
     pub fn close_process(&mut self, owner_pid: u64) -> Result<usize, i64> {
@@ -601,6 +630,19 @@ mod tests {
         assert_eq!(new, rect(0, 0, 640, 480));
         assert_eq!(manager.slot(id).unwrap().rect, new);
         assert_eq!(manager.resize_clamped(id, 0, 10, 640, 480), Err(-22));
+    }
+
+    #[test]
+    fn foreign_process_cannot_mutate_or_close_an_owned_window() {
+        let mut manager = WindowManager::new();
+        let id = manager.create_for_process(100, rect(0, 0, 100, 80), b"Owner").unwrap();
+        let frame = alloc::vec![0x0012_3456; 100 * 80];
+        assert_eq!(manager.present_for_process(101, id, 1, &frame, (0, 0, 100, 80)), Err(-13));
+        assert_eq!(manager.set_title_for_process(101, id, b"Intruder"), Err(-13));
+        assert_eq!(manager.close_owned(101, id), Err(-13));
+        assert_eq!(manager.title(id), Ok("Owner"));
+        assert_eq!(manager.frame_sequence(id), Ok(0));
+        assert_eq!(manager.window_count(), 1);
     }
 
 }

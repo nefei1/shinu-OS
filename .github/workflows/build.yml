@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - input-event-service-design
+      - window-system-compositor
   pull_request:
     # Validate completed PR revisions on open and every subsequent update.
     types: [opened, reopened, ready_for_review, synchronize]
@@ -200,7 +201,9 @@ jobs:
             src/virtio_lifecycle.rs tools/virtio-lifecycle-tests/src/lib.rs \
             abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \
             tools/process-abi-tests/src/lib.rs \
-            tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
+            tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs \
+            abi/window.rs userland/src/window.rs userland/src/keyboard_layout.rs userland/src/terminal.rs \
+            tools/window-tests/src/lib.rs
 
       - name: Test SMP topology validation and AP lifecycle transitions
         run: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml

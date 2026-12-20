@@ -739,7 +739,7 @@ mod extended_terminal_tests {
         assert_eq!(scrollback.view_offset(), 25);
         scrollback.page_down(10);
         assert_eq!(scrollback.view_offset(), 15);
-        assert_eq!(scrollback.line_from_bottom(0).unwrap()[..7].iter().map(|cell| cell.character).collect::<alloc::string::String>(), "line-2002");
+        assert_eq!(scrollback.line_from_bottom(0).unwrap().iter().map(|cell| cell.character).collect::<alloc::string::String>(), "line-2002");
     }
 
     #[test]
