@@ -3938,12 +3938,28 @@ fn display_self_test() -> i64 {
     0
 }
 
+fn input_focus_send_to_parent(parent_pid: u64, message: &[u8]) -> bool {
+    for _ in 0..100 {
+        let result = shinu_userland::ipc_send(parent_pid, message);
+        if result == message.len() as i64 {
+            return true;
+        }
+        if result != -13 && result != -11 {
+            return false;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return false;
+        }
+    }
+    false
+}
+
 fn input_focus_child_one(parent_pid: u64) -> i64 {
     use shinu_userland::input::{
         self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_PRESSED,
     };
     if shinu_userland::ipc_allow(parent_pid) != 0
-        || shinu_userland::ipc_send(parent_pid, b"ready") != 5
+        || !input_focus_send_to_parent(parent_pid, b"ready")
     {
         return 300;
     }
@@ -3994,7 +4010,7 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
         return 311;
     }
     if input::read_event(true) != Err(-13)
-        || shinu_userland::ipc_send(parent_pid, b"denied") != 6
+        || !input_focus_send_to_parent(parent_pid, b"denied")
     {
         return 312;
     }
@@ -4068,6 +4084,13 @@ fn run_input_focus_switch_self_test() -> bool {
     if child_one <= 0 { return false; }
     let child_two = shinu_userland::spawn(b"/bin/test.elf", &child_two_arguments);
     if child_two <= 0 { return false; }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILDREN_SPAWNED\n");
+    if shinu_userland::ipc_allow(child_one as u64) != 0
+        || shinu_userland::ipc_allow(child_two as u64) != 0
+    {
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILDREN_ALLOWED\n");
     let mut child_one_ready = false;
     let mut child_two_denied = false;
     for _ in 0..2 {
@@ -4084,8 +4107,11 @@ fn run_input_focus_switch_self_test() -> bool {
             return false;
         }
     }
-    if !child_one_ready || !child_two_denied
-        || shinu_userland::input::set_focus(child_one as u64) != 0
+    if !child_one_ready || !child_two_denied {
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILDREN_INITIAL_MESSAGES\n");
+    if shinu_userland::input::set_focus(child_one as u64) != 0
         || shinu_userland::ipc_send(child_one as u64, b"g") != 1
     {
         return false;
