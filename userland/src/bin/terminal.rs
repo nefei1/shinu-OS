@@ -1330,6 +1330,13 @@ fn run(server_pid: u64) -> i64 {
                                     .div_ceil(6)
                                     .min(TERMINAL_COLUMNS_MAX),
                             );
+                            let visible_rows = (height as usize)
+                                .saturating_sub(78)
+                                .div_ceil(10)
+                                .min(TERMINAL_ROWS_MAX)
+                                .max(1);
+                            screen.set_rows(visible_rows);
+                            scrollback.set_viewport_rows(visible_rows);
                             render(
                                 &mut canvas,
                                 &scrollback,
