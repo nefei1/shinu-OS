@@ -1,6 +1,4 @@
-use core::{
-    cell::UnsafeCell,
-};
+use core::cell::UnsafeCell;
 
 #[path = "../abi/tty_history.rs"]
 mod history;
