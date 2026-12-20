@@ -919,6 +919,7 @@ pub struct ClipboardBroker {
     session_id: u64,
     owner_process: u64,
     generation: u64,
+    expires_at_millis: u64,
     bytes: alloc::vec::Vec<u8>,
 }
 
@@ -935,6 +936,7 @@ impl ClipboardBroker {
             session_id,
             owner_process,
             generation: 1,
+            expires_at_millis: 0,
             bytes,
         })
     }
@@ -959,8 +961,22 @@ impl ClipboardBroker {
         let next = self.generation.checked_add(1).ok_or(-75i64)?;
         self.bytes.clear();
         self.bytes.extend_from_slice(text);
+        self.expires_at_millis = u64::MAX;
         self.generation = next;
         Ok(next)
+    }
+
+    pub fn set_expiring(
+        &mut self,
+        session_id: u64,
+        caller: u64,
+        text: &[u8],
+        now_millis: u64,
+        ttl_millis: u64,
+    ) -> Result<u64, i64> {
+        let generation = self.set(session_id, caller, text)?;
+        self.expires_at_millis = now_millis.saturating_add(ttl_millis);
+        Ok(generation)
     }
 
     pub fn get(&self, session_id: u64) -> Result<(u64, &[u8]), i64> {
@@ -970,11 +986,27 @@ impl ClipboardBroker {
         Ok((self.generation, &self.bytes))
     }
 
+    pub fn get_at(&mut self, session_id: u64, now_millis: u64) -> Result<(u64, &[u8]), i64> {
+        if session_id != self.session_id {
+            return Err(-13);
+        }
+        if !self.bytes.is_empty()
+            && self.expires_at_millis != u64::MAX
+            && now_millis >= self.expires_at_millis
+        {
+            self.bytes.clear();
+            self.expires_at_millis = 0;
+            self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
+        }
+        Ok((self.generation, &self.bytes))
+    }
+
     pub fn clear(&mut self, session_id: u64, caller: u64) -> Result<(), i64> {
         if session_id != self.session_id || caller != self.owner_process {
             return Err(-13);
         }
         self.bytes.clear();
+        self.expires_at_millis = 0;
         self.generation = self.generation.checked_add(1).ok_or(-75i64)?;
         Ok(())
     }
