@@ -13,7 +13,7 @@ use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
-    ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_unmap, uptime_millis,
+    ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap, uptime_millis,
     wait, wait_any, wait_nonblocking, write_all,
 };
 
