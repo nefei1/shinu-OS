@@ -6,7 +6,7 @@ use core::slice;
 use shinu_userland::graphics::Surface;
 use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::input::{
-    self, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED,
+    self, InputEvent, InputKeyCode, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED,
     INPUT_EVENT_RELEASED, INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT,
 };
 use shinu_userland::{
@@ -378,6 +378,28 @@ fn handle_message(
     false
 }
 
+fn forward_pointer_event(
+    manager: &WindowManager,
+    clients: &[Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    id: WindowId,
+    mut event: InputEvent,
+) {
+    let Ok(owner) = manager.owner(id) else { return; };
+    let Ok(rect) = manager.rect(id) else { return; };
+    event.pointer_x = event.pointer_x.saturating_sub(rect.x);
+    event.pointer_y = event.pointer_y.saturating_sub(rect.y.saturating_add(22));
+    if client_index(clients, owner, id.raw()).is_none() {
+        return;
+    }
+    let bytes = unsafe {
+        slice::from_raw_parts(
+            &event as *const InputEvent as *const u8,
+            core::mem::size_of::<InputEvent>(),
+        )
+    };
+    let _ = ipc_send(owner, bytes);
+}
+
 fn send_resize_request(
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     id: WindowId,
@@ -493,6 +515,7 @@ fn run() -> i64 {
     let mut clients = [None; shinu_userland::window::MAX_WINDOWS_PER_SESSION];
     let mut drag: Option<(WindowId, i32, i32)> = None;
     let mut resize_drag: Option<(WindowId, i32, i32)> = None;
+    let mut pointer_capture: Option<WindowId> = None;
     let mut resize_target: Option<(WindowId, u32, u32)> = None;
     let mut exit_status = 0i64;
 
@@ -550,6 +573,9 @@ fn run() -> i64 {
                 if event.kind == INPUT_EVENT_POINTER {
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 {
+                        if let Some(id) = pointer_capture.take() {
+                            forward_pointer_event(&manager, &clients, id, event);
+                        }
                         if let Some((id, width, height)) = resize_target.take() {
                             send_resize_request(&mut clients, id, width, height);
                         }
@@ -569,6 +595,7 @@ fn run() -> i64 {
                                         .saturating_add(rect.width as i32)
                                         .saturating_sub(16);
                                     let resize_top = rect.y
+                                        .saturating_add(22)
                                         .saturating_add(rect.height as i32)
                                         .saturating_sub(16);
                                     if event.pointer_y < title_bottom && event.pointer_x >= close_left {
@@ -579,9 +606,11 @@ fn run() -> i64 {
                                         }
                                         drag = None;
                                         resize_drag = None;
+                                        pointer_capture = None;
                                     } else if event.pointer_x >= resize_left && event.pointer_y >= resize_top {
                                         resize_drag = Some((id, rect.x, rect.y));
                                         drag = None;
+                                        pointer_capture = None;
                                     } else if event.pointer_y < title_bottom {
                                         drag = Some((
                                             id,
@@ -589,6 +618,10 @@ fn run() -> i64 {
                                             rect.y.saturating_sub(event.pointer_y),
                                         ));
                                         resize_drag = None;
+                                        pointer_capture = None;
+                                    } else {
+                                        pointer_capture = Some(id);
+                                        forward_pointer_event(&manager, &clients, id, event);
                                     }
                                 }
                                 send_focus_notifications(&clients, manager.focused());
@@ -598,7 +631,7 @@ fn run() -> i64 {
                     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
                         if let Some((id, origin_x, origin_y)) = resize_drag {
                             let max_width = info.width.saturating_sub(origin_x.max(0) as u32);
-                            let max_height = info.height.saturating_sub(origin_y.max(0) as u32);
+                            let max_height = info.height.saturating_sub(origin_y.max(0) as u32).saturating_sub(22);
                             let width = event.pointer_x.saturating_sub(origin_x).max(0) as u32;
                             let height = event.pointer_y.saturating_sub(origin_y).max(0) as u32;
                             let width = width.clamp(
@@ -616,8 +649,10 @@ fn run() -> i64 {
                                 event.pointer_x.saturating_add(offset_x),
                                 event.pointer_y.saturating_add(offset_y),
                                 info.width,
-                                info.height,
+                                info.height.saturating_sub(22),
                             );
+                        } else if let Some(id) = pointer_capture {
+                            forward_pointer_event(&manager, &clients, id, event);
                         }
                         let _ = render(&manager, &mut surface, cursor);
                     } else {
