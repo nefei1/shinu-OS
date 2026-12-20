@@ -994,15 +994,6 @@ fn run() -> i64 {
                         continue;
                     }
                     if let Some(id) = manager.focused() {
-                            if let Some(slot) = client_index(&clients, manager.owner(id).unwrap_or(0), id.raw()) {
-                                if let Some(client) = clients[slot] {
-                                    send_close_request(client);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(id) = manager.focused() {
                         if let Ok(owner) = manager.owner(id) {
                             if let Some(slot) = client_index(&clients, owner, id.raw()) {
                                 if let Some(client) = clients[slot].as_mut() {
