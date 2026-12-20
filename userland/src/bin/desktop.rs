@@ -358,7 +358,11 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::Create as u16 {
-        if sender == 0 || message.sequence == 0 || message.generation == 0 {
+        if sender == 0 || message.sequence == 0 {
+            return false;
+        }
+        if message.generation == 0 {
+            let _ = shm_close(message.sequence);
             return false;
         }
         if clients
