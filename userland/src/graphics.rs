@@ -54,7 +54,7 @@ impl Canvas {
 
     /// Restricts subsequent drawing operations to one canvas-local rectangle.
     /// The clip is intersected with the canvas and is allocation-free.
-    pub(crate) fn set_clip_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+    pub fn set_clip_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
         let left = (x as i64).max(0).min(self.width as i64);
         let top = (y as i64).max(0).min(self.height as i64);
         let right = (x as i64)
@@ -73,7 +73,7 @@ impl Canvas {
         ));
     }
 
-    pub(crate) fn reset_clip(&mut self) {
+    pub fn reset_clip(&mut self) {
         self.clip = None;
     }
 
