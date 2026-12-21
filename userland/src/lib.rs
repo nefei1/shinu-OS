@@ -15,6 +15,8 @@ mod directory_abi;
 mod open_handle_abi;
 #[path = "../../abi/user_mapping.rs"]
 mod user_mapping_abi;
+#[path = "../../abi/user_file.rs"]
+mod user_file_abi;
 #[path = "../../abi/pipe.rs"]
 mod pipe_abi;
 #[path = "../../abi/process.rs"]
@@ -60,6 +62,7 @@ pub use open_handle_abi::{
     OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
     KIND_CWD, KIND_DIRECTORY, KIND_FILE, MAX_RECORDS as MAX_OPEN_HANDLE_RESULTS,
 };
+pub use user_file_abi::MAX_USER_FILE_DESCRIPTORS;
 
 use core::arch::{asm, global_asm};
 use core::{alloc::Layout, panic::PanicInfo, ptr::NonNull};
