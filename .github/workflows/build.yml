@@ -1765,18 +1765,28 @@ jobs:
 
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
-              failure_offset = len(elf_code)
-              for branch_offset in failure_branches:
+              # Route each failed assertion through a tiny stage-tagged trampoline.
+              # The common handler keeps the failure marker but exits with the
+              # assertion index so QEMU logs identify the first broken invariant.
+              failure_jump_immediates = []
+              for failure_stage, branch_offset in enumerate(failure_branches, 1):
+                  trampoline_offset = len(elf_code)
                   struct.pack_into(
                       "<i", elf_code, branch_offset + 2,
-                      failure_offset - (branch_offset + 6)
+                      trampoline_offset - (branch_offset + 6)
                   )
+                  elf_code += b"\x48\xC7\xC3" + struct.pack("<I", failure_stage)
+                  failure_jump_immediates.append(len(elf_code) + 1)
+                  elf_code += b"\xE9\x00\x00\x00\x00"
+              failure_offset = len(elf_code)
+              for immediate in failure_jump_immediates:
+                  struct.pack_into("<i", elf_code, immediate, failure_offset - (immediate + 4))
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write fixture failure marker
               child_failure_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_failure_message))
               elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")       # exit(42) if BSS is dirty
+              elf_code += bytes.fromhex("48 89 DF")                   # exit with failed assertion index
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
               # The PT_LOAD maps file offset 0x1000 at virtual address 0x00400000.
