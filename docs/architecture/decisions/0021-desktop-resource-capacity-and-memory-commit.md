@@ -30,9 +30,9 @@ Adopt the resource profile in Brief 033 Section 4.8:
 
 | Resource | Per-process / per-object limit | System / session limit |
 |---|---:|---:|
-| User heap commitment | 512 MiB per process | 8 GiB aggregate |
+| User heap commitment | 2 GiB per process | 16 GiB aggregate |
 | Private anonymous mappings | 512 MiB per process; 128 mapping descriptors | 8 GiB aggregate |
-| Combined dynamic user commitment | — | 20 GiB (heap + mappings + shared memory) |
+| Combined dynamic user commitment | — | 28 GiB (heap + mappings + shared memory) |
 | Shared-memory object | 256 MiB | 4 GiB aggregate across 16 objects |
 | Shared virtual arena | 4 GiB virtual range | Per process |
 | Private mapping arena | 32 TiB virtual range | Per process |
@@ -47,9 +47,9 @@ Adopt the resource profile in Brief 033 Section 4.8:
 The system has no swap or page-out mechanism. Consequently:
 - These numbers are hard safety ceilings, not guarantees that every process can commit the maximum at once.
 - Physical page allocation is authoritative. If the free-page allocator cannot satisfy a request, the syscall or process creation must return a defined failure and leave accounting unchanged.
-- Do not reserve the maximum heap, mapping, shared-memory, window, or display budgets during boot or process startup.
+- Do not reserve the maximum 2 GiB heap, 512 MiB mapping, 4 GiB shared-memory, window, or display budgets during boot or process startup.
 - The 8 MiB initial stack is an eager commitment in the present implementation. This is an explicit cost of process creation; do not silently convert the stack into a virtual-only promise without implementing and testing demand growth.
-- The 20 GiB aggregate ceiling is a defensive ceiling above the individual 8 GiB heap, 8 GiB anonymous-mapping, and 4 GiB shared-memory category ceilings. It does not allocate or reserve 20 GiB.
+- The 28 GiB aggregate ceiling is a defensive ceiling above the individual 16 GiB heap, 8 GiB anonymous-mapping, and 4 GiB shared-memory category ceilings. It does not allocate or reserve 28 GiB.
 
 The 32 TiB private mapping arena is a virtual reservation inside the current 47-bit user canonical range. It is not a 32 TiB physical-memory commitment. The shared arena is separate and remains below the mapping arena. Heap and private-map page-owner metadata remain bounded by the maximum process/task table sizes; changing the limits must include the resulting kernel static-memory footprint in review.
 
