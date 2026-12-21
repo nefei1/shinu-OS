@@ -122,7 +122,12 @@ impl DesktopOutput {
                 index += 1;
             }
         }
-        Ok(Self { tiles, width: info.width, height: info.height, last_cursor: None })
+        Ok(Self {
+            tiles,
+            width: info.width,
+            height: info.height,
+            last_cursor: None,
+        })
     }
 }
 
@@ -363,12 +368,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     for tile in output.tiles.iter_mut().flatten() {
         let origin_x = tile.origin_x as i32;
         let origin_y = tile.origin_y as i32;
-        let Some(clipped) = manager.composite_region_damage(
-            tile.surface.canvas_mut(),
-            origin_x,
-            origin_y,
-            damage,
-        ) else {
+        let Some(clipped) =
+            manager.composite_region_damage(tile.surface.canvas_mut(), origin_x, origin_y, damage)
+        else {
             continue;
         };
 
