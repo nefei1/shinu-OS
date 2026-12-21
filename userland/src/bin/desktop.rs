@@ -1227,12 +1227,37 @@ fn run() -> i64 {
                         }
                         continue;
                     }
+                    #[cfg(feature = "qemu-self-test")]
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.key_code == InputKeyCode::Tab as u16
+                    {
+                        let _ = write_all(STDERR, b"SHINU_DESK03_TAB_KEY_RECEIVED\n");
+                    }
                     if event.flags & INPUT_EVENT_PRESSED != 0
                         && event.modifiers & INPUT_MODIFIER_ALT != 0
                         && event.key_code == InputKeyCode::Tab as u16
                     {
                         let _ = manager.cycle_focus();
+                        #[cfg(feature = "qemu-self-test")]
+                        if manager.focused().and_then(|id| manager.owner(id).ok()) == Some(demo_pid) {
+                            let _ = write_all(STDERR, b"SHINU_DESK03_DEMO_FOCUS_SELECTED\n");
+                        }
                         send_focus_notifications(&manager, &mut clients, manager.focused());
+                        #[cfg(feature = "qemu-self-test")]
+                        if let Some(id) = manager.focused().filter(|id| {
+                            manager.owner(*id).ok() == Some(demo_pid)
+                        }) {
+                            if let Some(slot) = client_index(&clients, demo_pid, id.raw()) {
+                                let marker = if clients[slot]
+                                    .is_some_and(|client| client.input_overflow)
+                                {
+                                    b"SHINU_DESK03_DEMO_FOCUS_SNAPSHOT_FAILED\n" as &[u8]
+                                } else {
+                                    b"SHINU_DESK03_DEMO_FOCUS_SNAPSHOT_SENT\n" as &[u8]
+                                };
+                                let _ = write_all(STDERR, marker);
+                            }
+                        }
                         let _ = render(&manager, &mut surface, cursor);
                         continue;
                     }
