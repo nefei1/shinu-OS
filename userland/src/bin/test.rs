@@ -971,8 +971,12 @@ fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
 }
 
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
-    if !run_ipc_slot_reuse_self_test(parent_argument)
-        || !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
+    if !run_ipc_slot_reuse_self_test(parent_argument) {
+        let _ = write_all(STDERR, b"SHINU_IPC_SLOT_REUSE_FAILED\\n");
+        return false;
+    }
+    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\\0") {
+        let _ = write_all(STDERR, b"SHINU_IPC_REVOKE_PARENT_FAILED\\n");
         return false;
     }
     let server_arguments = [
@@ -3106,7 +3110,7 @@ fn temporary_descriptor_capacity_self_test() -> i64 {
         return 250;
     }
 
-    let mut descriptors = [0u64; 8];
+    let mut descriptors = [0u64; shinu_userland::MAX_OPEN_HANDLE_RESULTS];
     for descriptor in &mut descriptors {
         let opened = shinu_userland::open(fixture_path, shinu_userland::OPEN_READ);
         if opened < 3 {
