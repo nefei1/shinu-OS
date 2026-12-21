@@ -20,6 +20,8 @@ mod shared_memory_abi;
 mod temporary_file_abi;
 #[path = "../abi/user_mapping.rs"]
 mod user_mapping_abi;
+#[path = "../abi/user_file.rs"]
+mod user_file_abi;
 #[path = "../abi/window.rs"]
 mod window_abi;
 
