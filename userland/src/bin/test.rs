@@ -2317,7 +2317,7 @@ fn pipe_resource_self_test() -> i64 {
             return 223;
         }
     };
-    let mut file_descriptors = [0u64; shinu_userland::MAX_OPEN_HANDLE_RESULTS];
+    let mut file_descriptors = [0u64; shinu_userland::MAX_USER_FILE_DESCRIPTORS];
     let mut file_count = 0usize;
     let mut open_error = 0i64;
     for descriptor in &mut file_descriptors {
@@ -3110,7 +3110,7 @@ fn temporary_descriptor_capacity_self_test() -> i64 {
         return 250;
     }
 
-    let mut descriptors = [0u64; shinu_userland::MAX_OPEN_HANDLE_RESULTS];
+    let mut descriptors = [0u64; shinu_userland::MAX_USER_FILE_DESCRIPTORS];
     for descriptor in &mut descriptors {
         let opened = shinu_userland::open(fixture_path, shinu_userland::OPEN_READ);
         if opened < 3 {
