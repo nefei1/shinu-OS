@@ -1343,9 +1343,9 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # The eight process-owned slots are exposed as descriptors 3..10.
+              # The process-owned descriptor table exposes 128 slots (3..130).
               extra_path_immediates = []
-              for expected_descriptor in (4, 5, 6, 7, 8, 9, 10):
+              for expected_descriptor in range(4, 131):
                   elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
                   extra_path_immediates.append(len(elf_code) + 2)
                   elf_code += b"\x48\xBF" + bytes(8)
@@ -1356,7 +1356,7 @@ jobs:
                   failure_branches.append(len(elf_code))
                   elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # A ninth open is rejected without evicting an existing descriptor.
+              # The 129th open is rejected without evicting an existing descriptor.
               elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
               ninth_path_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
@@ -1382,8 +1382,8 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Close all eight descriptors and keep ownership local to the task.
-              for descriptor in (3, 4, 5, 6, 7, 8, 9, 10):
+              # Close all 128 descriptors and keep ownership local to the task.
+              for descriptor in range(3, 131):
                   elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")
                   elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
                   elf_code += b"\xCD\x80"
