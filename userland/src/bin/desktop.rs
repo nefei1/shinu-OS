@@ -493,8 +493,14 @@ fn handle_message(
                 return false;
             }
         };
-        let focus_changed = (manager.focused().is_none() || sender == preferred_focus_pid)
-            && manager.focus(id).is_ok();
+        // The terminal PID is selected before either client registers. If the
+        // demo wins the startup race, leave focus empty until the preferred
+        // terminal window exists instead of briefly focusing the demo.
+        let focus_changed = if preferred_focus_pid != 0 {
+            sender == preferred_focus_pid && manager.focus(id).is_ok()
+        } else {
+            manager.focused().is_none() && manager.focus(id).is_ok()
+        };
         clients[slot] = Some(ClientWindow {
             process_id: sender,
             id,
@@ -535,6 +541,10 @@ fn handle_message(
         }
         if focus_changed {
             send_focus_notifications(manager, clients, manager.focused());
+        }
+        #[cfg(feature = "qemu-self-test")]
+        if sender != preferred_focus_pid && preferred_focus_pid != 0 {
+            let _ = write_all(STDERR, b"SHINU_DESK03_DEMO_INITIAL_FOCUS_DENIED_OK\n");
         }
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
