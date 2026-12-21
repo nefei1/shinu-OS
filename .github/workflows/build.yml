@@ -1352,7 +1352,7 @@ jobs:
                   elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
                   elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
                   elf_code += b"\xCD\x80"
-                  elf_code += bytes.fromhex("48 83 F8") + bytes((expected_descriptor,))
+                  elf_code += b"\\x48\\x3D" + struct.pack("<I", expected_descriptor)
                   failure_branches.append(len(elf_code))
                   elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
