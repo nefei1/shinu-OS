@@ -140,12 +140,7 @@ fn send_ack(process_id: u64, id: WindowId, sequence: u64) -> i64 {
     ipc_send(process_id, message_bytes(&ack))
 }
 
-fn flush_pending_client_replies(client: &mut ClientWindow) {
-    if let Some(sequence) = client.pending_frame_ack {
-        if send_ack(client.process_id, client.id, sequence) >= 0 {
-            client.pending_frame_ack = None;
-        }
-    }
+fn flush_pending_non_frame_replies(client: &mut ClientWindow) {
     if let Some(reply) = client.pending_clipboard_reply {
         if ipc_send(client.process_id, message_bytes(&reply.message)) >= 0 {
             if let Some(handle) = reply.close_handle {
@@ -159,6 +154,15 @@ fn flush_pending_client_replies(client: &mut ClientWindow) {
             client.pending_close_request = None;
         }
     }
+}
+
+fn flush_pending_client_replies(client: &mut ClientWindow) {
+    if let Some(sequence) = client.pending_frame_ack {
+        if send_ack(client.process_id, client.id, sequence) >= 0 {
+            client.pending_frame_ack = None;
+        }
+    }
+    flush_pending_non_frame_replies(client);
 }
 
 fn send_or_queue_client_reply(
@@ -177,8 +181,21 @@ fn send_or_queue_client_reply(
 }
 
 fn flush_pending_frame_acks(
+    manager: &WindowManager,
+    surface: &mut DesktopOutput,
+    cursor: (i32, i32),
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
 ) {
+    let frame_pending = clients
+        .iter()
+        .flatten()
+        .any(|client| client.pending_frame_ack.is_some());
+    if frame_pending && !render(manager, surface, cursor) {
+        for client in clients.iter_mut().flatten() {
+            flush_pending_non_frame_replies(client);
+        }
+        return;
+    }
     for client in clients.iter_mut().flatten() {
         flush_pending_client_replies(client);
     }
@@ -461,13 +478,16 @@ fn handle_message(
             pending_title_received: 0,
             pending_title: [0; shinu_userland::window_abi::MAX_TITLE_BYTES],
         });
+        if !render(manager, surface, cursor) {
+            return false;
+        }
         send_focus_notifications(manager, clients, manager.focused());
         if send_ack(sender, id, 0) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
         }
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
-        return render(manager, surface, cursor);
+        return true;
     }
 
     let Some(slot) = client_index(clients, sender, message.window_id) else {
@@ -486,6 +506,12 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::FrameAckPoll as u16 {
+        if clients[slot].is_some_and(|client| client.pending_frame_ack.is_some())
+            && !render(manager, surface, cursor)
+        {
+            flush_pending_non_frame_replies(clients[slot].as_mut().unwrap());
+            return false;
+        }
         let close_pending = {
             let client = clients[slot].as_mut().unwrap();
             flush_pending_client_replies(client);
@@ -566,10 +592,12 @@ fn handle_message(
         }
         let current = clients[slot].as_mut().unwrap();
         current.last_sequence = message.sequence;
-        if send_ack(sender, active.id, message.sequence) < 0 {
-            current.pending_frame_ack = Some(message.sequence);
+        current.pending_frame_ack = Some(message.sequence);
+        if !render(manager, surface, cursor) {
+            return false;
         }
-        return render(manager, surface, cursor);
+        flush_pending_client_replies(current);
+        return true;
     }
 
     if message.kind == WindowMessageKind::ResizeAck as u16 {
@@ -1085,8 +1113,8 @@ fn run() -> i64 {
                                         forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
-                                send_focus_notifications(&manager, &mut clients, manager.focused());
                                 let _ = render(&manager, &mut surface, cursor);
+                                send_focus_notifications(&manager, &mut clients, manager.focused());
                             }
                         }
                     } else if event.flags & INPUT_EVENT_PRESSED != 0
@@ -1101,12 +1129,12 @@ fn run() -> i64 {
                                     drag = None;
                                     resize_drag = None;
                                     forward_pointer_event(&manager, &mut clients, id, event);
+                                    let _ = render(&manager, &mut surface, cursor);
                                     send_focus_notifications(
                                         &manager,
                                         &mut clients,
                                         manager.focused(),
                                     );
-                                    let _ = render(&manager, &mut surface, cursor);
                                 }
                             }
                         }
@@ -1238,12 +1266,13 @@ fn run() -> i64 {
                         && event.key_code == InputKeyCode::Tab as u16
                     {
                         let _ = manager.cycle_focus();
+                        let _ = render(&manager, &mut surface, cursor);
+                        send_focus_notifications(&manager, &mut clients, manager.focused());
                         #[cfg(feature = "qemu-self-test")]
                         if manager.focused().and_then(|id| manager.owner(id).ok()) == Some(demo_pid)
                         {
                             let _ = write_all(STDERR, b"SHINU_DESK03_DEMO_FOCUS_SELECTED\n");
                         }
-                        send_focus_notifications(&manager, &mut clients, manager.focused());
                         #[cfg(feature = "qemu-self-test")]
                         if let Some(id) = manager
                             .focused()
@@ -1259,7 +1288,6 @@ fn run() -> i64 {
                                 let _ = write_all(STDERR, marker);
                             }
                         }
-                        let _ = render(&manager, &mut surface, cursor);
                         continue;
                     }
                     if let Some(id) = manager.focused() {
@@ -1305,7 +1333,7 @@ fn run() -> i64 {
                 return exit_status;
             }
         }
-        flush_pending_frame_acks(&mut clients);
+        flush_pending_frame_acks(&manager, &mut surface, cursor, &mut clients);
     }
 }
 
