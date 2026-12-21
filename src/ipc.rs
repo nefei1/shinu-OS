@@ -1,5 +1,5 @@
 /// Fixed-size, allocation-free message passing for isolated user processes.
-pub const MAILBOX_CAPACITY: usize = 16;
+pub const MAILBOX_CAPACITY: usize = 64;
 pub const MAX_MESSAGE_LENGTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
