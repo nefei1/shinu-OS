@@ -675,6 +675,16 @@ impl DmaRegion {
             release_pages();
             return Err(VirtioBlockError::DmaUnavailable);
         };
+        let Some(expected_physical_address) =
+            virtual_address.checked_sub(memory::hhdm_offset())
+        else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+        if physical_address != expected_physical_address {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        }
         let Some(length) = (page_count as u64).checked_mul(memory::PAGE_SIZE) else {
             release_pages();
             return Err(VirtioBlockError::DmaUnavailable);
