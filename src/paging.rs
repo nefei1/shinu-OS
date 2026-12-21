@@ -17,17 +17,13 @@ const PAGE_ACCESSED: u64 = 1 << 5;
 const PAGE_DIRTY: u64 = 1 << 6;
 const PAGE_GLOBAL: u64 = 1 << 8;
 const PAGE_NO_EXECUTE: u64 = 1 << 63;
-// A PT_LOAD can touch at most two PML4 slots because the complete image is
-// limited to 44 pages. Each slot needs at most a PDPT, PD, and PT. Reserve
-// another three tables for the independently mapped user stack. The root
-// PML4 is owned separately by AddressSpace.
-// Includes room for the bounded ELF image, private stack, and the complete
-// 128 MiB shared-memory arena (64 page-table leaves plus upper levels).
-// Worst-case leaf-table budget: 44 ELF pages across at most 16 load
-// segments, 64 shared-arena tables, 4 heap tables, 18 anonymous-mapping
-// tables, and one stack table. The segment bound adds at most 48 upper-level
-// tables; the remaining capacity is reserved for shared region boundaries.
-const MAX_ADDRESS_SPACE_TABLES: usize = 256;
+// Page-table ownership must cover the complete DESK-03 virtual-memory policy:
+// 16 GiB heap (8,192 PT leaves), 8 GiB shared arena (4,096), fragmented
+// private mappings (640), plus bounded ELF/stack and upper-level tables.
+// The derived 13,056-table budget is rounded up to 16,384. Tables are still
+// allocated only as pages are committed; this is metadata capacity, not RAM
+// reservation. The root PML4 is owned separately by AddressSpace.
+const MAX_ADDRESS_SPACE_TABLES: usize = 16_384;
 const SHARED_MAPPING_ALIGNMENT: u64 = 2 * 1024 * 1024;
 
 const CR4_LA57: u64 = 1 << 12;

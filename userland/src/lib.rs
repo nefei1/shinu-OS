@@ -221,6 +221,7 @@ pub const fn shm_quota_allows(current_pages: usize, requested_pages: usize) -> b
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
 pub const SHM_RIGHT_GRANT: u64 = 4;
+pub const MAX_USER_MAPPINGS: usize = user_mapping_abi::MAX_MAPPINGS;
 pub use user_mapping_abi::{VM_READ, VM_WRITE};
 
 #[inline(always)]

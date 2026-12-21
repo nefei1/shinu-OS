@@ -545,7 +545,7 @@ fn run_user_mapping_self_test() -> bool {
     }
     let _ = write_all(STDOUT, b"SHINU_VM_REUSE_AND_UNMAP_OK\n");
 
-    let mut descriptors = [None; 16];
+    let mut descriptors = [None; shinu_userland::MAX_USER_MAPPINGS];
     for descriptor in &mut descriptors {
         *descriptor = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
             Ok(base) => Some(base),
@@ -562,15 +562,12 @@ fn run_user_mapping_self_test() -> bool {
     }
 
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_03\n");
-    let maximum = match shinu_userland::vm_map(
-        4 * 1024 * 1024,
+    // The logical per-process ceiling is 1 GiB. Exercise rejection above
+    // that ceiling without attempting to commit the full 1 GiB on small QEMU RAM.
+    if shinu_userland::vm_map(
+        (1usize << 30) + 4096,
         shinu_userland::VM_READ | shinu_userland::VM_WRITE,
-    ) {
-        Ok(base) => base,
-        Err(_) => return false,
-    };
-    if shinu_userland::vm_map(1, shinu_userland::VM_READ) != Err(-12)
-        || shinu_userland::vm_unmap(maximum, 4 * 1024 * 1024) != Ok(())
+    ) != Err(-12)
     {
         return false;
     }
