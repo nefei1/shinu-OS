@@ -217,7 +217,7 @@ mod page_owner_metadata_tests {
 
     #[test]
     fn owner_metadata_reuses_holes_and_trims_only_empty_tail() {
-        let mut owners = vec![Some(1u32), None, Some(3), None, None];
+        let mut owners = alloc::vec![Some(1u32), None, Some(3), None, None];
         trim_empty_owner_slots(&mut owners);
         assert_eq!(owners.len(), 3);
         assert_eq!(owners[0], Some(1));
