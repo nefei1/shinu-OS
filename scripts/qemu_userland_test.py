@@ -1330,6 +1330,30 @@ def main() -> int:
         restored_width, restored_height = capture_screen(stream, restored_screen)
         assert_screen_pixel(restored_screen, restored_width - 16, restored_height - 16, (11, 16, 30))
 
+        # A second launch proves that the previous session released its
+        # exclusive display ownership only after all session descendants exited.
+        server_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SERVER_READY")
+        terminal_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_TERMINAL_READY")
+        session_exit_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SESSION_EXIT_OK")
+        alt_f4_count = args.log.read_text(errors="replace").count("SHINU_DESK03_ALT_F4_CLOSE_OK")
+        shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        type_text(stream, "desktop")
+        press_key(stream, "ret")
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_SERVER_READY", server_ready_count + 1, args.timeout
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_TERMINAL_READY", terminal_ready_count + 1, args.timeout
+        )
+        press_keys(stream, ["alt", "f4"])
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 1, args.timeout
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_SESSION_EXIT_OK", session_exit_count + 1, args.timeout
+        )
+        wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
+
         # Verify detached children survive ordinary shell exit independently
         # of the desktop session, then reap the remaining child from recovery.
         background_count = args.log.read_text(errors="replace").count("background PID:")
