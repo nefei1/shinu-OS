@@ -973,12 +973,12 @@ fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
     if !run_ipc_slot_reuse_self_test(parent_argument) {
         let _ = write_all(STDERR, b"SHINU_IPC_SLOT_REUSE_FAILED\n");
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_01_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_01_FAILED\n");
         return false;
     }
     if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
         let _ = write_all(STDERR, b"SHINU_IPC_REVOKE_PARENT_FAILED\n");
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_02_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_02_FAILED\n");
         return false;
     }
     let server_arguments = [
@@ -988,7 +988,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     ];
     let server_pid = shinu_userland::spawn(b"/bin/test.elf", &server_arguments);
     if server_pid <= 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_03_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_03_FAILED\n");
         return false;
     }
     if shinu_userland::ipc_allow(0) != -22
@@ -999,7 +999,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || shinu_userland::ipc_deny(parent_pid) != -22
         || shinu_userland::ipc_deny(u64::MAX) != -22
         || shinu_userland::ipc_deny(i64::MAX as u64) != 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_04_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_04_FAILED\n");
         return false;
     }
 
@@ -1014,29 +1014,29 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || raw_syscall4(20, ready_address, 0, 0, 1) != -22
         || raw_syscall4(20, ready_address, 65, 0, 1) != -22
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_05_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_05_FAILED\n");
         return false;
     }
 
     let mut too_small = [0u8; 1];
     if shinu_userland::ipc_receive(&mut too_small, None, 0) != -90 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_06_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_06_FAILED\n");
         return false;
     }
     if raw_syscall4(20, ready_address, 8, 0x1000, 0) != -14 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_07_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_07_FAILED\n");
         return false;
     }
     if shinu_userland::ipc_receive(&mut ready, Some(&mut sender), 0) != 8
         || sender != server_pid as u64
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_08_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_08_FAILED\n");
         return false;
     }
     let hold_pid = u64::from_le_bytes(ready);
     if hold_pid == 0 || hold_pid == server_pid as u64
         || shinu_userland::ipc_allow(server_pid as u64) != 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_09_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_09_FAILED\n");
         return false;
     }
     if shinu_userland::ipc_receive(
@@ -1045,7 +1045,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         shinu_userland::IPC_RECEIVE_NONBLOCK,
     ) != -11
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_10_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_10_FAILED\n");
         return false;
     }
 
@@ -1058,22 +1058,22 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || shinu_userland::ipc_send(server_pid as u64, &[]) != -22
         || shinu_userland::ipc_send(server_pid as u64, &[0; 65]) != -22
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_11_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_11_FAILED\n");
         return false;
     }
 
     for index in 0..16u8 {
         if shinu_userland::ipc_send(server_pid as u64, &[index]) != 1 {
-            let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_12_FAILED\\n");
+            let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_12_FAILED\n");
         return false;
         }
     }
     if shinu_userland::ipc_send(server_pid as u64, b"overflow") != -11 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_13_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_13_FAILED\n");
         return false;
     }
     if shinu_userland::ipc_send(hold_pid, b"release") != 7 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_14_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_14_FAILED\n");
         return false;
     }
 
@@ -1082,7 +1082,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || &response != b"queue-ok"
         || sender != server_pid as u64
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_15_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_15_FAILED\n");
         return false;
     }
     if shinu_userland::ipc_receive(
@@ -1091,13 +1091,13 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         shinu_userland::IPC_RECEIVE_NONBLOCK,
     ) != -11
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_16_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_16_FAILED\n");
         return false;
     }
 
     let mut server_status = -1i64;
     if shinu_userland::wait(server_pid as u64, &mut server_status) != 0 || server_status != 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_17_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_17_FAILED\n");
         return false;
     }
     if shinu_userland::ipc_deny(server_pid as u64) != 0
@@ -1105,7 +1105,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || shinu_userland::ipc_send(server_pid as u64, b"x") != -3
         || shinu_userland::ipc_send(hold_pid, b"x") != -3
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_18_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_18_FAILED\n");
         return false;
     }
 
@@ -1116,12 +1116,12 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
     ];
     let sender_pid = shinu_userland::spawn(b"/bin/test.elf", &sender_arguments);
     if sender_pid <= 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_19_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_19_FAILED\n");
         return false;
     }
     let mut sender_status = -1i64;
     if shinu_userland::wait(sender_pid as u64, &mut sender_status) != 0 || sender_status != 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_20_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_20_FAILED\n");
         return false;
     }
     let mut exited_sender_message = [0u8; 13];
@@ -1132,7 +1132,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         || shinu_userland::ipc_allow(sender_pid as u64) != -3
         || shinu_userland::ipc_deny(sender_pid as u64) != 0
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_21_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_21_FAILED\n");
         return false;
     }
     true
@@ -1141,7 +1141,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
 fn run_ipc_self_test() -> bool {
     let parent_pid = shinu_userland::getpid();
     if parent_pid <= 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_OUTER_STAGE_01_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_OUTER_STAGE_01_FAILED\n");
         return false;
     }
     let mut parent_argument = [0u8; 21];
@@ -1154,7 +1154,7 @@ fn run_ipc_self_test() -> bool {
     ];
     let tty_pid = shinu_userland::spawn(b"/bin/test.elf", &tty_arguments);
     if tty_pid <= 0 {
-        let _ = write_all(STDERR, b"SHINU_IPC_OUTER_STAGE_02_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_OUTER_STAGE_02_FAILED\n");
         return false;
     }
     let mut tty_ready = [0u8; 9];
@@ -1163,7 +1163,7 @@ fn run_ipc_self_test() -> bool {
         || &tty_ready != b"tty-ready"
         || tty_sender != tty_pid as u64
     {
-        let _ = write_all(STDERR, b"SHINU_IPC_OUTER_STAGE_03_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_OUTER_STAGE_03_FAILED\n");
         return false;
     }
     let _ = write_all(STDOUT, b"SHINU_IPC_TTY_WAITER_READY\n");
