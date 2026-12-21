@@ -145,13 +145,22 @@ def run_qemu(qemu: str, iso: Path, image: Path, directory: Path, name: str,
     connection = None
     try:
         connection, stream = connect_qmp(qmp, process, debug, min(timeout, 20))
+        seen_counts: dict[str, int] = {}
         for wait_markers, input_text, expected_markers in steps:
-            wait_for_log(log, wait_markers, timeout)
+            previous_wait = {
+                marker: seen_counts.get(marker, 0) for marker in wait_markers
+            }
+            wait_for_log_occurrences(log, wait_markers, previous_wait, timeout)
             before = log.read_text(errors="replace") if log.exists() else ""
+            for marker in wait_markers:
+                seen_counts[marker] = before.count(marker)
             previous_counts = {marker: before.count(marker) for marker in expected_markers}
             type_text(stream, input_text)
             press_key(stream, "ret")
             wait_for_log_occurrences(log, expected_markers, previous_counts, timeout)
+            after = log.read_text(errors="replace") if log.exists() else ""
+            for marker in expected_markers:
+                seen_counts[marker] = after.count(marker)
         return wait_for_log(log, final_markers, timeout)
     finally:
         if connection is not None:
