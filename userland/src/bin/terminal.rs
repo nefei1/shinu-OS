@@ -1100,7 +1100,10 @@ fn run(server_pid: u64) -> i64 {
     );
     screen.initialize(&mut scrollback);
     let mut parser = AnsiParser::new();
-    let mut editor = TerminalEditor::new();
+    let mut editor = match TerminalEditor::new() {
+        Ok(editor) => editor,
+        Err(error) => return error,
+    };
     let mut layout = KeyboardLayout::Us;
     let mut light_palette = false;
     let mut context_menu: Option<(i32, i32)> = None;
