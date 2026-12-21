@@ -972,11 +972,11 @@ fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
 
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
     if !run_ipc_slot_reuse_self_test(parent_argument) {
-        let _ = write_all(STDERR, b"SHINU_IPC_SLOT_REUSE_FAILED\\n");
+        let _ = write_all(STDERR, b"SHINU_IPC_SLOT_REUSE_FAILED\n");
         return false;
     }
-    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\\0") {
-        let _ = write_all(STDERR, b"SHINU_IPC_REVOKE_PARENT_FAILED\\n");
+    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
+        let _ = write_all(STDERR, b"SHINU_IPC_REVOKE_PARENT_FAILED\n");
         return false;
     }
     let server_arguments = [
@@ -1576,25 +1576,25 @@ fn run_smp_ring3_concurrency_self_test(require_full_cpu_coverage: bool) -> bool 
         .iter()
         .take(worker_count)
         .all(|&status| status == -15);
-    if !parent_write_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_PIPE_CLOSE_FAILED\\n"); }
-    if !pipe_read_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_READER_PIPE_CLOSE_FAILED\\n"); }
-    if grants_sent != worker_count { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_HANDLE_GRANTS_FAILED\\n"); }
-    if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\\n"); }
-    if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\\n"); }
-    if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\\n"); }
+    if !parent_write_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_PIPE_CLOSE_FAILED\n"); }
+    if !pipe_read_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_READER_PIPE_CLOSE_FAILED\n"); }
+    if grants_sent != worker_count { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_HANDLE_GRANTS_FAILED\n"); }
+    if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\n"); }
+    if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\n"); }
+    if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\n"); }
     for index in 0..worker_count {
         write_debug_i64(b"SHINU_SMP_DIAG_CHILD_STATUS_", worker_statuses[index]);
     }
     write_debug_i64(b"SHINU_SMP_DIAG_REVOKED_HANDLES_", revoked_handles);
-    if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\\n"); }
-    if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\\n"); }
-    if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\\n"); }
-    if !workers_finished_before_revoke { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_FINISH_TIMEOUT\\n"); }
-    if !cpu_coverage_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CPU_COVERAGE_FAILED\\n"); }
-    if !remote_syscall_started { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REMOTE_SYSCALL_NOT_STARTED\\n"); }
-    if revoked_handles != worker_count as i64 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REVOKED_HANDLE_COUNT_FAILED\\n"); }
-    if unmap_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_UNMAP_FAILED\\n"); }
-    if close_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_CLOSE_FAILED\\n"); }
+    if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\n"); }
+    if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\n"); }
+    if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\n"); }
+    if !workers_finished_before_revoke { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_FINISH_TIMEOUT\n"); }
+    if !cpu_coverage_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CPU_COVERAGE_FAILED\n"); }
+    if !remote_syscall_started { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REMOTE_SYSCALL_NOT_STARTED\n"); }
+    if revoked_handles != worker_count as i64 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REVOKED_HANDLE_COUNT_FAILED\n"); }
+    if unmap_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_UNMAP_FAILED\n"); }
+    if close_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_CLOSE_FAILED\n"); }
 
     let passed = parent_write_closed
         && pipe_read_closed
@@ -2600,7 +2600,7 @@ fn process_supervision_abi_selftest() -> bool {
     let mut misaligned = AlignedBuffer([0u8; 281]);
     let misaligned_address = misaligned.0.as_mut_ptr() as u64 + 1;
     if misaligned_address & 7 == 0 {
-        let _ = write_all(STDERR, b"SHINU_PROCESS_ABI_SELFTEST_POINTER_ALIGNED\\n");
+        let _ = write_all(STDERR, b"SHINU_PROCESS_ABI_SELFTEST_POINTER_ALIGNED\n");
         return fail(3);
     }
     let misaligned_result = raw_syscall4(36, misaligned_address, size as u64, 0, 0);
@@ -2608,11 +2608,11 @@ fn process_supervision_abi_selftest() -> bool {
         let _ = write_all(
             STDERR,
             if misaligned_result == -22 {
-                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_RETURNED_EINVAL\\n"
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_RETURNED_EINVAL\n"
             } else if misaligned_result == 0 {
-                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_ACCEPTED\\n"
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_ACCEPTED\n"
             } else {
-                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_OTHER_ERROR\\n"
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_OTHER_ERROR\n"
             },
         );
         return fail(3);
@@ -4023,7 +4023,7 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
         return 304;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\n");
     if shinu_userland::ipc_send(parent_pid, b"parked") != 6 {
         return 305;
     }
@@ -4060,7 +4060,7 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
         return 313;
     }
     let previous_generation = u64::from_le_bytes(previous_generation);
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\n");
     let event = match input::read_event(false) {
         Ok(event) => event,
         Err(_) => return 314,
@@ -4145,7 +4145,7 @@ fn run_input_focus_switch_self_test() -> bool {
     {
         return input_focus_test_failed(5);
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\n");
 
     let mut child_one_generation = None;
     let mut child_one_parked = false;
@@ -4367,7 +4367,7 @@ fn run_input_service_self_test() -> i64 {
     if input::read_event(true) != Err(-11) {
         return 282;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\n");
 
     let mut shift_pressed = false;
     let mut a_pressed = false;
@@ -4447,7 +4447,7 @@ fn run_input_service_self_test() -> i64 {
         }
     }
 
-    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\n");
     if pointer_expected && !pointer_moved {
         return 287;
     }
@@ -4455,7 +4455,7 @@ fn run_input_service_self_test() -> i64 {
     // Leave the focused process asleep while QMP fills the bounded event
     // queues. The key snapshot must still reflect the final release even if
     // that release itself is dropped from the queue.
-    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\n");
     if shinu_userland::sleep_millis(2_000) < 0 {
         return 288;
     }
@@ -4507,11 +4507,11 @@ fn run_input_service_self_test() -> i64 {
     {
         return 298;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\n");
     if !run_input_focus_switch_self_test() {
         return 299;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_SWITCH_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_SWITCH_OK\n");
     0
 }
 
