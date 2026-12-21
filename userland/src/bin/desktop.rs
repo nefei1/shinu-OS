@@ -374,12 +374,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
 
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
-        tile.surface.canvas_mut().set_clip_rect(
-            local_x,
-            local_y,
-            clipped.width,
-            clipped.height,
-        );
+        tile.surface
+            .canvas_mut()
+            .set_clip_rect(local_x, local_y, clipped.width, clipped.height);
         draw_cursor(
             &mut tile.surface,
             cursor.0.saturating_sub(origin_x),
