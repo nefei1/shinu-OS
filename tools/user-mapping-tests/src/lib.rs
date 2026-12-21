@@ -75,14 +75,14 @@ fn owner_slot_selection_finds_contiguous_free_runs() {
 
 #[test]
 fn process_category_and_aggregate_quotas_enforce_boundaries() {
-    assert_eq!(MAX_MAPPINGS, 16);
-    assert_eq!(MAX_PROCESS_PAGES, 1024);
-    assert_eq!(MAX_MAPPING_PAGE_TABLES, 18);
-    assert_eq!(MAX_GLOBAL_PAGES, 4096);
-    assert_eq!(MAX_GLOBAL_DYNAMIC_PAGES, 16384);
-    let heap_pages = 8 * 1024;
+    assert_eq!(MAX_MAPPINGS, 128);
+    assert_eq!(MAX_PROCESS_PAGES, 131_072);
+    assert_eq!(MAX_MAPPING_PAGE_TABLES, 384);
+    assert_eq!(MAX_GLOBAL_PAGES, 2_097_152);
+    assert_eq!(MAX_GLOBAL_DYNAMIC_PAGES, 5_242_880);
+    let heap_pages = 2_097_152;
     let anonymous_pages = MAX_GLOBAL_PAGES;
-    let shared_pages = 4 * 1024;
+    let shared_pages = 1_048_576;
     let combined_pages = heap_pages + anonymous_pages + shared_pages;
     assert_eq!(combined_pages, MAX_GLOBAL_DYNAMIC_PAGES);
     assert!(aggregate_quota_allows(combined_pages - 1, 1));
@@ -98,10 +98,10 @@ fn process_category_and_aggregate_quotas_enforce_boundaries() {
 
 #[test]
 fn anonymous_arena_and_guards_are_reserved_from_elf_segments() {
-    assert_eq!(USER_MAPPING_ARENA_PAGES, 262_144);
+    assert_eq!(USER_MAPPING_ARENA_PAGES, 8_589_934_592);
     assert_eq!(
         USER_MAPPING_ARENA_END - USER_MAPPING_ARENA_BASE,
-        1024 * 1024 * 1024
+        32 * 1024 * 1024 * 1024 * 1024
     );
     assert!(USER_MAPPING_ARENA_BASE % (2 * 1024 * 1024) == 0);
     assert!(overlaps_reserved(
