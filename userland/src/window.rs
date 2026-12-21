@@ -915,7 +915,7 @@ mod tests {
 
         let mut output = Canvas::new(100, 90, 100 * 90 * 4).unwrap();
         output.clear(0x0000_7744);
-        output.damage = None;
+        output.clear_damage();
         let damage = rect(15, 34, 3, 3);
         assert_eq!(
             manager.composite_region_damage(&mut output, 0, 0, damage),
@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(output.pixel(14, 34), Some(0x0000_7744));
         assert_eq!(output.pixel(15, 33), Some(0x0000_7744));
         assert_eq!(output.pixel(18, 36), Some(0x0000_7744));
-        assert_eq!(output.damage, Some((15, 34, 18, 37)));
+        assert_eq!(output.damage_rect(), Some((15, 34, 18, 37)));
     }
 
     #[test]
