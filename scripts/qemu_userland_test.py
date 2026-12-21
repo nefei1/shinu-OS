@@ -375,7 +375,12 @@ def main() -> int:
         for _ in range(80):
             send_key_event(stream, "f1", True)
             send_key_event(stream, "f1", False)
+        # F12 is a final sentinel after the flood. The guest waits until its
+        # key snapshot observes this press, so the queue cannot be drained
+        # before all overflow-producing events have reached the input service.
+        send_key_event(stream, "f12", True)
         wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
+        send_key_event(stream, "f12", False)
 
         # Two direct-child processes exercise parent-mediated focus transfer. The
         # Intermediate F3 events are queued for child one and must be discarded

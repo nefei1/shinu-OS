@@ -4467,18 +4467,28 @@ fn run_input_service_self_test() -> i64 {
         return 287;
     }
 
-    // Leave the focused process asleep while QMP fills the bounded event
-    // queues. The key snapshot must still reflect the final release even if
-    // that release itself is dropped from the queue.
+    // Keep consuming only the authoritative snapshot while QMP fills the
+    // bounded queue. F12 is a final producer-side sentinel: seeing it down
+    // proves the complete overflow burst has reached the input subsystem.
     let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\n");
-    if shinu_userland::sleep_millis(2_000) < 0 {
-        return 288;
+    let f12_mask = 1u64 << (InputKeyCode::F12 as u16 % 64);
+    let mut overflow_info = None;
+    for _ in 0..100 {
+        let current = match input::info() {
+            Ok(info) => info,
+            Err(_) => return 289,
+        };
+        if current.dropped_events != 0
+            && current.key_down[InputKeyCode::F12 as usize / 64] & f12_mask != 0
+        {
+            overflow_info = Some(current);
+            break;
+        }
+        if shinu_userland::sleep_millis(100) < 0 {
+            return 288;
+        }
     }
-    let overflow_info = match input::info() {
-        Ok(info) => info,
-        Err(_) => return 289,
-    };
-    if overflow_info.dropped_events == 0 {
+    if overflow_info.is_none() {
         return 290;
     }
     if input::read_event(true) != Err(-75) {
@@ -4492,6 +4502,7 @@ fn run_input_service_self_test() -> i64 {
     let f1_mask = 1u64 << (InputKeyCode::F1 as u16 % 64);
     if resynchronized.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
         || resynchronized.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
+        || resynchronized.key_down[InputKeyCode::F12 as usize / 64] & f12_mask == 0
         || resynchronized.modifiers & INPUT_MODIFIER_SHIFT != 0
     {
         return 293;
@@ -4519,6 +4530,7 @@ fn run_input_service_self_test() -> i64 {
     if final_info.dropped_events != 0
         || final_info.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
         || final_info.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
+        || final_info.key_down[InputKeyCode::F12 as usize / 64] & f12_mask == 0
     {
         return 298;
     }
