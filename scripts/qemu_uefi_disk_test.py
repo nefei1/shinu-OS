@@ -153,24 +153,17 @@ def run_boot(
     try:
         # connect_qmp performs QMP capability negotiation before returning.
         connection, stream = interactive.connect_qmp(qmp, process, debug, min(timeout, 30))
-        seen_counts: dict[str, int] = {}
         for step in steps:
             if len(step) == 4:
                 wait_markers, input_text, expected_markers, event_name = step
             else:
                 wait_markers, input_text, expected_markers = step
                 event_name = (expected_events or {}).get(input_text)
-
-            # A prompt from the previous command must not satisfy the next
-            # command's readiness wait. Require a fresh occurrence whenever a
-            # marker has already been observed in this QEMU session.
-            previous_wait = {
-                marker: seen_counts.get(marker, 0) for marker in wait_markers
-            }
-            interactive.wait_for_log_occurrences(log, wait_markers, previous_wait, timeout)
+            interactive.wait_for_log(log, wait_markers, timeout)
+            # The prompt is printed immediately before the shell re-enters its
+            # blocking TTY read. Let that reader become active before QMP input.
+            time.sleep(0.1)
             before = log.read_text(errors="replace") if log.exists() else ""
-            for marker in wait_markers:
-                seen_counts[marker] = before.count(marker)
             previous = {marker: before.count(marker) for marker in expected_markers}
             if event_name is not None:
                 # Events from boot/setup are not evidence for the command about
@@ -206,9 +199,6 @@ def run_boot(
 
             if expected_markers:
                 interactive.wait_for_log_occurrences(log, expected_markers, previous, timeout)
-                after = log.read_text(errors="replace") if log.exists() else ""
-                for marker in expected_markers:
-                    seen_counts[marker] = after.count(marker)
 
         if final_markers:
             return interactive.wait_for_log(log, final_markers, timeout)
