@@ -20,7 +20,7 @@ The desktop must preserve scanout ownership, process isolation, IRQ constraints,
 
 A single userland desktop server owns window policy and software composition: hit-testing, z-order, decorations, per-window focus, pointer capture, cursor drawing, clipboard brokerage, and client lifecycle. It presents composed output through the existing DESK-01 API. The kernel display coordinator remains the sole physical scanout owner and recovery-console compositor. The server never receives a physical framebuffer address, GOP pointer, or writable scanout mapping.
 
-Output surfaces remain within DESK-01 quotas: at most four tiles, each within the existing per-surface limit, and within existing per-process and system-wide committed-storage limits. If the current display mode cannot fit, startup fails cleanly and preserves the recovery console.
+Output surfaces use the revised DESK-03 capacity profile: at most 16 tiles, 256 MiB per surface, 1 GiB per process, and 3 GiB system-wide, with a maximum of 128 system surfaces. The desktop server uses only as many tiles as the active mode requires. If the mode cannot fit, startup fails cleanly and preserves the recovery console.
 
 ### Exclusive display-service capability
 
@@ -32,7 +32,7 @@ Revocation is part of process-context teardown and occurs before ownership trans
 
 The initial session supports at most four application windows and one top-level window per application process. Window IDs are generation-tagged and session-local. Each record includes live owner identity, bounded UTF-8 title, checked outer/client geometry, minimum size, visibility, z-order, focus, shared pixel-buffer registration, and accepted frame sequence.
 
-Pixel storage is capped at 4 MiB per window and 16 MiB per session. Creation and resize are transactional: validate and reserve replacement resources before publishing them. Failure preserves the existing window/frame. Stale generations, foreign senders, malformed requests, and quota violations fail closed.
+Pixel storage is capped at 256 MiB per window and 1 GiB per session, while the initial window count remains four. Creation and resize are transactional: validate and reserve replacement resources before publishing them. Failure preserves the existing window/frame. Stale generations, foreign senders, malformed requests, and quota violations fail closed.
 
 The desktop server supervises its session tree. GUI sessions use an explicit descendant-termination policy separate from ADR 0008's ordinary detach-on-parent-exit behavior. Server teardown cancels session descendants through the existing owner-CPU/deferred-reaper path and releases IPC, pipe, mapping, and process resources. Ordinary processes retain ADR 0008 semantics.
 
@@ -75,11 +75,11 @@ Selection and clipboard use a session-local broker. Clipboard text is UTF-8, cap
 
 ## Consequences
 
-The kernel remains the only physical scanout owner and retains recovery. Window policy and application composition remain in userland. The desktop server is a privileged session service and requires narrow display ownership, generation-safe lifecycle, and explicit descendant supervision. Shared-memory ownership, mailbox overflow recovery, and wait-any correctness are mandatory. The initial desktop is bounded to four windows, software rendering, one display mode, and a local single-user session. The terminal provides a documented UTF-8/ANSI subset, not full Unicode shaping or full xterm compatibility.
+The kernel remains the only physical scanout owner and retains recovery. Window policy and application composition remain in userland. The desktop server is a privileged session service and requires narrow display ownership, generation-safe lifecycle, and explicit descendant supervision. Shared-memory ownership, mailbox overflow recovery, and wait-any correctness are mandatory. The initial desktop is bounded to four windows, software rendering, one display mode, and a local single-user session. Resource ceilings follow ADR 0021 and Brief 033 Section 4.8; they are not pre-reservations and never override physical-memory exhaustion. The terminal provides a documented UTF-8/ANSI subset, not full Unicode shaping or full xterm compatibility.
 
 ## Verification required before acceptance
 
-- Host tests for ABI layout, message validation, checked geometry, stale IDs, quotas, transactional replacement, and exact-once cleanup.
+- Host tests for ABI layout, message validation, checked geometry, stale IDs, the revised 256 MiB/1 GiB window quotas, transactional replacement, and exact-once cleanup.
 - Capability tests for unrelated, sibling, stale, and non-user callers; verify revocation and console fallback.
 - Session tests proving GUI descendants terminate on server failure while ordinary parent-exit behavior remains unchanged.
 - Shared-memory grant and frame-ack tests, including malformed messages, mailbox saturation, and process termination.
@@ -90,7 +90,7 @@ The kernel remains the only physical scanout owner and retains recovery. Window 
 
 ## References
 
-- Brief 033 — Window system, compositor, and modern graphical terminal
+- Brief 033 — Window system, compositor, and modern graphical terminal\n- ADR 0021 — Desktop resource-capacity and memory-commit budgets
 - src/display.rs, src/input.rs, src/syscall.rs, src/scheduler.rs, src/process.rs, src/pipes.rs
 - abi/display.rs and abi/input.rs
 - ADR 0007, ADR 0008, ADR 0012, ADR 0018, and ADR 0019
