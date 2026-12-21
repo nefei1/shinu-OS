@@ -61,6 +61,9 @@ struct OutputTile {
 
 struct DesktopOutput {
     tiles: [Option<OutputTile>; shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS as usize],
+    width: u32,
+    height: u32,
+    last_cursor: Option<(i32, i32)>,
 }
 
 impl DesktopOutput {
@@ -119,7 +122,7 @@ impl DesktopOutput {
                 index += 1;
             }
         }
-        Ok(Self { tiles })
+        Ok(Self { tiles, width: info.width, height: info.height, last_cursor: None })
     }
 }
 
@@ -181,7 +184,7 @@ fn send_or_queue_client_reply(
 }
 
 fn flush_pending_frame_acks(
-    manager: &WindowManager,
+    manager: &mut WindowManager,
     surface: &mut DesktopOutput,
     cursor: (i32, i32),
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
@@ -330,22 +333,65 @@ fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
     canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
 }
 
-fn render(manager: &WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
+fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
+    const CURSOR_WIDTH: u32 = 12;
+    const CURSOR_HEIGHT: u32 = 14;
+    let cursor_rect = |position: (i32, i32)| WindowRect {
+        x: position.0,
+        y: position.1,
+        width: CURSOR_WIDTH,
+        height: CURSOR_HEIGHT,
+    };
+
+    match output.last_cursor {
+        Some(previous) if previous != cursor => {
+            manager.invalidate(cursor_rect(previous));
+            manager.invalidate(cursor_rect(cursor));
+        }
+        None => manager.invalidate(WindowRect {
+            x: 0,
+            y: 0,
+            width: output.width,
+            height: output.height,
+        }),
+        _ => {}
+    }
+
+    let Some(damage) = manager.pending_damage() else {
+        return true;
+    };
     for tile in output.tiles.iter_mut().flatten() {
-        manager.composite_region(
+        let origin_x = tile.origin_x as i32;
+        let origin_y = tile.origin_y as i32;
+        let Some(clipped) = manager.composite_region_damage(
             tile.surface.canvas_mut(),
-            tile.origin_x as i32,
-            tile.origin_y as i32,
+            origin_x,
+            origin_y,
+            damage,
+        ) else {
+            continue;
+        };
+
+        let local_x = clipped.x.saturating_sub(origin_x);
+        let local_y = clipped.y.saturating_sub(origin_y);
+        tile.surface.canvas_mut().set_clip_rect(
+            local_x,
+            local_y,
+            clipped.width,
+            clipped.height,
         );
         draw_cursor(
             &mut tile.surface,
-            cursor.0.saturating_sub(tile.origin_x as i32),
-            cursor.1.saturating_sub(tile.origin_y as i32),
+            cursor.0.saturating_sub(origin_x),
+            cursor.1.saturating_sub(origin_y),
         );
+        tile.surface.canvas_mut().reset_clip();
         if tile.surface.present().is_err() {
             return false;
         }
     }
+    manager.clear_damage();
+    output.last_cursor = Some(cursor);
     true
 }
 
@@ -959,7 +1005,7 @@ fn run() -> i64 {
         Err(error) => return error,
     };
     let mut cursor = (24, 24);
-    if !render(&manager, &mut surface, cursor) {
+    if !render(&mut manager, &mut surface, cursor) {
         return -5;
     }
 
@@ -1118,7 +1164,7 @@ fn run() -> i64 {
                                         forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
-                                let _ = render(&manager, &mut surface, cursor);
+                                let _ = render(&mut manager, &mut surface, cursor);
                                 send_focus_notifications(&manager, &mut clients, manager.focused());
                             }
                         }
@@ -1134,7 +1180,7 @@ fn run() -> i64 {
                                     drag = None;
                                     resize_drag = None;
                                     forward_pointer_event(&manager, &mut clients, id, event);
-                                    let _ = render(&manager, &mut surface, cursor);
+                                    let _ = render(&mut manager, &mut surface, cursor);
                                     send_focus_notifications(
                                         &manager,
                                         &mut clients,
@@ -1176,7 +1222,7 @@ fn run() -> i64 {
                         } else if let Some(id) = pointer_capture {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
-                        let _ = render(&manager, &mut surface, cursor);
+                        let _ = render(&mut manager, &mut surface, cursor);
                     } else if drag.is_some() || resize_drag.is_some() {
                         // A server-side move/resize capture remains active until
                         // every button held during the interaction is released.
@@ -1186,7 +1232,7 @@ fn run() -> i64 {
                         if let Some(id) = target {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
-                        let _ = render(&manager, &mut surface, cursor);
+                        let _ = render(&mut manager, &mut surface, cursor);
                     }
                 } else if event.kind == INPUT_EVENT_KEY {
                     if event.flags & INPUT_EVENT_PRESSED != 0
@@ -1271,7 +1317,7 @@ fn run() -> i64 {
                         && event.key_code == InputKeyCode::Tab as u16
                     {
                         let _ = manager.cycle_focus();
-                        let _ = render(&manager, &mut surface, cursor);
+                        let _ = render(&mut manager, &mut surface, cursor);
                         send_focus_notifications(&manager, &mut clients, manager.focused());
                         #[cfg(feature = "qemu-self-test")]
                         if manager.focused().and_then(|id| manager.owner(id).ok()) == Some(demo_pid)
@@ -1338,7 +1384,7 @@ fn run() -> i64 {
                 return exit_status;
             }
         }
-        flush_pending_frame_acks(&manager, &mut surface, cursor, &mut clients);
+        flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
     }
 }
 
