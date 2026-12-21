@@ -98,8 +98,19 @@ def press_key(stream, key: str) -> None:
 
 def type_text(stream, value: str) -> None:
     keycodes = {" ": "spc", "/": "slash", ".": "dot", "-": "minus"}
+    shifted_keys = {"_": "minus", "!": "1", "&": "7", "|": "backslash"}
     for character in value:
-        press_key(stream, keycodes.get(character, character))
+        shifted_key = shifted_keys.get(character)
+        if shifted_key is not None:
+            command(stream, "send-key", {
+                "keys": [
+                    {"type": "qcode", "data": "shift"},
+                    {"type": "qcode", "data": shifted_key},
+                ],
+                "hold-time": 80,
+            })
+        else:
+            press_key(stream, keycodes.get(character, character))
         time.sleep(0.025)
 
 
