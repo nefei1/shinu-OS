@@ -1189,23 +1189,6 @@ impl DeviceLockGuard {
     }
 
     fn acquire_bounded(timeout_ticks: u64) -> Result<Self, BlockError> {
-#[cfg(feature = "smp-test-hooks")]
-pub fn diagnostic_dma_addresses_for_test() -> (u64, u64, u64, u64) {
-    let _guard = DeviceLockGuard::acquire();
-    let device_slot = unsafe { &*DEVICE.0.get() };
-    let Some(device) = device_slot.as_ref() else {
-        return (0, 0, 0, 0);
-    };
-    let queue = device.queue_dma();
-    let request = device.request_dma();
-    (
-        queue.pointer.as_ptr() as u64,
-        queue.physical_address().unwrap_or(0),
-        request.pointer.as_ptr() as u64,
-        request.physical_address().unwrap_or(0),
-    )
-}
-
         let preemption = crate::scheduler::PreemptionGuard::new();
         #[cfg(feature = "smp-test-hooks")]
         if !crate::power::storage_mutations_allowed()
@@ -1235,6 +1218,23 @@ impl Drop for DeviceLockGuard {
     fn drop(&mut self) {
         DEVICE_LOCK.store(false, Ordering::Release);
     }
+}
+
+#[cfg(feature = "smp-test-hooks")]
+pub fn diagnostic_dma_addresses_for_test() -> (u64, u64, u64, u64) {
+    let _guard = DeviceLockGuard::acquire();
+    let device_slot = unsafe { &*DEVICE.0.get() };
+    let Some(device) = device_slot.as_ref() else {
+        return (0, 0, 0, 0);
+    };
+    let queue = device.queue_dma();
+    let request = device.request_dma();
+    (
+        queue.pointer.as_ptr() as u64,
+        queue.physical_address().unwrap_or(0),
+        request.pointer.as_ptr() as u64,
+        request.physical_address().unwrap_or(0),
+    )
 }
 
 #[inline]
