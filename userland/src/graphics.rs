@@ -6,6 +6,7 @@ pub struct Canvas {
     height: usize,
     pixels: Vec<u32>,
     damage: Option<(usize, usize, usize, usize)>,
+    clip: Option<(usize, usize, usize, usize)>,
 }
 
 impl Canvas {
@@ -26,6 +27,7 @@ impl Canvas {
             height,
             pixels,
             damage: None,
+            clip: None,
         })
     }
 
@@ -50,7 +52,38 @@ impl Canvas {
             .copied()
     }
 
-    fn mark(&mut self, left: usize, top: usize, right: usize, bottom: usize) {
+    /// Restricts subsequent drawing operations to one canvas-local rectangle.
+    /// The clip is intersected with the canvas and is allocation-free.
+    pub(crate) fn set_clip_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        let left = (x as i64).max(0).min(self.width as i64);
+        let top = (y as i64).max(0).min(self.height as i64);
+        let right = (x as i64)
+            .saturating_add(width as i64)
+            .max(0)
+            .min(self.width as i64);
+        let bottom = (y as i64)
+            .saturating_add(height as i64)
+            .max(0)
+            .min(self.height as i64);
+        self.clip = Some((
+            left as usize,
+            top as usize,
+            right.max(left) as usize,
+            bottom.max(top) as usize,
+        ));
+    }
+
+    pub(crate) fn reset_clip(&mut self) {
+        self.clip = None;
+    }
+
+    fn mark(&mut self, mut left: usize, mut top: usize, mut right: usize, mut bottom: usize) {
+        if let Some((clip_left, clip_top, clip_right, clip_bottom)) = self.clip {
+            left = left.max(clip_left);
+            top = top.max(clip_top);
+            right = right.min(clip_right);
+            bottom = bottom.min(clip_bottom);
+        }
         if left >= right || top >= bottom {
             return;
         }
@@ -61,8 +94,16 @@ impl Canvas {
     }
 
     pub fn clear(&mut self, color: u32) {
-        self.pixels.fill(color & 0x00FF_FFFF);
-        self.mark(0, 0, self.width, self.height);
+        let color = color & 0x00FF_FFFF;
+        if let Some((left, top, right, bottom)) = self.clip {
+            for row in top..bottom {
+                self.pixels[row * self.width + left..row * self.width + right].fill(color);
+            }
+            self.mark(left, top, right, bottom);
+        } else {
+            self.pixels.fill(color);
+            self.mark(0, 0, self.width, self.height);
+        }
     }
 
     pub fn put_pixel(&mut self, x: i32, y: i32, color: u32) {
@@ -71,6 +112,11 @@ impl Canvas {
         }
         let (x, y) = (x as usize, y as usize);
         if x >= self.width || y >= self.height {
+            return;
+        }
+        if self.clip.is_some_and(|(left, top, right, bottom)| {
+            x < left || x >= right || y < top || y >= bottom
+        }) {
             return;
         }
         self.pixels[y * self.width + x] = color & 0x00FF_FFFF;
@@ -91,6 +137,16 @@ impl Canvas {
             .saturating_add(height as i64)
             .max(0)
             .min(self.height as i64) as usize;
+        let (left, top, right, bottom) = if let Some((clip_left, clip_top, clip_right, clip_bottom)) = self.clip {
+            (
+                left.max(clip_left),
+                top.max(clip_top),
+                right.min(clip_right),
+                bottom.min(clip_bottom),
+            )
+        } else {
+            (left, top, right, bottom)
+        };
         if left >= right || top >= bottom {
             return;
         }
@@ -414,6 +470,31 @@ fn glyph(character: char) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_limits_clear_rect_text_and_damage_without_touching_other_pixels() {
+        let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
+        canvas.clear(0x0000_0011);
+        canvas.damage = None;
+        canvas.set_clip_rect(4, 2, 3, 3);
+        canvas.clear(0x0000_0022);
+        canvas.fill_rect(0, 0, 12, 8, 0x0000_0033);
+        canvas.put_pixel(3, 2, 0x0000_0044);
+        canvas.draw_text(4, 2, "A", 0x0000_FFFF);
+        canvas.reset_clip();
+
+        for y in 0..8 {
+            for x in 0..12 {
+                let pixel = canvas.pixel(x, y).unwrap();
+                if (4..7).contains(&x) && (2..5).contains(&y) {
+                    assert!(pixel == 0x0000_0022 || pixel == 0x0000_FFFF);
+                } else {
+                    assert_eq!(pixel, 0x0000_0011);
+                }
+            }
+        }
+        assert_eq!(canvas.damage, Some((4, 2, 7, 5)));
+    }
 
     #[test]
     fn fill_rect_clips_negative_origin_and_large_extent() {
