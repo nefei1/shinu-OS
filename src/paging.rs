@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::{arch::asm, ptr::NonNull};
 
 use crate::{
@@ -910,8 +911,7 @@ pub struct AddressSpace {
     root_page: NonNull<u8>,
     root_physical: u64,
     hhdm_offset: u64,
-    owned_tables: [Option<NonNull<u8>>; MAX_ADDRESS_SPACE_TABLES],
-    owned_table_count: usize,
+    owned_tables: Vec<NonNull<u8>>,
 }
 
 impl AddressSpace {
@@ -962,8 +962,7 @@ impl AddressSpace {
             root_page,
             root_physical,
             hhdm_offset: active.hhdm_offset,
-            owned_tables: [None; MAX_ADDRESS_SPACE_TABLES],
-            owned_table_count: 0,
+            owned_tables: Vec::new(),
         })
     }
 
@@ -982,9 +981,12 @@ impl AddressSpace {
     }
 
     fn allocate_table(&mut self) -> Result<(*mut PageTable, u64), PagingError> {
-        if self.owned_table_count == MAX_ADDRESS_SPACE_TABLES {
+        if self.owned_tables.len() >= MAX_ADDRESS_SPACE_TABLES {
             return Err(PagingError::OutOfMemory);
         }
+        self.owned_tables
+            .try_reserve(1)
+            .map_err(|_| PagingError::OutOfMemory)?;
 
         let page = memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory)?;
         let virtual_address = page.as_ptr() as u64;
@@ -1004,8 +1006,7 @@ impl AddressSpace {
             return Err(PagingError::PhysicalAddressOutOfRange);
         }
 
-        self.owned_tables[self.owned_table_count] = Some(page);
-        self.owned_table_count += 1;
+        self.owned_tables.push(page);
         Ok((page.as_ptr().cast::<PageTable>(), physical_address))
     }
 
@@ -1324,7 +1325,7 @@ impl AddressSpace {
     }
 
     fn owned_table_count(&self) -> usize {
-        self.owned_table_count
+        self.owned_tables.len()
     }
 
     fn root_physical(&self) -> u64 {
@@ -1456,11 +1457,9 @@ impl Drop for AddressSpace {
             return;
         }
 
-        for index in (0..self.owned_table_count).rev() {
-            if let Some(page) = self.owned_tables[index].take() {
-                unsafe {
-                    let _ = memory::free_page(page);
-                }
+        for page in self.owned_tables.drain(..).rev() {
+            unsafe {
+                let _ = memory::free_page(page);
             }
         }
         unsafe {
