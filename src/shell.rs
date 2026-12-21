@@ -3021,6 +3021,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     #[cfg(feature = "smp-test-hooks")]
     report_scheduler_active(b"BEFORE_VFS");
     let storage_outcome = initialize_vfs(vfs_test, provisioning_test);
+    if !crate::bootstrap_stack_guard_intact() {
+        serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_FAILED_AFTER_VFS\r\n");
+        crate::halt();
+    }
+    serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_OK_AFTER_VFS\r\n");
     #[cfg(feature = "smp-test-hooks")]
     report_scheduler_active(b"AFTER_VFS");
     if block_test {
@@ -3082,6 +3087,11 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         BootstrapStartupOutcome::NotRequired
     };
 
+    if !crate::bootstrap_stack_guard_intact() {
+        serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_FAILED_AFTER_BOOTSTRAP\r\n");
+        crate::halt();
+    }
+    serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_OK_AFTER_BOOTSTRAP\r\n");
     #[cfg(feature = "smp-test-hooks")]
     report_scheduler_active(b"AFTER_BOOTSTRAP");
     let calibrated_aps = crate::smp::prepare_scheduler_aps();
