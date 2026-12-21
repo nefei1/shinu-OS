@@ -1,6 +1,5 @@
 /// Fixed-size, allocation-free message passing for isolated user processes.
-pub const MAILBOX_CAPACITY: usize = 64;
-pub const MAX_MESSAGE_LENGTH: usize = 64;
+pub use crate::ipc_abi::{MAILBOX_CAPACITY, MAX_MESSAGE_LENGTH};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Message {
