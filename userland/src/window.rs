@@ -507,7 +507,9 @@ impl WindowManager {
         if !self.slots[id.slot()].visible {
             return Err(-13);
         }
-        let old_rect = self.focused.and_then(|previous| self.slot(previous).ok().map(|slot| slot.rect));
+        let old_rect = self
+            .focused
+            .and_then(|previous| self.slot(previous).ok().map(|slot| slot.rect));
         let z_order = self.allocate_z_order()?;
         if let Some(previous) = self.focused {
             if let Ok(slot) = self.slot_mut(previous) {
@@ -759,7 +761,6 @@ impl WindowManager {
         output.reset_clip();
         Some(clipped)
     }
-
 }
 
 impl Default for WindowManager {
