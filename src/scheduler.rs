@@ -20,7 +20,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
-const MAX_TASKS: usize = 32;
+pub const MAX_TASKS: usize = 32;
 const MAX_SHARED_OBJECTS: usize = 16;
 const MAX_SHARED_HANDLES: usize = 32;
 const SHM_MAX_OBJECT_PAGES: usize = crate::shared_memory_abi::MAX_OBJECT_PAGES;
