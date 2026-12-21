@@ -19,7 +19,7 @@ pub struct DisplayInfo {
 pub fn display_info() -> Result<DisplayInfo, i64> {
     Ok(DisplayInfo {
         pixel_format: display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888,
-        max_surface_bytes: 4 * 1024 * 1024,
+        max_surface_bytes: 256 * 1024 * 1024,
     })
 }
 pub fn display_surface_create(_width: u32, _height: u32, _x: i32, _y: i32) -> Result<u64, i64> {
