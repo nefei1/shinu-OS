@@ -480,11 +480,15 @@ fn handle_message(
         if !render(manager, surface, cursor) {
             return false;
         }
-        if focus_changed {
-            send_focus_notifications(manager, clients, manager.focused());
-        }
+        // Complete the create handshake before notifying the client about
+        // focus. The client waits synchronously for its initial frame ACK;
+        // an earlier Focus message would be consumed by that handshake and
+        // lost before the client's normal IPC event loop starts.
         if send_ack(sender, id, 0) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+        }
+        if focus_changed {
+            send_focus_notifications(manager, clients, manager.focused());
         }
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
