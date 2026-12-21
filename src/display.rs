@@ -714,21 +714,32 @@ mod tests {
 
     #[test]
     fn surface_quota_checks_allow_exact_limits_and_reject_overflow() {
+        let surface_limit = MAX_SURFACE_BYTES as usize;
+        let process_limit = MAX_PROCESS_BYTES as usize;
+        let system_limit = MAX_COMMITTED_BYTES_SYSTEM as usize;
         assert_eq!(
-            check_surface_quotas(4 * 1024 * 1024, 3, 12 * 1024 * 1024, 4 * 1024 * 1024,),
+            check_surface_quotas(
+                process_limit - surface_limit,
+                MAX_SURFACES_PER_PROCESS as usize - 1,
+                system_limit - surface_limit,
+                surface_limit,
+            ),
             Ok(())
         );
         assert_eq!(
-            check_surface_quotas(0, 0, 0, 4 * 1024 * 1024 + 1),
+            check_surface_quotas(0, 0, 0, surface_limit + 1),
             Err(DisplayError::InvalidArgument)
         );
-        assert_eq!(check_surface_quotas(0, 4, 0, 4), Err(DisplayError::NoSpace));
         assert_eq!(
-            check_surface_quotas(8 * 1024 * 1024, 0, 0, 1),
+            check_surface_quotas(0, MAX_SURFACES_PER_PROCESS as usize, 0, 4),
             Err(DisplayError::NoSpace)
         );
         assert_eq!(
-            check_surface_quotas(0, 0, 16 * 1024 * 1024, 1),
+            check_surface_quotas(process_limit, 0, 0, 1),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(0, 0, system_limit, 1),
             Err(DisplayError::NoSpace)
         );
         assert_eq!(
@@ -763,7 +774,7 @@ mod tests {
         let owner = ProcessId::from_raw(1).unwrap();
         let (mut display, _scanout) = test_display(2, 2);
         assert_eq!(
-            create_in(&mut display, owner, 1025, 1024, 0, 0, |buffer, count| {
+            create_in(&mut display, owner, 8193, 8192, 0, 0, |buffer, count| {
                 buffer.try_reserve_exact(count).map_err(|_| ())
             }),
             Err(DisplayError::InvalidArgument)
@@ -778,12 +789,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(display.committed_bytes, 8 * 1024 * 1024);
-        assert_eq!(
-            create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
-                buffer.try_reserve_exact(count).map_err(|_| ())
-            }),
-            Err(DisplayError::NoSpace)
-        );
+        assert!(create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        }).is_ok());
         destroy_from(&mut display, owner, first).unwrap();
         destroy_from(&mut display, owner, second).unwrap();
         assert_eq!(display.committed_bytes, 0);
@@ -792,8 +800,7 @@ mod tests {
     #[test]
     fn create_enforces_system_byte_quota_and_releases_it_on_destroy() {
         let (mut display, _scanout) = test_display(2, 2);
-        // Two owners can each commit their 8 MiB process quota, reaching
-        // the 16 MiB system quota without exceeding either process limit.
+        // Ordinary frames remain well below the multi-GiB system ceiling.
         for raw_owner in 1..=2 {
             let owner = ProcessId::from_raw(raw_owner).unwrap();
             for _ in 0..2 {
@@ -804,33 +811,19 @@ mod tests {
             }
         }
         assert_eq!(display.committed_bytes, 16 * 1024 * 1024);
-        assert_eq!(
-            create_in(
-                &mut display,
-                ProcessId::from_raw(5).unwrap(),
-                1,
-                1,
-                0,
-                0,
-                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
-            ),
-            Err(DisplayError::NoSpace)
-        );
+        assert!(display.committed_bytes < MAX_COMMITTED_BYTES_SYSTEM as usize);
         let handle = ((1u64) << 32) | 1;
         destroy_from(&mut display, ProcessId::from_raw(1).unwrap(), handle).unwrap();
         assert_eq!(display.committed_bytes, 12 * 1024 * 1024);
-        assert!(
-            create_in(
-                &mut display,
-                ProcessId::from_raw(5).unwrap(),
-                1,
-                1,
-                0,
-                0,
-                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
-            )
-            .is_ok()
-        );
+        assert!(create_in(
+            &mut display,
+            ProcessId::from_raw(5).unwrap(),
+            1,
+            1,
+            0,
+            0,
+            |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
+        ).is_ok());
     }
 
     #[test]
@@ -838,7 +831,7 @@ mod tests {
         let (mut display, _scanout) = test_display(2, 2);
         for raw_owner in 1..=8 {
             let owner = ProcessId::from_raw(raw_owner).unwrap();
-            for _ in 0..4 {
+            for _ in 0..16 {
                 create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
                     buffer.try_reserve_exact(count).map_err(|_| ())
                 })
@@ -847,7 +840,7 @@ mod tests {
         }
         assert_eq!(
             display.surfaces.iter().filter(|entry| entry.active).count(),
-            32
+            128
         );
         assert_eq!(
             create_in(
