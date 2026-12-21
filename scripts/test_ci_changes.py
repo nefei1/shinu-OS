@@ -143,6 +143,43 @@ class CiChangeClassificationTests(unittest.TestCase):
         result = classify([], force_all=True, rebuild_ci_image=True)
         self.assertTrue(all(result.values()))
 
+    def test_diagnostic_targets_select_only_the_required_job_group(self) -> None:
+        expected = {
+            "host": ("host_tests",),
+            "userland-build": ("userland_build",),
+            "boot": ("userland_build", "qemu_tests"),
+            "exceptions": ("userland_build", "qemu_tests"),
+            "input": ("userland_build", "qemu_tests"),
+            "filesystem": ("userland_build", "qemu_tests"),
+            "virtio": ("userland_build", "qemu_tests"),
+            "gpt": ("userland_build", "qemu_tests"),
+            "partition-provisioning": ("userland_build", "qemu_tests"),
+            "ring3": ("userland_build", "qemu_tests"),
+            "userland-fallback": ("userland_build", "qemu_tests"),
+            "interactive-first-boot": ("userland_build", "qemu_tests"),
+            "uefi": ("uefi_tests",),
+        }
+        for target, enabled in expected.items():
+            with self.subTest(target=target):
+                result = classify(["src/kernel.rs"], diagnostic_target=target)
+                self.assertEqual(
+                    {name for name in ("host_tests", "userland_build", "qemu_tests", "uefi_tests") if result[name]},
+                    set(enabled),
+                )
+                self.assertFalse(result["ci_image"])
+
+    def test_diagnostic_target_can_rebuild_ci_image_without_enabling_other_groups(self) -> None:
+        result = classify([], diagnostic_target="ring3", rebuild_ci_image=True)
+        self.assertTrue(result["ci_image"])
+        self.assertTrue(result["userland_build"])
+        self.assertTrue(result["qemu_tests"])
+        self.assertFalse(result["host_tests"])
+        self.assertFalse(result["uefi_tests"])
+
+    def test_unknown_diagnostic_target_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            classify([], diagnostic_target="not-a-target")
+
 
 if __name__ == "__main__":
     unittest.main()
