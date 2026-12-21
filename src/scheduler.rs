@@ -2370,7 +2370,19 @@ pub fn diagnostic_state_for_test() -> (bool, bool, usize, usize, bool) {
     crate::serial_write_raw(b"SHINU_SCHEDULER_STATE_ADDR=");
     crate::serial_write_u64_raw(state as *const SchedulerState as u64);
     crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_TASK_COUNT_ADDR=");
-    crate::serial_write_u64_raw(core::ptr::addr_of!(state.task_count) as u64);
+    let task_count_address = core::ptr::addr_of!(state.task_count) as u64;
+    crate::serial_write_u64_raw(task_count_address);
+    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_TASK_COUNT_PHYSICAL=");
+    crate::serial_write_u64_raw(
+        paging::current_translation(task_count_address)
+            .ok()
+            .flatten()
+            .unwrap_or(0),
+    );
+    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_NEXT_CPU_ADDR=");
+    crate::serial_write_u64_raw(core::ptr::addr_of!(state.next_cpu_assignment) as u64);
+    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_KERNEL_ROOT_ADDR=");
+    crate::serial_write_u64_raw(core::ptr::addr_of!(state.kernel_root_physical) as u64);
     crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_KERNEL_ROOT=");
     crate::serial_write_u64_raw(state.kernel_root_physical);
     crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_IDLE_FRAME=");
