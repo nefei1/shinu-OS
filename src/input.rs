@@ -454,6 +454,10 @@ pub fn focus_snapshot() -> (u64, u64) {
 /// Changes the sole application input owner. Callers serialize writers through
 /// the kernel lock; the sequence counter protects BSP IRQ publication snapshots.
 pub fn set_focus(owner: u64) -> bool {
+    // IRQ producers read the seqlock without taking a lock. Prevent a local
+    // keyboard/mouse IRQ from observing the writer's odd sequence and spinning
+    // forever while the interrupted writer cannot resume.
+    let _critical = QueueCriticalSection::new();
     let (current_owner, current_generation) = focus_snapshot();
     if current_owner == owner {
         return false;
