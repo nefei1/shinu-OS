@@ -524,14 +524,26 @@ fn run_user_mapping_self_test() -> bool {
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_02\n");
     let reused = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
         Ok(base) => base,
-        Err(_) => return false,
+        Err(error) => {
+            write_debug_i64(b"SHINU_VM_REUSE_MAP_ERROR_", error);
+            return false;
+        }
     };
-    if reused != first
-        || shinu_userland::vm_unmap(reused, 4096) != Ok(())
-        || shinu_userland::vm_unmap(second, 4097) != Ok(())
-    {
+    write_debug_i64(b"SHINU_VM_FIRST_ADDRESS_", first.as_ptr() as i64);
+    write_debug_i64(b"SHINU_VM_REUSED_ADDRESS_", reused.as_ptr() as i64);
+    if reused != first {
+        let _ = write_all(STDERR, b"SHINU_VM_REUSE_ADDRESS_MISMATCH\n");
         return false;
     }
+    if let Err(error) = shinu_userland::vm_unmap(reused, 4096) {
+        write_debug_i64(b"SHINU_VM_REUSED_UNMAP_ERROR_", error);
+        return false;
+    }
+    if let Err(error) = shinu_userland::vm_unmap(second, 4097) {
+        write_debug_i64(b"SHINU_VM_SECOND_UNMAP_ERROR_", error);
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_VM_REUSE_AND_UNMAP_OK\n");
 
     let mut descriptors = [None; 16];
     for descriptor in &mut descriptors {
