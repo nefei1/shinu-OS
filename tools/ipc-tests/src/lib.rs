@@ -1,3 +1,5 @@
+#[path = "../../../abi/ipc.rs"]
+mod ipc_abi;
 #[path = "../../../src/ipc.rs"]
 mod ipc;
 
