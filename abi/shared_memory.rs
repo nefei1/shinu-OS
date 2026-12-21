@@ -1,6 +1,6 @@
 pub const PAGE_SIZE: usize = 4096;
-pub const MAX_OBJECT_SIZE: usize = 16 * 1024 * 1024;
-pub const MAX_TOTAL_SIZE: usize = 32 * 1024 * 1024;
+pub const MAX_OBJECT_SIZE: usize = 256 * 1024 * 1024;
+pub const MAX_TOTAL_SIZE: usize = 4 * 1024 * 1024 * 1024;
 pub const MAX_OBJECT_PAGES: usize = MAX_OBJECT_SIZE / PAGE_SIZE;
 pub const MAX_TOTAL_PAGES: usize = MAX_TOTAL_SIZE / PAGE_SIZE;
 pub const RIGHT_READ: u64 = 1;
