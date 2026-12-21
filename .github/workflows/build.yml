@@ -107,6 +107,9 @@ jobs:
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             diagnostic_target="${{ inputs.diagnostic_target }}"
             args=(--diagnostic-target "${diagnostic_target}")
+            if [[ "${diagnostic_target}" == "full" ]]; then
+              args+=(--all)
+            fi
             if [[ "${{ inputs.rebuild_ci_image }}" == "true" ]]; then
               args+=(--rebuild-ci-image)
             fi
@@ -305,7 +308,7 @@ jobs:
   userland-build:
     name: Build and validate freestanding userland
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.userland_build == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'userland-build') }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.userland_build == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || (needs.changes.outputs.diagnostic_target == 'userland-build' || contains(fromJSON('["boot","exceptions","input","filesystem","virtio","gpt","partition-provisioning","ring3","userland-fallback","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target))) }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
