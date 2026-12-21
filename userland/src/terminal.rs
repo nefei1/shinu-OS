@@ -797,21 +797,26 @@ pub struct TerminalEditor {
     bytes: [u8; TERMINAL_LINE_BYTES],
     len: usize,
     cursor: usize,
-    history: [HistoryEntry; TERMINAL_HISTORY_ENTRIES],
+    history: alloc::vec::Vec<HistoryEntry>,
     history_len: usize,
     history_view: Option<usize>,
 }
 
 impl TerminalEditor {
-    pub const fn new() -> Self {
-        Self {
+    pub fn new() -> Result<Self, i64> {
+        let mut history = alloc::vec::Vec::new();
+        history
+            .try_reserve_exact(TERMINAL_HISTORY_ENTRIES)
+            .map_err(|_| -12i64)?;
+        history.resize(TERMINAL_HISTORY_ENTRIES, HistoryEntry::EMPTY);
+        Ok(Self {
             bytes: [0; TERMINAL_LINE_BYTES],
             len: 0,
             cursor: 0,
-            history: [HistoryEntry::EMPTY; TERMINAL_HISTORY_ENTRIES],
+            history,
             history_len: 0,
             history_view: None,
-        }
+        })
     }
 
     pub fn text(&self) -> &str {
@@ -979,12 +984,6 @@ impl TerminalEditor {
     }
 }
 
-impl Default for TerminalEditor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PasteDecision {
     PendingReview,
@@ -1093,7 +1092,7 @@ mod extended_terminal_tests {
 
     #[test]
     fn editor_keeps_utf8_boundaries_for_navigation_and_deletion() {
-        let mut editor = TerminalEditor::new();
+        let mut editor = TerminalEditor::new().unwrap();
         editor.apply(EditKey::Insert('A'));
         editor.apply(EditKey::Insert('Я'));
         editor.apply(EditKey::Insert('🙂'));
@@ -1108,7 +1107,7 @@ mod extended_terminal_tests {
 
     #[test]
     fn editor_history_is_bounded_and_navigable() {
-        let mut editor = TerminalEditor::new();
+        let mut editor = TerminalEditor::new().unwrap();
         for command in ["first", "second"] {
             for character in command.chars() {
                 editor.apply(EditKey::Insert(character));
@@ -1447,7 +1446,7 @@ mod clipboard_tests {
     }
     #[test]
     fn one_line_paste_normalizes_newlines_without_submitting() {
-        let mut editor = TerminalEditor::new();
+        let mut editor = TerminalEditor::new().unwrap();
         editor.apply(EditKey::Insert('>'));
         editor
             .insert_paste_as_one_line("echo one\necho two\r")
