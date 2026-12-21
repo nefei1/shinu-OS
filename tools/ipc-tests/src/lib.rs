@@ -1,7 +1,7 @@
-#[path = "../../../abi/ipc.rs"]
-mod ipc_abi;
 #[path = "../../../src/ipc.rs"]
 mod ipc;
+#[path = "../../../abi/ipc.rs"]
+mod ipc_abi;
 
 #[cfg(test)]
 mod tests {
