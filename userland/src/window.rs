@@ -14,6 +14,49 @@ pub use window_abi::{
 
 const BACKGROUND: u32 = 0x0018_1B22;
 
+fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
+    let x0 = (left.x as i64).max(right.x as i64);
+    let y0 = (left.y as i64).max(right.y as i64);
+    let x1 = (left.x as i64)
+        .checked_add(left.width as i64)?
+        .min((right.x as i64).checked_add(right.width as i64)?);
+    let y1 = (left.y as i64)
+        .checked_add(left.height as i64)?
+        .min((right.y as i64).checked_add(right.height as i64)?);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(WindowRect {
+        x: i32::try_from(x0).ok()?,
+        y: i32::try_from(y0).ok()?,
+        width: u32::try_from(x1 - x0).ok()?,
+        height: u32::try_from(y1 - y0).ok()?,
+    })
+}
+
+fn union_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
+    if left.width == 0 || left.height == 0 {
+        return Some(right);
+    }
+    if right.width == 0 || right.height == 0 {
+        return Some(left);
+    }
+    let x0 = (left.x as i64).min(right.x as i64);
+    let y0 = (left.y as i64).min(right.y as i64);
+    let x1 = (left.x as i64)
+        .checked_add(left.width as i64)?
+        .max((right.x as i64).checked_add(right.width as i64)?);
+    let y1 = (left.y as i64)
+        .checked_add(left.height as i64)?
+        .max((right.y as i64).checked_add(right.height as i64)?);
+    Some(WindowRect {
+        x: i32::try_from(x0).ok()?,
+        y: i32::try_from(y0).ok()?,
+        width: u32::try_from(x1 - x0).ok()?,
+        height: u32::try_from(y1 - y0).ok()?,
+    })
+}
+
 struct WindowSlot {
     generation: u32,
     owner_pid: u64,
@@ -70,6 +113,7 @@ pub struct WindowManager {
     committed_bytes: usize,
     next_z_order: u64,
     focused: Option<WindowId>,
+    damage: Option<WindowRect>,
 }
 
 impl WindowManager {
@@ -84,6 +128,7 @@ impl WindowManager {
             committed_bytes: 0,
             next_z_order: 1,
             focused: None,
+            damage: None,
         }
     }
 
@@ -105,6 +150,31 @@ impl WindowManager {
 
     pub const fn focused(&self) -> Option<WindowId> {
         self.focused
+    }
+
+    pub const fn pending_damage(&self) -> Option<WindowRect> {
+        self.damage
+    }
+
+    pub fn invalidate(&mut self, rect: WindowRect) {
+        if rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        self.damage = match self.damage {
+            Some(current) => union_rect(current, rect).or(Some(current)),
+            None => Some(rect),
+        };
+    }
+
+    pub fn clear_damage(&mut self) {
+        self.damage = None;
+    }
+
+    fn invalidate_title(&mut self, rect: WindowRect) {
+        self.invalidate(WindowRect {
+            height: rect.height.min(22),
+            ..rect
+        });
     }
 
     fn slot(&self, id: WindowId) -> Result<&WindowSlot, i64> {
@@ -193,6 +263,7 @@ impl WindowManager {
         slot.frame_sequence = 0;
         slot.z_order = z_order;
         self.committed_bytes += bytes;
+        self.invalidate(rect);
         Ok(WindowId::new(index as u32, generation).ok_or(-5i64)?)
     }
 
@@ -261,10 +332,12 @@ impl WindowManager {
 
     pub fn close(&mut self, id: WindowId) -> Result<(), i64> {
         let slot = self.slot(id)?;
+        let old_rect = slot.rect;
         let bytes = slot.pixels.len().checked_mul(4).ok_or(-75i64)?;
         let remaining_bytes = self.committed_bytes.checked_sub(bytes).ok_or(-5i64)?;
         let was_focused = self.focused == Some(id);
         self.slots[id.slot()].clear();
+        self.invalidate(old_rect);
         self.committed_bytes = remaining_bytes;
         if was_focused {
             self.focused = None;
@@ -298,6 +371,7 @@ impl WindowManager {
         if !window_abi::session_quota_allows(base, new_bytes) {
             return Err(-12);
         }
+        let old_rect = self.slots[id.slot()].rect;
         let next_sequence = self.slots[id.slot()]
             .frame_sequence
             .checked_add(1)
@@ -312,16 +386,20 @@ impl WindowManager {
         slot.rect = rect;
         slot.frame_sequence = next_sequence;
         self.committed_bytes = base + new_bytes;
+        self.invalidate(old_rect);
+        self.invalidate(rect);
         Ok(())
     }
 
     pub fn move_to(&mut self, id: WindowId, x: i32, y: i32) -> Result<(), i64> {
-        let slot = self.slot_mut(id)?;
-        let rect = WindowRect { x, y, ..slot.rect };
+        let old = self.slot(id)?.rect;
+        let rect = WindowRect { x, y, ..old };
         if !rect.valid() {
             return Err(-22);
         }
-        slot.rect = rect;
+        self.slot_mut(id)?.rect = rect;
+        self.invalidate(old);
+        self.invalidate(rect);
         Ok(())
     }
 
@@ -355,6 +433,8 @@ impl WindowManager {
             ..old
         };
         self.slot_mut(id)?.rect = new;
+        self.invalidate(old);
+        self.invalidate(new);
         Ok((old, new))
     }
 
@@ -396,10 +476,12 @@ impl WindowManager {
         if !window_abi::title_valid(title) {
             return Err(-22);
         }
+        let rect = self.slot(id)?.rect;
         let slot = self.slot_mut(id)?;
         slot.title.fill(0);
         slot.title[..title.len()].copy_from_slice(title);
         slot.title_len = title.len();
+        self.invalidate_title(rect);
         Ok(())
     }
 
@@ -410,7 +492,9 @@ impl WindowManager {
 
     pub fn set_visible(&mut self, id: WindowId, visible: bool) -> Result<(), i64> {
         let revoke_focus = !visible && self.focused == Some(id);
+        let rect = self.slot(id)?.rect;
         self.slot_mut(id)?.visible = visible;
+        self.invalidate(rect);
         if revoke_focus {
             self.slots[id.slot()].focused = false;
             self.focused = None;
@@ -419,10 +503,11 @@ impl WindowManager {
     }
 
     pub fn focus(&mut self, id: WindowId) -> Result<(), i64> {
-        self.slot(id)?;
+        let new_rect = self.slot(id)?.rect;
         if !self.slots[id.slot()].visible {
             return Err(-13);
         }
+        let old_rect = self.focused.and_then(|previous| self.slot(previous).ok().map(|slot| slot.rect));
         let z_order = self.allocate_z_order()?;
         if let Some(previous) = self.focused {
             if let Ok(slot) = self.slot_mut(previous) {
@@ -433,6 +518,10 @@ impl WindowManager {
         slot.focused = true;
         slot.z_order = z_order;
         self.focused = Some(id);
+        if let Some(rect) = old_rect {
+            self.invalidate_title(rect);
+        }
+        self.invalidate_title(new_rect);
         Ok(())
     }
 
@@ -499,6 +588,7 @@ impl WindowManager {
         {
             return Err(-22);
         }
+        let rect = slot.rect;
         let stride = slot.rect.width as usize;
         let x = x as usize;
         let y = y as usize;
@@ -509,6 +599,13 @@ impl WindowManager {
             slot.pixels[start..start + width].copy_from_slice(&pixels[start..start + width]);
         }
         slot.frame_sequence = sequence;
+        let damage_rect = WindowRect {
+            x: i32::try_from(rect.x as i64 + x as i64).map_err(|_| -22i64)?,
+            y: i32::try_from(rect.y as i64 + y as i64).map_err(|_| -22i64)?,
+            width: width as u32,
+            height: height as u32,
+        };
+        self.invalidate(damage_rect);
         Ok(())
     }
 
@@ -539,7 +636,36 @@ impl WindowManager {
 
     /// Composites one output tile in global desktop coordinates.
     pub fn composite_region(&self, output: &mut Canvas, origin_x: i32, origin_y: i32) {
-        output.clear(BACKGROUND);
+        let full_tile = WindowRect {
+            x: origin_x,
+            y: origin_y,
+            width: output.width().min(u32::MAX as usize) as u32,
+            height: output.height().min(u32::MAX as usize) as u32,
+        };
+        let _ = self.composite_region_damage(output, origin_x, origin_y, full_tile);
+    }
+
+    /// Repaints only the intersection of the requested global damage region
+    /// and this output tile. Window pixels outside the damage are not visited.
+    pub fn composite_region_damage(
+        &self,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        damage: WindowRect,
+    ) -> Option<WindowRect> {
+        let tile = WindowRect {
+            x: origin_x,
+            y: origin_y,
+            width: output.width().min(u32::MAX as usize) as u32,
+            height: output.height().min(u32::MAX as usize) as u32,
+        };
+        let clipped = intersect_rect(damage, tile)?;
+        let local_x = clipped.x.saturating_sub(origin_x);
+        let local_y = clipped.y.saturating_sub(origin_y);
+        output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
+        output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
+
         let mut drawn = [false; window_abi::MAX_WINDOWS_PER_SESSION];
         for _ in 0..self.window_count() {
             let mut next: Option<(usize, u64)> = None;
@@ -556,28 +682,30 @@ impl WindowManager {
             };
             drawn[index] = true;
             let slot = &self.slots[index];
-            for source_y in 0..slot.rect.height as usize {
-                let destination_y = slot.rect.y as i64 + source_y as i64 - origin_y as i64;
-                if destination_y < 0 || destination_y >= output.height() as i64 {
+            let Some(window_damage) = intersect_rect(slot.rect, clipped) else {
+                continue;
+            };
+            let source_x = (window_damage.x as i64 - slot.rect.x as i64) as usize;
+            let source_y = (window_damage.y as i64 - slot.rect.y as i64) as usize;
+            let destination_x = window_damage.x.saturating_sub(origin_x);
+            let destination_y = window_damage.y.saturating_sub(origin_y);
+            for row in 0..window_damage.height as usize {
+                let source_start = (source_y + row) * slot.rect.width as usize + source_x;
+                let source_end = source_start + window_damage.width as usize;
+                let Some(pixels) = slot.pixels.get(source_start..source_end) else {
                     continue;
-                }
-                for source_x in 0..slot.rect.width as usize {
-                    let destination_x = slot.rect.x as i64 + source_x as i64 - origin_x as i64;
-                    if destination_x < 0 || destination_x >= output.width() as i64 {
-                        continue;
-                    }
-                    if let Some(color) = slot
-                        .pixels
-                        .get(source_y * slot.rect.width as usize + source_x)
-                    {
-                        output.put_pixel(destination_x as i32, destination_y as i32, *color);
-                    }
+                };
+                for (column, color) in pixels.iter().enumerate() {
+                    output.put_pixel(
+                        destination_x.saturating_add(column as i32),
+                        destination_y.saturating_add(row as i32),
+                        *color,
+                    );
                 }
             }
 
-            // Decorations are part of the userland compositor, never the
-            // kernel scanout layer. They are drawn after client pixels so a
-            // client cannot overwrite its own title bar or close affordance.
+            // Decorations are overlaid after client pixels and obey the same
+            // active clip; a tiny damage update never redraws a full titlebar.
             let x = slot.rect.x.saturating_sub(origin_x);
             let y = slot.rect.y.saturating_sub(origin_y);
             let width = slot.rect.width;
@@ -628,7 +756,10 @@ impl WindowManager {
                 0x00FF_FFFF,
             );
         }
+        output.reset_clip();
+        Some(clipped)
     }
+
 }
 
 impl Default for WindowManager {
