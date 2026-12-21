@@ -789,9 +789,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(display.committed_bytes, 8 * 1024 * 1024);
-        assert!(create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
-            buffer.try_reserve_exact(count).map_err(|_| ())
-        }).is_ok());
+        assert!(
+            create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+                buffer.try_reserve_exact(count).map_err(|_| ())
+            })
+            .is_ok()
+        );
         destroy_from(&mut display, owner, first).unwrap();
         destroy_from(&mut display, owner, second).unwrap();
         assert_eq!(display.committed_bytes, 0);
@@ -815,15 +818,18 @@ mod tests {
         let handle = ((1u64) << 32) | 1;
         destroy_from(&mut display, ProcessId::from_raw(1).unwrap(), handle).unwrap();
         assert_eq!(display.committed_bytes, 12 * 1024 * 1024);
-        assert!(create_in(
-            &mut display,
-            ProcessId::from_raw(5).unwrap(),
-            1,
-            1,
-            0,
-            0,
-            |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
-        ).is_ok());
+        assert!(
+            create_in(
+                &mut display,
+                ProcessId::from_raw(5).unwrap(),
+                1,
+                1,
+                0,
+                0,
+                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
+            )
+            .is_ok()
+        );
     }
 
     #[test]
