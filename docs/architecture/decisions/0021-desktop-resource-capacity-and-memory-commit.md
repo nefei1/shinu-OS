@@ -30,11 +30,11 @@ Adopt the resource profile in Brief 033 Section 4.8:
 
 | Resource | Per-process / per-object limit | System / session limit |
 |---|---:|---:|
-| User heap commitment | 2 GiB per process | 16 GiB aggregate |
-| Private anonymous mappings | 512 MiB per process; 128 mapping descriptors | 8 GiB aggregate |
-| Combined dynamic user commitment | — | 28 GiB (heap + mappings + shared memory) |
-| Shared-memory object | 256 MiB | 4 GiB aggregate across 16 objects |
-| Shared virtual arena | 4 GiB virtual range | Per process |
+| User heap commitment | 16 GiB per process | 32 GiB aggregate |
+| Private anonymous mappings | 1 GiB per process; 128 mapping descriptors | 16 GiB aggregate |
+| Combined dynamic user commitment | — | 56 GiB (heap + mappings + shared memory) |
+| Shared-memory object | 512 MiB | 8 GiB aggregate across 16 objects |
+| Shared virtual arena | 8 GiB virtual range | Per process |
 | Private mapping arena | 32 TiB virtual range | Per process |
 | Initial user stack | 8 MiB per process | Committed on process start |
 | Display surface | 256 MiB per surface | 1 GiB per process; 3 GiB system-wide |
@@ -47,11 +47,11 @@ Adopt the resource profile in Brief 033 Section 4.8:
 The system has no swap or page-out mechanism. Consequently:
 - These numbers are hard safety ceilings, not guarantees that every process can commit the maximum at once.
 - Physical page allocation is authoritative. If the free-page allocator cannot satisfy a request, the syscall or process creation must return a defined failure and leave accounting unchanged.
-- Do not reserve the maximum 2 GiB heap, 512 MiB mapping, 4 GiB shared-memory, window, or display budgets during boot or process startup.
+- Do not reserve the maximum 16 GiB heap, 1 GiB mapping, 8 GiB shared-memory, window, or display budgets during boot or process startup.
 - The 8 MiB initial stack is an eager commitment in the present implementation. This is an explicit cost of process creation; do not silently convert the stack into a virtual-only promise without implementing and testing demand growth.
-- The 28 GiB aggregate ceiling is a defensive ceiling above the individual 16 GiB heap, 8 GiB anonymous-mapping, and 4 GiB shared-memory category ceilings. It does not allocate or reserve 28 GiB.
+- The 56 GiB aggregate ceiling is a defensive ceiling above the individual 32 GiB heap, 16 GiB anonymous-mapping, and 8 GiB shared-memory category ceilings. It does not allocate or reserve 56 GiB.
 
-The 32 TiB private mapping arena is a virtual reservation inside the current 47-bit user canonical range. It is not a 32 TiB physical-memory commitment. The shared arena is separate and remains below the mapping arena. Heap and private-mapping page-owner metadata vectors grow only as pages are committed and are released after rollback, unmap, or process teardown. The fixed shared-object frame table remains bounded to sixteen objects and uses approximately 8 MiB of kernel metadata at these limits.
+The 32 TiB private mapping arena is a virtual reservation inside the current 47-bit user canonical range. It is not a 32 TiB physical-memory commitment. The shared arena is separate and remains below the mapping arena. Heap and private-mapping page-owner metadata vectors grow only as pages are committed and are released after rollback, unmap, or process teardown. The fixed shared-object frame table remains bounded to sixteen objects and uses approximately 16 MiB of kernel metadata at these limits.
 
 The initial desktop remains limited to four application windows even though the per-session pixel budget supports four 256 MiB buffers. Increasing the window count is a separate product-policy change, not an accidental side effect of memory quota changes.
 
@@ -70,7 +70,7 @@ Do not increase QEMU's configured RAM as part of this resource-policy change. CI
 - Existing quota tests must be updated to exercise exact new boundaries, overflow, allocation rollback, owner cleanup, and global accounting.
 - Process launch and memory syscalls continue to allocate only requested pages.
 - A low-memory QEMU or real machine may refuse process creation or a mapping earlier than the logical quota. This is correct if the failure is explicit and leaves no leaked frames, mappings, or accounting.
-- Page-owner metadata for heap and private mappings is dynamically grown; the shared-object frame table remains statically bounded and contributes approximately 8 MiB of kernel metadata. Any later increase to shared-object count or object size must account for that footprint or move its frame table to dynamic storage.
+- Page-owner metadata for heap and private mappings is dynamically grown; the shared-object frame table remains statically bounded and contributes approximately 16 MiB of kernel metadata. Any later increase to shared-object count or object size must account for that footprint or move its frame table to dynamic storage.
 - High-resolution display and window requests may now pass the logical limit but still fail due to available physical RAM; callers must handle the allocation error and preserve the previous frame/session state.
 
 ## Verification required before acceptance
