@@ -42,9 +42,13 @@ static MOUNTED: AtomicBool = AtomicBool::new(false);
 static MOUNT_READ_ONLY: AtomicBool = AtomicBool::new(false);
 static VFS_LOCK: AtomicBool = AtomicBool::new(false);
 
-const OPEN_FILE_CAPACITY: usize = 64;
-
-const OPEN_DIRECTORY_CAPACITY: usize = 64;
+// Match the maximum descriptor footprint of all schedulable processes. The
+// per-process table is 128 entries; a 64-entry global VFS registry silently
+// made that advertised capacity unreachable under concurrent ownership.
+const OPEN_FILE_CAPACITY: usize =
+    crate::scheduler::MAX_TASKS * crate::user_file_abi::MAX_USER_FILE_DESCRIPTORS;
+const OPEN_DIRECTORY_CAPACITY: usize =
+    crate::scheduler::MAX_TASKS * crate::user_file_abi::MAX_USER_FILE_DESCRIPTORS;
 static TEMPORARY_BACKUP_SEQUENCE: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(1);
 
