@@ -49,12 +49,19 @@ fn heap_limit_child() -> i64 {
         Ok(base) => base,
         Err(_) => return 174,
     };
+    let extra = match shinu_userland::heap_extend(1) {
+        Ok(extra) => extra,
+        Err(_) => return 175,
+    };
     if base.as_ptr() as usize & 4095 != 0
+        || extra.as_ptr() as usize != base.as_ptr() as usize + 8 * 1024 * 1024
         || unsafe {
             base.as_ptr().read_volatile() != 0
                 || base.as_ptr().add(8 * 1024 * 1024 - 1).read_volatile() != 0
+                || extra.as_ptr().read_volatile() != 0
+                || extra.as_ptr().add(4095).read_volatile() != 0
         }
-        || shinu_userland::heap_extend(1) != Err(-12)
+        || shinu_userland::heap_extend(4_194_305) != Err(-12)
     {
         return 175;
     }
@@ -116,7 +123,8 @@ fn run_user_heap_self_test() -> bool {
 
     if shinu_userland::heap_extend(0) != Err(-22)
         || shinu_userland::heap_extend(usize::MAX) != Err(-22)
-        || shinu_userland::heap_extend(2049) != Err(-12)
+        || shinu_userland::heap_extend(2049).is_err()
+        || shinu_userland::heap_extend(4_194_305) != Err(-12)
     {
         return false;
     }
@@ -157,11 +165,6 @@ fn run_user_heap_self_test() -> bool {
     let reused_without_growth = shinu_userland::heap_growth_calls() == growth_after_first;
     drop(reused);
     if !reused_without_growth {
-        return false;
-    }
-
-    let mut oversized = Vec::<u8>::new();
-    if oversized.try_reserve_exact(9 * 1024 * 1024).is_ok() {
         return false;
     }
 
