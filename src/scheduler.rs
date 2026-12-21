@@ -1269,6 +1269,13 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
                 .any(|descriptor| descriptor.state == MappingState::Quarantined)
             || !private_accounting_valid;
 
+        if task.user_heap_page_count == 0 {
+            task.user_heap_page_owners = Vec::new();
+        }
+        if task.user_mapping_page_count == 0 {
+            task.user_mapping_page_owners = Vec::new();
+        }
+
         let handles = core::mem::replace(&mut task.shared_handles, [None; MAX_SHARED_HANDLES]);
         task.user_mode = false;
         task.waiting_for = None;
@@ -4607,9 +4614,25 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
         .iter()
         .position(|descriptor| descriptor.state == MappingState::Free)
         .ok_or(UserMappingError::OutOfMemory)?;
-    let owner_start =
-        user_mapping_abi::find_owner_range(&task.user_mapping_page_owners, page_count)
-            .ok_or(UserMappingError::OutOfMemory)?;
+    let owner_start = user_mapping_abi::find_owner_range(
+        &task.user_mapping_page_owners,
+        page_count,
+    )
+    .or_else(|| {
+        let end = task.user_mapping_page_owners.len().checked_add(page_count)?;
+        (end <= MAX_USER_MAPPING_PAGES).then_some(task.user_mapping_page_owners.len())
+    })
+    .ok_or(UserMappingError::OutOfMemory)?;
+    let owner_end = owner_start
+        .checked_add(page_count)
+        .ok_or(UserMappingError::OutOfMemory)?;
+    if !ensure_user_page_owner_slots(
+        &mut task.user_mapping_page_owners,
+        owner_end,
+        MAX_USER_MAPPING_PAGES,
+    ) {
+        return Err(UserMappingError::OutOfMemory);
+    }
     let virtual_start_page = user_mapping_abi::find_virtual_range(
         &task.user_mapping_descriptors,
         crate::user_layout::USER_MAPPING_ARENA_PAGES,
@@ -4687,6 +4710,7 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
             task.user_mapping_quarantined = true;
             return Err(UserMappingError::MappingFailed);
         }
+        trim_empty_user_page_owner_slots(&mut task.user_mapping_page_owners);
         return Err(match failure {
             crate::user_mapping::MapFailure::Allocation(error)
             | crate::user_mapping::MapFailure::Mapping(error) => error,
@@ -4805,6 +4829,7 @@ pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappin
         Err(UserMappingError::MappingFailed)
     } else {
         task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::empty();
+        trim_empty_user_page_owner_slots(&mut task.user_mapping_page_owners);
         task.user_mapping_quarantined = task
             .user_mapping_descriptors
             .iter()
