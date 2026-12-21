@@ -2381,9 +2381,10 @@ impl VirtioBlock {
         }
 
         let request_virtual = self.request_dma().pointer.as_ptr();
-        let request_physical = (request_virtual as u64)
-            .checked_sub(memory::hhdm_offset())
-            .ok_or(BlockError::DeviceError)?;
+        let request_physical = self
+            .request_dma()
+            .physical_address()
+            .map_err(|_| BlockError::DeviceError)?;
         let data_virtual = unsafe { request_virtual.add(REQUEST_DATA_OFFSET) };
         let data_physical = request_physical
             .checked_add(REQUEST_DATA_OFFSET as u64)
