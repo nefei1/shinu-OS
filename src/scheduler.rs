@@ -18,9 +18,9 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
-const MAX_TASKS: usize = 9;
-const MAX_SHARED_OBJECTS: usize = 8;
-const MAX_SHARED_HANDLES: usize = 8;
+const MAX_TASKS: usize = 32;
+const MAX_SHARED_OBJECTS: usize = 16;
+const MAX_SHARED_HANDLES: usize = 32;
 const SHM_MAX_OBJECT_PAGES: usize = crate::shared_memory_abi::MAX_OBJECT_PAGES;
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
@@ -74,7 +74,7 @@ const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + USER_STACK_PAGES;
 const MAX_USER_HEAP_PAGES: usize = crate::user_layout::MAX_USER_HEAP_PAGES;
 const MAX_USER_MAPPINGS: usize = crate::user_mapping_abi::MAX_MAPPINGS;
 const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
-const MAX_USER_FILES: usize = 8;
+const MAX_USER_FILES: usize = 128;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
 const fn root_cwd() -> [u8; MAX_CWD_LENGTH + 1] {
@@ -379,17 +379,7 @@ impl SchedulerState {
             dynamic_user_pages: 0,
             next_shared_handle_token: 1,
             display_service_owner: 0,
-            tasks: [
-                Task::new(),
-                Task::new(),
-                Task::new(),
-                Task::new(),
-                Task::new(),
-                Task::new(),
-                Task::new(),
-                Task::new(),
-                Task::new(),
-            ],
+            tasks: [const { Task::new() }; MAX_TASKS],
         }
     }
 }
