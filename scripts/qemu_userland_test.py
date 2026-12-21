@@ -172,7 +172,7 @@ def type_text(stream, text: str) -> None:
     # the first QMP key event so it cannot be dropped during the hand-off.
     time.sleep(0.2)
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
-    shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
+    shifted_keys = {"|": "backslash", "&": "7", "!": "1", "_": "minus"}
     for character in text:
         shifted_key = shifted_keys.get(character)
         if shifted_key is not None:
