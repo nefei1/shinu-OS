@@ -359,6 +359,7 @@ jobs:
             shinu-qemu-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'userland/Cargo.toml', 'userland/Cargo.lock', 'Makefile', 'Dockerfile.ci') }}-
 
       - name: Build bootable normal image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["boot","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target) }}
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
@@ -450,6 +451,7 @@ jobs:
 
 
       - name: Smoke-test serial-only boot without a framebuffer
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot' }}
         run: |
           set -euo pipefail
 
@@ -496,6 +498,7 @@ jobs:
           grep -Fq "SHINU_SMP_IPI_ACKS=0" build/qemu-no-framebuffer.log
 
       - name: Verify two- and four-CPU Limine SMP bring-up and fixed IPIs
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot' }}
         run: |
           set -euo pipefail
 
@@ -545,27 +548,32 @@ jobs:
           done
 
       - name: Build exception self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'exceptions' }}
         run: |
           make exception-test-image
 
 
       - name: Build keyboard self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           make image LIMINE_CONFIG=limine-keyboard-test.conf ISO_IMAGE=build/shinu-keyboard-test.iso
 
 
       - name: Build PS/2 mouse self-test images
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           make image LIMINE_CONFIG=limine-mouse-test.conf ISO_IMAGE=build/shinu-mouse-test.iso
           make image LIMINE_CONFIG=limine-pic-mouse-test.conf ISO_IMAGE=build/shinu-pic-mouse-test.iso
 
 
       - name: Build PIC fallback keyboard self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           make image LIMINE_CONFIG=limine-pic-keyboard-test.conf ISO_IMAGE=build/shinu-pic-keyboard-test.iso
 
 
       - name: Test PS/2 mouse input through APIC and PIC
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           set -euo pipefail
 
@@ -631,6 +639,7 @@ jobs:
           done
 
       - name: Test legacy PIC fallback through QMP
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           set -euo pipefail
 
@@ -744,6 +753,7 @@ jobs:
           grep -Fq "SHINU_SHELL_READY" build/qemu-pic.log
 
       - name: Prepare VirtIO block self-test image and disk
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["filesystem","virtio","gpt","ring3","userland-fallback"]'), needs.changes.outputs.diagnostic_target) }}
         run: |
           set -euo pipefail
 
@@ -2410,11 +2420,13 @@ jobs:
 
 
       - name: Build GPT partition self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'gpt' }}
         run: |
           make image LIMINE_CONFIG=limine-gpt-test.conf ISO_IMAGE=build/shinu-gpt-test.iso
 
 
       - name: Upload kernel ELF for fault diagnostics
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot' }}
         uses: actions/upload-artifact@v4
         with:
           name: shinu-kernel-debug
@@ -2423,6 +2435,7 @@ jobs:
 
       
       - name: Build deterministic MBR and GPT provisioning fixtures
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'partition-provisioning' }}
         run: |
           set -euo pipefail
           make image LIMINE_CONFIG=limine-provision-test.conf ISO_IMAGE=build/shinu-provision-test.iso
@@ -2473,6 +2486,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload bootable normal ISO
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["boot","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target) }}
         uses: actions/upload-artifact@v4
         with:
           name: shinu-os-image
