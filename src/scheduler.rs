@@ -4425,6 +4425,15 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                         Err(UserHeapError::OutOfMemory)
                     }
                     Ok(end_page)
+                        if !ensure_user_page_owner_slots(
+                            &mut state.tasks[current].user_heap_page_owners,
+                            end_page,
+                            MAX_USER_HEAP_PAGES,
+                        ) =>
+                    {
+                        Err(UserHeapError::OutOfMemory)
+                    }
+                    Ok(end_page)
                         if state.tasks[current].user_heap_page_owners[start_page..end_page]
                             .iter()
                             .any(Option::is_some) =>
@@ -4518,6 +4527,11 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                             state.user_heap_pages += retained;
                             state.dynamic_user_pages += retained;
                             state.tasks[current].user_heap_quarantined = retained != 0;
+                            if retained == 0 {
+                                trim_empty_user_page_owner_slots(
+                                    &mut state.tasks[current].user_heap_page_owners,
+                                );
+                            }
 
                             if retained != 0 {
                                 Err(UserHeapError::MappingFailed)
