@@ -742,7 +742,7 @@ fn resize_window(
         .checked_mul(height as usize)
         .ok_or(-75i64)?;
     let byte_count = pixel_count.checked_mul(4).ok_or(-75i64)?;
-    if byte_count > 4 * 1024 * 1024 {
+    if byte_count > shinu_userland::window_abi::MAX_WINDOW_BYTES {
         return Err(-12);
     }
     let next_generation = window.buffer_generation.checked_add(1).ok_or(-75i64)?;
@@ -768,7 +768,7 @@ fn resize_window(
         let _ = shm_close(handle);
         return Err(grant);
     }
-    let mut replacement = match Canvas::new(width as usize, height as usize, 4 * 1024 * 1024) {
+    let mut replacement = match Canvas::new(width as usize, height as usize, shinu_userland::window_abi::MAX_WINDOW_BYTES) {
         Ok(canvas) => canvas,
         Err(error) => {
             let _ = shm_revoke(handle);
@@ -1083,7 +1083,7 @@ fn run(server_pid: u64) -> i64 {
     if title_result < 0 {
         return title_result;
     }
-    let mut canvas = match Canvas::new(WIDTH, HEIGHT, 4 * 1024 * 1024) {
+    let mut canvas = match Canvas::new(WIDTH, HEIGHT, shinu_userland::window_abi::MAX_WINDOW_BYTES) {
         Ok(canvas) => canvas,
         Err(error) => return error,
     };
