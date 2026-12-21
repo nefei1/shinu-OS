@@ -888,12 +888,12 @@ mod tests {
     #[test]
     fn window_manager_damage_covers_frame_updates_and_old_new_geometry() {
         let mut manager = WindowManager::new();
-        let original = rect(10, 10, 80, 60);
+        let original = rect(10, 10, 120, 80);
         let id = manager.create(original, b"Damage").unwrap();
         assert_eq!(manager.pending_damage(), Some(original));
 
         manager.clear_damage();
-        let frame = alloc::vec![0x0012_3456; 80 * 60];
+        let frame = alloc::vec![0x0012_3456; 120 * 80];
         manager
             .present_damage(id, 1, &frame, (5, 24, 3, 2))
             .unwrap();
@@ -901,14 +901,14 @@ mod tests {
 
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
-        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 90, 80)));
+        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 100)));
     }
 
     #[test]
     fn compositor_damage_does_not_rewrite_pixels_outside_the_dirty_region() {
         let mut manager = WindowManager::new();
-        let id = manager.create(rect(10, 10, 80, 60), b"Partial").unwrap();
-        let frame = alloc::vec![0x00AA_2211; 80 * 60];
+        let id = manager.create(rect(10, 10, 120, 80), b"Partial").unwrap();
+        let frame = alloc::vec![0x00AA_2211; 120 * 80];
         manager.present(id, 1, &frame).unwrap();
         manager.focus(id).unwrap();
         manager.clear_damage();
