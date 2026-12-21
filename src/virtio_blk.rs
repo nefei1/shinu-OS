@@ -1220,23 +1220,6 @@ impl Drop for DeviceLockGuard {
     }
 }
 
-#[cfg(feature = "smp-test-hooks")]
-pub fn diagnostic_dma_addresses_for_test() -> (u64, u64, u64, u64) {
-    let _guard = DeviceLockGuard::acquire();
-    let device_slot = unsafe { &*DEVICE.0.get() };
-    let Some(device) = device_slot.as_ref() else {
-        return (0, 0, 0, 0);
-    };
-    let queue = device.queue_dma();
-    let request = device.request_dma();
-    (
-        queue.pointer.as_ptr() as u64,
-        queue.physical_address().unwrap_or(0),
-        request.pointer.as_ptr() as u64,
-        request.physical_address().unwrap_or(0),
-    )
-}
-
 #[inline]
 fn io_read_u8(port: u16) -> u8 {
     let value: u8;
