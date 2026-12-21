@@ -317,8 +317,8 @@ mod tests {
         assert!(WindowRect { width: 95, ..valid }.pixel_bytes().is_none());
         assert!(
             WindowRect {
-                width: 2048,
-                height: 2048,
+                width: 8193,
+                height: 8192,
                 ..valid
             }
             .pixel_bytes()
