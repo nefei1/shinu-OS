@@ -367,15 +367,22 @@ fn vm_aggregate_parent() -> i64 {
         let _ = shinu_userland::vm_unmap(mapping, 4 * 1024 * 1024);
         return 204;
     }
+    // A small additional object must remain valid above the old 32 MiB
+    // prototype quota. Reject only objects larger than the 512 MiB policy cap.
     let extra_shared = shinu_userland::shm_create(1);
-    let shared_quota_enforced = extra_shared == -12;
-    if extra_shared > 0 {
-        let _ = shinu_userland::shm_close(extra_shared as u64);
+    let extra_shared_closed = extra_shared > 0
+        && shinu_userland::shm_close(extra_shared as u64) == 0;
+    let oversized_shared = shinu_userland::shm_create(
+        shinu_userland::SHM_MAX_OBJECT_SIZE + 1,
+    );
+    let shared_object_limit_enforced = extra_shared_closed && oversized_shared == -22;
+    if oversized_shared > 0 {
+        let _ = shinu_userland::shm_close(oversized_shared as u64);
     }
-    let _ = write_all(STDOUT, if shared_quota_enforced {
-        b"SHINU_VM_AGG_SHARED_QUOTA_OK\n"
+    let _ = write_all(STDOUT, if shared_object_limit_enforced {
+        b"SHINU_VM_SHARED_OBJECT_LIMIT_OK\n"
     } else {
-        b"SHINU_VM_AGG_SHARED_QUOTA_FAILED\n"
+        b"SHINU_VM_SHARED_OBJECT_LIMIT_FAILED\n"
     });
 
     let (mapper, mapper_ready) =
@@ -406,9 +413,9 @@ fn vm_aggregate_parent() -> i64 {
         && sender == probe[0]
         && &message[..8] == b"quota-ok";
     let _ = write_all(STDOUT, if quota_enforced {
-        b"SHINU_VM_AGG_QUOTA_OK\n"
+        b"SHINU_VM_PROCESS_QUOTA_OK\n"
     } else {
-        b"SHINU_VM_AGG_QUOTA_FAILED\n"
+        b"SHINU_VM_PROCESS_QUOTA_FAILED\n"
     });
 
     let children = [mapper[0], probe[0], 0, 0];
@@ -417,7 +424,7 @@ fn vm_aggregate_parent() -> i64 {
     let second_closed = shinu_userland::shm_close(second as u64) == 0;
     let mapping_unmapped =
         shinu_userland::vm_unmap(mapping, 4 * 1024 * 1024) == Ok(());
-    if shared_quota_enforced && quota_enforced && children_exited
+    if shared_object_limit_enforced && quota_enforced && children_exited
         && first_closed && second_closed && mapping_unmapped
     {
         0
@@ -459,14 +466,12 @@ fn vm_aggregate_probe_child(parent_pid: u64) -> i64 {
     if !vm_send_message(parent_pid, b"map-ready") || !vm_wait_for_message(b"probe") {
         return 214;
     }
-    let quota_enforced = match shinu_userland::vm_map(1, shinu_userland::VM_READ) {
-        Err(-12) => true,
-        Ok(mapping) => {
-            let _ = shinu_userland::vm_unmap(mapping, 1);
-            false
-        }
-        Err(_) => false,
-    };
+    let heap_quota_enforced = shinu_userland::heap_extend(4_194_305) == Err(-12);
+    let mapping_quota_enforced = shinu_userland::vm_map(
+        (1usize << 30) + 4096,
+        shinu_userland::VM_READ,
+    ) == Err(-12);
+    let quota_enforced = heap_quota_enforced && mapping_quota_enforced;
     let response: &[u8] = if quota_enforced { b"quota-ok" } else { b"quota-fail" };
     if !vm_send_message(parent_pid, response) {
         return 215;
