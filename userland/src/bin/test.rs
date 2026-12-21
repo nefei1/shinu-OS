@@ -918,7 +918,7 @@ fn ipc_server_process(parent_pid: u64) -> i64 {
 
     let mut expected = [0u8; 1];
     let mut sender = 0u64;
-    for index in 0..16u8 {
+    for index in 0..shinu_userland::MAX_IPC_MESSAGES as u8 {
         let received = shinu_userland::ipc_receive(&mut expected, Some(&mut sender), 0);
         if received != 1 || expected[0] != index || sender != parent_pid {
             return 115;
@@ -1062,7 +1062,7 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         return false;
     }
 
-    for index in 0..16u8 {
+    for index in 0..shinu_userland::MAX_IPC_MESSAGES as u8 {
         if shinu_userland::ipc_send(server_pid as u64, &[index]) != 1 {
             let _ = write_all(STDERR, b"SHINU_IPC_MESSAGE_STAGE_12_FAILED\n");
         return false;
