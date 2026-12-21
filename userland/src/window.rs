@@ -674,7 +674,7 @@ mod tests {
         let mut manager = WindowManager::new();
         let id = manager.create(rect(0, 0, 640, 480), b"Terminal").unwrap();
         let original_bytes = manager.committed_bytes();
-        assert_eq!(manager.resize(id, rect(0, 0, 2048, 2048)), Err(-22));
+        assert_eq!(manager.resize(id, rect(0, 0, 8193, 8192)), Err(-22));
         assert_eq!(manager.committed_bytes(), original_bytes);
         assert_eq!(manager.resize(id, rect(0, 0, 800, 600)), Ok(()));
         assert_eq!(manager.committed_bytes(), 800 * 600 * 4);
