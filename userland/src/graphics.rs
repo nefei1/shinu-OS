@@ -43,6 +43,14 @@ impl Canvas {
         &self.pixels
     }
 
+    pub(crate) const fn damage_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        self.damage
+    }
+
+    pub(crate) fn clear_damage(&mut self) {
+        self.damage = None;
+    }
+
     pub(crate) fn pixel(&self, x: usize, y: usize) -> Option<u32> {
         if x >= self.width || y >= self.height {
             return None;
