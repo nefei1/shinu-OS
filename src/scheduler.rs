@@ -2367,48 +2367,6 @@ pub fn diagnostic_state_for_test() -> (bool, bool, usize, usize, bool) {
         .iter()
         .take(state.task_count.min(MAX_TASKS))
         .all(task_stack_guard_intact);
-    crate::serial_write_raw(b"SHINU_SCHEDULER_STATE_ADDR=");
-    crate::serial_write_u64_raw(state as *const SchedulerState as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_TASK_COUNT_ADDR=");
-    let task_count_address = core::ptr::addr_of!(state.task_count) as u64;
-    crate::serial_write_u64_raw(task_count_address);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_TASK_COUNT_PHYSICAL=");
-    crate::serial_write_u64_raw(
-        paging::current_translation(task_count_address)
-            .ok()
-            .flatten()
-            .unwrap_or(0),
-    );
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_NEXT_CPU_ADDR=");
-    crate::serial_write_u64_raw(core::ptr::addr_of!(state.next_cpu_assignment) as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_KERNEL_ROOT_ADDR=");
-    crate::serial_write_u64_raw(core::ptr::addr_of!(state.kernel_root_physical) as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_KERNEL_ROOT=");
-    crate::serial_write_u64_raw(state.kernel_root_physical);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_IDLE_FRAME=");
-    crate::serial_write_u64_raw(state.idle_frames[cpu] as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_TASK0_STACK=");
-    crate::serial_write_u64_raw(state.tasks[0].saved_stack_pointer as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_TASK1_STACK=");
-    crate::serial_write_u64_raw(state.tasks[1].saved_stack_pointer as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_NEXT_CPU=");
-    crate::serial_write_u64_raw(state.next_cpu_assignment as u64);
-    crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_HHDM=");
-    crate::serial_write_u64_raw(memory::hhdm_offset());
-    crate::serial_write_raw(b"\r\n");
-    let (queue_virtual, queue_physical, request_virtual, request_physical) =
-        crate::virtio_blk::diagnostic_dma_addresses_for_test();
-    crate::serial_write_raw(b"SHINU_VIRTIO_QUEUE_VIRTUAL=");
-    crate::serial_write_u64_raw(queue_virtual);
-    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_QUEUE_PHYSICAL=");
-    crate::serial_write_u64_raw(queue_physical);
-    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_REQUEST_VIRTUAL=");
-    crate::serial_write_u64_raw(request_virtual);
-    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_REQUEST_PHYSICAL=");
-    crate::serial_write_u64_raw(request_physical);
-    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_REQUEST_DATA_VIRTUAL=");
-    crate::serial_write_u64_raw(request_virtual.saturating_add(64));
-    crate::serial_write_raw(b"\r\n");
     (state.initialized, state.active, state.task_count, current, guards_intact)
 }
 
