@@ -1364,6 +1364,29 @@ pub fn reap_terminated_tasks() {
         }
     }
 
+    // Keep exclusive display ownership until every process in the GUI
+    // session is terminal and no owner CPU can still be executing it. Clearing
+    // the owner when the leader first exits would briefly make display syscalls
+    // available to its still-running descendants while cancellation IPIs are
+    // in flight.
+    let display_owner = state.display_service_owner;
+    if display_owner != 0 {
+        let session_quiescent = state
+            .tasks
+            .iter()
+            .take(state.task_count)
+            .enumerate()
+            .all(|(slot, task)| {
+                task.session_id != display_owner
+                    || (task.state == TaskState::Terminated
+                        && !state.current_tasks.contains(&slot)
+                        && !crate::smp::cpu_failed(task.owner_cpu))
+            });
+        if session_quiescent {
+            state.display_service_owner = 0;
+        }
+    }
+
     if pending {
         REAP_PENDING.store(true, Ordering::Release);
     }
@@ -1680,10 +1703,6 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 }
             }
 
-            if state.display_service_owner == state.tasks[current].process_id {
-                state.display_service_owner = 0;
-                state.tasks[current].display_capability = false;
-            }
             close_terminated_user_io(state, current);
             state.tasks[current].waiting_for = None;
             state.tasks[current].exit_code = Some(exit_code);
