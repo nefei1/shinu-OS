@@ -2317,7 +2317,7 @@ fn pipe_resource_self_test() -> i64 {
             return 223;
         }
     };
-    let mut file_descriptors = [0u64; 6];
+    let mut file_descriptors = [0u64; shinu_userland::MAX_OPEN_HANDLE_RESULTS];
     let mut file_count = 0usize;
     let mut open_error = 0i64;
     for descriptor in &mut file_descriptors {
