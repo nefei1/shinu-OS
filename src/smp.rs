@@ -639,7 +639,10 @@ pub fn begin_power_quiescence(generation: u64) -> u64 {
     for index in 1..count {
         if target_mask & (1u64 << index) != 0 {
             if let Some(local) = local_at(index) {
-                let _ = apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
+                // The local APIC ICR is shared by every destination. Serialize
+                // each bounded send so a later AP is not silently skipped while
+                // the previous IPI is still in delivery.
+                let _ = apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
             }
         }
     }
