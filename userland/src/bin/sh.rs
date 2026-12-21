@@ -1209,7 +1209,7 @@ fn run_directory_syscall_self_test() {
 
     // Fill the process-wide descriptor table rather than assuming a fixed
     // number of slots are free after earlier self-tests have run.
-    let mut extra_descriptors = [-1i64; runtime::MAX_OPEN_HANDLE_RESULTS];
+    let mut extra_descriptors = [-1i64; runtime::MAX_USER_FILE_DESCRIPTORS];
     let mut extra_count = 0usize;
     loop {
         let opened = runtime::open(b"/readme.txt", OPEN_READ);
