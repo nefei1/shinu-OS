@@ -1004,25 +1004,14 @@ fn execute_pipeline(
         } else { None };
     }
 
-    if !terminal_managed_input {
-        let focus_result = runtime::input::set_focus(process_ids[0]);
-        if focus_result < 0 && focus_result != -3 {
-            write_error(b"sh: could not transfer input focus (errno ");
-            write_signed(focus_result);
-            write_error(b")\n");
-        }
-    }
+    // Foreground pipeline input focus was transferred atomically with the
+    // first child spawn; do not overwrite a newer focus generation here.
     #[cfg(feature = "qemu-self-test")]
     let _ = runtime::write_all(STDERR, b"SHINU_DESK03_PIPELINE_STDIN_READY\n");
 
-    let final_status = wait_for_pipeline_children(&process_ids, started, command_count - 1, true);
-    if !terminal_managed_input {
-        let shell_pid = runtime::getpid();
-        if shell_pid > 0 {
-            let _ = runtime::input::set_focus(shell_pid as u64);
-        }
-    }
-    final_status
+    // Child exit restores focus to the live parent through the kernel's
+    // generation-checked process-exit path.
+    wait_for_pipeline_children(&process_ids, started, command_count - 1, true)
 }
 
 fn execute_external(
@@ -1079,16 +1068,8 @@ fn execute_external(
         return 0;
     }
 
-    // The standalone shell transfers kernel input focus to its foreground child.
+    // Standalone-shell focus was transferred atomically with process creation.
     // A graphical terminal keeps focus in its window server and routes input by pipe.
-    if !terminal_managed_input {
-        let focus_result = runtime::input::set_focus(process_id as u64);
-        if focus_result < 0 && focus_result != -3 {
-            write_error(b"sh: could not transfer input focus (errno ");
-            write_signed(focus_result);
-            write_error(b")\n");
-        }
-    }
     #[cfg(feature = "qemu-self-test")]
     if terminal_managed_input {
         let _ = runtime::write_all(STDERR, b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK\n");
@@ -1102,14 +1083,7 @@ fn execute_external(
         write_error(b")\n");
         return result;
     }
-    // Process teardown normally restores focus atomically. This idempotent
-    // parent-side restoration also covers a child that exited before transfer.
-    if !terminal_managed_input {
-        let shell_pid = runtime::getpid();
-        if shell_pid > 0 {
-            let _ = runtime::input::set_focus(shell_pid as u64);
-        }
-    }
+    // Process teardown restores focus to the live parent before wait returns.
     let _ = runtime::write_all(STDOUT, b"exit status: ");
     write_signed(status);
     let _ = runtime::write_all(STDOUT, b"\n");
