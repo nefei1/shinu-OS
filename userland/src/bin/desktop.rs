@@ -447,9 +447,8 @@ fn handle_message(
                 return false;
             }
         };
-        if manager.focused().is_none() || sender == preferred_focus_pid {
-            let _ = manager.focus(id);
-        }
+        let focus_changed = (manager.focused().is_none() || sender == preferred_focus_pid)
+            && manager.focus(id).is_ok();
         clients[slot] = Some(ClientWindow {
             process_id: sender,
             id,
@@ -481,7 +480,9 @@ fn handle_message(
         if !render(manager, surface, cursor) {
             return false;
         }
-        send_focus_notifications(manager, clients, manager.focused());
+        if focus_changed {
+            send_focus_notifications(manager, clients, manager.focused());
+        }
         if send_ack(sender, id, 0) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
         }
