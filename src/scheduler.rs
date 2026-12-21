@@ -2356,6 +2356,20 @@ pub fn is_active_for_test() -> bool {
     state.initialized && state.active
 }
 
+#[cfg(feature = "smp-test-hooks")]
+pub fn diagnostic_state_for_test() -> (bool, bool, usize, usize, bool) {
+    let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let state = unsafe { &*SCHEDULER.0.get() };
+    let cpu = current_cpu_index();
+    let current = state.current_tasks.get(cpu).copied().unwrap_or(MAX_TASKS);
+    let guards_intact = state
+        .tasks
+        .iter()
+        .take(state.task_count.min(MAX_TASKS))
+        .all(task_stack_guard_intact);
+    (state.initialized, state.active, state.task_count, current, guards_intact)
+}
+
 /// Returns the kernel page-table root captured before scheduler startup.
 pub fn kernel_root_physical() -> Option<u64> {
     let state = unsafe { &*SCHEDULER.0.get() };

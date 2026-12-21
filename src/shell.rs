@@ -598,7 +598,10 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
 }
 
 fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutcome {
-    match vfs::initialize() {
+    let vfs_initialization = vfs::initialize();
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_VFS_DISCOVERY");
+    match vfs_initialization {
         Ok(Some(info)) => {
             report_mounted_root(info, false);
             StorageStartupOutcome::ExistingRoot
@@ -623,7 +626,10 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
         }
         Ok(None) => {
             serial_write(b"No mountable JFS root volume found. Inspecting partition table without writing.\r\n");
-            let info = match vfs::provisioning_info() {
+            let provisioning_info = vfs::provisioning_info();
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_PROVISIONING_INFO");
+            let info = match provisioning_info {
                 Ok(info) => info,
                 Err(vfs::VfsError::Provisioning(
                     crate::partition_provision::ProvisionError::ExistingFat32Damaged,
@@ -706,6 +712,8 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 serial_write(b"Interactive input unavailable; disk left unchanged.\r\n");
                 return StorageStartupOutcome::NoRootVolume;
             };
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_SIZE_INPUT");
             let choice = &input[..length];
             let plan = if choice.eq_ignore_ascii_case(b"cancel") {
                 serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
@@ -727,6 +735,8 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                     return StorageStartupOutcome::NoRootVolume;
                 }
             };
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_SIZE_PLAN");
             serial_write(b"Proposed JFS partition: LBA ");
             serial_write_u64(plan.start_lba);
             serial_write(b" through ");
@@ -741,11 +751,16 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 serial_write(b"Interactive confirmation unavailable; disk left unchanged.\r\n");
                 return StorageStartupOutcome::NoRootVolume;
             };
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_CONFIRM_INPUT");
             if !input[..confirm_length].eq_ignore_ascii_case(b"yes") {
                 serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
                 return StorageStartupOutcome::NoRootVolume;
             }
-            match vfs::commit_root_provisioning(plan) {
+            let provisioning_commit = vfs::commit_root_provisioning(plan);
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_PROVISIONING_COMMIT");
+            match provisioning_commit {
                 Ok(info) => {
                     report_mounted_root(info, true);
                     StorageStartupOutcome::ProvisionedRoot
@@ -2843,14 +2858,28 @@ fn serial_write_i64(value: i64) {
 /// privileged kernel shell; no user executable is a boot requirement.
 #[cfg(feature = "smp-test-hooks")]
 fn report_scheduler_active(stage: &[u8]) {
+    let (initialized, active, task_count, current_task, guards_intact) =
+        scheduler::diagnostic_state_for_test();
     serial_write(b"SHINU_SCHEDULER_ACTIVE_");
     serial_write(stage);
     serial_write(b"=");
-    serial_write(if scheduler::is_active_for_test() {
-        b"1"
-    } else {
-        b"0"
-    });
+    serial_write(if active { b"1" } else { b"0" });
+    serial_write(b"\r\nSHINU_SCHEDULER_INITIALIZED_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write(if initialized { b"1" } else { b"0" });
+    serial_write(b"\r\nSHINU_SCHEDULER_TASK_COUNT_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write_u64(task_count as u64);
+    serial_write(b"\r\nSHINU_SCHEDULER_CURRENT_TASK_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write_u64(current_task as u64);
+    serial_write(b"\r\nSHINU_SCHEDULER_STACK_GUARDS_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write(if guards_intact { b"1" } else { b"0" });
     serial_write(b"\r\n");
 }
 
