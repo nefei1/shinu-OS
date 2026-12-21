@@ -1186,7 +1186,9 @@ def main() -> int:
         assert_screen_pixel(initial_screen, 24, 24, (255, 255, 255))
 
         press_keys(stream, ["alt", "tab"])
-        wait_for_log(args.log, ("SHINU_DESK03_DEMO_FOCUS_OK",), args.timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_TAB_KEY_RECEIVED",), args.timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_DEMO_FOCUS_SELECTED",), args.timeout)
+        wait_for_occurrences(args.log, "SHINU_DESK03_DEMO_FOCUS_OK", 1, args.timeout)
         demo_focused_screen = args.log.with_name("desk03-demo-focused.ppm")
         capture_screen(stream, demo_focused_screen)
         assert_screen_pixel(demo_focused_screen, 200, 80, (48, 52, 61))
