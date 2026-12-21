@@ -2384,6 +2384,19 @@ pub fn diagnostic_state_for_test() -> (bool, bool, usize, usize, bool) {
     crate::serial_write_raw(b"\r\nSHINU_SCHEDULER_HHDM=");
     crate::serial_write_u64_raw(memory::hhdm_offset());
     crate::serial_write_raw(b"\r\n");
+    let (queue_virtual, queue_physical, request_virtual, request_physical) =
+        crate::virtio_blk::diagnostic_dma_addresses_for_test();
+    crate::serial_write_raw(b"SHINU_VIRTIO_QUEUE_VIRTUAL=");
+    crate::serial_write_u64_raw(queue_virtual);
+    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_QUEUE_PHYSICAL=");
+    crate::serial_write_u64_raw(queue_physical);
+    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_REQUEST_VIRTUAL=");
+    crate::serial_write_u64_raw(request_virtual);
+    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_REQUEST_PHYSICAL=");
+    crate::serial_write_u64_raw(request_physical);
+    crate::serial_write_raw(b"\r\nSHINU_VIRTIO_REQUEST_DATA_VIRTUAL=");
+    crate::serial_write_u64_raw(request_virtual.saturating_add(64));
+    crate::serial_write_raw(b"\r\n");
     (state.initialized, state.active, state.task_count, current, guards_intact)
 }
 
