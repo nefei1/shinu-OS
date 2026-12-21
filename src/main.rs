@@ -808,10 +808,22 @@ fn verify_page_allocator() {
     serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 
-const BOOTSTRAP_STACK_SIZE: usize = 128 * 1024;
+const BOOTSTRAP_STACK_SIZE: usize = 512 * 1024;
+const BOOTSTRAP_STACK_GUARD_SIZE: usize = 32 * 1024;
+const BOOTSTRAP_STACK_GUARD_BYTE: u8 = 0xA5;
 
 #[repr(C, align(4096))]
 struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
+
+pub(crate) fn bootstrap_stack_guard_intact() -> bool {
+    let guard = core::ptr::addr_of!(BOOTSTRAP_STACK).cast::<u8>();
+    for offset in 0..BOOTSTRAP_STACK_GUARD_SIZE {
+        if unsafe { guard.add(offset).read_volatile() } != BOOTSTRAP_STACK_GUARD_BYTE {
+            return false;
+        }
+    }
+    true
+}
 
 #[used]
 #[unsafe(no_mangle)]
@@ -850,10 +862,18 @@ pub extern "C" fn kernel_main() -> ! {
     }
     let stack_start = core::ptr::addr_of!(BOOTSTRAP_STACK) as u64;
     let stack_end = stack_start + BOOTSTRAP_STACK_SIZE as u64;
-    if current_stack_pointer < stack_start || current_stack_pointer > stack_end {
+    let stack_guard_end = stack_start + BOOTSTRAP_STACK_GUARD_SIZE as u64;
+    if current_stack_pointer < stack_guard_end || current_stack_pointer > stack_end {
         fail(b"kernel entry did not switch to the dedicated bootstrap stack");
     }
+    unsafe {
+        (stack_start as *mut u8)
+            .write_bytes(BOOTSTRAP_STACK_GUARD_BYTE, BOOTSTRAP_STACK_GUARD_SIZE);
+    }
     serial_write(b"SHINU_BOOTSTRAP_STACK_READY\r\n");
+    serial_write(b"SHINU_BOOTSTRAP_STACK_SIZE=");
+    serial_write_u64(BOOTSTRAP_STACK_SIZE as u64);
+    serial_write(b"\r\nSHINU_BOOTSTRAP_STACK_GUARD_READY\r\n");
     serial_write(b"\r\nShinu OS kernel\r\n");
     serial_write(b"Architecture: x86_64\r\n");
 
