@@ -21,8 +21,9 @@ use core::{
 };
 
 pub const MAX_TASKS: usize = 32;
-const MAX_SHARED_OBJECTS: usize = 16;
-const MAX_SHARED_HANDLES: usize = 32;
+const _: () = assert!(MAX_TASKS <= open_handle_abi::MAX_CWD_RECORDS);
+const MAX_SHARED_OBJECTS: usize = crate::shared_memory_abi::MAX_OBJECTS;
+const MAX_SHARED_HANDLES: usize = crate::shared_memory_abi::MAX_HANDLES_PER_PROCESS;
 const SHM_MAX_OBJECT_PAGES: usize = crate::shared_memory_abi::MAX_OBJECT_PAGES;
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
@@ -3667,7 +3668,7 @@ pub fn list_user_open_handles(
     let mut resolved = [0u8; MAX_CWD_LENGTH + 1];
     let length = normalize_task_path(state, current, input, &mut resolved)?;
     let target = &resolved[..length];
-    let direct_limit = open_handle_abi::MAX_RECORDS.saturating_sub(MAX_TASKS);
+    let direct_limit = open_handle_abi::MAX_DIRECT_RECORDS;
     let (direct_required, is_directory) =
         vfs::list_open_handles(target, &mut output.records[..direct_limit])
             .map_err(UserFileError::Vfs)?;

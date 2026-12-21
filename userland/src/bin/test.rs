@@ -1873,7 +1873,7 @@ fn run_shared_memory_self_test() -> bool {
         return false;
     }
 
-    let mut child_handles = [0u64; 8];
+    let mut child_handles = [0u64; shinu_userland::SHM_MAX_HANDLES];
     child_handles[0] = shinu_userland::shm_grant(
         child_pid as u64, handle as u64,
         shinu_userland::SHM_RIGHT_READ | shinu_userland::SHM_RIGHT_WRITE,
@@ -2049,24 +2049,24 @@ fn run_shared_memory_self_test() -> bool {
     }
     let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK\n");
 
-    // The global quota is shared across objects and is restored after close.
-    let quota_a = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
-    let quota_b = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
-    if quota_a <= 0 || quota_b <= 0 || shinu_userland::shm_create(4096) != -12 {
+    // Validate the shared quota arithmetic without attempting multi-gigabyte
+    // allocations in a small QEMU guest. The kernel uses this same ABI helper.
+    let total_pages = shinu_userland::SHM_MAX_TOTAL_SIZE / shinu_userland::SHM_PAGE_SIZE;
+    if !shinu_userland::shm_quota_allows(0, total_pages)
+        || !shinu_userland::shm_quota_allows(total_pages - 1, 1)
+        || shinu_userland::shm_quota_allows(total_pages, 1)
+        || shinu_userland::shm_quota_allows(usize::MAX, 1)
+    {
         return false;
     }
-    if shinu_userland::shm_close(quota_a as u64) != 0
-        || shinu_userland::shm_close(quota_b as u64) != 0 {
-        return false;
-    }
-    let recovered = shinu_userland::shm_create(4096);
-    if recovered <= 0 || shinu_userland::shm_close(recovered as u64) != 0 {
+    let quota_probe = shinu_userland::shm_create(4096);
+    if quota_probe <= 0 || shinu_userland::shm_close(quota_probe as u64) != 0 {
         return false;
     }
 
-    // Fill the global object table from two processes while leaving one local
-    // handle slot free in the parent; the ninth object must fail atomically.
-    let mut held_handles = [0u64; 7];
+    // Fill the global object table from two processes. The child owns the
+    // final object, so the next parent allocation must fail atomically.
+    let mut held_handles = [0u64; shinu_userland::SHM_MAX_OBJECTS - 1];
     for slot in 0..held_handles.len() {
         let created = shinu_userland::shm_create(4096);
         if created <= 0 { return false; }

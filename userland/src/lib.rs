@@ -19,6 +19,8 @@ mod open_handle_abi;
 mod user_mapping_abi;
 #[path = "../../abi/user_file.rs"]
 mod user_file_abi;
+#[path = "../../abi/shared_memory.rs"]
+mod shared_memory_abi;
 #[path = "../../abi/pipe.rs"]
 mod pipe_abi;
 #[path = "../../abi/process.rs"]
@@ -207,7 +209,15 @@ pub const WAIT_ANY_INPUT: u64 = 1 << 0;
 pub const WAIT_ANY_IPC: u64 = 1 << 1;
 pub const WAIT_ANY_PIPE_READ: u64 = 1 << 2;
 pub const WAIT_ANY_CHILD: u64 = 1 << 3;
-pub const SHM_MAX_OBJECT_SIZE: usize = 16 * 1024 * 1024;
+pub const SHM_MAX_OBJECT_SIZE: usize = shared_memory_abi::MAX_OBJECT_SIZE;
+pub const SHM_MAX_TOTAL_SIZE: usize = shared_memory_abi::MAX_TOTAL_SIZE;
+pub const SHM_PAGE_SIZE: usize = shared_memory_abi::PAGE_SIZE;
+pub const SHM_MAX_OBJECTS: usize = shared_memory_abi::MAX_OBJECTS;
+pub const SHM_MAX_HANDLES: usize = shared_memory_abi::MAX_HANDLES_PER_PROCESS;
+
+pub const fn shm_quota_allows(current_pages: usize, requested_pages: usize) -> bool {
+    shared_memory_abi::quota_allows(current_pages, requested_pages)
+}
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
 pub const SHM_RIGHT_GRANT: u64 = 4;
