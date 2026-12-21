@@ -3175,6 +3175,12 @@ pub fn spawn_child_elf_as_display_service(
     } else {
         Err(SchedulerError::NotUserTask)
     };
+    // A display-service launch is also the session's input handoff. The
+    // parent is authorized to focus its direct child, and doing this before
+    // the child is scheduled lets the server's first input_info() succeed.
+    if result.is_ok() {
+        crate::input::set_focus(process_id.as_raw());
+    }
     if restore_interrupts {
         unsafe {
             asm!("sti", options(nostack));
