@@ -11,6 +11,8 @@ pub use allocator::growth_calls as heap_growth_calls;
 
 #[path = "../../abi/directory.rs"]
 mod directory_abi;
+#[path = "../../abi/ipc.rs"]
+mod ipc_abi;
 #[path = "../../abi/open_handles.rs"]
 mod open_handle_abi;
 #[path = "../../abi/user_mapping.rs"]
@@ -63,6 +65,7 @@ pub use open_handle_abi::{
     KIND_CWD, KIND_DIRECTORY, KIND_FILE, MAX_RECORDS as MAX_OPEN_HANDLE_RESULTS,
 };
 pub use user_file_abi::MAX_USER_FILE_DESCRIPTORS;
+pub use ipc_abi::{MAILBOX_CAPACITY as MAX_IPC_MESSAGES, MAX_MESSAGE_LENGTH as MAX_IPC_MESSAGE_LENGTH};
 
 use core::arch::{asm, global_asm};
 use core::{alloc::Layout, panic::PanicInfo, ptr::NonNull};
