@@ -1,5 +1,4 @@
-use alloc::vec::Vec;
-use core::{arch::asm, ptr::NonNull};
+use core::{arch::asm, mem::size_of, ptr::NonNull};
 
 use crate::{
     memory::{self, PAGE_SIZE},
@@ -38,6 +37,17 @@ const PAGE_2M_OFFSET_MASK: u64 = (1 << 21) - 1;
 struct PageTable {
     entries: [u64; 512],
 }
+
+const OWNED_TABLES_PER_PAGE: usize = 510;
+
+#[repr(C, align(4096))]
+struct OwnedTablePage {
+    next: *mut OwnedTablePage,
+    count: usize,
+    entries: [u64; OWNED_TABLES_PER_PAGE],
+}
+
+const _: () = assert!(size_of::<OwnedTablePage>() == PAGE_SIZE as usize);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PagingError {
@@ -911,7 +921,9 @@ pub struct AddressSpace {
     root_page: NonNull<u8>,
     root_physical: u64,
     hhdm_offset: u64,
-    owned_tables: Vec<NonNull<u8>>,
+    owned_table_head: Option<NonNull<OwnedTablePage>>,
+    owned_table_tail: Option<NonNull<OwnedTablePage>>,
+    owned_table_count: usize,
 }
 
 impl AddressSpace {
@@ -962,7 +974,9 @@ impl AddressSpace {
             root_page,
             root_physical,
             hhdm_offset: active.hhdm_offset,
-            owned_tables: Vec::new(),
+            owned_table_head: None,
+            owned_table_tail: None,
+            owned_table_count: 0,
         })
     }
 
@@ -981,12 +995,26 @@ impl AddressSpace {
     }
 
     fn allocate_table(&mut self) -> Result<(*mut PageTable, u64), PagingError> {
-        if self.owned_tables.len() >= MAX_ADDRESS_SPACE_TABLES {
+        if self.owned_table_count >= MAX_ADDRESS_SPACE_TABLES {
             return Err(PagingError::OutOfMemory);
         }
-        self.owned_tables
-            .try_reserve(1)
-            .map_err(|_| PagingError::OutOfMemory)?;
+
+        let needs_owner_page = match self.owned_table_tail {
+            Some(tail) => unsafe { tail.as_ref().count >= OWNED_TABLES_PER_PAGE },
+            None => true,
+        };
+        if needs_owner_page {
+            let page = memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory)?;
+            let owner_page = page.cast::<OwnedTablePage>();
+            if let Some(mut tail) = self.owned_table_tail {
+                unsafe {
+                    tail.as_mut().next = owner_page.as_ptr();
+                }
+            } else {
+                self.owned_table_head = Some(owner_page);
+            }
+            self.owned_table_tail = Some(owner_page);
+        }
 
         let page = memory::allocate_zeroed_page().ok_or(PagingError::OutOfMemory)?;
         let virtual_address = page.as_ptr() as u64;
@@ -1006,7 +1034,23 @@ impl AddressSpace {
             return Err(PagingError::PhysicalAddressOutOfRange);
         }
 
-        self.owned_tables.push(page);
+        let Some(mut owner_page) = self.owned_table_tail else {
+            unsafe {
+                let _ = memory::free_page(page);
+            }
+            return Err(PagingError::OutOfMemory);
+        };
+        unsafe {
+            let owner = owner_page.as_mut();
+            let index = owner.count;
+            if index >= OWNED_TABLES_PER_PAGE {
+                let _ = memory::free_page(page);
+                return Err(PagingError::OutOfMemory);
+            }
+            owner.entries[index] = page.as_ptr() as u64;
+            owner.count += 1;
+        }
+        self.owned_table_count += 1;
         Ok((page.as_ptr().cast::<PageTable>(), physical_address))
     }
 
@@ -1325,7 +1369,7 @@ impl AddressSpace {
     }
 
     fn owned_table_count(&self) -> usize {
-        self.owned_tables.len()
+        self.owned_table_count
     }
 
     fn root_physical(&self) -> u64 {
@@ -1457,10 +1501,23 @@ impl Drop for AddressSpace {
             return;
         }
 
-        for page in self.owned_tables.drain(..).rev() {
-            unsafe {
-                let _ = memory::free_page(page);
+        let mut owner_page = self.owned_table_head;
+        while let Some(owner) = owner_page {
+            let owner_pointer = owner.as_ptr();
+            let next = unsafe { NonNull::new((*owner_pointer).next) };
+            let count = unsafe { (*owner_pointer).count };
+            for index in 0..count {
+                let page = unsafe { (*owner_pointer).entries[index] as *mut u8 };
+                if let Some(page) = NonNull::new(page) {
+                    unsafe {
+                        let _ = memory::free_page(page);
+                    }
+                }
             }
+            unsafe {
+                let _ = memory::free_page(owner.cast::<u8>());
+            }
+            owner_page = next;
         }
         unsafe {
             let _ = memory::free_page(self.root_page);
@@ -1523,7 +1580,7 @@ pub fn allocation_failure_self_test() -> bool {
 
     // The first intermediate table is allocated; the next table allocation
     // fails. Dropping this inactive address space must reclaim its partial tree.
-    memory::set_allocation_failure_after_for_test(1);
+    memory::set_allocation_failure_after_for_test(2);
     let partial_table_result = address_space.map_user_page(TEST_VIRTUAL_BASE, backing_physical);
     memory::set_allocation_failure_after_for_test(usize::MAX);
     drop(address_space);
@@ -1539,7 +1596,7 @@ pub fn allocation_failure_self_test() -> bool {
     // mapping allocates three intermediate tables; subsequent adjacent pages
     // reuse that tree, so each failure lands on a distinct backing-page
     // allocation after a progressively larger partial mapping.
-    for failure_after in 4..=6 {
+    for failure_after in 5..=7 {
         let mut address_space = match AddressSpace::new() {
             Ok(address_space) => address_space,
             Err(_) => return false,
@@ -1571,7 +1628,7 @@ pub fn allocation_failure_self_test() -> bool {
         let Ok(mapping) = mapping else {
             return false;
         };
-        let expected_mapped = failure_after - 3;
+        let expected_mapped = failure_after - 4;
         let rollback_passed = mapping.failure
             == Some(MapFailure::Allocation(PagingError::OutOfMemory))
             && mapping.allocated_pages == expected_mapped
@@ -1591,7 +1648,7 @@ pub fn allocation_failure_self_test() -> bool {
         Err(_) => return false,
     };
     let mut owners = [None, None];
-    memory::set_allocation_failure_after_for_test(4);
+    memory::set_allocation_failure_after_for_test(5);
     let quarantine = map_transaction(
         &mut owners,
         0,
