@@ -119,15 +119,12 @@ jobs:
           else
             force_all=true
           fi
-          else
-            force_all=true
-          fi
 
           if [[ "${force_all}" == "true" ]]; then
             echo "Change detection was unavailable; enabling all checks." >&2
             python3 scripts/ci_changes.py --all >> "${GITHUB_OUTPUT}"
           else
-            printf '%s\\n' "${changed_files}" | python3 scripts/ci_changes.py >> "${GITHUB_OUTPUT}"
+            printf '%s\n' "${changed_files}" | python3 scripts/ci_changes.py >> "${GITHUB_OUTPUT}"
           fi
           echo "diagnostic_target=full" >> "${GITHUB_OUTPUT}"
           else
