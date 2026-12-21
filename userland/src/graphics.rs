@@ -137,16 +137,17 @@ impl Canvas {
             .saturating_add(height as i64)
             .max(0)
             .min(self.height as i64) as usize;
-        let (left, top, right, bottom) = if let Some((clip_left, clip_top, clip_right, clip_bottom)) = self.clip {
-            (
-                left.max(clip_left),
-                top.max(clip_top),
-                right.min(clip_right),
-                bottom.min(clip_bottom),
-            )
-        } else {
-            (left, top, right, bottom)
-        };
+        let (left, top, right, bottom) =
+            if let Some((clip_left, clip_top, clip_right, clip_bottom)) = self.clip {
+                (
+                    left.max(clip_left),
+                    top.max(clip_top),
+                    right.min(clip_right),
+                    bottom.min(clip_bottom),
+                )
+            } else {
+                (left, top, right, bottom)
+            };
         if left >= right || top >= bottom {
             return;
         }
