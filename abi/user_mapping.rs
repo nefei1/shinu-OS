@@ -5,12 +5,12 @@
 
 pub const PAGE_SIZE: usize = 4096;
 pub const MAX_MAPPINGS: usize = 128;
-pub const MAX_PROCESS_PAGES: usize = 131_072;
+pub const MAX_PROCESS_PAGES: usize = 262_144;
 /// Conservative upper bound on 4 KiB page-table leaves touched by the
 /// maximum number of contiguous mapping descriptors and backing pages.
 pub const MAX_MAPPING_PAGE_TABLES: usize = MAX_MAPPINGS + (MAX_PROCESS_PAGES + 511) / 512;
-pub const MAX_GLOBAL_PAGES: usize = 2_097_152;
-pub const MAX_GLOBAL_DYNAMIC_PAGES: usize = 7_340_032;
+pub const MAX_GLOBAL_PAGES: usize = 4_194_304;
+pub const MAX_GLOBAL_DYNAMIC_PAGES: usize = 14_680_064;
 
 pub const VM_READ: u64 = 1;
 pub const VM_WRITE: u64 = 1 << 1;
