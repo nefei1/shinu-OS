@@ -976,7 +976,7 @@ fn run() -> i64 {
                     cleanup_process(child, &mut clients, &mut manager, &mut surface, cursor);
                 }
             }
-            let _ = input::set_focus(0);
+            // The kernel restores focus to the live parent when this process exits.
             return ready;
         }
         let ready = ready as u64;
@@ -1272,7 +1272,8 @@ fn run() -> i64 {
                 }
             }
             if children.iter().all(|child| *child == 0) {
-                let _ = input::set_focus(0);
+                // Leave focus owned by this process until kernel teardown restores
+                // it to the live parent; clearing it here would strand the shell.
                 #[cfg(feature = "qemu-self-test")]
                 let _ = write_all(STDERR, b"SHINU_DESK03_SESSION_EXIT_OK\n");
                 return exit_status;
