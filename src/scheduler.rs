@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::{
     clock, elf,
     fpu::FxState,
@@ -170,6 +172,33 @@ impl ProcessId {
 
 struct UserPage(NonNull<u8>);
 
+/// Grows page-owner bookkeeping only as backing pages are requested.
+fn ensure_user_page_owner_slots(
+    owners: &mut Vec<Option<UserPage>>,
+    required_len: usize,
+    maximum: usize,
+) -> bool {
+    if required_len > maximum || owners.len() > maximum {
+        return false;
+    }
+    if required_len <= owners.len() {
+        return true;
+    }
+    let additional = required_len - owners.len();
+    if owners.try_reserve_exact(additional).is_err() {
+        return false;
+    }
+    owners.resize_with(required_len, || None);
+    true
+}
+
+/// Reclaims trailing empty metadata slots after rollback or unmap.
+fn trim_empty_user_page_owner_slots(owners: &mut Vec<Option<UserPage>>) {
+    while owners.last().is_some_and(Option::is_none) {
+        owners.pop();
+    }
+}
+
 struct UserFile {
     file: vfs::File,
     readable: bool,
@@ -257,11 +286,11 @@ struct Task {
     completion_consumed: bool,
     address_space: Option<paging::AddressSpace>,
     user_pages: [Option<UserPage>; MAX_USER_PAGES],
-    user_heap_page_owners: [Option<UserPage>; MAX_USER_HEAP_PAGES],
+    user_heap_page_owners: Vec<Option<UserPage>>,
     user_heap_page_count: usize,
     user_heap_quarantined: bool,
     user_mapping_descriptors: [MappingDescriptor; MAX_USER_MAPPINGS],
-    user_mapping_page_owners: [Option<UserPage>; MAX_USER_MAPPING_PAGES],
+    user_mapping_page_owners: Vec<Option<UserPage>>,
     user_mapping_page_count: usize,
     user_mapping_quarantined: bool,
     user_files: [Option<UserDescriptor>; MAX_USER_FILES],
@@ -309,11 +338,11 @@ impl Task {
             completion_consumed: true,
             address_space: None,
             user_pages: [const { None }; MAX_USER_PAGES],
-            user_heap_page_owners: [const { None }; MAX_USER_HEAP_PAGES],
+            user_heap_page_owners: Vec::new(),
             user_heap_page_count: 0,
             user_heap_quarantined: false,
             user_mapping_descriptors: [MappingDescriptor::empty(); MAX_USER_MAPPINGS],
-            user_mapping_page_owners: [const { None }; MAX_USER_MAPPING_PAGES],
+            user_mapping_page_owners: Vec::new(),
             user_mapping_page_count: 0,
             user_mapping_quarantined: false,
             user_files: [const { None }; MAX_USER_FILES],
@@ -772,11 +801,11 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
 
     task.fx_state = FxState::initial();
     task.saved_stack_pointer = frame_address;
-    task.user_heap_page_owners = [const { None }; MAX_USER_HEAP_PAGES];
+    task.user_heap_page_owners = Vec::new();
     task.user_heap_page_count = 0;
     task.user_heap_quarantined = false;
     task.user_mapping_descriptors = [MappingDescriptor::empty(); MAX_USER_MAPPINGS];
-    task.user_mapping_page_owners = [const { None }; MAX_USER_MAPPING_PAGES];
+    task.user_mapping_page_owners = Vec::new();
     task.user_mapping_page_count = 0;
     task.user_mapping_quarantined = false;
     task.wake_at_tick = 0;
