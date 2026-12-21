@@ -885,6 +885,51 @@ mod tests {
     }
 
     #[test]
+    fn window_manager_damage_covers_frame_updates_and_old_new_geometry() {
+        let mut manager = WindowManager::new();
+        let original = rect(10, 10, 80, 60);
+        let id = manager.create(original, b"Damage").unwrap();
+        assert_eq!(manager.pending_damage(), Some(original));
+
+        manager.clear_damage();
+        let frame = alloc::vec![0x0012_3456; 80 * 60];
+        manager
+            .present_damage(id, 1, &frame, (5, 24, 3, 2))
+            .unwrap();
+        assert_eq!(manager.pending_damage(), Some(rect(15, 34, 3, 2)));
+
+        manager.clear_damage();
+        manager.move_to(id, 20, 30).unwrap();
+        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 90, 80)));
+    }
+
+    #[test]
+    fn compositor_damage_does_not_rewrite_pixels_outside_the_dirty_region() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(10, 10, 80, 60), b"Partial").unwrap();
+        let frame = alloc::vec![0x00AA_2211; 80 * 60];
+        manager.present(id, 1, &frame).unwrap();
+        manager.focus(id).unwrap();
+        manager.clear_damage();
+
+        let mut output = Canvas::new(100, 90, 100 * 90 * 4).unwrap();
+        output.clear(0x0000_7744);
+        output.damage = None;
+        let damage = rect(15, 34, 3, 3);
+        assert_eq!(
+            manager.composite_region_damage(&mut output, 0, 0, damage),
+            Some(damage)
+        );
+
+        assert_eq!(output.pixel(15, 34), Some(0x00AA_2211));
+        assert_eq!(output.pixel(17, 36), Some(0x00AA_2211));
+        assert_eq!(output.pixel(14, 34), Some(0x0000_7744));
+        assert_eq!(output.pixel(15, 33), Some(0x0000_7744));
+        assert_eq!(output.pixel(18, 36), Some(0x0000_7744));
+        assert_eq!(output.damage, Some((15, 34, 18, 37)));
+    }
+
+    #[test]
     fn move_clamped_returns_old_and_new_damage_bounds() {
         let mut manager = WindowManager::new();
         let id = manager.create(rect(10, 12, 100, 80), b"Move").unwrap();
