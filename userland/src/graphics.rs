@@ -486,8 +486,8 @@ mod tests {
         canvas.clear(0x0000_0011);
         canvas.damage = None;
         canvas.set_clip_rect(4, 2, 3, 3);
-        canvas.clear(0x0000_0022);
         canvas.fill_rect(0, 0, 12, 8, 0x0000_0033);
+        canvas.clear(0x0000_0022);
         canvas.put_pixel(3, 2, 0x0000_0044);
         canvas.draw_text(4, 2, "A", 0x0000_FFFF);
         canvas.reset_clip();
