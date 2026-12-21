@@ -789,12 +789,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(display.committed_bytes, 8 * 1024 * 1024);
-        assert!(
-            create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
-                buffer.try_reserve_exact(count).map_err(|_| ())
-            })
-            .is_ok()
-        );
+        let third = create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        destroy_from(&mut display, owner, third).unwrap();
         destroy_from(&mut display, owner, first).unwrap();
         destroy_from(&mut display, owner, second).unwrap();
         assert_eq!(display.committed_bytes, 0);
@@ -964,7 +963,8 @@ mod tests {
         assert_eq!(decode_handle((7u64 << 32) | 32), Some((31, 7)));
         assert_eq!(decode_handle(0), None);
         assert_eq!(decode_handle(1), None);
-        assert_eq!(decode_handle((1u64 << 32) | 33), None);
+        assert_eq!(decode_handle((1u64 << 32) | 128), Some((127, 1)));
+        assert_eq!(decode_handle((1u64 << 32) | 129), None);
     }
 
     struct TestScanout {
