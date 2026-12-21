@@ -173,8 +173,8 @@ impl ProcessId {
 struct UserPage(NonNull<u8>);
 
 /// Grows page-owner bookkeeping only as backing pages are requested.
-fn ensure_user_page_owner_slots(
-    owners: &mut Vec<Option<UserPage>>,
+fn ensure_owner_slots<T>(
+    owners: &mut Vec<Option<T>>,
     required_len: usize,
     maximum: usize,
 ) -> bool {
@@ -193,11 +193,47 @@ fn ensure_user_page_owner_slots(
 }
 
 /// Reclaims trailing empty metadata slots after rollback or unmap.
-fn trim_empty_user_page_owner_slots(owners: &mut Vec<Option<UserPage>>) {
+fn trim_empty_owner_slots<T>(owners: &mut Vec<Option<T>>) {
     while owners.last().is_some_and(Option::is_none) {
         owners.pop();
     }
 }
+
+#[cfg(test)]
+mod page_owner_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn owner_metadata_grows_only_as_capacity_is_requested() {
+        let mut owners: Vec<Option<u32>> = Vec::new();
+        assert!(ensure_owner_slots(&mut owners, 3, 8));
+        assert_eq!(owners.len(), 3);
+        assert!(owners.iter().all(Option::is_none));
+        assert!(ensure_owner_slots(&mut owners, 6, 8));
+        assert_eq!(owners.len(), 6);
+        assert!(!ensure_owner_slots(&mut owners, 9, 8));
+        assert_eq!(owners.len(), 6);
+    }
+
+    #[test]
+    fn owner_metadata_reuses_holes_and_trims_only_empty_tail() {
+        let mut owners = vec![Some(1u32), None, Some(3), None, None];
+        trim_empty_owner_slots(&mut owners);
+        assert_eq!(owners.len(), 3);
+        assert_eq!(owners[0], Some(1));
+        assert_eq!(owners[1], None);
+        assert_eq!(owners[2], Some(3));
+
+        owners[2] = None;
+        trim_empty_owner_slots(&mut owners);
+        assert_eq!(owners.len(), 1);
+        assert_eq!(owners[0], Some(1));
+        assert!(ensure_owner_slots(&mut owners, 3, 8));
+        assert_eq!(owners.len(), 3);
+        assert!(owners[1..].iter().all(Option::is_none));
+    }
+}
+
 
 struct UserFile {
     file: vfs::File,
@@ -4432,7 +4468,7 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                         Err(UserHeapError::OutOfMemory)
                     }
                     Ok(end_page)
-                        if !ensure_user_page_owner_slots(
+                        if !ensure_owner_slots(
                             &mut state.tasks[current].user_heap_page_owners,
                             end_page,
                             MAX_USER_HEAP_PAGES,
@@ -4535,7 +4571,7 @@ pub fn extend_user_heap(page_count: usize) -> Result<u64, UserHeapError> {
                             state.dynamic_user_pages += retained;
                             state.tasks[current].user_heap_quarantined = retained != 0;
                             if retained == 0 {
-                                trim_empty_user_page_owner_slots(
+                                trim_empty_owner_slots(
                                     &mut state.tasks[current].user_heap_page_owners,
                                 );
                             }
@@ -4626,7 +4662,7 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
     let owner_end = owner_start
         .checked_add(page_count)
         .ok_or(UserMappingError::OutOfMemory)?;
-    if !ensure_user_page_owner_slots(
+    if !ensure_owner_slots(
         &mut task.user_mapping_page_owners,
         owner_end,
         MAX_USER_MAPPING_PAGES,
@@ -4710,7 +4746,7 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
             task.user_mapping_quarantined = true;
             return Err(UserMappingError::MappingFailed);
         }
-        trim_empty_user_page_owner_slots(&mut task.user_mapping_page_owners);
+        trim_empty_owner_slots(&mut task.user_mapping_page_owners);
         return Err(match failure {
             crate::user_mapping::MapFailure::Allocation(error)
             | crate::user_mapping::MapFailure::Mapping(error) => error,
@@ -4829,7 +4865,7 @@ pub fn unmap_user_memory(base: u64, byte_length: usize) -> Result<(), UserMappin
         Err(UserMappingError::MappingFailed)
     } else {
         task.user_mapping_descriptors[descriptor_slot] = MappingDescriptor::empty();
-        trim_empty_user_page_owner_slots(&mut task.user_mapping_page_owners);
+        trim_empty_owner_slots(&mut task.user_mapping_page_owners);
         task.user_mapping_quarantined = task
             .user_mapping_descriptors
             .iter()
