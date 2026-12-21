@@ -650,34 +650,76 @@ struct BlockRequestHeader {
 struct DmaRegion {
     pointer: NonNull<u8>,
     page_count: usize,
+    physical_address: u64,
 }
 
 impl DmaRegion {
     fn allocate(page_count: usize) -> Result<Self, VirtioBlockError> {
         let pointer = memory::allocate_zeroed_pages_below(page_count, DMA_ADDRESS_LIMIT)
             .ok_or(VirtioBlockError::DmaUnavailable)?;
+        let virtual_address = pointer.as_ptr() as u64;
+        let release_pages = || {
+            for index in 0..page_count {
+                let page = unsafe {
+                    NonNull::new_unchecked(
+                        pointer.as_ptr().add(index * memory::PAGE_SIZE as usize),
+                    )
+                };
+                let _ = unsafe { memory::free_page(page) };
+            }
+        };
+        let Some(physical_address) = crate::paging::current_translation(virtual_address)
+            .ok()
+            .flatten()
+        else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+        let Some(length) = (page_count as u64).checked_mul(memory::PAGE_SIZE) else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+        let Some(end) = physical_address.checked_add(length) else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+
+        let mut contiguous = physical_address != 0
+            && physical_address & (memory::PAGE_SIZE - 1) == 0
+            && end <= DMA_ADDRESS_LIMIT;
+        for index in 1..page_count {
+            let Some(page_offset) = (index as u64).checked_mul(memory::PAGE_SIZE) else {
+                contiguous = false;
+                break;
+            };
+            let Some(expected) = physical_address.checked_add(page_offset) else {
+                contiguous = false;
+                break;
+            };
+            let Some(page_virtual) = virtual_address.checked_add(page_offset) else {
+                contiguous = false;
+                break;
+            };
+            if crate::paging::current_translation(page_virtual).ok().flatten() != Some(expected) {
+                contiguous = false;
+                break;
+            }
+        }
+
+        if !contiguous {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        }
+
         Ok(Self {
             pointer,
             page_count,
+            physical_address,
         })
     }
 
     fn physical_address(&self) -> Result<u64, VirtioBlockError> {
-        let physical = (self.pointer.as_ptr() as u64)
-            .checked_sub(memory::hhdm_offset())
-            .ok_or(VirtioBlockError::DmaUnavailable)?;
-        let length = (self.page_count as u64)
-            .checked_mul(memory::PAGE_SIZE)
-            .ok_or(VirtioBlockError::DmaUnavailable)?;
-        let end = physical
-            .checked_add(length)
-            .ok_or(VirtioBlockError::DmaUnavailable)?;
-
-        if physical == 0 || physical & (memory::PAGE_SIZE - 1) != 0 || end > DMA_ADDRESS_LIMIT {
-            return Err(VirtioBlockError::DmaUnavailable);
-        }
-
-        Ok(physical)
+        Ok(self.physical_address)
     }
 }
 
@@ -2248,9 +2290,10 @@ impl VirtioBlock {
         }
 
         let request_virtual = self.request_dma().pointer.as_ptr();
-        let request_physical = (request_virtual as u64)
-            .checked_sub(memory::hhdm_offset())
-            .ok_or(BlockError::DeviceError)?;
+        let request_physical = self
+            .request_dma()
+            .physical_address()
+            .map_err(|_| BlockError::DeviceError)?;
         let status_physical = request_physical
             .checked_add(size_of::<BlockRequestHeader>() as u64)
             .ok_or(BlockError::DeviceError)?;
