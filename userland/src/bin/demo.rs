@@ -270,7 +270,11 @@ fn resize_window(
         let _ = shm_close(handle);
         return Err(grant);
     }
-    let mut replacement = match Canvas::new(width as usize, height as usize, shinu_userland::window_abi::MAX_WINDOW_BYTES) {
+    let mut replacement = match Canvas::new(
+        width as usize,
+        height as usize,
+        shinu_userland::window_abi::MAX_WINDOW_BYTES,
+    ) {
         Ok(canvas) => canvas,
         Err(error) => {
             let _ = shm_revoke(handle);
@@ -429,7 +433,8 @@ fn run(server_pid: u64) -> i64 {
     if title_result < 0 {
         return title_result;
     }
-    let mut canvas = match Canvas::new(WIDTH, HEIGHT, shinu_userland::window_abi::MAX_WINDOW_BYTES) {
+    let mut canvas = match Canvas::new(WIDTH, HEIGHT, shinu_userland::window_abi::MAX_WINDOW_BYTES)
+    {
         Ok(canvas) => canvas,
         Err(error) => return error,
     };
