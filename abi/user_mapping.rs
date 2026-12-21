@@ -10,7 +10,7 @@ pub const MAX_PROCESS_PAGES: usize = 131_072;
 /// maximum number of contiguous mapping descriptors and backing pages.
 pub const MAX_MAPPING_PAGE_TABLES: usize = MAX_MAPPINGS + (MAX_PROCESS_PAGES + 511) / 512;
 pub const MAX_GLOBAL_PAGES: usize = 2_097_152;
-pub const MAX_GLOBAL_DYNAMIC_PAGES: usize = 5_242_880;
+pub const MAX_GLOBAL_DYNAMIC_PAGES: usize = 7_340_032;
 
 pub const VM_READ: u64 = 1;
 pub const VM_WRITE: u64 = 1 << 1;
