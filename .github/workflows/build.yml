@@ -11,6 +11,26 @@ on:
     types: [opened, reopened, ready_for_review, synchronize]
   workflow_dispatch:
     inputs:
+      diagnostic_target:
+        description: Run only the selected diagnostic group (full runs the complete CI suite)
+        type: choice
+        required: true
+        default: full
+        options:
+          - full
+          - host
+          - userland-build
+          - boot
+          - exceptions
+          - input
+          - filesystem
+          - virtio
+          - gpt
+          - partition-provisioning
+          - ring3
+          - userland-fallback
+          - interactive-first-boot
+          - uefi
       rebuild_ci_image:
         description: Rebuild and publish the shared CI image
         type: boolean
@@ -51,6 +71,7 @@ jobs:
       qemu_tests: ${{ steps.detect.outputs.qemu_tests }}
       uefi_tests: ${{ steps.detect.outputs.uefi_tests }}
       ci_image: ${{ steps.detect.outputs.ci_image }}
+      diagnostic_target: ${{ steps.detect.outputs.diagnostic_target }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -84,21 +105,28 @@ jobs:
               changed_files="$(git diff --name-only --no-renames "${before_sha}" "${head_sha}")" || force_all=true
             fi
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            force_all=true
+            diagnostic_target="${{ inputs.diagnostic_target }}"
+            args=(--diagnostic-target "${diagnostic_target}")
             if [[ "${{ inputs.rebuild_ci_image }}" == "true" ]]; then
-              rebuild_ci_image=true
+              args+=(--rebuild-ci-image)
             fi
+            python3 scripts/ci_changes.py "${args[@]}" >> "${GITHUB_OUTPUT}"
+            echo "diagnostic_target=${diagnostic_target}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          else
+            force_all=true
+          fi
           else
             force_all=true
           fi
 
           if [[ "${force_all}" == "true" ]]; then
-            echo "Change detection was unavailable or a full run was requested; enabling all checks." >&2
-            if [[ "${rebuild_ci_image}" == "true" ]]; then
-              python3 scripts/ci_changes.py --all --rebuild-ci-image >> "${GITHUB_OUTPUT}"
-            else
-              python3 scripts/ci_changes.py --all >> "${GITHUB_OUTPUT}"
-            fi
+            echo "Change detection was unavailable; enabling all checks." >&2
+            python3 scripts/ci_changes.py --all >> "${GITHUB_OUTPUT}"
+          else
+            printf '%s\\n' "${changed_files}" | python3 scripts/ci_changes.py >> "${GITHUB_OUTPUT}"
+          fi
+          echo "diagnostic_target=full" >> "${GITHUB_OUTPUT}"
           else
             printf '%s\n' "${changed_files}" | python3 scripts/ci_changes.py >> "${GITHUB_OUTPUT}"
           fi
@@ -142,7 +170,7 @@ jobs:
   host-tests:
     name: Formatting and host-side tests
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.host_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.host_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'host') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -277,7 +305,7 @@ jobs:
   userland-build:
     name: Build and validate freestanding userland
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.userland_build == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.userland_build == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'userland-build') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -309,7 +337,7 @@ jobs:
   qemu-fixtures:
     name: Build QEMU test fixtures
     needs: [changes, ci-image, userland-build]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.userland-build.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.userland-build.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["boot","exceptions","input","filesystem","virtio","gpt","partition-provisioning","ring3","userland-fallback","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target)) }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -2444,7 +2472,7 @@ jobs:
   boot-tests:
     name: Boot smoke tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -2810,7 +2838,7 @@ jobs:
   exception-tests:
     name: Exception tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'exceptions') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -2876,7 +2904,7 @@ jobs:
   input-tests:
     name: Input subsystem tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -3246,7 +3274,7 @@ jobs:
   filesystem-tests:
     name: Interactive filesystem and shell tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'filesystem') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4016,7 +4044,7 @@ jobs:
   virtio-tests:
     name: VirtIO block transport tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'virtio') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4304,7 +4332,7 @@ jobs:
   gpt-tests:
     name: GPT partition table tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'gpt') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4397,7 +4425,7 @@ jobs:
   partition-provisioning-tests:
     name: Safe JFS provisioning in QEMU (MBR and GPT)
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'partition-provisioning') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4535,7 +4563,7 @@ jobs:
   userland-integration-tests:
     name: Ring-3 userland integration (${{ matrix.variant }})
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'ring3') }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -4749,7 +4777,7 @@ jobs:
   userland-fallback-tests:
     name: Userland fallback (${{ matrix.variant }})
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'userland-fallback') }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -4830,7 +4858,7 @@ jobs:
   interactive-first-boot-tests:
     name: Normal interactive JFS first boot and reboot persistence
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'interactive-first-boot') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4867,7 +4895,7 @@ jobs:
   uefi-test-image:
     name: Prepare UEFI power-test image
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.changes.outputs.uefi_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.changes.outputs.uefi_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'uefi') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4900,7 +4928,7 @@ jobs:
   uefi-disk-boot-tests:
     name: OVMF direct-disk and hybrid ISO boot (${{ matrix.cpus }} vCPU)
     needs: [changes, ci-image, uefi-test-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.uefi-test-image.result == 'success' && needs.changes.outputs.uefi_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.uefi-test-image.result == 'success' && needs.changes.outputs.uefi_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'uefi') }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -5010,6 +5038,7 @@ jobs:
           UEFI_REQUIRED: ${{ needs.changes.outputs.uefi_tests }}
           UEFI_IMAGE_RESULT: ${{ needs.uefi-test-image.result }}
           UEFI_RESULT: ${{ needs.uefi-disk-boot-tests.result }}
+          DIAGNOSTIC_TARGET: ${{ needs.changes.outputs.diagnostic_target }}
         run: |
           set -euo pipefail
           failed=0
@@ -5037,24 +5066,39 @@ jobs:
           check_result "$USERLAND_REQUIRED" "$USERLAND_RESULT" "freestanding userland build"
           check_result "$QEMU_REQUIRED" "$QEMU_FIXTURES_RESULT" "QEMU fixture build"
 
+          qemu_target_required() {
+            local target="$1"
+            if [[ "$QEMU_REQUIRED" == "true" && ( "$DIAGNOSTIC_TARGET" == "full" || "$DIAGNOSTIC_TARGET" == "$target" ) ]]; then
+              echo true
+            else
+              echo false
+            fi
+          }
+
           for entry in \
-            "boot smoke tests:$BOOT_RESULT" \
-            "exception tests:$EXCEPTION_RESULT" \
-            "input tests:$INPUT_RESULT" \
-            "filesystem tests:$FILESYSTEM_RESULT" \
-            "VirtIO tests:$VIRTIO_RESULT" \
-            "GPT tests:$GPT_RESULT" \
-            "partition provisioning tests:$PROVISION_RESULT" \
-            "Ring-3 integration tests:$RING3_RESULT" \
-            "userland fallback tests:$FALLBACK_RESULT" \
-            "interactive first-boot tests:$FIRST_BOOT_RESULT"; do
+            "boot smoke tests:boot:$BOOT_RESULT" \
+            "exception tests:exceptions:$EXCEPTION_RESULT" \
+            "input tests:input:$INPUT_RESULT" \
+            "filesystem tests:filesystem:$FILESYSTEM_RESULT" \
+            "VirtIO tests:virtio:$VIRTIO_RESULT" \
+            "GPT tests:gpt:$GPT_RESULT" \
+            "partition provisioning tests:partition-provisioning:$PROVISION_RESULT" \
+            "Ring-3 integration tests:ring3:$RING3_RESULT" \
+            "userland fallback tests:userland-fallback:$FALLBACK_RESULT" \
+            "interactive first-boot tests:interactive-first-boot:$FIRST_BOOT_RESULT"; do
             label="${entry%%:*}"
-            result="${entry#*:}"
-            check_result "$QEMU_REQUIRED" "$result" "$label"
+            rest="${entry#*:}"
+            target="${rest%%:*}"
+            result="${rest#*:}"
+            check_result "$(qemu_target_required "$target")" "$result" "$label"
           done
 
-          check_result "$UEFI_REQUIRED" "$UEFI_IMAGE_RESULT" "UEFI test image preparation"
-          check_result "$UEFI_REQUIRED" "$UEFI_RESULT" "direct UEFI disk boot tests"
+          uefi_required=false
+          if [[ "$UEFI_REQUIRED" == "true" && ( "$DIAGNOSTIC_TARGET" == "full" || "$DIAGNOSTIC_TARGET" == "uefi" ) ]]; then
+            uefi_required=true
+          fi
+          check_result "$uefi_required" "$UEFI_IMAGE_RESULT" "UEFI test image preparation"
+          check_result "$uefi_required" "$UEFI_RESULT" "direct UEFI disk boot tests"
 
           if [[ "$failed" -ne 0 ]]; then
             exit 1
