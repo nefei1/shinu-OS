@@ -76,7 +76,7 @@ const MAX_USER_PAGES: usize = elf::MAX_LOAD_PAGES + USER_STACK_PAGES;
 const MAX_USER_HEAP_PAGES: usize = crate::user_layout::MAX_USER_HEAP_PAGES;
 const MAX_USER_MAPPINGS: usize = crate::user_mapping_abi::MAX_MAPPINGS;
 const MAX_USER_MAPPING_PAGES: usize = crate::user_mapping_abi::MAX_PROCESS_PAGES;
-const MAX_USER_FILES: usize = 128;
+const MAX_USER_FILES: usize = crate::user_file_abi::MAX_USER_FILE_DESCRIPTORS;
 const MAX_CWD_LENGTH: usize = path::MAX_PATH_LENGTH;
 
 const fn root_cwd() -> [u8; MAX_CWD_LENGTH + 1] {
