@@ -133,6 +133,12 @@ def main() -> int:
         action="store_true",
         help="also rebuild the shared CI image",
     )
+    parser.add_argument(
+        "--diagnostic-target",
+        choices=("full", *DIAGNOSTIC_TARGETS),
+        default="full",
+        help="run only one named diagnostic group instead of the full suite",
+    )
     args = parser.parse_args()
     paths = sys.stdin.read().splitlines()
     result = classify(
