@@ -576,7 +576,7 @@ def run_active_process_scenario(
         (("shinu$ ",), "test power-probe-child &",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1", "shinu$ ")),
         (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
-         (active_error,), None),
+         (active_error, "shinu$ "), None),
         ((active_error,), "wait", ("shinu$ ",)),
         (("shinu$ ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
