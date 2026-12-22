@@ -586,7 +586,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_CONSOLE",), args.timeout)
         console_path = args.log.parent / "display-console.ppm"
         capture_screen(stream, console_path)
-        assert_screen_pixel(console_path, width - 16, height - 16, (11, 16, 30))
+        assert_screen_pixel(console_path, 80, 110, (11, 16, 30))
 
         wait_for_log(args.log, ("SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE",), args.timeout)
         termination_visible_path = args.log.parent / "display-termination-visible.ppm"

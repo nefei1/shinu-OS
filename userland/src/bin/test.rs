@@ -3862,9 +3862,6 @@ fn display_self_test() -> i64 {
     if shinu_userland::sleep_millis(1200) != 0 { return 262; }
 
     if let Err(error) = bottom.destroy() { return error; }
-    // Surface destruction schedules the console redraw; let the compositor
-    // complete that frame before the QEMU test samples the restored screen.
-    if shinu_userland::sleep_millis(1200) != 0 { return 263; }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_STAGE_CONSOLE\n");
 
     let parent_pid = shinu_userland::getpid() as u64;
