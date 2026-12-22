@@ -164,12 +164,18 @@ def send_key_event(stream, key: str, down: bool) -> None:
 def press_keys(stream, keys: list[str]) -> None:
     # Keep key-down and key-up in separate QMP requests. Sending both in one
     # batch can collapse a short press before the emulated PS/2 controller
-    # raises the keyboard IRQ, especially while the guest is in HLT.
-    for key in keys:
+    # raises the keyboard IRQ, especially while the guest is in HLT. For
+    # chords, also separate each transition so the guest observes modifiers
+    # before the key they modify (and releases the key before the modifier).
+    for index, key in enumerate(keys):
         send_key_event(stream, key, True)
+        if len(keys) > 1 and index + 1 < len(keys):
+            time.sleep(0.05)
     time.sleep(0.05)
-    for key in reversed(keys):
+    for index, key in enumerate(reversed(keys)):
         send_key_event(stream, key, False)
+        if len(keys) > 1 and index + 1 < len(keys):
+            time.sleep(0.05)
     time.sleep(0.05)
 
 
@@ -1247,15 +1253,17 @@ def main() -> int:
         # QMP "rel" events are deltas, not absolute screen coordinates.
         # The PS/2 packet carries signed 8-bit axis deltas; larger movements set
         # its overflow flags, and the kernel intentionally drops an overflowing
-        # axis instead of applying an ambiguous displacement. Send bounded
-        # packets repeatedly so the persistent pointer state reaches top-left.
+        # axis instead of applying an ambiguous displacement. Shinu's PS/2
+        # parser negates raw Y to convert it to screen coordinates, so positive
+        # QMP Y moves the pointer upward. Send bounded packets to reach top-left,
+        # then move to a deterministic point inside the terminal's client area.
         for _ in range(12):
             qmp_command(
                 stream,
                 "input-send-event",
                 {"events": [
                     {"type": "rel", "data": {"axis": "x", "value": -120}},
-                    {"type": "rel", "data": {"axis": "y", "value": -120}},
+                    {"type": "rel", "data": {"axis": "y", "value": 120}},
                 ]},
             )
             time.sleep(0.01)
@@ -1264,7 +1272,7 @@ def main() -> int:
             "input-send-event",
             {"events": [
                 {"type": "rel", "data": {"axis": "x", "value": 100}},
-                {"type": "rel", "data": {"axis": "y", "value": 120}},
+                {"type": "rel", "data": {"axis": "y", "value": -120}},
             ]},
         )
         time.sleep(0.1)
