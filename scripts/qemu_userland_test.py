@@ -186,12 +186,14 @@ def press_keys(stream, keys: list[str]) -> None:
             # Leave enough guest time to service the modifier transition on
             # one-vCPU QEMU runs under host contention.
             time.sleep(0.25)
-    time.sleep(0.25)
+    # Keep ordinary key taps short so a command's trailing Enter release is
+    # consumed by the shell before it hands focus to the spawned process.
+    time.sleep(0.05)
     for index, key in enumerate(reversed(keys)):
         send_key_event(stream, key, False)
         if len(keys) > 1 and index + 1 < len(keys):
             time.sleep(0.25)
-    time.sleep(0.25)
+    time.sleep(0.05)
 
 
 def press_key(stream, key: str) -> None:
