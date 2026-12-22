@@ -1076,6 +1076,21 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
     apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
 }
 
+/// Sends a reschedule IPI even when the target is the current CPU.
+///
+/// Exit paths use this when the current task is about to halt and must be
+/// interrupted so a newly-ready parent or child can run immediately.
+pub fn send_reschedule_ipi_force(index: usize) -> bool {
+    let Some(local) = local_at(index) else {
+        return false;
+    };
+    if !scheduler_online(index) {
+        return false;
+    }
+    request_reschedule(local);
+    apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
+}
+
 pub fn mark_current_reschedule_pending() {
     if let Some(local) = current_cpu() {
         request_reschedule(local);

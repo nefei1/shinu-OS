@@ -1786,11 +1786,11 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
     }
     let _ = crate::kernel_lock::release_current();
     if let Some(owner_cpu) = parent_cpu_to_wake {
-        let _ = crate::smp::send_reschedule_ipi(owner_cpu);
+        let _ = crate::smp::send_reschedule_ipi_force(owner_cpu);
     }
     for owner_cpu in session_cpus_to_wake.iter().take(session_cpu_count) {
         if *owner_cpu < crate::smp::MAX_CPUS && !crate::smp::cpu_failed(*owner_cpu) {
-            let _ = crate::smp::send_reschedule_ipi(*owner_cpu);
+            let _ = crate::smp::send_reschedule_ipi_force(*owner_cpu);
         }
     }
 
