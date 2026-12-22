@@ -5,6 +5,54 @@ use shinu_userland::{spawn, spawn_with_options, wait, write_all, STDERR, STDOUT}
 
 const MAX_CHILDREN: usize = 32;
 
+fn argument_equals(argument: *const u8, expected: &[u8]) -> bool {
+    if argument.is_null() {
+        return false;
+    }
+    for (index, byte) in expected.iter().enumerate() {
+        if unsafe { *argument.add(index) } != *byte {
+            return false;
+        }
+    }
+    unsafe { *argument.add(expected.len()) == 0 }
+}
+
+fn parse_pid_argument(argument: *const u8) -> Option<u64> {
+    if argument.is_null() {
+        return None;
+    }
+    let mut value = 0u64;
+    let mut digits = 0usize;
+    loop {
+        let byte = unsafe { *argument.add(digits) };
+        if byte == 0 {
+            break;
+        }
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add((byte - b'0') as u64)?;
+        digits += 1;
+        if digits > 20 {
+            return None;
+        }
+    }
+    (digits != 0 && value != 0 && value <= i64::MAX as u64).then_some(value)
+}
+
+fn capacity_hold_child(parent_pid: u64) -> i64 {
+    if shinu_userland::ipc_allow(parent_pid) != 0 {
+        return 241;
+    }
+    let mut message = [0u8; 16];
+    let mut sender = 0u64;
+    let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+    if length != 7 || sender != parent_pid || &message[..7] != b"release" {
+        return 242;
+    }
+    23
+}
+
 fn write_debug_i64(label: &[u8], value: i64) {
     let mut buffer = [0u8; 64];
     let mut length = 0usize;
@@ -76,6 +124,7 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
             return false;
         }
     }
+    let _ = write_all(STDERR, b"capacity: release messages sent\n");
 
     for process_id in process_ids {
         let mut status = 0i64;
@@ -87,12 +136,13 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
             return false;
         }
     }
+    let _ = write_all(STDERR, b"capacity: children reaped\n");
     true
 }
 
 fn run_capacity_probe(parent_argument: &[u8; 21], with_options: bool) -> bool {
     let arguments = [
-        b"test.elf\0".as_ptr(),
+        b"capacity.elf\0".as_ptr(),
         b"capacity-hold\0".as_ptr(),
         parent_argument.as_ptr(),
     ];
@@ -103,14 +153,14 @@ fn run_capacity_probe(parent_argument: &[u8; 21], with_options: bool) -> bool {
     for _ in 0..MAX_CHILDREN {
         let process_id = if with_options {
             spawn_with_options(
-                b"/bin/test.elf",
+                b"/bin/capacity.elf",
                 &arguments,
                 None,
                 None,
                 true,
             )
         } else {
-            spawn(b"/bin/test.elf", &arguments)
+            spawn(b"/bin/capacity.elf", &arguments)
         };
         if process_id > 0 {
             process_ids[child_count] = process_id as u64;
@@ -135,11 +185,27 @@ fn run_capacity_probe(parent_argument: &[u8; 21], with_options: bool) -> bool {
         let _ = release_and_wait(&process_ids[..child_count]);
         return false;
     }
+    write_debug_i64(b"capacity: task limit reached children=", child_count as i64);
     release_and_wait(&process_ids[..child_count])
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
+pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
+    if argc == 3 && !argv.is_null() {
+        let arguments = unsafe { core::slice::from_raw_parts(argv, argc) };
+        if argument_equals(arguments[1], b"capacity-hold") {
+            let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
+                return 240;
+            };
+            return capacity_hold_child(parent_pid);
+        }
+        return 90;
+    }
+    if argc != 1 || argv.is_null() {
+        let _ = write_all(STDERR, b"capacity: invalid argc/argv\n");
+        return 90;
+    }
+
     let parent_pid = shinu_userland::getpid();
     if parent_pid <= 0 {
         let _ = write_all(STDERR, b"capacity: invalid process id\n");
@@ -158,7 +224,11 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     }
     let _ = write_all(STDOUT, b"SHINU_USERLAND_CAPACITY_OPTIONS_LIMIT_OK\n");
 
-    let argv0 = b"test.elf\0";
+    if shinu_userland::chdir(b"/") != 0 {
+        let _ = write_all(STDERR, b"capacity: could not set CWD for slot-reuse probe\n");
+        return 95;
+    }
+    let argv0 = b"test\0";
     let argv1 = b"hello world\0";
     let argv2 = b"42\0";
     let arguments = [argv0.as_ptr(), argv1.as_ptr(), argv2.as_ptr()];
@@ -169,6 +239,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
     }
     let mut reused_status = 0i64;
     if wait(reused as u64, &mut reused_status) != 0 || reused_status != 23 {
+        write_debug_i64(b"capacity: reused child status=", reused_status);
         let _ = write_all(STDERR, b"capacity: reused task slot status mismatch\n");
         return 97;
     }

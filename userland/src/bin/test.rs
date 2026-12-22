@@ -3836,8 +3836,43 @@ fn display_self_test() -> i64 {
     let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
         Ok(surface) => surface, Err(error) => return error,
     };
-    if !matches!(shinu_userland::graphics::Surface::create(1, 1, 0, 0), Err(-28)) {
+    // The display ABI advertises the authoritative per-process quota. Fill
+    // the remaining slots instead of assuming that three surfaces exhaust it.
+    let mut quota_handles = [0u64; 128];
+    let mut quota_count = 0usize;
+    loop {
+        match shinu_userland::display_surface_create(1, 1, 0, 0) {
+            Ok(handle) => {
+                if quota_count == quota_handles.len() {
+                    let _ = shinu_userland::display_surface_destroy(handle);
+                    for existing in quota_handles[..quota_count].iter().copied() {
+                        let _ = shinu_userland::display_surface_destroy(existing);
+                    }
+                    return 265;
+                }
+                quota_handles[quota_count] = handle;
+                quota_count += 1;
+            }
+            Err(-28) => break,
+            Err(error) => {
+                for existing in quota_handles[..quota_count].iter().copied() {
+                    let _ = shinu_userland::display_surface_destroy(existing);
+                }
+                return error;
+            }
+        }
+    }
+    let expected_quota_handles = info.max_surfaces_per_process.saturating_sub(3) as usize;
+    if quota_count != expected_quota_handles {
+        for existing in quota_handles[..quota_count].iter().copied() {
+            let _ = shinu_userland::display_surface_destroy(existing);
+        }
         return 265;
+    }
+    for handle in quota_handles[..quota_count].iter().copied() {
+        if shinu_userland::display_surface_destroy(handle) != 0 {
+            return 265;
+        }
     }
     let mut handle_argument = [0u8; 21];
     write_pid_argument(foreign_handle, &mut handle_argument);
@@ -4690,21 +4725,6 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 229;
         };
         return smp_concurrency_worker(parent_pid, index);
-    }
-    if argc == 3 && argument_equals(arguments[1], b"capacity-hold") {
-        let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
-            return 240;
-        };
-        if shinu_userland::ipc_allow(parent_pid) != 0 {
-            return 241;
-        }
-        let mut message = [0u8; 16];
-        let mut sender = 0u64;
-        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
-        if length != 7 || sender != parent_pid || &message[..7] != b"release" {
-            return 242;
-        }
-        return 23;
     }
     if argc == 3 && argument_equals(arguments[1], b"input-focus-child-one") {
         return parse_pid_argument(arguments[2]).map_or(301, input_focus_child_one);
