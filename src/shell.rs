@@ -612,9 +612,17 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 Ok(plan) => plan,
                 Err(_) => fail_storage_self_test(b"test provisioning plan could not be created"),
             };
+            serial_write(b"SHINU_VFS_PROVISION_PLAN=");
+            serial_write(alloc::format!("{plan:?}").as_bytes());
+            serial_write(b"\r\n");
             let info = match vfs::commit_root_provisioning(plan) {
                 Ok(info) => info,
-                Err(_) => fail_storage_self_test(b"test provisioning failed"),
+                Err(error) => {
+                    serial_write(b"SHINU_VFS_PROVISION_ERROR=");
+                    serial_write(alloc::format!("{error:?}").as_bytes());
+                    serial_write(b"\r\n");
+                    fail_storage_self_test(b"test provisioning failed");
+                }
             };
             report_mounted_root(info, true);
             StorageStartupOutcome::ProvisionedRoot
