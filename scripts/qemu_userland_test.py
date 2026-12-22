@@ -1278,28 +1278,39 @@ def main() -> int:
         select_ps2_mouse(stream)
 
         # QMP "rel" events are deltas, not absolute screen coordinates.
-        # Keep each delta below the PS/2 2:1 scaling threshold: larger values
-        # can be amplified by the emulated controller and set the packet's
-        # signed-axis overflow flag, which Shinu deliberately discards.
-        # Shinu negates raw Y, so positive QMP Y moves the pointer upward.
-        def move_pointer(dx: int, dy: int) -> None:
-            qmp_command(
-                stream,
-                "input-send-event",
-                {"events": [
-                    {"type": "rel", "data": {"axis": "x", "value": dx}},
-                    {"type": "rel", "data": {"axis": "y", "value": dy}},
-                ]},
-            )
-            time.sleep(0.03)
+        # The kernel initializes the pointer at the display center and flips
+        # PS/2's upward-positive Y delta into screen coordinates. Split motion
+        # into signed 8-bit-safe packets so the emulated PS/2 device cannot
+        # report axis overflow and discard a packet.
+        def move_pointer_to(target_x: int, target_y: int) -> None:
+            if not (0 <= target_x < screen_width and 0 <= target_y < screen_height):
+                raise RuntimeError(
+                    f"pointer target ({target_x}, {target_y}) is outside "
+                    f"{screen_width}x{screen_height}"
+                )
+            delta_x = target_x - screen_width // 2
+            raw_delta_y = screen_height // 2 - target_y
+            while delta_x != 0 or raw_delta_y != 0:
+                step_x = max(-127, min(127, delta_x))
+                step_y = max(-127, min(127, raw_delta_y))
+                qmp_command(
+                    stream,
+                    "input-send-event",
+                    {"events": [
+                        {"type": "rel", "data": {"axis": "x", "value": step_x}},
+                        {"type": "rel", "data": {"axis": "y", "value": step_y}},
+                    ]},
+                )
+                delta_x -= step_x
+                raw_delta_y -= step_y
+                # Allow the guest to consume each PS/2 packet before sending
+                # the next one; otherwise QEMU may coalesce relative motion.
+                time.sleep(0.03)
 
-        # The pointer starts at the display center. Reach (100, 120) using
-        # bounded packets that remain valid after PS/2 scaling.
-        for _ in range(8):
-            move_pointer(-60, 60)
-        move_pointer(60, -60)
-        move_pointer(60, -60)
-        move_pointer(-52, 0)
+        # Move from the initialized center to the terminal client area. Derive
+        # both deltas from the actual framebuffer dimensions instead of
+        # hard-coding an assumed 1024x768 geometry.
+        move_pointer_to(100, 120)
         time.sleep(0.1)
         qmp_command(
             stream,
@@ -1312,7 +1323,12 @@ def main() -> int:
             "input-send-event",
             {"events": [{"type": "btn", "data": {"down": False, "button": "right"}}]},
         )
-        wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RIGHT_BUTTON_FORWARDED",), args.timeout)
+        wait_for_log(
+            args.log,
+            ("SHINU_DESK03_TERMINAL_RIGHT_BUTTON_RECEIVED", "SHINU_DESK03_CONTEXT_MENU_OK"),
+            args.timeout,
+        )
         time.sleep(0.1)
         context_menu_screen = args.log.with_name("desk03-context-menu.ppm")
         capture_screen(stream, context_menu_screen)
