@@ -183,13 +183,15 @@ def press_keys(stream, keys: list[str]) -> None:
     for index, key in enumerate(keys):
         send_key_event(stream, key, True)
         if len(keys) > 1 and index + 1 < len(keys):
-            time.sleep(0.05)
-    time.sleep(0.05)
+            # Leave enough guest time to service the modifier transition on
+            # one-vCPU QEMU runs under host contention.
+            time.sleep(0.1)
+    time.sleep(0.1)
     for index, key in enumerate(reversed(keys)):
         send_key_event(stream, key, False)
         if len(keys) > 1 and index + 1 < len(keys):
-            time.sleep(0.05)
-    time.sleep(0.05)
+            time.sleep(0.1)
+    time.sleep(0.1)
 
 
 def press_key(stream, key: str) -> None:
@@ -1274,30 +1276,28 @@ def main() -> int:
         select_ps2_mouse(stream)
 
         # QMP "rel" events are deltas, not absolute screen coordinates.
-        # The PS/2 packet carries signed 8-bit axis deltas; larger movements set
-        # its overflow flags, and the kernel intentionally drops an overflowing
-        # axis instead of applying an ambiguous displacement. Shinu's PS/2
-        # parser negates raw Y to convert it to screen coordinates, so positive
-        # QMP Y moves the pointer upward. Send bounded packets to reach top-left,
-        # then move to a deterministic point inside the terminal's client area.
-        for _ in range(12):
+        # Keep each delta below the PS/2 2:1 scaling threshold: larger values
+        # can be amplified by the emulated controller and set the packet's
+        # signed-axis overflow flag, which Shinu deliberately discards.
+        # Shinu negates raw Y, so positive QMP Y moves the pointer upward.
+        def move_pointer(dx: int, dy: int) -> None:
             qmp_command(
                 stream,
                 "input-send-event",
                 {"events": [
-                    {"type": "rel", "data": {"axis": "x", "value": -120}},
-                    {"type": "rel", "data": {"axis": "y", "value": 120}},
+                    {"type": "rel", "data": {"axis": "x", "value": dx}},
+                    {"type": "rel", "data": {"axis": "y", "value": dy}},
                 ]},
             )
-            time.sleep(0.01)
-        qmp_command(
-            stream,
-            "input-send-event",
-            {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": 100}},
-                {"type": "rel", "data": {"axis": "y", "value": -120}},
-            ]},
-        )
+            time.sleep(0.03)
+
+        # The pointer starts at the display center. Reach (100, 120) using
+        # bounded packets that remain valid after PS/2 scaling.
+        for _ in range(8):
+            move_pointer(-60, 60)
+        move_pointer(60, -60)
+        move_pointer(60, -60)
+        move_pointer(-52, 0)
         time.sleep(0.1)
         qmp_command(
             stream,
