@@ -3862,7 +3862,7 @@ fn display_self_test() -> i64 {
             }
         }
     }
-    let expected_quota_handles = info.max_surfaces_per_process.saturating_sub(3) as usize;
+    let expected_quota_handles = info.max_surfaces_per_process.saturating_sub(4) as usize;
     if quota_count != expected_quota_handles {
         for existing in quota_handles[..quota_count].iter().copied() {
             let _ = shinu_userland::display_surface_destroy(existing);
@@ -4084,7 +4084,12 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, b"parked") != 6 {
         return 305;
     }
-    if shinu_userland::sleep_millis(2_000) < 0 {
+    let mut resume = [0u8; 5];
+    let mut resume_sender = 0u64;
+    if shinu_userland::ipc_receive(&mut resume, Some(&mut resume_sender), 0) != 5
+        || resume_sender != parent_pid
+        || &resume != b"check"
+    {
         return 306;
     }
     if input::read_event(true) != Err(-13) {
@@ -4241,6 +4246,7 @@ fn run_input_focus_switch_self_test() -> bool {
     // that generation; child two must never observe the stale event.
     if shinu_userland::sleep_millis(500) < 0
         || shinu_userland::input::set_focus(parent_pid as u64) != 0
+        || shinu_userland::ipc_send(child_one as u64, b"check") != 5
     {
         return input_focus_test_failed(9);
     }

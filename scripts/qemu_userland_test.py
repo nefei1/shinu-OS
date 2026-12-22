@@ -372,9 +372,11 @@ def main() -> int:
 
         # Keep the application asleep while more events are published than the
         # bounded queue can hold. F1 does not feed the independent canonical TTY.
-        for _ in range(80):
+        for _ in range(96):
             send_key_event(stream, "f1", True)
+            time.sleep(0.002)
             send_key_event(stream, "f1", False)
+            time.sleep(0.002)
         # F12 is a final sentinel after the flood. The guest waits until its
         # key snapshot observes this press, so the queue cannot be drained
         # before all overflow-producing events have reached the input service.
