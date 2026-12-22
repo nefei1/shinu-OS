@@ -117,7 +117,23 @@ def assert_screen_pixel(path: Path, x: int, y: int, expected: tuple[int, int, in
     offset = (y * width + x) * 3
     actual = tuple(pixels[offset:offset + 3])
     if actual != expected:
-        raise RuntimeError(f"framebuffer pixel ({x}, {y}) was {actual}, expected {expected}")
+        left, top = max(0, x - 2), max(0, y - 2)
+        right, bottom = min(width, x + 3), min(height, y + 3)
+        counts: dict[tuple[int, int, int], int] = {}
+        for sample_y in range(top, bottom):
+            for sample_x in range(left, right):
+                sample_offset = (sample_y * width + sample_x) * 3
+                color = tuple(pixels[sample_offset:sample_offset + 3])
+                counts[color] = counts.get(color, 0) + 1
+        region = ", ".join(
+            f"{color}:{count}" for color, count in sorted(
+                counts.items(), key=lambda item: (-item[1], item[0])
+            )
+        )
+        raise RuntimeError(
+            f"framebuffer pixel ({x}, {y}) was {actual}, expected {expected}; "
+            f"5x5 neighborhood colors: {region}"
+        )
 
 
 def capture_screen(stream, path: Path) -> tuple[int, int]:
@@ -1227,11 +1243,22 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK",), args.timeout)
 
+        # QMP "rel" events are deltas, not absolute screen coordinates.
+        # First clamp the persistent PS/2 pointer state to the top-left corner,
+        # then move to a deterministic point inside the terminal's client area.
         qmp_command(
             stream,
             "input-send-event",
             {"events": [
-                # Terminal's initial window starts at (80, 72); move inside it.
+                {"type": "rel", "data": {"axis": "x", "value": -2048}},
+                {"type": "rel", "data": {"axis": "y", "value": -2048}},
+            ]},
+        )
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [
                 {"type": "rel", "data": {"axis": "x", "value": 100}},
                 {"type": "rel", "data": {"axis": "y", "value": 120}},
             ]},
