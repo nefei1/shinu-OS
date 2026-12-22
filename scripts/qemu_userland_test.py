@@ -1289,7 +1289,7 @@ def main() -> int:
             r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", pointer_log
         )
         baseline_y_match = re.search(
-            r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\\d+)", pointer_log
+            r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\d+)", pointer_log
         )
         if baseline_x_match is None or baseline_y_match is None:
             raise RuntimeError("desktop did not report its initial pointer snapshot")
