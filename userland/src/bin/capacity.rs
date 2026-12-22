@@ -126,18 +126,54 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
     }
     let _ = write_all(STDERR, b"capacity: release messages sent\n");
 
-    for process_id in process_ids {
-        let mut status = 0i64;
-        let result = wait(*process_id, &mut status);
-        if result != 0 || status != 23 {
-            write_debug_i64(b"capacity: child pid=", *process_id as i64);
-            write_debug_i64(b"capacity: wait result=", result);
-            write_debug_i64(b"capacity: child status=", status);
+    // Reap the whole batch with nonblocking waits. A blocking wait on the first
+    // child can strand the parent when a large sibling batch exits across CPUs
+    // before/while the parent parks; polling all children also keeps progress
+    // independent of completion order.
+    let mut pending = [false; MAX_CHILDREN];
+    for index in 0..process_ids.len() {
+        pending[index] = true;
+    }
+    let mut remaining = process_ids.len();
+    for _ in 0..5_000 {
+        let mut progress = false;
+        for (index, process_id) in process_ids.iter().enumerate() {
+            if !pending[index] {
+                continue;
+            }
+            let mut status = 0i64;
+            let result = wait_nonblocking(*process_id, &mut status);
+            if result == 0 {
+                if status != 23 {
+                    write_debug_i64(b"capacity: child pid=", *process_id as i64);
+                    write_debug_i64(b"capacity: child status=", status);
+                    return false;
+                }
+                pending[index] = false;
+                remaining -= 1;
+                progress = true;
+            } else if result != -11 {
+                write_debug_i64(b"capacity: child pid=", *process_id as i64);
+                write_debug_i64(b"capacity: wait result=", result);
+                return false;
+            }
+        }
+        if remaining == 0 {
+            let _ = write_all(STDERR, b"capacity: children reaped\n");
+            return true;
+        }
+        if !progress && shinu_userland::sleep_millis(1) < 0 {
             return false;
         }
     }
-    let _ = write_all(STDERR, b"capacity: children reaped\n");
-    true
+
+    for (index, process_id) in process_ids.iter().enumerate() {
+        if pending[index] {
+            write_debug_i64(b"capacity: wait timed out pid=", *process_id as i64);
+            break;
+        }
+    }
+    false
 }
 
 fn run_capacity_probe(parent_argument: &[u8; 21], with_options: bool) -> bool {
