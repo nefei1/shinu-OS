@@ -4409,12 +4409,19 @@ fn run_input_service_self_test() -> i64 {
     if !input_quiet {
         return 282;
     }
-    loop {
+    let mut startup_queue_empty = false;
+    for _ in 0..=256 {
         match input::read_event(true) {
             Ok(_) => {}
-            Err(-11) => break,
+            Err(-11) => {
+                startup_queue_empty = true;
+                break;
+            }
             Err(_) => return 282,
         }
+    }
+    if !startup_queue_empty {
+        return 282;
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_STARTUP_QUEUE_DRAINED\n");
     let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\n");
