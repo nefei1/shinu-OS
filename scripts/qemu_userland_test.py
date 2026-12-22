@@ -72,6 +72,19 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
+def select_ps2_mouse(stream) -> None:
+    mice = qmp_command(stream, "query-mice").get("return", [])
+    ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
+    if not ps2_mice:
+        raise RuntimeError(f"QEMU did not expose a PS/2 mouse: {mice!r}")
+    selected = next((mouse for mouse in ps2_mice if mouse.get("current")), ps2_mice[0])
+    qmp_command(
+        stream,
+        "human-monitor-command",
+        {"command-line": f"mouse_set {selected['index']}"},
+    )
+
+
 def ppm_image(path: Path) -> tuple[int, int, bytes]:
     data = path.read_bytes()
     cursor = 0
@@ -1234,8 +1247,13 @@ def main() -> int:
         assert_screen_pixel(demo_focused_screen, 200, 80, (28, 30, 34))
         assert_screen_pixel(demo_focused_screen, 700, 570, (230, 181, 102))
 
+        terminal_focus_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_TERMINAL_FOCUS_OK"
+        )
         press_keys(stream, ["alt", "tab"])
-        wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 2, args.timeout)
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", terminal_focus_count + 1, args.timeout
+        )
         terminal_focused_screen = args.log.with_name("desk03-terminal-focused.ppm")
         capture_screen(stream, terminal_focused_screen)
         assert_screen_pixel(terminal_focused_screen, 200, 80, (230, 181, 102))
@@ -1249,6 +1267,11 @@ def main() -> int:
         type_text(stream, "desk03_pipeline_stdin_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK",), args.timeout)
+
+        # Select the PS/2 device explicitly. In headless QEMU, the current
+        # pointer can otherwise be an absolute tablet; relative QMP events
+        # then never reach Shinu's PS/2 mouse IRQ path.
+        select_ps2_mouse(stream)
 
         # QMP "rel" events are deltas, not absolute screen coordinates.
         # The PS/2 packet carries signed 8-bit axis deltas; larger movements set
