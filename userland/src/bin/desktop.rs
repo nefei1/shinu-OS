@@ -1192,7 +1192,8 @@ fn run() -> i64 {
                                     resize_drag = None;
                                     forward_pointer_event(&manager, &mut clients, id, event);
                                     #[cfg(feature = "qemu-self-test")]
-                                    let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_FORWARDED\n");
+                                    let _ =
+                                        write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_FORWARDED\n");
                                     let _ = render(&mut manager, &mut surface, cursor);
                                     send_focus_notifications(
                                         &manager,
@@ -1201,7 +1202,10 @@ fn run() -> i64 {
                                     );
                                 } else {
                                     #[cfg(feature = "qemu-self-test")]
-                                    let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_OUTSIDE_CLIENT\n");
+                                    let _ = write_all(
+                                        STDERR,
+                                        b"SHINU_DESK03_RIGHT_BUTTON_OUTSIDE_CLIENT\n",
+                                    );
                                 }
                             }
                         } else {
