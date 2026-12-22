@@ -642,6 +642,10 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
     if !published {
         KEY_EVENTS.record_drop();
     }
+    // IRQ producers only publish this atomic predicate. The scheduler's
+    // process-context timer path performs the actual wait-any wakeup.
+    #[cfg(target_os = "none")]
+    crate::scheduler::notify_input_ready();
     published
 }
 
@@ -689,6 +693,10 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     if !published {
         POINTER_EVENTS.record_drop();
     }
+    // Keep pointer and keyboard publication on the same lost-wakeup-safe
+    // notification path, including when a full queue requires resynchronization.
+    #[cfg(target_os = "none")]
+    crate::scheduler::notify_input_ready();
     published
 }
 
