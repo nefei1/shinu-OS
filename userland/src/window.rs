@@ -853,10 +853,11 @@ mod tests {
         manager.focus(front).unwrap();
         let mut output = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
         manager.composite(&mut output);
-        assert_eq!(output.pixel(5, 5), Some(0x0038_5A86));
+        assert_eq!(output.pixel(5, 5), Some(ACTIVE_TITLE));
         assert_eq!(output.pixel(30, 30), Some(0x0000_00FF));
         manager.set_visible(front, false).unwrap();
         manager.composite(&mut output);
+        assert_eq!(output.pixel(5, 5), Some(INACTIVE_TITLE));
         assert_eq!(output.pixel(30, 30), Some(0x0000_FF00));
         assert_eq!(manager.hit_test(30, 30), Some(back));
     }
