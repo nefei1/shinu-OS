@@ -1601,6 +1601,11 @@ fn run(server_pid: u64) -> i64 {
                     if event.flags & INPUT_EVENT_PRESSED != 0
                         && event.buttons & INPUT_POINTER_BUTTON_RIGHT != 0
                     {
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(
+                            shinu_userland::STDERR,
+                            b"SHINU_DESK03_TERMINAL_RIGHT_BUTTON_RECEIVED\n",
+                        );
                         context_menu = Some((event.pointer_x, event.pointer_y));
                         #[cfg(feature = "qemu-self-test")]
                         let _ =
