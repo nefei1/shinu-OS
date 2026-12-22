@@ -1178,7 +1178,11 @@ fn run() -> i64 {
                     } else if event.flags & INPUT_EVENT_PRESSED != 0
                         && event.buttons & INPUT_POINTER_BUTTON_RIGHT != 0
                     {
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_SEEN\n");
                         if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_HIT\n");
                             if let Ok(rect) = manager.rect(id) {
                                 if event.pointer_y >= rect.y.saturating_add(22)
                                     && manager.focus(id).is_ok()
@@ -1187,14 +1191,22 @@ fn run() -> i64 {
                                     drag = None;
                                     resize_drag = None;
                                     forward_pointer_event(&manager, &mut clients, id, event);
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_FORWARDED\n");
                                     let _ = render(&mut manager, &mut surface, cursor);
                                     send_focus_notifications(
                                         &manager,
                                         &mut clients,
                                         manager.focused(),
                                     );
+                                } else {
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_OUTSIDE_CLIENT\n");
                                 }
                             }
+                        } else {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_NO_HIT\n");
                         }
                     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
                         if let Some((id, origin_x, origin_y)) = resize_drag {
