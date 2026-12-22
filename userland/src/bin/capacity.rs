@@ -275,10 +275,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = write_all(STDERR, b"capacity: could not set CWD for slot-reuse probe\n");
         return 95;
     }
-    let argv0 = b"test\0";
-    let argv1 = b"hello world\0";
-    let argv2 = b"42\0";
-    let arguments = [argv0.as_ptr(), argv1.as_ptr(), argv2.as_ptr()];
+    // Use a minimal child for the slot-reuse probe. Re-running the full
+    // integration test here would spawn another large process tree while this
+    // capacity parent is still alive, conflating slot reuse with nested load.
+    let argv0 = b"test.elf\0";
+    let argv1 = b"pipe-exit-23\0";
+    let arguments = [argv0.as_ptr(), argv1.as_ptr()];
     let reused = spawn_with_options(b"/bin/test.elf", &arguments, None, None, true);
     if reused <= 0 {
         let _ = write_all(STDERR, b"capacity: task slot was not reusable after wait\n");
