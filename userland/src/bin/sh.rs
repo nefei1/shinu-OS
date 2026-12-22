@@ -1572,8 +1572,11 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let marker = unsafe { *argv.add(1) };
         !marker.is_null() && argument_equals(marker, b"--terminal-managed-input")
     };
+    // The graphical terminal owns pipe-backed input, not the kernel TTY.
+    // Boot-time QEMU self-tests exercise the canonical TTY and global input
+    // focus, so they belong to the initial console shell only.
     #[cfg(feature = "qemu-self-test")]
-    {
+    if !terminal_managed_input {
         run_qemu_self_test();
         run_directory_syscall_self_test();
         run_filesystem_mutation_self_test();

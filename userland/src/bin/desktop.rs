@@ -994,10 +994,8 @@ fn run() -> i64 {
         Ok(info) => info,
         Err(error) => return error,
     };
-    if input_info.capabilities
-        & (input::INPUT_CAPABILITY_KEYBOARD | input::INPUT_CAPABILITY_POINTER)
-        == 0
-    {
+    let required_capabilities = input::INPUT_CAPABILITY_KEYBOARD | input::INPUT_CAPABILITY_POINTER;
+    if input_info.capabilities & required_capabilities != required_capabilities {
         return -19;
     }
     let mut surface = match DesktopOutput::create(info) {

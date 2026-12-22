@@ -11,7 +11,7 @@ use shinu_userland::{
     WindowMessage, WindowMessageKind, close,
     graphics::Canvas,
     input::{
-        self, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL,
+        INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL,
         INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT, InputEvent,
         InputKeyCode,
     },
@@ -33,6 +33,35 @@ const PIXEL_BYTES: usize = WIDTH * HEIGHT * 4;
 const BUFFER_GENERATION: u64 = 1;
 const LEFT_MARGIN: i32 = 12;
 const TOP_MARGIN: i32 = 12;
+// Keep a bounded staging area for two full IPC mailbox windows while a
+// synchronous clipboard/resize handshake temporarily owns the receive path.
+const MAX_DEFERRED_IPC_MESSAGES: usize = 2 * shinu_userland::window_abi::WINDOW_IPC_LIMIT;
+
+#[derive(Clone, Copy)]
+struct DeferredIpcMessage {
+    sender_pid: u64,
+    length: usize,
+    bytes: [u8; 64],
+}
+
+fn defer_ipc_message(
+    pending: &mut Vec<DeferredIpcMessage>,
+    sender_pid: u64,
+    bytes: &[u8; 64],
+    length: usize,
+) -> Result<(), i64> {
+    if pending.len() >= MAX_DEFERRED_IPC_MESSAGES {
+        return Err(-105);
+    }
+    let mut message = DeferredIpcMessage {
+        sender_pid,
+        length,
+        bytes: [0; 64],
+    };
+    message.bytes.copy_from_slice(bytes);
+    pending.push(message);
+    Ok(())
+}
 
 struct Window {
     server_pid: u64,
@@ -459,6 +488,7 @@ fn send_clipboard_set(
     canvas: &Canvas,
     frame_pending: &mut bool,
     frame_dirty: &mut bool,
+    deferred_ipc: &mut Vec<DeferredIpcMessage>,
 ) -> i64 {
     if text.is_empty() || text.len() > TERMINAL_CLIPBOARD_MAX_BYTES {
         return -22;
@@ -510,7 +540,8 @@ fn send_clipboard_set(
         let _ = shm_close(handle);
         return sent;
     }
-    let mut status = -5;
+
+    let mut status: i64;
     loop {
         let mut bytes = [0u8; 64];
         let mut sender = 0u64;
@@ -519,46 +550,69 @@ fn send_clipboard_set(
             status = received;
             break;
         }
-        if sender != window.server_pid || received as usize != 64 {
+        if sender != window.server_pid {
             continue;
         }
-        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-        if response.header_valid()
-            && response.kind == WindowMessageKind::FrameAck as u16
-            && *frame_pending
-            && response.valid_for(
-                window.server_pid,
-                window.server_pid,
-                window.id,
-                window.generation,
-            )
-            && response.sequence == window.sequence
-        {
-            *frame_pending = false;
-            if *frame_dirty {
-                try_publish_frame(window, canvas, frame_pending, frame_dirty);
-            }
-            continue;
-        }
-        if response.header_valid()
-            && response.kind == WindowMessageKind::ClipboardAck as u16
-            && response.valid_for(
-                window.server_pid,
-                window.server_pid,
-                window.id,
-                window.generation,
-            )
-            && response.sequence == request_id
-        {
-            status = if u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8])) == 0
+        let close_requested = if received as usize == 64 {
+            let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+            response.header_valid()
+                && response.kind == WindowMessageKind::Close as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+        } else {
+            false
+        };
+        if received as usize == 64 {
+            let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+            if response.header_valid()
+                && response.kind == WindowMessageKind::FrameAck as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+                && *frame_pending
+                && response.sequence == window.sequence
             {
-                -5
-            } else {
-                0
-            };
+                *frame_pending = false;
+                if *frame_dirty {
+                    try_publish_frame(window, canvas, frame_pending, frame_dirty);
+                }
+                continue;
+            }
+            if response.header_valid()
+                && response.kind == WindowMessageKind::ClipboardAck as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+                && response.sequence == request_id
+            {
+                status = if u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]))
+                    == 0
+                {
+                    -5
+                } else {
+                    0
+                };
+                break;
+            }
+        }
+        if let Err(error) = defer_ipc_message(deferred_ipc, sender, &bytes, received as usize) {
+            status = error;
             break;
         }
-        poll_frame_ack(window);
+        if close_requested {
+            status = -125;
+            break;
+        }
     }
     poll_frame_ack(window);
     let _ = shm_revoke(handle);
@@ -572,6 +626,7 @@ fn request_clipboard(
     canvas: &Canvas,
     frame_pending: &mut bool,
     frame_dirty: &mut bool,
+    deferred_ipc: &mut Vec<DeferredIpcMessage>,
 ) -> Result<Vec<u8>, i64> {
     let request_id = window.clipboard_sequence.checked_add(1).ok_or(-75i64)?;
     window.clipboard_sequence = request_id;
@@ -590,75 +645,95 @@ fn request_clipboard(
         if received < 0 {
             return Err(received);
         }
-        if sender != window.server_pid || received as usize != 64 {
+        if sender != window.server_pid {
             continue;
         }
-        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-        if response.header_valid()
-            && response.kind == WindowMessageKind::FrameAck as u16
-            && *frame_pending
-            && response.valid_for(
-                window.server_pid,
-                window.server_pid,
-                window.id,
-                window.generation,
-            )
-            && response.sequence == window.sequence
-        {
-            *frame_pending = false;
-            if *frame_dirty {
-                try_publish_frame(window, canvas, frame_pending, frame_dirty);
+        let close_requested = if received as usize == 64 {
+            let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+            response.header_valid()
+                && response.kind == WindowMessageKind::Close as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+        } else {
+            false
+        };
+        if received as usize == 64 {
+            let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+            if response.header_valid()
+                && response.kind == WindowMessageKind::FrameAck as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+                && *frame_pending
+                && response.sequence == window.sequence
+            {
+                *frame_pending = false;
+                if *frame_dirty {
+                    try_publish_frame(window, canvas, frame_pending, frame_dirty);
+                }
+                continue;
             }
-            continue;
-        }
-        if !response.header_valid()
-            || response.kind != WindowMessageKind::ClipboardData as u16
-            || !response.valid_for(
-                window.server_pid,
-                window.server_pid,
-                window.id,
-                window.generation,
-            )
-            || response.sequence != request_id
-        {
-            poll_frame_ack(window);
-            continue;
-        }
-        poll_frame_ack(window);
-        let token = u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]));
-        let length =
-            u32::from_le_bytes(response.payload[8..12].try_into().unwrap_or([0; 4])) as usize;
-        if token == 0 || length == 0 {
-            if token != 0 {
+            if response.header_valid()
+                && response.kind == WindowMessageKind::ClipboardData as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+                && response.sequence == request_id
+            {
+                poll_frame_ack(window);
+                let token = u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]));
+                let length =
+                    u32::from_le_bytes(response.payload[8..12].try_into().unwrap_or([0; 4]))
+                        as usize;
+                if token == 0 || length == 0 {
+                    if token != 0 {
+                        let _ = shm_close(token);
+                    }
+                    return Ok(Vec::new());
+                }
+                if length > TERMINAL_CLIPBOARD_MAX_BYTES {
+                    let _ = shm_close(token);
+                    return Err(-22);
+                }
+                let mut base = 0u64;
+                let mut mapped_size = 0u64;
+                if shm_map(token, &mut base, &mut mapped_size) < 0
+                    || base == 0
+                    || mapped_size < length as u64
+                {
+                    let _ = shm_unmap(token);
+                    let _ = shm_close(token);
+                    return Err(-12);
+                }
+                let mut text = Vec::new();
+                if text.try_reserve_exact(length).is_err() {
+                    let _ = shm_unmap(token);
+                    let _ = shm_close(token);
+                    return Err(-12);
+                }
+                let bytes = unsafe { slice::from_raw_parts(base as *const u8, length) };
+                text.extend_from_slice(bytes);
+                let _ = shm_unmap(token);
                 let _ = shm_close(token);
+                return Ok(text);
             }
-            return Ok(Vec::new());
         }
-        if length > TERMINAL_CLIPBOARD_MAX_BYTES {
-            let _ = shm_close(token);
-            return Err(-22);
+        if let Err(error) = defer_ipc_message(deferred_ipc, sender, &bytes, received as usize) {
+            return Err(error);
         }
-        let mut base = 0u64;
-        let mut mapped_size = 0u64;
-        if shm_map(token, &mut base, &mut mapped_size) < 0
-            || base == 0
-            || mapped_size < length as u64
-        {
-            let _ = shm_unmap(token);
-            let _ = shm_close(token);
-            return Err(-12);
+        if close_requested {
+            return Err(-125);
         }
-        let mut text = Vec::new();
-        if text.try_reserve_exact(length).is_err() {
-            let _ = shm_unmap(token);
-            let _ = shm_close(token);
-            return Err(-12);
-        }
-        let bytes = unsafe { slice::from_raw_parts(base as *const u8, length) };
-        text.extend_from_slice(bytes);
-        let _ = shm_unmap(token);
-        let _ = shm_close(token);
-        return Ok(text);
     }
 }
 
@@ -732,6 +807,7 @@ fn resize_window(
     layout: KeyboardLayout,
     light_palette: bool,
     context_menu: Option<(i32, i32)>,
+    deferred_ipc: &mut Vec<DeferredIpcMessage>,
 ) -> Result<(), i64> {
     if width < shinu_userland::window_abi::MIN_WINDOW_WIDTH
         || height < shinu_userland::window_abi::MIN_WINDOW_HEIGHT
@@ -817,37 +893,63 @@ fn resize_window(
             let _ = shm_close(handle);
             return Err(received);
         }
-        if sender != window.server_pid || received as usize != 64 {
+        if sender != window.server_pid {
             continue;
         }
-        let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
-        if response.header_valid() && response.kind != WindowMessageKind::FrameAck as u16 {
-            poll_frame_ack(window);
-            continue;
+        let close_requested = if received as usize == 64 {
+            let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+            response.header_valid()
+                && response.kind == WindowMessageKind::Close as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+        } else {
+            false
+        };
+        if received as usize == 64 {
+            let response = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+            if response.header_valid()
+                && response.kind == WindowMessageKind::FrameAck as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+                && response.sequence == 0
+            {
+                let _ = shm_revoke(handle);
+                let _ = shm_unmap(handle);
+                let _ = shm_close(handle);
+                return Err(-22);
+            }
+            if response.header_valid()
+                && response.kind == WindowMessageKind::FrameAck as u16
+                && response.valid_for(
+                    window.server_pid,
+                    window.server_pid,
+                    window.id,
+                    window.generation,
+                )
+                && response.sequence == next_sequence
+            {
+                break;
+            }
         }
-        if response.header_valid()
-            && response.kind == WindowMessageKind::FrameAck as u16
-            && response.sequence != next_sequence
-        {
-            poll_frame_ack(window);
-            continue;
-        }
-        if response.header_valid()
-            && response.kind == WindowMessageKind::FrameAck as u16
-            && response.window_id == window.id
-            && response.generation == window.generation
-            && response.sequence == next_sequence
-        {
-            break;
-        }
-        if response.header_valid()
-            && response.kind == WindowMessageKind::FrameAck as u16
-            && response.sequence == 0
-        {
+        if let Err(error) = defer_ipc_message(deferred_ipc, sender, &bytes, received as usize) {
             let _ = shm_revoke(handle);
             let _ = shm_unmap(handle);
             let _ = shm_close(handle);
-            return Err(-22);
+            return Err(error);
+        }
+        if close_requested {
+            let _ = shm_revoke(handle);
+            let _ = shm_unmap(handle);
+            let _ = shm_close(handle);
+            return Err(-125);
         }
     }
     let old_handle = window.local_handle;
@@ -1115,6 +1217,13 @@ fn run(server_pid: u64) -> i64 {
     let mut selection: Option<TextSelection> = None;
     let mut pointer_selecting = false;
     let mut paste_preview = PastePreview::new();
+    let mut deferred_ipc: Vec<DeferredIpcMessage> = Vec::new();
+    if deferred_ipc
+        .try_reserve_exact(MAX_DEFERRED_IPC_MESSAGES)
+        .is_err()
+    {
+        return -12;
+    }
 
     let (input_read, input_write) = match pipe_create() {
         Ok(pair) => pair,
@@ -1175,10 +1284,14 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let mut input_routing_reported = false;
     loop {
-        let ready = wait_any(
-            WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD,
-            Some(output_read),
-        );
+        let ready = if deferred_ipc.is_empty() {
+            wait_any(
+                WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD,
+                Some(output_read),
+            )
+        } else {
+            WAIT_ANY_IPC as i64
+        };
         if ready < 0 {
             let _ = shinu_userland::terminate_child(shell_pid);
             let mut status = 0;
@@ -1305,7 +1418,14 @@ fn run(server_pid: u64) -> i64 {
             loop {
                 let mut bytes = [0u8; 64];
                 let mut sender = 0u64;
-                let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
+                let received = if deferred_ipc.is_empty() {
+                    ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK)
+                } else {
+                    let message = deferred_ipc.remove(0);
+                    bytes = message.bytes;
+                    sender = message.sender_pid;
+                    message.length as i64
+                };
                 if received == -11 {
                     break;
                 }
@@ -1345,6 +1465,14 @@ fn run(server_pid: u64) -> i64 {
                         }
                     } else if request.kind == WindowMessageKind::Close as u16 {
                         let _ = shinu_userland::terminate_child(shell_pid);
+                    } else if request.kind == WindowMessageKind::ClipboardData as u16 {
+                        // A clipboard response can arrive after a bounded handshake
+                        // abort. Release its transferred handle instead of leaking it.
+                        let token =
+                            u64::from_le_bytes(request.payload[0..8].try_into().unwrap_or([0; 8]));
+                        if token != 0 {
+                            let _ = shm_close(token);
+                        }
                     } else if request.kind == WindowMessageKind::Focus as u16 {
                         #[cfg(feature = "qemu-self-test")]
                         if request.payload[0] != 0 {
@@ -1400,6 +1528,7 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
+                                &mut deferred_ipc,
                             )
                             .is_ok()
                         {
@@ -1482,6 +1611,7 @@ fn run(server_pid: u64) -> i64 {
                                                 &canvas,
                                                 &mut frame_pending,
                                                 &mut frame_dirty,
+                                                &mut deferred_ipc,
                                             );
                                         }
                                     }
@@ -1491,6 +1621,7 @@ fn run(server_pid: u64) -> i64 {
                                             &canvas,
                                             &mut frame_pending,
                                             &mut frame_dirty,
+                                            &mut deferred_ipc,
                                         ) {
                                             if paste_preview.begin(&text).is_ok()
                                                 && paste_preview.decision()
@@ -1565,6 +1696,7 @@ fn run(server_pid: u64) -> i64 {
                                 &canvas,
                                 &mut frame_pending,
                                 &mut frame_dirty,
+                                &mut deferred_ipc,
                             ) >= 0
                             {
                                 if let Ok(text) = request_clipboard(
@@ -1572,6 +1704,7 @@ fn run(server_pid: u64) -> i64 {
                                     &canvas,
                                     &mut frame_pending,
                                     &mut frame_dirty,
+                                    &mut deferred_ipc,
                                 ) {
                                     if paste_preview.begin(&text).is_ok()
                                         && paste_preview.decision() == PasteDecision::PendingReview
@@ -1689,6 +1822,7 @@ fn run(server_pid: u64) -> i64 {
                                     &canvas,
                                     &mut frame_pending,
                                     &mut frame_dirty,
+                                    &mut deferred_ipc,
                                 ) == 0
                                 {
                                     #[cfg(feature = "qemu-self-test")]
@@ -1709,6 +1843,7 @@ fn run(server_pid: u64) -> i64 {
                                 &canvas,
                                 &mut frame_pending,
                                 &mut frame_dirty,
+                                &mut deferred_ipc,
                             ) {
                                 if paste_preview.begin(&text).is_ok() {
                                     if paste_preview.decision() == PasteDecision::InsertAsOneLine {

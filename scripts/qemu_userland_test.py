@@ -1167,6 +1167,9 @@ def main() -> int:
             )
 
         shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        console_tty_selftest_count = args.log.read_text(errors="replace").count(
+            "SHINU_IPC_TTY_WAITER_READY"
+        )
         type_text(stream, "desktop")
         press_key(stream, "ret")
         wait_for_log(
@@ -1184,6 +1187,13 @@ def main() -> int:
             ),
             args.timeout,
         )
+        current_tty_selftest_count = args.log.read_text(errors="replace").count(
+            "SHINU_IPC_TTY_WAITER_READY"
+        )
+        if current_tty_selftest_count != console_tty_selftest_count:
+            raise RuntimeError(
+                "graphical terminal shell ran the console-only IPC/TTY self-test"
+            )
         initial_screen = args.log.with_name("desk03-initial.ppm")
         screen_width, screen_height = capture_screen(stream, initial_screen)
         if screen_width < 920 or screen_height < 620:
