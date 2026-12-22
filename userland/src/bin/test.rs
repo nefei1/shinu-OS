@@ -4387,9 +4387,36 @@ fn run_input_service_self_test() -> i64 {
         return 281;
     }
 
-    if input::read_event(true) != Err(-11) {
+    // The shell's Enter key-up can be published after this child has
+    // inherited input focus. Wait until the physical input snapshot is idle,
+    // then drain those launch-transition events before asserting that the
+    // test queue starts empty. The QMP driver waits for the READY marker
+    // below before injecting the events that this test actually validates.
+    let mut input_quiet = false;
+    for _ in 0..2_000 {
+        let snapshot = match input::info() {
+            Ok(snapshot) => snapshot,
+            Err(_) => return 282,
+        };
+        if snapshot.key_down == [0; 2] && snapshot.pointer_buttons == 0 {
+            input_quiet = true;
+            break;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return 282;
+        }
+    }
+    if !input_quiet {
         return 282;
     }
+    loop {
+        match input::read_event(true) {
+            Ok(_) => {}
+            Err(-11) => break,
+            Err(_) => return 282,
+        }
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_STARTUP_QUEUE_DRAINED\n");
     let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\n");
 
     let mut shift_pressed = false;
