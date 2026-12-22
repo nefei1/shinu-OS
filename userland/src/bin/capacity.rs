@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use shinu_userland::{spawn, spawn_with_options, wait, write_all, STDERR, STDOUT};
+use shinu_userland::{spawn, spawn_with_options, wait, wait_nonblocking, write_all, STDERR, STDOUT};
 
 const MAX_CHILDREN: usize = 32;
 
