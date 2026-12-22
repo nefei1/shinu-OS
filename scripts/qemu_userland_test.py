@@ -1245,17 +1245,20 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK",), args.timeout)
 
         # QMP "rel" events are deltas, not absolute screen coordinates.
-        # First clamp the persistent PS/2 pointer state to the top-left corner,
-        # then move to a deterministic point inside the terminal's client area.
-        qmp_command(
-            stream,
-            "input-send-event",
-            {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": -2048}},
-                {"type": "rel", "data": {"axis": "y", "value": -2048}},
-            ]},
-        )
-        time.sleep(0.1)
+        # The PS/2 packet carries signed 8-bit axis deltas; larger movements set
+        # its overflow flags, and the kernel intentionally drops an overflowing
+        # axis instead of applying an ambiguous displacement. Send bounded
+        # packets repeatedly so the persistent pointer state reaches top-left.
+        for _ in range(12):
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": -120}},
+                    {"type": "rel", "data": {"axis": "y", "value": -120}},
+                ]},
+            )
+            time.sleep(0.01)
         qmp_command(
             stream,
             "input-send-event",
