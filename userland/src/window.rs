@@ -12,7 +12,13 @@ pub use window_abi::{
     MAX_WINDOWS_PER_SESSION, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowId, WindowRect,
 };
 
-const BACKGROUND: u32 = 0x0018_1B22;
+const BACKGROUND: u32 = 0x0010_1113;
+const ACTIVE_TITLE: u32 = 0x00E6_B566;
+const INACTIVE_TITLE: u32 = 0x001C_1E22;
+const ACTIVE_BORDER: u32 = 0x00C9_9547;
+const INACTIVE_BORDER: u32 = 0x0041_454C;
+const ACTIVE_TITLE_TEXT: u32 = 0x001B_1A17;
+const INACTIVE_TITLE_TEXT: u32 = 0x00D6_D1C6;
 
 fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     let x0 = (left.x as i64).max(right.x as i64);
@@ -713,14 +719,19 @@ impl WindowManager {
             let width = slot.rect.width;
             let height = slot.rect.height;
             let title_color = if slot.focused {
-                0x0038_5A86
+                ACTIVE_TITLE
             } else {
-                0x0030_343D
+                INACTIVE_TITLE
             };
             let border_color = if slot.focused {
-                0x006A_B7F5
+                ACTIVE_BORDER
             } else {
-                0x0052_5864
+                INACTIVE_BORDER
+            };
+            let title_text_color = if slot.focused {
+                ACTIVE_TITLE_TEXT
+            } else {
+                INACTIVE_TITLE_TEXT
             };
             output.fill_rect(x, y, width, 22, title_color);
             output.fill_rect(x, y, width, 2, border_color);
@@ -740,7 +751,12 @@ impl WindowManager {
                 border_color,
             );
             let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
-            output.draw_text(x.saturating_add(7), y.saturating_add(7), title, 0x00F2_F4F8);
+            output.draw_text(
+                x.saturating_add(7),
+                y.saturating_add(7),
+                title,
+                title_text_color,
+            );
             let close_x = x.saturating_add(width as i32).saturating_sub(19);
             output.fill_rect(close_x, y.saturating_add(4), 14, 14, 0x00B9_3C46);
             output.line(

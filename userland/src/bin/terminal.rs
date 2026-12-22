@@ -210,19 +210,34 @@ fn render(
     let width = canvas.width();
     let height = canvas.height();
     let background = if light_palette {
-        0x00F2_F4F7
+        0x00F3_F0E8
     } else {
-        0x0012_1720
+        0x0010_1113
     };
     let foreground = if light_palette {
-        0x001D_2733
+        0x0024_231F
     } else {
-        0x00F1_F3F5
+        0x00E7_E1D5
     };
     let accent = if light_palette {
-        0x002B_6F91
+        0x008B_5E22
     } else {
-        0x007D_DADA
+        0x00E6_B566
+    };
+    let selection_color = if light_palette {
+        0x00E9_D7B5
+    } else {
+        0x004B_3A25
+    };
+    let divider_color = if light_palette {
+        0x00D6_CEBF
+    } else {
+        0x003B_3933
+    };
+    let overlay_background = if light_palette {
+        0x00FF_FCF5
+    } else {
+        0x001C_1E22
     };
     canvas.clear(background);
     let layout_label = if layout == KeyboardLayout::Us {
@@ -283,7 +298,7 @@ fn render(
                 );
             }
             if selected {
-                canvas.fill_rect(x, y, 6, 10, 0x0030_4C68);
+                canvas.fill_rect(x, y, 6, 10, selection_color);
             }
             if cell.character != ' ' {
                 let mut encoded = [0u8; 4];
@@ -312,7 +327,7 @@ fn render(
         divider_y,
         width.saturating_sub(16) as u32,
         1,
-        0x0044_4C5A,
+        divider_color,
     );
     let input_y = height.saturating_sub(36) as i32;
     canvas.draw_text(LEFT_MARGIN, input_y, "> ", accent);
@@ -342,11 +357,17 @@ fn render(
         let menu_height = 66i32;
         let x = menu_x.clamp(0, (width as i32 - menu_width).max(0));
         let y = menu_y.clamp(0, (height as i32 - menu_height).max(0));
-        canvas.fill_rect(x, y, menu_width as u32, menu_height as u32, 0x0024_3548);
-        canvas.fill_rect(x, y, menu_width as u32, 1, 0x007D_DADA);
-        canvas.draw_text(x + 8, y + 8, "Copy", 0x00FF_FFFF);
-        canvas.draw_text(x + 8, y + 28, "Paste", 0x00FF_FFFF);
-        canvas.draw_text(x + 8, y + 48, "Cancel", 0x00FF_FFFF);
+        canvas.fill_rect(
+            x,
+            y,
+            menu_width as u32,
+            menu_height as u32,
+            overlay_background,
+        );
+        canvas.fill_rect(x, y, menu_width as u32, 1, accent);
+        canvas.draw_text(x + 8, y + 8, "Copy", foreground);
+        canvas.draw_text(x + 8, y + 28, "Paste", foreground);
+        canvas.draw_text(x + 8, y + 48, "Cancel", foreground);
     }
     if paste_preview.decision() == PasteDecision::PendingReview {
         let overlay_y = height.saturating_sub(72) as i32;
@@ -355,19 +376,19 @@ fn render(
             overlay_y,
             width.saturating_sub(16) as u32,
             58,
-            0x0024_3548,
+            overlay_background,
         );
-        canvas.draw_text(16, overlay_y + 8, "PASTE REVIEW", 0x00FF_FFFF);
+        canvas.draw_text(16, overlay_y + 8, "PASTE REVIEW", foreground);
         let mut preview_lines = paste_preview.text().split('\n');
         let first_line = preview_lines.next().unwrap_or("").trim_end_matches('\r');
         let second_line = preview_lines.next().unwrap_or("").trim_end_matches('\r');
-        canvas.draw_text(16, overlay_y + 22, first_line, 0x00E1_E7EE);
-        canvas.draw_text(16, overlay_y + 34, second_line, 0x00E1_E7EE);
+        canvas.draw_text(16, overlay_y + 22, first_line, foreground);
+        canvas.draw_text(16, overlay_y + 34, second_line, foreground);
         canvas.draw_text(
             16,
             overlay_y + 46,
             "Enter: one line | Ctrl+Enter: submit | Esc: cancel",
-            0x007D_DADA,
+            accent,
         );
     }
 }

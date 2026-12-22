@@ -126,14 +126,14 @@ fn create_window(server_pid: u64, grant_handle: u64) -> Result<(u64, u64), i64> 
 }
 
 fn render(canvas: &mut Canvas, focused: bool, input_count: u64) {
-    canvas.clear(0x0018_202B);
-    canvas.fill_rect(16, 16, 328, 48, 0x0024_3548);
-    canvas.draw_text(28, 28, "SHINU OS", 0x00F2_F5F8);
-    canvas.draw_text(28, 48, "Independent user process", 0x00A9_B8C8);
-    canvas.draw_text(20, 92, "Desktop compositor demo", 0x007D_DADA);
-    canvas.draw_text(20, 122, "This window has its own PID", 0x00E1_E7EE);
-    canvas.draw_text(20, 146, "and a private shared frame buffer.", 0x00E1_E7EE);
-    canvas.draw_text(20, 148, "Input events received:", 0x00A9_B8C8);
+    canvas.clear(0x0010_1113);
+    canvas.fill_rect(16, 16, 328, 48, 0x001C_1E22);
+    canvas.draw_text(28, 28, "SHINU OS", 0x00E6_B566);
+    canvas.draw_text(28, 48, "Independent user process", 0x00B8_B0A3);
+    canvas.draw_text(20, 92, "Desktop compositor demo", 0x00E6_B566);
+    canvas.draw_text(20, 122, "This window has its own PID", 0x00E7_E1D5);
+    canvas.draw_text(20, 146, "and a private shared frame buffer.", 0x00E7_E1D5);
+    canvas.draw_text(20, 182, "Input events received:", 0x00B8_B0A3);
     let mut number = [0u8; 20];
     let mut value = input_count;
     let mut cursor = number.len();
@@ -146,16 +146,16 @@ fn render(canvas: &mut Canvas, focused: bool, input_count: u64) {
         }
     }
     let count = core::str::from_utf8(&number[cursor..]).unwrap_or("0");
-    canvas.draw_text(176, 148, count, 0x00FFFFFF);
+    canvas.draw_text(176, 182, count, 0x00E6_B566);
     canvas.draw_text(
         20,
-        176,
+        210,
         if focused {
             "FOCUSED - press keys"
         } else {
             "Background window"
         },
-        if focused { 0x008B_DD8E } else { 0x00A9_B8C8 },
+        if focused { 0x00E6_B566 } else { 0x00B8_B0A3 },
     );
 }
 
