@@ -4543,6 +4543,27 @@ fn run_input_service_self_test() -> i64 {
         return 298;
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\n");
+    // The QEMU producer releases the F12 sentinel after observing the marker.
+    // Wait until that release reaches the input snapshot before transferring
+    // focus, so the new owner cannot inherit a pre-focus key-up event.
+    let mut f12_released = false;
+    for _ in 0..500 {
+        let current = match input::info() {
+            Ok(info) => info,
+            Err(_) => return 299,
+        };
+        if current.key_down[InputKeyCode::F12 as usize / 64] & f12_mask == 0 {
+            f12_released = true;
+            break;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return 299;
+        }
+    }
+    if !f12_released {
+        return 299;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_RELEASE_DRAINED\n");
     if !run_input_focus_switch_self_test() {
         return 299;
     }

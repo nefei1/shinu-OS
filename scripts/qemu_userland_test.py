@@ -399,6 +399,7 @@ def main() -> int:
         send_key_event(stream, "f12", True)
         wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
         send_key_event(stream, "f12", False)
+        wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_RELEASE_DRAINED",), args.timeout)
 
         # Two direct-child processes exercise parent-mediated focus transfer. The
         # Intermediate F3 events are queued for child one and must be discarded
