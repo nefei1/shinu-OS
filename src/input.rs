@@ -755,7 +755,11 @@ fn pointer_transition_flags(previous_buttons: u8, buttons: u8) -> u8 {
     let pressed = buttons & !previous_buttons & 0x07 != 0;
     let released = previous_buttons & !buttons & 0x07 != 0;
     (if pressed { abi::INPUT_EVENT_PRESSED } else { 0 })
-        | (if released { abi::INPUT_EVENT_RELEASED } else { 0 })
+        | (if released {
+            abi::INPUT_EVENT_RELEASED
+        } else {
+            0
+        })
 }
 
 fn pointer_event_to_abi(queued: QueuedPointerEvent) -> abi::InputEvent {
@@ -1141,7 +1145,10 @@ mod tests {
         assert_eq!(pressed.buttons, 2);
 
         let released = pointer_event_to_abi(QueuedPointerEvent {
-            event: PointerEvent { buttons: 0, ..pointer },
+            event: PointerEvent {
+                buttons: 0,
+                ..pointer
+            },
             flags: pointer_transition_flags(2, 0),
             modifiers: 0,
             sequence: 11,
@@ -1151,7 +1158,10 @@ mod tests {
         assert_eq!(released.buttons, 0);
 
         let motion = pointer_event_to_abi(QueuedPointerEvent {
-            event: PointerEvent { delta_x: 4, ..pointer },
+            event: PointerEvent {
+                delta_x: 4,
+                ..pointer
+            },
             flags: pointer_transition_flags(2, 2),
             modifiers: 0,
             sequence: 12,
