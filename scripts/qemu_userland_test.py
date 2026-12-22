@@ -1280,13 +1280,13 @@ def main() -> int:
         select_ps2_mouse(stream)
 
         # QMP "rel" events are deltas, not absolute screen coordinates.
-        # The kernel initializes the pointer at the display center and flips
-        # PS/2's upward-positive Y delta into screen coordinates. Split motion
+        # Start from the kernel-reported pointer snapshot rather than assuming
+        # a particular device-selection or display-initialization history. Split motion
         # into signed 8-bit-safe packets so the emulated PS/2 device cannot
         # report axis overflow and discard a packet.
         pointer_log = args.log.read_text(errors="replace")
         baseline_x_match = re.search(
-            r"SHINU_DESK03_POINTER_BASELINE_X=(-?\\d+)", pointer_log
+            r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", pointer_log
         )
         baseline_y_match = re.search(
             r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\\d+)", pointer_log
