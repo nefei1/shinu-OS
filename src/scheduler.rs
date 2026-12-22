@@ -5555,7 +5555,11 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
                             {
                                 target.state = TaskState::Ready;
                                 let owner = target.owner_cpu;
-                                if owner != current_cpu_index() {
+                                if owner == current_cpu_index() {
+                                    // A local waiter may be asleep in HLT; a pending
+                                    // flag alone cannot wake it without a timer interrupt.
+                                    let _ = crate::smp::send_reschedule_ipi_force(owner);
+                                } else {
                                     let _ = crate::smp::send_reschedule_ipi(owner);
                                 }
                             }

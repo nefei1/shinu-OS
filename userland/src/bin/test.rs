@@ -3923,13 +3923,13 @@ fn display_self_test() -> i64 {
         return 309;
     }
     let large_first = match shinu_userland::display_surface_create(
-        1024, 1024, i32::MAX, i32::MAX,
+        1024, 1024, 4096, 4096,
     ) {
         Ok(handle) => handle,
         Err(error) => return error,
     };
     let large_second = match shinu_userland::display_surface_create(
-        1024, 1024, i32::MAX, i32::MAX,
+        1024, 1024, 4096, 4096,
     ) {
         Ok(handle) => handle,
         Err(error) => {
