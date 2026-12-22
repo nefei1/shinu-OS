@@ -18,6 +18,24 @@ use shinu_userland::{
 };
 
 #[derive(Clone, Copy)]
+fn write_i32(value: i32) {
+    let mut digits = [0u8; 10];
+    let mut cursor = digits.len();
+    let mut remaining = value.unsigned_abs();
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        let _ = write_all(STDERR, b"-");
+    }
+    let _ = write_all(STDERR, &digits[cursor..]);
+}
+
 struct ClientWindow {
     process_id: u64,
     id: WindowId,
@@ -1042,7 +1060,13 @@ fn run() -> i64 {
     }
 
     #[cfg(feature = "qemu-self-test")]
-    let _ = write_all(STDERR, b"SHINU_DESK03_SERVER_READY\n");
+    {
+        let _ = write_all(STDERR, b"SHINU_DESK03_POINTER_BASELINE_X=");
+        write_i32(input_info.pointer_x);
+        let _ = write_all(STDERR, b"\nSHINU_DESK03_POINTER_BASELINE_Y=");
+        write_i32(input_info.pointer_y);
+        let _ = write_all(STDERR, b"\nSHINU_DESK03_SERVER_READY\n");
+    }
     let mut children = [terminal_pid, demo_pid];
     let mut clients = [None; shinu_userland::window::MAX_WINDOWS_PER_SESSION];
     let mut drag: Option<(WindowId, i32, i32)> = None;
