@@ -1279,7 +1279,9 @@ def main() -> int:
         # then never reach Shinu's PS/2 mouse IRQ path.
         select_ps2_mouse(stream)
 
-        # QMP "rel" events are deltas, not absolute screen coordinates.
+        # QMP "rel" events are deltas, not absolute screen coordinates. The guest's
+        # PS/2 decoder normalizes vertical motion to screen-space Y, so this
+        # delta uses the same sign as the requested framebuffer coordinate.
         # Start from the kernel-reported pointer snapshot rather than assuming
         # a particular device-selection or display-initialization history. Split motion
         # into signed 8-bit-safe packets so the emulated PS/2 device cannot
@@ -1303,7 +1305,7 @@ def main() -> int:
                     f"{screen_width}x{screen_height}"
                 )
             delta_x = target_x - baseline_x
-            raw_delta_y = baseline_y - target_y
+            raw_delta_y = target_y - baseline_y
             while delta_x != 0 or raw_delta_y != 0:
                 step_x = max(-127, min(127, delta_x))
                 step_y = max(-127, min(127, raw_delta_y))

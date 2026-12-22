@@ -1219,7 +1219,7 @@ fn run() -> i64 {
                                     write_i32(rect.width as i32);
                                     let _ = write_all(STDERR, b" H=");
                                     write_i32(rect.height as i32);
-                                    let _ = write_all(STDERR, b"\\n");
+                                    let _ = write_all(STDERR, b"\n");
                                 }
                             }
                         }
