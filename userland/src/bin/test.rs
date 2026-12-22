@@ -3915,7 +3915,7 @@ fn display_self_test() -> i64 {
     // Exercise the actual syscall/registry path using the current ABI limits.
     // The byte cap is checked before allocation, so this oversized request is
     // safe even though the supported per-surface budget is now 256 MiB.
-    let oversized_width = (info.max_surface_bytes / (4 * 1024) + 1) as i32;
+    let oversized_width = info.max_surface_bytes / (4 * 1024) + 1;
     if !matches!(
         shinu_userland::display_surface_create(oversized_width, 1024, 0, 0),
         Err(-22)
