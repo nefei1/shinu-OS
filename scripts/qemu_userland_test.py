@@ -1215,6 +1215,8 @@ def main() -> int:
         wait_for_log(
             args.log,
             (
+                "SHINU_DESK03_POINTER_BASELINE_X=",
+                "SHINU_DESK03_POINTER_BASELINE_Y=",
                 "SHINU_DESK03_SERVER_READY",
                 "SHINU_DESK03_WINDOW_READY",
                 "SHINU_DESK03_TERMINAL_READY",
@@ -1282,14 +1284,26 @@ def main() -> int:
         # PS/2's upward-positive Y delta into screen coordinates. Split motion
         # into signed 8-bit-safe packets so the emulated PS/2 device cannot
         # report axis overflow and discard a packet.
+        pointer_log = args.log.read_text(errors="replace")
+        baseline_x_match = re.search(
+            r"SHINU_DESK03_POINTER_BASELINE_X=(-?\\d+)", pointer_log
+        )
+        baseline_y_match = re.search(
+            r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\\d+)", pointer_log
+        )
+        if baseline_x_match is None or baseline_y_match is None:
+            raise RuntimeError("desktop did not report its initial pointer snapshot")
+        baseline_x = int(baseline_x_match.group(1))
+        baseline_y = int(baseline_y_match.group(1))
+
         def move_pointer_to(target_x: int, target_y: int) -> None:
             if not (0 <= target_x < screen_width and 0 <= target_y < screen_height):
                 raise RuntimeError(
                     f"pointer target ({target_x}, {target_y}) is outside "
                     f"{screen_width}x{screen_height}"
                 )
-            delta_x = target_x - screen_width // 2
-            raw_delta_y = screen_height // 2 - target_y
+            delta_x = target_x - baseline_x
+            raw_delta_y = baseline_y - target_y
             while delta_x != 0 or raw_delta_y != 0:
                 step_x = max(-127, min(127, delta_x))
                 step_y = max(-127, min(127, raw_delta_y))
