@@ -51,8 +51,11 @@ fn capacity_hold_child(parent_pid: u64) -> i64 {
     let mut sender = 0u64;
     let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
     if length != 7 || sender != parent_pid || &message[..7] != b"release" {
+        write_debug_i64(b"capacity: child release length=", length);
+        write_debug_i64(b"capacity: child release sender=", sender as i64);
         return 242;
     }
+    let _ = write_all(STDERR, b"SHINU_CAPACITY_CHILD_RELEASE_RECEIVED\n");
     23
 }
 
@@ -155,6 +158,7 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
                 pending[index] = false;
                 remaining -= 1;
                 progress = true;
+                write_debug_i64(b"capacity: child reaped pid=", *process_id as i64);
             } else if result != -11 {
                 write_debug_i64(b"capacity: child pid=", *process_id as i64);
                 write_debug_i64(b"capacity: wait result=", result);
