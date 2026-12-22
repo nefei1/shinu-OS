@@ -17,7 +17,6 @@ use shinu_userland::{
     uptime_millis, wait, wait_any, wait_nonblocking, write_all,
 };
 
-#[derive(Clone, Copy)]
 fn write_i32(value: i32) {
     let mut digits = [0u8; 10];
     let mut cursor = digits.len();
@@ -36,6 +35,7 @@ fn write_i32(value: i32) {
     let _ = write_all(STDERR, &digits[cursor..]);
 }
 
+#[derive(Clone, Copy)]
 struct ClientWindow {
     process_id: u64,
     id: WindowId,
