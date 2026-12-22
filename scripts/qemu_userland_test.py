@@ -1231,8 +1231,9 @@ def main() -> int:
             stream,
             "input-send-event",
             {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": 70}},
-                {"type": "rel", "data": {"axis": "y", "value": 110}},
+                # Terminal's initial window starts at (80, 72); move inside it.
+                {"type": "rel", "data": {"axis": "x", "value": 100}},
+                {"type": "rel", "data": {"axis": "y", "value": 120}},
             ]},
         )
         time.sleep(0.1)

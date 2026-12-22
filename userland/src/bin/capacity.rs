@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
 
-use shinu_userland::{spawn, spawn_with_options, wait, wait_nonblocking, write_all, STDERR, STDOUT};
+use shinu_userland::{
+    spawn, spawn_with_options, wait, wait_any, wait_nonblocking, write_all, WAIT_ANY_CHILD, STDERR,
+    STDOUT,
+};
 
 const MAX_CHILDREN: usize = 32;
 
@@ -162,8 +165,12 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
             let _ = write_all(STDERR, b"capacity: children reaped\n");
             return true;
         }
-        if !progress && shinu_userland::sleep_millis(1) < 0 {
-            return false;
+        if !progress {
+            let ready = wait_any(WAIT_ANY_CHILD, None);
+            if ready < 0 || (ready as u64 & WAIT_ANY_CHILD) == 0 {
+                write_debug_i64(b"capacity: wait-any result=", ready);
+                return false;
+            }
         }
     }
 

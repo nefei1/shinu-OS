@@ -1153,6 +1153,10 @@ fn process_request() {
     } else {
         None
     };
+    // The AP safe-point test holds the global kernel lock. Keep the BSP worker
+    // pinned so scheduler preemption cannot park it behind that same lock.
+    #[cfg(feature = "smp-test-hooks")]
+    let ap_test_preemption = ap_safe_point_test.map(|_| scheduler::PreemptionGuard::new());
     #[cfg(feature = "smp-test-hooks")]
     if let Some(test) = ap_safe_point_test {
         if !arm_ap_safe_point_test(test) {
@@ -1218,6 +1222,9 @@ fn process_request() {
         finish(generation, PowerError::ApQuiescenceTimeout);
         return;
     }
+
+    #[cfg(feature = "smp-test-hooks")]
+    drop(ap_test_preemption);
 
     #[cfg(feature = "smp-test-hooks")]
     if take_test_fault(PowerTestFault::ApReleaseTimeout) {
