@@ -313,6 +313,7 @@ pub struct QueuedKeyEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueuedPointerEvent {
     pub event: PointerEvent,
+    pub flags: u8,
     pub modifiers: u8,
     pub sequence: u64,
     pub focus_generation: u64,
@@ -660,10 +661,11 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     if height != 0 {
         y = y.clamp(0, height.saturating_sub(1).min(i32::MAX as usize) as i32);
     }
+    let buttons = buttons & 0x07;
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     POINTER_X.store(x, Ordering::Relaxed);
     POINTER_Y.store(y, Ordering::Relaxed);
-    POINTER_BUTTONS.store(buttons & 0x07, Ordering::Relaxed);
+    let previous_buttons = POINTER_BUTTONS.swap(buttons, Ordering::Relaxed);
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
 
     let (_, focus_generation) = focus_snapshot();
@@ -675,8 +677,9 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
             delta_y,
             x,
             y,
-            buttons: buttons & 0x07,
+            buttons,
         },
+        flags: pointer_transition_flags(previous_buttons, buttons),
         modifiers,
         sequence,
         focus_generation,
@@ -748,11 +751,19 @@ fn key_event_to_abi(queued: QueuedKeyEvent) -> abi::InputEvent {
     }
 }
 
+fn pointer_transition_flags(previous_buttons: u8, buttons: u8) -> u8 {
+    let pressed = buttons & !previous_buttons & 0x07 != 0;
+    let released = previous_buttons & !buttons & 0x07 != 0;
+    (if pressed { abi::INPUT_EVENT_PRESSED } else { 0 })
+        | (if released { abi::INPUT_EVENT_RELEASED } else { 0 })
+}
+
 fn pointer_event_to_abi(queued: QueuedPointerEvent) -> abi::InputEvent {
     abi::InputEvent {
         version: abi::INPUT_ABI_VERSION,
         size: core::mem::size_of::<abi::InputEvent>() as u32,
         kind: abi::INPUT_EVENT_POINTER,
+        flags: queued.flags,
         modifiers: queued.modifiers,
         sequence: queued.sequence,
         focus_generation: queued.focus_generation,
@@ -1056,12 +1067,14 @@ mod tests {
         }));
         assert!(pointers.push(QueuedPointerEvent {
             event: pointer,
+            flags: 0,
             modifiers: 0,
             sequence: 1,
             focus_generation: 7
         }));
         assert!(pointers.push(QueuedPointerEvent {
             event: pointer,
+            flags: 0,
             modifiers: 0,
             sequence: 3,
             focus_generation: 7
@@ -1106,6 +1119,46 @@ mod tests {
         assert_eq!(event.reserved0, [0; 3]);
         assert_eq!(event.reserved1, [0; 3]);
         assert_eq!(event.reserved2, [0; 7]);
+    }
+
+    #[test]
+    fn pointer_button_transitions_are_preserved_in_the_abi() {
+        let pointer = PointerEvent {
+            delta_x: 0,
+            delta_y: 0,
+            x: 100,
+            y: 120,
+            buttons: 2,
+        };
+        let pressed = pointer_event_to_abi(QueuedPointerEvent {
+            event: pointer,
+            flags: pointer_transition_flags(0, 2),
+            modifiers: 0,
+            sequence: 10,
+            focus_generation: 3,
+        });
+        assert_eq!(pressed.flags, abi::INPUT_EVENT_PRESSED);
+        assert_eq!(pressed.buttons, 2);
+
+        let released = pointer_event_to_abi(QueuedPointerEvent {
+            event: PointerEvent { buttons: 0, ..pointer },
+            flags: pointer_transition_flags(2, 0),
+            modifiers: 0,
+            sequence: 11,
+            focus_generation: 3,
+        });
+        assert_eq!(released.flags, abi::INPUT_EVENT_RELEASED);
+        assert_eq!(released.buttons, 0);
+
+        let motion = pointer_event_to_abi(QueuedPointerEvent {
+            event: PointerEvent { delta_x: 4, ..pointer },
+            flags: pointer_transition_flags(2, 2),
+            modifiers: 0,
+            sequence: 12,
+            focus_generation: 3,
+        });
+        assert_eq!(motion.flags, 0);
+        assert_eq!(motion.delta_x, 4);
     }
 
     #[test]
