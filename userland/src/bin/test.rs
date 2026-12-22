@@ -4046,9 +4046,19 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
     if process_id <= 0 || shinu_userland::ipc_allow(parent_pid) != 0 {
         return 311;
     }
-    if input::read_event(true) != Err(-13)
-        || !input_focus_send_to_parent(parent_pid, b"denied")
-    {
+    let focus_read = input::read_event(true);
+    if focus_read != Err(-13) {
+        match focus_read {
+            Ok(event) => {
+                write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD2_READ_KIND=", event.kind as i64);
+                write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD2_READ_KEY=", event.key_code as i64);
+            }
+            Err(error) => write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD2_READ_ERROR=", error),
+        }
+        return 312;
+    }
+    if !input_focus_send_to_parent(parent_pid, b"denied") {
+        let _ = write_all(STDERR, b"SHINU_INPUT_FOCUS_CHILD2_DENIED_SEND_FAILED\n");
         return 312;
     }
     let mut previous_generation = [0u8; 8];
@@ -4217,10 +4227,15 @@ fn run_input_focus_switch_self_test() -> bool {
 
     let mut message = [0u8; 16];
     let mut sender = 0u64;
-    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 6
-        || sender != child_two as u64
-        || &message[..6] != b"denied"
-    {
+    let denied_length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+    if denied_length != 6 || sender != child_two as u64 || &message[..6] != b"denied" {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_LENGTH=", denied_length);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_SENDER=", sender as i64);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_CHILD=", child_two as i64);
+        let mut child_status = -1i64;
+        let wait_result = shinu_userland::wait_nonblocking(child_two as u64, &mut child_status);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_WAIT_RESULT=", wait_result);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_CHILD_STATUS=", child_status);
         return input_focus_test_failed(14);
     }
     if shinu_userland::input::set_focus(child_two as u64) != 0
