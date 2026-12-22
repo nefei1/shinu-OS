@@ -4026,16 +4026,23 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     }
     let event = match input::read_event(false) {
         Ok(event) => event,
-        Err(_) => return 302,
+        Err(error) => {
+            write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_READ_ERROR=", error);
+            return 302;
+        }
     };
     if event.kind != INPUT_EVENT_KEY
         || event.key_code != InputKeyCode::F2 as u16
         || event.ascii != 0
         || event.flags & INPUT_EVENT_PRESSED == 0
     {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_EVENT_KIND=", event.kind as i64);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_EVENT_KEY=", event.key_code as i64);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_EVENT_FLAGS=", event.flags as i64);
         return 303;
     }
     if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_SEND_GENERATION=", -1);
         return 304;
     }
     let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\n");
@@ -4177,6 +4184,14 @@ fn run_input_focus_switch_self_test() -> bool {
         {
             child_one_parked = true;
         } else {
+            write_debug_i64(b"SHINU_INPUT_FOCUS_RECEIVE_LENGTH=", length);
+            write_debug_i64(b"SHINU_INPUT_FOCUS_RECEIVE_SENDER=", sender as i64);
+            write_debug_i64(b"SHINU_INPUT_FOCUS_EXPECTED_SENDER=", child_one as i64);
+            if length > 0 && (length as usize) <= message.len() {
+                let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_RECEIVE_PAYLOAD=");
+                let _ = write_all(STDOUT, &message[..length as usize]);
+                let _ = write_all(STDOUT, b"\n");
+            }
             return input_focus_test_failed(6);
         }
     }
@@ -4675,6 +4690,21 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
             return 229;
         };
         return smp_concurrency_worker(parent_pid, index);
+    }
+    if argc == 3 && argument_equals(arguments[1], b"capacity-hold") {
+        let Some(parent_pid) = parse_pid_argument(arguments[2]) else {
+            return 240;
+        };
+        if shinu_userland::ipc_allow(parent_pid) != 0 {
+            return 241;
+        }
+        let mut message = [0u8; 16];
+        let mut sender = 0u64;
+        let length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+        if length != 7 || sender != parent_pid || &message[..7] != b"release" {
+            return 242;
+        }
+        return 23;
     }
     if argc == 3 && argument_equals(arguments[1], b"input-focus-child-one") {
         return parse_pid_argument(arguments[2]).map_or(301, input_focus_child_one);
