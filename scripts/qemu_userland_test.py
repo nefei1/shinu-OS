@@ -36,9 +36,9 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
                     last = wait_for_occurrences(
                         path, "shinu$ ", initial_shell_prompt_count + 1, timeout
                     )
-                time.sleep(0.1)
+                time.sleep(0.25)
             return last
-        time.sleep(0.1)
+        time.sleep(0.25)
     raise TimeoutError(f"serial log did not contain {markers!r}; last output:\\n{last}")
 
 
@@ -53,7 +53,7 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
             pass
         if last.count(marker) >= count:
             return last
-        time.sleep(0.1)
+        time.sleep(0.25)
     raise TimeoutError(
         f"serial log contained {last.count(marker)} occurrences of {marker!r}, expected {count}; "
         f"last output:\n{last}"
@@ -185,13 +185,13 @@ def press_keys(stream, keys: list[str]) -> None:
         if len(keys) > 1 and index + 1 < len(keys):
             # Leave enough guest time to service the modifier transition on
             # one-vCPU QEMU runs under host contention.
-            time.sleep(0.1)
-    time.sleep(0.1)
+            time.sleep(0.25)
+    time.sleep(0.25)
     for index, key in enumerate(reversed(keys)):
         send_key_event(stream, key, False)
         if len(keys) > 1 and index + 1 < len(keys):
-            time.sleep(0.1)
-    time.sleep(0.1)
+            time.sleep(0.25)
+    time.sleep(0.25)
 
 
 def press_key(stream, key: str) -> None:
@@ -286,7 +286,7 @@ def main() -> int:
             if connection is not None:
                 connection.close()
             connection = None
-            time.sleep(0.1)
+            time.sleep(0.25)
     if connection is None:
         raise TimeoutError(f"QMP socket did not become available: {args.qmp}")
 
@@ -339,7 +339,7 @@ def main() -> int:
         wait_for_log(args.log, required_markers, args.timeout)
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
         # Let the shell park in TTY input wait before injecting the first key.
-        time.sleep(0.1)
+        time.sleep(0.25)
 
         if args.no_framebuffer:
             status_count = args.log.read_text(errors="replace").count("exit status: 0")
@@ -393,13 +393,13 @@ def main() -> int:
                 ]
             },
         )
-        time.sleep(0.1)
+        time.sleep(0.25)
         qmp_command(
             stream,
             "input-send-event",
             {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
         )
-        time.sleep(0.1)
+        time.sleep(0.25)
         qmp_command(
             stream,
             "input-send-event",
@@ -1298,7 +1298,7 @@ def main() -> int:
         move_pointer(60, -60)
         move_pointer(60, -60)
         move_pointer(-52, 0)
-        time.sleep(0.1)
+        time.sleep(0.25)
         qmp_command(
             stream,
             "input-send-event",
@@ -1311,7 +1311,7 @@ def main() -> int:
             {"events": [{"type": "btn", "data": {"down": False, "button": "right"}}]},
         )
         wait_for_log(args.log, ("SHINU_DESK03_CONTEXT_MENU_OK",), args.timeout)
-        time.sleep(0.1)
+        time.sleep(0.25)
         context_menu_screen = args.log.with_name("desk03-context-menu.ppm")
         capture_screen(stream, context_menu_screen)
         assert_screen_pixel(context_menu_screen, 100, 140, (28, 30, 34))
@@ -1325,13 +1325,13 @@ def main() -> int:
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 2, args.timeout)
         press_keys(stream, ["ctrl", "shift", "p"])
         wait_for_log(args.log, ("SHINU_DESK03_THEME_TOGGLE_OK",), args.timeout)
-        time.sleep(0.1)
+        time.sleep(0.25)
         light_theme_screen = args.log.with_name("desk03-light-theme.ppm")
         capture_screen(stream, light_theme_screen)
         assert_screen_pixel(light_theme_screen, 850, 520, (243, 240, 232))
         press_keys(stream, ["alt", "shift", "right"])
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), args.timeout)
-        time.sleep(0.1)
+        time.sleep(0.25)
         resized_screen = args.log.with_name("desk03-resized.ppm")
         capture_screen(stream, resized_screen)
         assert_screen_pixel(resized_screen, 885, 80, (230, 181, 102))
@@ -1359,7 +1359,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_CYRILLIC_OUTPUT_OK",), args.timeout)
         press_keys(stream, ["ctrl", "shift", "m"])
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_PREVIEW_OK",), args.timeout)
-        time.sleep(0.1)
+        time.sleep(0.25)
         paste_preview_screen = args.log.with_name("desk03-multiline-paste-preview.ppm")
         capture_screen(stream, paste_preview_screen)
         assert_screen_pixel(paste_preview_screen, 100, 510, (255, 252, 245))
@@ -1373,7 +1373,7 @@ def main() -> int:
                 {"type": "rel", "data": {"axis": "y", "value": 436}},
             ]},
         )
-        time.sleep(0.1)
+        time.sleep(0.25)
         qmp_command(
             stream,
             "input-send-event",
@@ -1411,7 +1411,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_ALT_F4_CLOSE_OK",), args.timeout)
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), args.timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, args.timeout)
-        time.sleep(0.1)
+        time.sleep(0.25)
         restored_screen = args.log.with_name("desk03-console-restored.ppm")
         restored_width, restored_height = capture_screen(stream, restored_screen)
         assert_screen_pixel(restored_screen, restored_width - 16, restored_height - 16, (11, 16, 30))
@@ -1474,7 +1474,7 @@ def main() -> int:
             kernel_visible = "KERNEL" in task_table
             if orphan_visible and kernel_visible:
                 break
-            time.sleep(0.1)
+            time.sleep(0.25)
         else:
             raise RuntimeError(
                 "recovery shell task table did not converge: "
@@ -1489,7 +1489,7 @@ def main() -> int:
             task_table = read_recovery_tasks()
             if f"PID {orphan_pid}" not in task_table:
                 break
-            time.sleep(0.1)
+            time.sleep(0.25)
         else:
             raise RuntimeError("recovery shell termination did not reap the detached user process")
 
