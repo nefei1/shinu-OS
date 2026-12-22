@@ -1203,7 +1203,26 @@ fn run() -> i64 {
                         && event.buttons & INPUT_POINTER_BUTTON_RIGHT != 0
                     {
                         #[cfg(feature = "qemu-self-test")]
-                        let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_SEEN\n");
+                        {
+                            let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_SEEN X=");
+                            write_i32(event.pointer_x);
+                            let _ = write_all(STDERR, b" Y=");
+                            write_i32(event.pointer_y);
+                            let _ = write_all(STDERR, b"\n");
+                            for client in clients.iter().flatten() {
+                                if let Ok(rect) = manager.rect(client.id) {
+                                    let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_RECT X=");
+                                    write_i32(rect.x);
+                                    let _ = write_all(STDERR, b" Y=");
+                                    write_i32(rect.y);
+                                    let _ = write_all(STDERR, b" W=");
+                                    write_i32(rect.width as i32);
+                                    let _ = write_all(STDERR, b" H=");
+                                    write_i32(rect.height as i32);
+                                    let _ = write_all(STDERR, b"\\n");
+                                }
+                            }
+                        }
                         if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
                             #[cfg(feature = "qemu-self-test")]
                             let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_HIT\n");
