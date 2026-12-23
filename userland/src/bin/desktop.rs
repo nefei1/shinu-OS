@@ -755,6 +755,18 @@ fn handle_message(
             }
             return false;
         }
+        #[cfg(feature = "qemu-self-test")]
+        if let Ok(rect) = manager.rect(active.id) {
+            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_RECT=");
+            write_i32(rect.x);
+            let _ = write_all(STDERR, b",");
+            write_i32(rect.y);
+            let _ = write_all(STDERR, b",");
+            write_i32(rect.width as i32);
+            let _ = write_all(STDERR, b",");
+            write_i32(rect.height as i32);
+            let _ = write_all(STDERR, b"\n");
+        }
         let old_handle = active.shared_handle;
         let current = clients[slot].as_mut().unwrap();
         current.shared_handle = token;

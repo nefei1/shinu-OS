@@ -130,7 +130,16 @@ The eight process-owned file/directory/pipe descriptor slots use a bounded proce
 
 The ring-3 shell supports bounded direct-child supervision. An external command followed by an unquoted ampersand starts a background child with stdin-at-EOF and returns the prompt; background output still shares the console and may interleave with shell output. The jobs command takes a non-consuming snapshot of direct children, wait PID collects one child's exit status, wait collects the children present in its initial snapshot, and kill PID publishes an asynchronous termination request. Background pipelines and background built-ins are deliberately unsupported.
 
-The versioned process ABI exposes only direct children to an unprivileged parent. Cancellation is finalized by the child's pinned owner CPU; process-context reaping releases descriptors, mappings, and address-space resources only after the task has been switched away. The privileged recovery shell can inspect the bounded global task table with tasks and request termination of detached user processes with kill PID. This is a Shinu-specific model, not POSIX signals or full job control. See [ADR 0008](decisions/0008-user-process-supervision.md).
+The versioned process ABI exposes only direct children to an unprivileged parent. Cancellation is finalized by the child's pinned owner CPU; process-context reaping releases descriptors, mappings, and address-space resources only after the task has been switched away. The privileged recovery shell can inspect the bounded global task table with tasks and request termination of detached user processes with kill PID. This is a Shinu-specific model, not POSIX signals or full job control.
+
+The graphical terminal adds a deliberately narrow SIGINT path: Ctrl+C copies a
+non-empty selection; otherwise it signals the shell. The shell consumes SIGINT
+at the prompt or forwards it to the foreground child/pipeline. The kernel
+coalesces one pending SIGINT per process and makes pipe I/O, child wait, and
+sleep interruptible with `-EINTR`; userland consumes the pending signal through
+`take_signal()`. There are no process groups, sessions, signal masks,
+dispositions, or asynchronous handlers. See
+[ADR 0022](decisions/0022-scoped-sigint-delivery.md). See [ADR 0008](decisions/0008-user-process-supervision.md).
 
 ### TTY and shell
 

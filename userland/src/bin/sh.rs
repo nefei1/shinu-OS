@@ -784,9 +784,30 @@ fn execute_jobs() {
     }
 }
 
-fn wait_for_child_status(process_id: u64) -> i64 {
+fn wait_for_child_status(process_id: u64) -> i64 {fn wait_for_child_with_sigint(
+    process_id: u64,
+    signal_targets: &[u64],
+    status: &mut i64,
+) -> i64 {
+    loop {
+        let result = runtime::wait(process_id, status);
+        if result != -4 {
+            return result;
+        }
+        let signal = runtime::take_signal();
+        if signal != runtime::PROCESS_SIGNAL_SIGINT as i64 {
+            return result;
+        }
+        for target in signal_targets {
+            let _ = runtime::send_signal(*target, runtime::PROCESS_SIGNAL_SIGINT);
+        }
+    }
+}
+
+
     let mut status = 0i64;
-    let result = runtime::wait(process_id, &mut status);
+    let targets = [process_id];
+    let result = wait_for_child_with_sigint(process_id, &targets, &mut status);
     if result < 0 {
         write_error(b"sh: wait failed (errno ");
         write_signed(result);
@@ -884,7 +905,11 @@ fn wait_for_pipeline_children(
     let mut wait_error = 0i64;
     for index in 0..count {
         let mut status = 0i64;
-        let result = runtime::wait(process_ids[index], &mut status);
+        let result = wait_for_child_with_sigint(
+            process_ids[index],
+            &process_ids[..count],
+            &mut status,
+        );
         if result < 0 {
             write_error(b"sh: pipeline wait failed (errno ");
             write_signed_to(STDERR, result);
@@ -1095,7 +1120,9 @@ fn execute_external(
     }
 
     let mut status = 0i64;
-    let result = runtime::wait(process_id as u64, &mut status);
+    let child_process_id = process_id as u64;
+    let targets = [child_process_id];
+    let result = wait_for_child_with_sigint(child_process_id, &targets, &mut status);
     if result < 0 {
         write_error(b"sh: wait failed (errno ");
         write_signed(result);
@@ -1619,6 +1646,21 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = runtime::write_all(STDOUT, b"shinu$ ");
         let length = match read_line(input) {
             Ok(length) => length,
+            Err(error) if error == -4 => {
+                let signal = runtime::take_signal();
+                if signal == runtime::PROCESS_SIGNAL_SIGINT as i64 {
+                    write_error(b"^C\n");
+                    #[cfg(feature = "qemu-self-test")]
+                    write_error(b"SHINU_SHELL_PROMPT_INTERRUPT_OK\n");
+                    last_status = 130;
+                } else {
+                    write_error(b"sh: input error (errno ");
+                    write_signed(error);
+                    write_error(b")\n");
+                    last_status = error;
+                }
+                continue;
+            }
             Err(error) => {
                 write_error(b"sh: input error (errno ");
                 write_signed(error);

@@ -9,6 +9,9 @@ pub const SPAWN_DISPLAY_SERVICE: u64 = 1 << 1;
 pub const PROCESS_FLAG_EXIT_CODE_VALID: u64 = 1;
 pub const PROCESS_FLAG_TERMINATION_REQUESTED: u64 = 2;
 
+/// The only process signal currently supported by the Shinu process ABI.
+pub const PROCESS_SIGNAL_SIGINT: u64 = 2;
+
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublicProcessState {
@@ -230,5 +233,15 @@ mod tests {
             }
             .valid_header()
         );
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::PROCESS_SIGNAL_SIGINT;
+
+    #[test]
+    fn sigint_number_is_stable() {
+        assert_eq!(PROCESS_SIGNAL_SIGINT, 2);
     }
 }

@@ -1363,17 +1363,18 @@ def main() -> int:
         )
         if baseline_x_match is None or baseline_y_match is None:
             raise RuntimeError("desktop did not report its initial pointer snapshot")
-        baseline_x = int(baseline_x_match.group(1))
-        baseline_y = int(baseline_y_match.group(1))
+        pointer_x = int(baseline_x_match.group(1))
+        pointer_y = int(baseline_y_match.group(1))
 
         def move_pointer_to(target_x: int, target_y: int) -> None:
+            nonlocal pointer_x, pointer_y
             if not (0 <= target_x < screen_width and 0 <= target_y < screen_height):
                 raise RuntimeError(
                     f"pointer target ({target_x}, {target_y}) is outside "
                     f"{screen_width}x{screen_height}"
                 )
-            delta_x = target_x - baseline_x
-            raw_delta_y = target_y - baseline_y
+            delta_x = target_x - pointer_x
+            raw_delta_y = target_y - pointer_y
             while delta_x != 0 or raw_delta_y != 0:
                 step_x = max(-127, min(127, delta_x))
                 step_y = max(-127, min(127, raw_delta_y))
@@ -1387,9 +1388,26 @@ def main() -> int:
                 )
                 delta_x -= step_x
                 raw_delta_y -= step_y
-                # Allow the guest to consume each PS/2 packet before sending
-                # the next one; otherwise QEMU may coalesce relative motion.
                 time.sleep(0.03)
+            pointer_x = target_x
+            pointer_y = target_y
+
+        def drag_pointer_to(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
+            move_pointer_to(start_x, start_y)
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+            )
+            time.sleep(0.05)
+            move_pointer_to(end_x, end_y)
+            time.sleep(0.05)
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+            )
+            time.sleep(0.1)
 
         # Move from the initialized center to the terminal client area. Derive
         # both deltas from the actual framebuffer dimensions instead of
@@ -1424,6 +1442,8 @@ def main() -> int:
         press_key(stream, "q")
         wait_for_log(args.log, ("SHINU_DESK03_RUSSIAN_INPUT_OK",), interactive_timeout)
         press_keys(stream, ["ctrl", "c"])
+        wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_SIGINT_SENT",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_PROMPT_INTERRUPT_OK",), interactive_timeout)
         press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 2, interactive_timeout)
         press_keys(stream, ["ctrl", "shift", "p"])
@@ -1435,9 +1455,32 @@ def main() -> int:
         press_keys(stream, ["alt", "shift", "right"])
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_RECT=",), interactive_timeout)
+        resize_log = args.log.read_text(errors="replace")
+        initial_rect = re.search(
+            r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
+            resize_log,
+        )
+        resized_rect = re.search(
+            r"SHINU_DESK03_RESIZE_RECT=(-?\d+),(-?\d+),(\d+),(\d+)",
+            resize_log,
+        )
+        if initial_rect is None or resized_rect is None:
+            raise RuntimeError("desktop did not report both initial and resized terminal bounds")
+        initial_width = int(initial_rect.group(3))
+        resize_x, resize_y, resize_width, resize_height = map(int, resized_rect.groups())
+        if resize_width <= initial_width:
+            raise RuntimeError(
+                f"terminal resize was not committed: width {initial_width} -> {resize_width}"
+            )
         resized_screen = args.log.with_name("desk03-resized.ppm")
         capture_screen(stream, resized_screen)
-        assert_screen_pixel(resized_screen, 885, 80, (230, 181, 102))
+        assert_screen_pixel(
+            resized_screen,
+            resize_x + resize_width - 5,
+            resize_y + 8,
+            (230, 181, 102),
+        )
         type_text(stream, "echo desk03_input_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), interactive_timeout)
@@ -1445,13 +1488,36 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_STDERR_PIPE_OK",), interactive_timeout)
         type_text(stream, "echo desk03_clipboard_ok")
-        press_keys(stream, ["ctrl", "shift", "c"])
-        wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SET_OK",), interactive_timeout)
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SOURCE_READY",), interactive_timeout)
+        time.sleep(0.1)
+        rect_match = re.search(
+            r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
+            args.log.read_text(errors="replace"),
+        )
+        if rect_match is None:
+            raise RuntimeError("terminal window bounds were not reported before text selection")
+        terminal_x, terminal_y, _, terminal_height = map(int, rect_match.groups())
+        visible_rows = min(56, max(1, (terminal_height - 78 + 9) // 10))
+        selection_y = terminal_y + 22 + 12 + (visible_rows - 2) * 10 + 5
+        selection_start_x = terminal_x + 12
+        selection_end_x = selection_start_x + len("desk03_clipboard_ok") * 6
+        drag_pointer_to(selection_start_x, selection_y, selection_end_x, selection_y)
         press_keys(stream, ["ctrl", "c"])
+        wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_COPY_OK", "SHINU_DESK03_CLIPBOARD_SET_OK"), interactive_timeout)
+        press_key(stream, "esc")
+        type_text(stream, "echo ")
         press_keys(stream, ["ctrl", "shift", "v"])
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_PASTE_OK",), interactive_timeout)
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK",), interactive_timeout)
+        type_text(stream, "test sigint-wait-child")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_SIGINT_WAIT_READY",), interactive_timeout)
+        press_keys(stream, ["ctrl", "c"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_CTRL_C_SIGINT_SENT", 2, interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_SIGINT_DELIVERY_OK",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_SIGINT_EXIT_OK",), interactive_timeout)
         type_text(stream, "echo ")
         press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 3, interactive_timeout)
@@ -1468,30 +1534,14 @@ def main() -> int:
         assert_screen_pixel(paste_preview_screen, 100, 510, (255, 252, 245))
         press_key(stream, "esc")
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), interactive_timeout)
-        qmp_command(
-            stream,
-            "input-send-event",
-            {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": 366}},
-                {"type": "rel", "data": {"axis": "y", "value": 436}},
-            ]},
-        )
-        time.sleep(0.1)
+        move_pointer_to(466, 556)
         qmp_command(
             stream,
             "input-send-event",
             {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
         )
-        time.sleep(0.05)
-        qmp_command(
-            stream,
-            "input-send-event",
-            {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": -300}},
-                {"type": "rel", "data": {"axis": "y", "value": -350}},
-            ]},
-        )
-        time.sleep(0.05)
+        time.sleep(0.1)
+        move_pointer_to(166, 206)
         qmp_command(
             stream,
             "input-send-event",

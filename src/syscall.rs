@@ -58,6 +58,8 @@ const SYSCALL_SURFACE_DESTROY: u64 = 47;
 const SYSCALL_WAIT_ANY: u64 = 51;
 const SYSCALL_WAIT_NONBLOCK: u64 = 52;
 const SYSCALL_UPTIME_MILLIS: u64 = 54;
+const SYSCALL_PROCESS_SIGNAL: u64 = 55;
+const SYSCALL_PROCESS_TAKE_SIGNAL: u64 = 56;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -79,6 +81,7 @@ const ERROR_PERMISSION_DENIED: u64 = (-13i64) as u64;
 const ERROR_FILE_EXISTS: u64 = (-17i64) as u64;
 const ERROR_NO_SPACE: u64 = (-28i64) as u64;
 const ERROR_IO: u64 = (-5i64) as u64;
+const ERROR_INTERRUPTED: u64 = (-4i64) as u64;
 const ERROR_NOT_PERMITTED: u64 = (-1i64) as u64;
 const ERROR_NOT_IMPLEMENTED: u64 = (-38i64) as u64;
 const ERROR_NO_DEVICE: u64 = (-19i64) as u64;
@@ -246,7 +249,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_SLEEP => {
             interrupts::enable();
-            let result = scheduler::sleep_millis(first_argument).map_or(ERROR_IO, |_| 0);
+            let result = scheduler::sleep_millis(first_argument).map_or_else(map_sleep_error, |_| 0);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -613,6 +616,34 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_UPTIME_MILLIS => {
             let result = crate::clock::uptime_millis();
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_PROCESS_SIGNAL => {
+            let result = if second_argument != crate::process_abi::PROCESS_SIGNAL_SIGINT {
+                ERROR_INVALID_ARGUMENT
+            } else {
+                scheduler::ProcessId::from_raw(first_argument)
+                    .ok_or(scheduler::WaitError::InvalidTaskId)
+                    .and_then(scheduler::request_child_sigint)
+                    .map_or_else(map_wait_error, |_| 0)
+            };
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_PROCESS_TAKE_SIGNAL => {
+            let result = scheduler::take_pending_sigint().map_or_else(
+                map_wait_error,
+                |pending| {
+                    if pending {
+                        crate::process_abi::PROCESS_SIGNAL_SIGINT
+                    } else {
+                        0
+                    }
+                },
+            );
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -1351,13 +1382,21 @@ fn map_wait_any_error(error: scheduler::WaitAnyError) -> u64 {
     }
 }
 
-fn map_wait_error(error: scheduler::WaitError) -> u64 {
+fn map_wait_error(error: scheduler::WaitError) -> u64 {fn map_sleep_error(error: scheduler::SleepError) -> u64 {
+    match error {
+        scheduler::SleepError::Interrupted => ERROR_INTERRUPTED,
+        _ => ERROR_IO,
+    }
+}
+
+
     match error {
         scheduler::WaitError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::WaitError::SchedulerInactive
         | scheduler::WaitError::InterruptsDisabled
         | scheduler::WaitError::InvalidCurrentTask
         | scheduler::WaitError::MissingExitCode => ERROR_IO,
+        scheduler::WaitError::Interrupted => ERROR_INTERRUPTED,
         scheduler::WaitError::InvalidTaskId
         | scheduler::WaitError::SelfWait
         | scheduler::WaitError::NotChild => ERROR_NO_CHILD,
@@ -1440,6 +1479,7 @@ fn map_user_file_error(error: scheduler::UserFileError) -> u64 {
         scheduler::UserFileError::NotDirectory => ERROR_NOT_DIRECTORY,
         scheduler::UserFileError::DirectoryBufferTooSmall => ERROR_INVALID_ARGUMENT,
         scheduler::UserFileError::BrokenPipe => ERROR_BROKEN_PIPE,
+        scheduler::UserFileError::Interrupted => ERROR_INTERRUPTED,
         scheduler::UserFileError::PipeInvariant => ERROR_IO,
         scheduler::UserFileError::PipeTableFull => ERROR_NO_MEMORY,
         scheduler::UserFileError::PipeGenerationExhausted => (-11i64) as u64,
@@ -1914,6 +1954,7 @@ fn map_pipe_io_error(error: crate::pipes::PipeIoError) -> u64 {
         crate::pipes::PipeIoError::DirectionMismatch => ERROR_INVALID_ARGUMENT,
         crate::pipes::PipeIoError::InvalidWriteSize => ERROR_INVALID_ARGUMENT,
         crate::pipes::PipeIoError::BrokenPipe => ERROR_BROKEN_PIPE,
+        crate::pipes::PipeIoError::Interrupted => ERROR_INTERRUPTED,
         crate::pipes::PipeIoError::Invariant | crate::pipes::PipeIoError::SchedulerUnavailable => {
             ERROR_IO
         }

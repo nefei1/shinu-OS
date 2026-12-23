@@ -58,6 +58,7 @@ pub use temporary_file_abi::{
 pub use process_abi::{
     ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
     PROCESS_ABI_VERSION, PROCESS_FLAG_EXIT_CODE_VALID, PROCESS_FLAG_TERMINATION_REQUESTED,
+    PROCESS_SIGNAL_SIGINT,
     SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF, SPAWN_DISPLAY_SERVICE,
     SPAWN_OPTIONS_V2_VERSION, SPAWN_INHERIT_STDIO, SPAWN_TAKE_INPUT_FOCUS, SpawnOptionsV2,
 };
@@ -779,6 +780,24 @@ pub fn terminate_child(process_id: u64) -> i64 {
         return -22;
     }
     syscall4(37, process_id, 0, 0, 0)
+}
+
+const SYSCALL_PROCESS_SIGNAL: u64 = 55;
+const SYSCALL_PROCESS_TAKE_SIGNAL: u64 = 56;
+
+/// Sends a supported signal to a direct child process. Currently only SIGINT
+/// is available; repeated sends coalesce until the child consumes the signal.
+pub fn send_signal(process_id: u64, signal: u64) -> i64 {
+    if process_id == 0 || process_id > i64::MAX as u64 {
+        return -22;
+    }
+    syscall4(SYSCALL_PROCESS_SIGNAL, process_id, signal, 0, 0)
+}
+
+/// Takes the current process's pending signal (2 for SIGINT, 0 when none).
+/// Language runtimes can translate SIGINT into their native interrupt exception.
+pub fn take_signal() -> i64 {
+    syscall4(SYSCALL_PROCESS_TAKE_SIGNAL, 0, 0, 0, 0)
 }
 
 /// Sleeps the current process for at least the requested number of milliseconds.

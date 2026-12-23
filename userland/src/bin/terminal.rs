@@ -1122,16 +1122,9 @@ fn handle_key(
         return;
     }
 
-    if event.modifiers & INPUT_MODIFIER_CONTROL != 0 {
-        if key == InputKeyCode::C {
-            let _ = write_all(input_write, &[3]);
-            editor.clear_after_submit();
-            return;
-        }
-        if key == InputKeyCode::L {
-            let _ = write_all(input_write, b"\x0C");
-            return;
-        }
+    if event.modifiers & INPUT_MODIFIER_CONTROL != 0 && key == InputKeyCode::L {
+        let _ = write_all(input_write, b"\x0C");
+        return;
     }
 
     match key {
@@ -1353,6 +1346,24 @@ fn run(server_pid: u64) -> i64 {
     let mut shell_output_history = [0u8; 64];
     #[cfg(feature = "qemu-self-test")]
     let mut shell_output_history_len = 0usize;
+    #[cfg(feature = "qemu-self-test")]
+    let mut clipboard_output_occurrences = 0u8;
+    #[cfg(feature = "qemu-self-test")]
+    let mut clipboard_source_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut clipboard_roundtrip_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut prompt_interrupt_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut prompt_interrupt_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut sigint_wait_ready_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut sigint_delivery_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut sigint_exit_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut sigint_exit_reported = false;
     loop {
         #[cfg(feature = "qemu-self-test")]
         // Resize waits can defer unrelated window IPC. Report readiness only
@@ -1489,10 +1500,115 @@ fn run(server_pid: u64) -> i64 {
                     shell_output_history_len,
                     b"desk03_clipboard_ok",
                 ) {
+                    clipboard_output_occurrences = clipboard_output_occurrences.saturating_add(1);
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if clipboard_output_occurrences >= 1
+                    && !clipboard_source_reported
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"shinu$ ",
+                    )
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_CLIPBOARD_SOURCE_READY\n",
+                    );
+                    clipboard_source_reported = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if clipboard_output_occurrences >= 2
+                    && !clipboard_roundtrip_reported
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"shinu$ ",
+                    )
+                {
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK\n",
                     );
+                    clipboard_roundtrip_reported = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !prompt_interrupt_seen
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"SHINU_SHELL_PROMPT_INTERRUPT_OK",
+                    )
+                {
+                    prompt_interrupt_seen = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if prompt_interrupt_seen
+                    && !prompt_interrupt_reported
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"shinu$ ",
+                    )
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_PROMPT_INTERRUPT_OK\n",
+                    );
+                    prompt_interrupt_reported = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !sigint_wait_ready_reported
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"SHINU_SIGINT_WAIT_READY",
+                    )
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_SIGINT_WAIT_READY\n",
+                    );
+                    sigint_wait_ready_reported = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !sigint_delivery_reported
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"SHINU_SIGINT_KEYBOARD_INTERRUPT_OK",
+                    )
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_SIGINT_DELIVERY_OK\n",
+                    );
+                    sigint_delivery_reported = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !sigint_exit_seen
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"exit status: 130",
+                    )
+                {
+                    sigint_exit_seen = true;
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if sigint_exit_seen
+                    && !sigint_exit_reported
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"shinu$ ",
+                    )
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_SIGINT_EXIT_OK\n",
+                    );
+                    sigint_exit_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
                 {
@@ -1804,37 +1920,6 @@ fn run(server_pid: u64) -> i64 {
                     if event.key_code <= 99 {
                         let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
                         #[cfg(feature = "qemu-self-test")]
-                        if key == InputKeyCode::C {
-                            let _ = write_all(
-                                shinu_userland::STDERR,
-                                b"SHINU_CLIPBOARD_C_KEY_EVENT\\n",
-                            );
-                            let _ = write_all(
-                                shinu_userland::STDERR,
-                                if event.modifiers & INPUT_MODIFIER_CONTROL != 0 {
-                                    b"SHINU_CLIPBOARD_C_CONTROL_HELD\\n"
-                                } else {
-                                    b"SHINU_CLIPBOARD_C_CONTROL_MISSING\\n"
-                                },
-                            );
-                            let _ = write_all(
-                                shinu_userland::STDERR,
-                                if event.modifiers & INPUT_MODIFIER_SHIFT != 0 {
-                                    b"SHINU_CLIPBOARD_C_SHIFT_HELD\\n"
-                                } else {
-                                    b"SHINU_CLIPBOARD_C_SHIFT_MISSING\\n"
-                                },
-                            );
-                            if event.modifiers & INPUT_MODIFIER_CONTROL != 0
-                                && event.modifiers & INPUT_MODIFIER_SHIFT != 0
-                            {
-                                let _ = write_all(
-                                    shinu_userland::STDERR,
-                                    b"SHINU_CLIPBOARD_C_CHORD_OK\\n",
-                                );
-                            }
-                        }
-                        #[cfg(feature = "qemu-self-test")]
                         if key == InputKeyCode::M
                             && event.modifiers & INPUT_MODIFIER_CONTROL != 0
                             && event.modifiers & INPUT_MODIFIER_SHIFT != 0
@@ -1952,20 +2037,26 @@ fn run(server_pid: u64) -> i64 {
                             );
                             continue;
                         }
+                        if key == InputKeyCode::Escape {
+                            selection = None;
+                        }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
-                            && event.modifiers & INPUT_MODIFIER_SHIFT != 0
                             && key == InputKeyCode::C
                         {
-                            let copied = if let Some(active) =
-                                selection.filter(|active| !active.is_empty())
-                            {
-                                selected_text(&scrollback, active)
+                            let mut copy_failed = false;
+                            let selected = if let Some(active) = selection {
+                                match selected_text(&scrollback, active) {
+                                    Ok(text) if !text.is_empty() => Some(text),
+                                    Ok(_) => None,
+                                    Err(_) => {
+                                        copy_failed = true;
+                                        None
+                                    }
+                                }
                             } else {
-                                let mut text = Vec::new();
-                                text.extend_from_slice(editor.text().as_bytes());
-                                Ok(text)
+                                None
                             };
-                            if let Ok(text) = copied {
+                            if let Some(text) = selected {
                                 let clipboard_status = send_clipboard_set(
                                     &mut window,
                                     &text,
@@ -1987,8 +2078,56 @@ fn run(server_pid: u64) -> i64 {
                                         shinu_userland::STDERR,
                                         b"SHINU_DESK03_CLIPBOARD_SET_OK\n",
                                     );
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"SHINU_DESK03_CTRL_C_COPY_OK\n",
+                                    );
+                                }
+                            } else if !copy_failed {
+                                let signal_status = shinu_userland::send_signal(
+                                    shell_pid,
+                                    shinu_userland::PROCESS_SIGNAL_SIGINT,
+                                );
+                                editor.clear_after_submit();
+                                if signal_status < 0 {
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"terminal: failed to interrupt shell\n",
+                                    );
+                                }
+                                #[cfg(feature = "qemu-self-test")]
+                                if signal_status == 0 {
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"SHINU_DESK03_CTRL_C_SIGINT_SENT\n",
+                                    );
+                                }
+                                #[cfg(feature = "qemu-self-test")]
+                                if signal_status < 0 {
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"SHINU_DESK03_CTRL_C_SIGINT_FAILED\n",
+                                    );
                                 }
                             }
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0

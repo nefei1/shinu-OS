@@ -2944,6 +2944,20 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
+    if argc == 2 && argument_equals(arguments[1], b"sigint-wait-child") {
+        let _ = write_all(STDOUT, b"SHINU_SIGINT_WAIT_READY\n");
+        let mut byte = [0u8; 1];
+        if shinu_userland::read(0, &mut byte) != -4 {
+            let _ = write_all(STDERR, b"SHINU_SIGINT_WAIT_FAILED\n");
+            return Some(252);
+        }
+        if shinu_userland::take_signal() != shinu_userland::PROCESS_SIGNAL_SIGINT as i64 {
+            let _ = write_all(STDERR, b"SHINU_SIGINT_TAKE_FAILED\n");
+            return Some(253);
+        }
+        let _ = write_all(STDOUT, b"KeyboardInterrupt\nSHINU_SIGINT_KEYBOARD_INTERRUPT_OK\n");
+        return Some(130);
+    }
     if argc == 3 && argument_equals(arguments[1], b"display-surface-exit-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(296); };
         return Some(display_normal_exit_child(parent_pid));

@@ -11,6 +11,7 @@ pub enum PipeIoError {
     DirectionMismatch,
     InvalidWriteSize,
     BrokenPipe,
+    Interrupted,
     Invariant,
     SchedulerUnavailable,
     NoCapacity,
@@ -257,7 +258,10 @@ pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoEr
                     crate::scheduler::notify_pipe_ready(identity);
                     return Err(PipeIoError::Invariant);
                 }
-                waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
+                waited.map_err(|error| match error {
+                    crate::scheduler::WaitError::Interrupted => PipeIoError::Interrupted,
+                    _ => PipeIoError::SchedulerUnavailable,
+                })?;
             }
         }
     }
@@ -317,7 +321,10 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                     crate::scheduler::notify_pipe_ready(identity);
                     return Err(PipeIoError::Invariant);
                 }
-                waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
+                waited.map_err(|error| match error {
+                    crate::scheduler::WaitError::Interrupted => PipeIoError::Interrupted,
+                    _ => PipeIoError::SchedulerUnavailable,
+                })?;
             }
         }
     }

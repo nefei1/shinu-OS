@@ -318,6 +318,7 @@ struct Task {
     stderr_pipe: Option<crate::pipe_abi::PipeIdentity>,
     stdin_at_eof: bool,
     termination_requested: bool,
+    pending_sigint: bool,
     parent: Option<TaskId>,
     process_id: u64,
     completion_consumed: bool,
@@ -370,6 +371,7 @@ impl Task {
             stderr_pipe: None,
             stdin_at_eof: false,
             termination_requested: false,
+            pending_sigint: false,
             parent: None,
             process_id: 0,
             completion_consumed: true,
@@ -712,6 +714,7 @@ pub enum UserFileError {
     NotDirectory,
     DirectoryBufferTooSmall,
     BrokenPipe,
+    Interrupted,
     PipeInvariant,
     PipeTableFull,
     PipeGenerationExhausted,
@@ -728,6 +731,7 @@ pub enum WaitError {
     SelfWait,
     NotUserTask,
     NotChild,
+    Interrupted,
     MissingExitCode,
 }
 
@@ -736,6 +740,7 @@ pub enum SleepError {
     InterruptsDisabled,
     SchedulerInactive,
     InvalidCurrentTask,
+    Interrupted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -855,6 +860,7 @@ fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     task.stderr_pipe = None;
     task.stdin_at_eof = false;
     task.termination_requested = false;
+    task.pending_sigint = false;
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
@@ -1042,6 +1048,7 @@ fn prepare_user_task(task: &mut Task, entry_point: u64, user_stack_pointer: u64)
     task.stderr_pipe = None;
     task.stdin_at_eof = false;
     task.termination_requested = false;
+    task.pending_sigint = false;
     task.parent = None;
     task.process_id = 0;
     task.mailbox.clear();
@@ -1399,6 +1406,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
         task.parent = None;
         task.stdin_at_eof = false;
         task.termination_requested = false;
+    task.pending_sigint = false;
         task.completion_consumed = true;
         task.terminated_cleanup_done = true;
         task.exit_code = None;
@@ -1954,6 +1962,12 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
             }
             return Err(SleepError::InvalidCurrentTask);
         }
+        if state.tasks[current].pending_sigint {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(SleepError::Interrupted);
+        }
 
         state.tasks[current].wake_at_tick = clock::ticks().saturating_add(ticks);
         state.tasks[current].state = TaskState::Sleeping;
@@ -1975,11 +1989,19 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
         if crate::kernel_lock::resume_current(lock_suspended).is_err() {
             crate::halt();
         }
-        let is_running = {
+        let (is_running, interrupted) = {
             let state = unsafe { &*SCHEDULER.0.get() };
-            state.current_tasks[current_cpu_index()] == current
-                && state.tasks[current].state == TaskState::Running
+            let is_running = state.current_tasks[current_cpu_index()] == current
+                && state.tasks[current].state == TaskState::Running;
+            (is_running, is_running && state.tasks[current].pending_sigint)
         };
+
+        if interrupted {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(SleepError::Interrupted);
+        }
 
         if is_running {
             unsafe {
@@ -2344,7 +2366,7 @@ pub fn wait_for_pipe(
     writing: bool,
     required: usize,
     ready: fn(crate::pipe_abi::PipeIdentity, usize) -> bool,
-) -> Result<(), ()> {
+) -> Result<(), WaitError> {
     let restore_interrupts = !interrupts_are_disabled();
     unsafe {
         asm!("cli", options(nostack));
@@ -2352,32 +2374,40 @@ pub fn wait_for_pipe(
     let setup = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let current = state.current_tasks[current_cpu_index()];
-        if !state.active
-            || current >= state.task_count
-            || !state.tasks[current].user_mode
-            || state.tasks[current].state != TaskState::Running
-        {
-            Err(())
+        if !state.active {
+            Err(WaitError::SchedulerInactive)
+        } else if current >= state.task_count {
+            Err(WaitError::InvalidCurrentTask)
+        } else if !state.tasks[current].user_mode {
+            Err(WaitError::NotUserTask)
+        } else if state.tasks[current].state != TaskState::Running {
+            Err(WaitError::InvalidCurrentTask)
         } else if ready(identity, required) {
             Ok(None)
         } else {
+            // The pipe layer has registered this waiter already. Preserve the
+            // identity even for a pre-existing signal so completion can release it.
             state.tasks[current].waiting_pipe = Some(identity);
-            state.tasks[current].state = if writing {
-                TaskState::WaitingPipeWrite
+            if state.tasks[current].pending_sigint {
+                Ok(Some(current))
             } else {
-                TaskState::WaitingPipeRead
-            };
-            Ok(Some(current))
+                state.tasks[current].state = if writing {
+                    TaskState::WaitingPipeWrite
+                } else {
+                    TaskState::WaitingPipeRead
+                };
+                Ok(Some(current))
+            }
         }
     };
     let current = match setup {
-        Err(()) => {
+        Err(error) => {
             if restore_interrupts {
                 unsafe {
                     asm!("sti", options(nostack));
                 }
             }
-            return Err(());
+            return Err(error);
         }
         Ok(None) => {
             if restore_interrupts {
@@ -2389,6 +2419,22 @@ pub fn wait_for_pipe(
         }
         Ok(Some(current)) => current,
     };
+
+    let interrupted_before_wait = {
+        let state = unsafe { &*SCHEDULER.0.get() };
+        state.current_tasks[current_cpu_index()] == current
+            && state.tasks[current].state == TaskState::Running
+            && state.tasks[current].pending_sigint
+    };
+    if interrupted_before_wait {
+        if restore_interrupts {
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+        }
+        return Err(WaitError::Interrupted);
+    }
+
     let mut lock_suspended = crate::kernel_lock::suspend_current();
     if !lock_suspended {
         crate::halt();
@@ -2404,10 +2450,11 @@ pub fn wait_for_pipe(
             crate::halt();
         }
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        if state.current_tasks[current_cpu_index()] == current && ready(identity, required) {
+        let current_is_running =
+            state.current_tasks[current_cpu_index()] == current
+                && state.tasks[current].state == TaskState::Running;
+        if current_is_running && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
-            // Keep waiting_pipe registered until the pipe layer atomically
-            // releases its waiter reference through complete_pipe_wait().
             if restore_interrupts {
                 unsafe {
                     asm!("sti", options(nostack));
@@ -2415,9 +2462,15 @@ pub fn wait_for_pipe(
             }
             return Ok(());
         }
-        if state.current_tasks[current_cpu_index()] == current
-            && state.tasks[current].state == TaskState::Running
-        {
+        if current_is_running && state.tasks[current].pending_sigint {
+            if restore_interrupts {
+                unsafe {
+                    asm!("sti", options(nostack));
+                }
+            }
+            return Err(WaitError::Interrupted);
+        }
+        if current_is_running {
             state.tasks[current].state = if writing {
                 TaskState::WaitingPipeWrite
             } else {
@@ -2762,6 +2815,7 @@ fn enqueue_user_task(
                                     task.process_id = process_id.map_or(0, ProcessId::as_raw);
                                     task.stdin_at_eof = stdio.stdin_at_eof;
                                     task.termination_requested = false;
+    task.pending_sigint = false;
                                     // Even a kernel-launched top-level process may
                                     // terminate before its TaskId waiter is registered.
                                     // Preserve every completion until wait consumes it
@@ -3783,7 +3837,8 @@ fn map_pipe_spawn_error(error: crate::pipes::PipeIoError) -> SchedulerError {
     match error {
         crate::pipes::PipeIoError::InvalidDescriptor => SchedulerError::InvalidPipeDescriptor,
         crate::pipes::PipeIoError::DirectionMismatch => SchedulerError::PipeDirectionMismatch,
-        crate::pipes::PipeIoError::Invariant
+        crate::pipes::PipeIoError::Interrupted
+        | crate::pipes::PipeIoError::Invariant
         | crate::pipes::PipeIoError::SchedulerUnavailable
         | crate::pipes::PipeIoError::NoCapacity
         | crate::pipes::PipeIoError::GenerationExhausted
@@ -3798,6 +3853,7 @@ fn map_pipe_io_error(error: crate::pipes::PipeIoError) -> UserFileError {
         crate::pipes::PipeIoError::DirectionMismatch => UserFileError::PipeDirectionMismatch,
         crate::pipes::PipeIoError::InvalidWriteSize => UserFileError::InvalidFlags,
         crate::pipes::PipeIoError::BrokenPipe => UserFileError::BrokenPipe,
+        crate::pipes::PipeIoError::Interrupted => UserFileError::Interrupted,
         crate::pipes::PipeIoError::Invariant | crate::pipes::PipeIoError::SchedulerUnavailable => {
             UserFileError::PipeInvariant
         }
@@ -6137,6 +6193,8 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                             }
                             None => Err(WaitError::MissingExitCode),
                         }
+                    } else if state.tasks[current].pending_sigint {
+                        Err(WaitError::Interrupted)
                     } else {
                         state.tasks[current].waiting_for = Some(child_id);
                         state.tasks[current].state = TaskState::Waiting;
@@ -6229,6 +6287,14 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                 asm!("sti", options(nostack));
             }
             return Ok(exit_code);
+        }
+
+        if current_is_running && state.tasks[current].pending_sigint {
+            state.tasks[current].waiting_for = None;
+            unsafe {
+                asm!("sti", options(nostack));
+            }
+            return Err(WaitError::Interrupted);
         }
 
         if current_is_running {
@@ -6598,6 +6664,104 @@ pub fn request_child_termination(process_id: ProcessId) -> Result<(), WaitError>
         Ok(None) => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Sends a coalescing SIGINT notification to one direct child.
+/// This deliberately does not implement process groups or POSIX signal delivery.
+pub fn request_child_sigint(process_id: ProcessId) -> Result<(), WaitError> {
+    let _lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    let cpu = current_cpu_index();
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let current = state.current_tasks[cpu];
+        if current >= state.task_count
+            || !state.tasks[current].user_mode
+            || state.tasks[current].process_id == 0
+            || state.tasks[current].state != TaskState::Running
+        {
+            Err(WaitError::NotUserTask)
+        } else {
+            let parent = TaskId {
+                slot: current,
+                generation: state.tasks[current].generation,
+            };
+            match (0..state.task_count).find(|&slot| {
+                state.tasks[slot].user_mode
+                    && state.tasks[slot].process_id == process_id.as_raw()
+                    && state.tasks[slot].state != TaskState::Empty
+            }) {
+                None => Err(WaitError::InvalidTaskId),
+                Some(slot)
+                    if state.tasks[slot].parent != Some(parent)
+                        || state.tasks[slot].completion_consumed =>
+                {
+                    Err(WaitError::NotChild)
+                }
+                Some(slot) if state.tasks[slot].state == TaskState::Terminated => Ok(None),
+                Some(slot) => {
+                    let child = &mut state.tasks[slot];
+                    child.pending_sigint = true;
+                    let owner = child.owner_cpu;
+                    if matches!(
+                        child.state,
+                        TaskState::Waiting
+                            | TaskState::WaitingPipeRead
+                            | TaskState::WaitingPipeWrite
+                            | TaskState::Sleeping
+                    ) {
+                        child.state = TaskState::Ready;
+                        Ok(Some(owner))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            }
+        }
+    };
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+    match result {
+        Ok(Some(owner)) => {
+            let _ = crate::smp::send_reschedule_ipi(owner);
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Takes the current process's pending SIGINT. Repeated sends coalesce into one.
+pub fn take_pending_sigint() -> Result<bool, WaitError> {
+    let _lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    let restore_interrupts = !interrupts_are_disabled();
+    unsafe {
+        asm!("cli", options(nostack));
+    }
+    let cpu = current_cpu_index();
+    let result = {
+        let state = unsafe { &mut *SCHEDULER.0.get() };
+        let slot = state.current_tasks[cpu];
+        if slot >= state.task_count || !state.tasks[slot].user_mode || state.tasks[slot].process_id == 0 {
+            Err(WaitError::NotUserTask)
+        } else {
+            let pending = state.tasks[slot].pending_sigint;
+            state.tasks[slot].pending_sigint = false;
+            Ok(pending)
+        }
+    };
+    if restore_interrupts {
+        unsafe {
+            asm!("sti", options(nostack));
+        }
+    }
+    result
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
