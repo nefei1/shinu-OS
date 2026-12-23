@@ -1445,6 +1445,8 @@ def main() -> int:
         press_keys(stream, ["ctrl", "c"])
         wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_SIGINT_SENT",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_PROMPT_INTERRUPT_OK",), interactive_timeout)
+        press_keys(stream, ["ctrl", "shift", "c"])
+        wait_for_log(args.log, ("SHINU_DESK03_CTRL_SHIFT_C_IGNORED",), interactive_timeout)
         time.sleep(0.1)
         press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 2, interactive_timeout)
@@ -1521,6 +1523,15 @@ def main() -> int:
         selection_y = terminal_y + 22 + 12 + selection_row * 10 + 5
         drag_pointer_to(selection_start_x, selection_y, selection_end_x, selection_y)
         wait_for_log(args.log, ("SHINU_DESK03_SELECTION_RELEASED",), interactive_timeout)
+        time.sleep(0.1)
+        selection_screen = args.log.with_name("desk03-selection-highlight.ppm")
+        capture_screen(stream, selection_screen)
+        assert_screen_pixel(
+            selection_screen,
+            selection_start_x + 5,
+            selection_y + 8,
+            (233, 215, 181),
+        )
         press_keys(stream, ["ctrl", "c"])
         wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_COPY_OK", "SHINU_DESK03_CLIPBOARD_SET_OK"), interactive_timeout)
         press_key(stream, "esc")

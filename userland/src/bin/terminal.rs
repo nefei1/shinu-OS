@@ -1408,6 +1408,8 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let mut clipboard_source_reported = false;
     #[cfg(feature = "qemu-self-test")]
+    let mut clipboard_position_reported = false;
+    #[cfg(feature = "qemu-self-test")]
     let mut clipboard_roundtrip_reported = false;
     #[cfg(feature = "qemu-self-test")]
     let mut prompt_interrupt_seen = false;
@@ -1568,23 +1570,6 @@ fn run(server_pid: u64) -> i64 {
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_CLIPBOARD_SOURCE_READY\n",
                     );
-                    if let Some((column, row)) =
-                        visible_text_position(&scrollback, &canvas, b"desk03_clipboard_ok")
-                    {
-                        let _ = write_all(
-                            shinu_userland::STDERR,
-                            b"SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",
-                        );
-                        write_test_number(column);
-                        let _ = write_all(shinu_userland::STDERR, b",");
-                        write_test_number(row);
-                        let _ = write_all(shinu_userland::STDERR, b"\n");
-                    } else {
-                        let _ = write_all(
-                            shinu_userland::STDERR,
-                            b"SHINU_DESK03_CLIPBOARD_TEXT_POSITION_NOT_FOUND\n",
-                        );
-                    }
                     clipboard_source_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
@@ -1674,6 +1659,27 @@ fn run(server_pid: u64) -> i64 {
                     &mut screen,
                     &mut scrollback,
                 );
+                #[cfg(feature = "qemu-self-test")]
+                if clipboard_source_reported && !clipboard_position_reported {
+                    if let Some((column, row)) =
+                        visible_text_position(&scrollback, &canvas, b"desk03_clipboard_ok")
+                    {
+                        let _ = write_all(
+                            shinu_userland::STDERR,
+                            b"SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",
+                        );
+                        write_test_number(column);
+                        let _ = write_all(shinu_userland::STDERR, b",");
+                        write_test_number(row);
+                        let _ = write_all(shinu_userland::STDERR, b"\n");
+                    } else {
+                        let _ = write_all(
+                            shinu_userland::STDERR,
+                            b"SHINU_DESK03_CLIPBOARD_TEXT_POSITION_NOT_FOUND\n",
+                        );
+                    }
+                    clipboard_position_reported = true;
+                }
                 render(
                     &mut canvas,
                     &scrollback,
@@ -2089,7 +2095,10 @@ fn run(server_pid: u64) -> i64 {
                         if key == InputKeyCode::Escape {
                             selection = None;
                         }
-                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0 && key == InputKeyCode::C {
+                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                            && event.modifiers & INPUT_MODIFIER_SHIFT == 0
+                            && key == InputKeyCode::C
+                        {
                             let mut copy_failed = false;
                             let selected = if let Some(active) = selection {
                                 match selected_text(&scrollback, active) {
@@ -2158,6 +2167,34 @@ fn run(server_pid: u64) -> i64 {
                                     );
                                 }
                             }
+                            render(
+                                &mut canvas,
+                                &scrollback,
+                                &screen,
+                                &editor,
+                                selection,
+                                &paste_preview,
+                                layout,
+                                light_palette,
+                                context_menu,
+                            );
+                            try_publish_frame(
+                                &mut window,
+                                &canvas,
+                                &mut frame_pending,
+                                &mut frame_dirty,
+                            );
+                            continue;
+                        }
+                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                            && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                            && key == InputKeyCode::C
+                        {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                b"SHINU_DESK03_CTRL_SHIFT_C_IGNORED\n",
+                            );
                             render(
                                 &mut canvas,
                                 &scrollback,
