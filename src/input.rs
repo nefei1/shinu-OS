@@ -482,11 +482,18 @@ pub fn set_focus(owner: u64) -> bool {
             break value;
         }
     };
+    let next_generation = current_generation.saturating_add(1);
     FOCUS_OWNER.store(owner, Ordering::Relaxed);
-    FOCUS_GENERATION.store(current_generation.saturating_add(1), Ordering::Relaxed);
+    FOCUS_GENERATION.store(next_generation, Ordering::Relaxed);
     KEY_DROPPED_BASELINE.store(KEY_EVENTS.dropped(), Ordering::Release);
     POINTER_DROPPED_BASELINE.store(POINTER_EVENTS.dropped(), Ordering::Release);
     FOCUS_SEQUENCE.store(sequence.wrapping_add(2), Ordering::Release);
+
+    // Events queued for the previous owner cannot be consumed by the new
+    // owner. Free their bounded queue slots at the handoff so stale shell
+    // input cannot cause the new owner's first keypress to be dropped.
+    discard_stale_input_events(&KEY_EVENTS, &POINTER_EVENTS, next_generation);
+
     #[cfg(target_os = "none")]
     crate::scheduler::notify_input_ready();
     true
@@ -834,6 +841,33 @@ pub fn read_event(caller_process_id: u64) -> Result<Option<abi::InputEvent>, Inp
 }
 
 /// Predicate used by the scheduler's lost-wakeup-safe input wait protocol.
+fn discard_stale_input_events<const K: usize, const P: usize>(
+    keys: &SpscQueue<QueuedKeyEvent, K>,
+    pointers: &SpscQueue<QueuedPointerEvent, P>,
+    current_generation: u64,
+) {
+    // Focus generations only increase. Drop the obsolete prefix, but preserve
+    // newer publications that may race a focus handoff.
+    keys.discard_while(|event| event.focus_generation < current_generation);
+    pointers.discard_while(|event| event.focus_generation < current_generation);
+}
+
+fn input_queues_ready<const K: usize, const P: usize>(
+    keys: &SpscQueue<QueuedKeyEvent, K>,
+    pointers: &SpscQueue<QueuedPointerEvent, P>,
+    generation: u64,
+) -> bool {
+    discard_stale_input_events(keys, pointers, generation);
+    keys.peek()
+        .is_some_and(|event| event.focus_generation == generation)
+        || pointers
+            .peek()
+            .is_some_and(|event| event.focus_generation == generation)
+        || !keys.is_empty()
+        || !pointers.is_empty()
+}
+
+/// Predicate used by the scheduler's lost-wakeup-safe input wait protocol.
 pub fn read_ready(caller_process_id: u64) -> bool {
     let (owner, generation) = focus_snapshot();
     if caller_process_id == 0
@@ -843,14 +877,7 @@ pub fn read_ready(caller_process_id: u64) -> bool {
     {
         return true;
     }
-    KEY_EVENTS
-        .peek()
-        .is_some_and(|event| event.focus_generation == generation)
-        || POINTER_EVENTS
-            .peek()
-            .is_some_and(|event| event.focus_generation == generation)
-        || !KEY_EVENTS.is_empty()
-        || !POINTER_EVENTS.is_empty()
+    input_queues_ready(&KEY_EVENTS, &POINTER_EVENTS, generation)
 }
 
 /// Non-focused processes receive capability flags only; global key/pointer
@@ -1103,6 +1130,74 @@ mod tests {
         );
         assert_eq!(pop_next_event(&keys, &pointers, 7), None);
         assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn readiness_discards_stale_focus_prefix_and_preserves_newer_events() {
+        let keys = SpscQueue::<QueuedKeyEvent, 4>::new();
+        let pointers = SpscQueue::<QueuedPointerEvent, 4>::new();
+        let key = KeyEvent {
+            code: KeyCode::A,
+            state: KeyState::Pressed,
+            modifiers: Modifiers(0),
+            character: Some(b'a'),
+            repeat: false,
+        };
+        let pointer = PointerEvent {
+            delta_x: 1,
+            delta_y: 2,
+            x: 3,
+            y: 4,
+            buttons: 0,
+        };
+
+        assert!(keys.push(QueuedKeyEvent {
+            event: key,
+            sequence: 1,
+            focus_generation: 6,
+        }));
+        assert!(keys.push(QueuedKeyEvent {
+            event: key,
+            sequence: 2,
+            focus_generation: 7,
+        }));
+        assert!(pointers.push(QueuedPointerEvent {
+            event: pointer,
+            flags: 0,
+            modifiers: 0,
+            sequence: 3,
+            focus_generation: 6,
+        }));
+        assert!(pointers.push(QueuedPointerEvent {
+            event: pointer,
+            flags: 0,
+            modifiers: 0,
+            sequence: 4,
+            focus_generation: 7,
+        }));
+
+        assert!(input_queues_ready(&keys, &pointers, 7));
+        assert_eq!(keys.peek().map(|event| event.sequence), Some(2));
+        assert_eq!(pointers.peek().map(|event| event.sequence), Some(4));
+
+        let stale_only = SpscQueue::<QueuedKeyEvent, 2>::new();
+        let empty_pointers = SpscQueue::<QueuedPointerEvent, 2>::new();
+        assert!(stale_only.push(QueuedKeyEvent {
+            event: key,
+            sequence: 5,
+            focus_generation: 6,
+        }));
+        assert!(!input_queues_ready(&stale_only, &empty_pointers, 7));
+        assert!(stale_only.is_empty());
+
+        let future = SpscQueue::<QueuedKeyEvent, 2>::new();
+        assert!(future.push(QueuedKeyEvent {
+            event: key,
+            sequence: 6,
+            focus_generation: 8,
+        }));
+        assert!(input_queues_ready(&future, &empty_pointers, 7));
+        assert_eq!(future.peek().map(|event| event.focus_generation), Some(8));
     }
 
     #[test]
