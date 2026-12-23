@@ -1225,7 +1225,7 @@ fn run() -> i64 {
                                 if let Ok(rect) = manager.rect(id) {
                                     let title_bottom = rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32);
                                     let close_left =
-                                        rect.x.saturating_add(rect.width as i32).saturating_sub(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT);
+                                        rect.x.saturating_add(rect.width as i32).saturating_sub(22);
                                     let resize_left =
                                         rect.x.saturating_add(rect.width as i32).saturating_sub(16);
                                     let resize_top = rect
