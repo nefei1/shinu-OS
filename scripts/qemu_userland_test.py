@@ -1589,14 +1589,16 @@ def main() -> int:
         assert_screen_pixel(paste_preview_screen, 100, 510, (255, 252, 245))
         press_key(stream, "esc")
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), interactive_timeout)
-        move_pointer_to(466, 556)
+        # The demo window begins at (440, 560); click inside its title bar,
+        # then move it up and left while holding the button.
+        move_pointer_to(466, 566)
         qmp_command(
             stream,
             "input-send-event",
             {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
         )
         time.sleep(0.1)
-        move_pointer_to(166, 206)
+        move_pointer_to(166, 216)
         qmp_command(
             stream,
             "input-send-event",
@@ -1606,6 +1608,11 @@ def main() -> int:
         moved_demo_screen = args.log.with_name("desk03-moved-demo.ppm")
         capture_screen(stream, moved_demo_screen)
         assert_screen_pixel(moved_demo_screen, 480, 220, (230, 181, 102))
+        # The old demo title bar and old cursor position must be fully erased.
+        assert_screen_pixel(moved_demo_screen, 700, 570, (16, 17, 19))
+        assert_screen_pixel(moved_demo_screen, 466, 566, (16, 17, 19))
+        # The cursor is redrawn at its new position above the moved window.
+        assert_screen_pixel(moved_demo_screen, 166, 216, (255, 255, 255))
         press_keys(stream, ["alt", "tab"])
         wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 3, interactive_timeout)
         stacked_screen = args.log.with_name("desk03-stacked.ppm")
