@@ -890,7 +890,30 @@ fn handle_pointer(
     if event.kind != INPUT_EVENT_POINTER {
         return;
     }
+    #[cfg(feature = "qemu-self-test")]
+    if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0
+        || event.flags & (INPUT_EVENT_PRESSED | shinu_userland::input::INPUT_EVENT_RELEASED) != 0
+    {
+        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_TERMINAL_POINTER x=");
+        write_test_number(event.pointer_x.max(0) as usize);
+        let _ = write_all(shinu_userland::STDERR, b" y=");
+        write_test_number(event.pointer_y.max(0) as usize);
+        let _ = write_all(shinu_userland::STDERR, b" flags=");
+        write_test_number(event.flags as usize);
+        let _ = write_all(shinu_userland::STDERR, b" buttons=");
+        write_test_number(event.buttons as usize);
+        let _ = write_all(shinu_userland::STDERR, b" selecting=");
+        write_test_number(usize::from(*selecting));
+        let _ = write_all(shinu_userland::STDERR, b"\\n");
+    }
     let Some(position) = pointer_position(event, canvas, scrollback) else {
+        #[cfg(feature = "qemu-self-test")]
+        if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
+            let _ = write_all(
+                shinu_userland::STDERR,
+                b"SHINU_DESK03_POINTER_RELEASE_OUTSIDE_CONTENT\\n",
+            );
+        }
         if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
             *selecting = false;
         }
@@ -899,6 +922,8 @@ fn handle_pointer(
     if event.flags & INPUT_EVENT_PRESSED != 0 && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
         *selection = Some(TextSelection::new(position, position));
         *selecting = true;
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_PRESS_RECEIVED\\n");
     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 && *selecting {
         if let Some(active) = selection.as_mut() {
             active.extent = position;
@@ -909,7 +934,7 @@ fn handle_pointer(
         }
         #[cfg(feature = "qemu-self-test")]
         if *selecting {
-            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_RELEASED\n");
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_RELEASED\\n");
         }
         *selecting = false;
     }
