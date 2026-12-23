@@ -55,6 +55,7 @@ fn capacity_hold_child(parent_pid: u64) -> i64 {
         write_debug_i64(b"capacity: child release sender=", sender as i64);
         return 242;
     }
+    let _ = write_all(STDERR, b"SHINU_CAPACITY_CHILD_RELEASE_RECEIVED\n");
     23
 }
 
@@ -130,6 +131,8 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
         }
     }
 
+    let _ = write_all(STDERR, b"capacity: release messages sent\n");
+
     // Reap the whole batch with nonblocking waits. A blocking wait on the first
     // child can strand the parent when a large sibling batch exits across CPUs
     // before/while the parent parks; polling all children also keeps progress
@@ -163,7 +166,6 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
             }
         }
         if remaining == 0 {
-            let _ = write_all(STDERR, b"capacity: children reaped\n");
             return true;
         }
         if !progress {

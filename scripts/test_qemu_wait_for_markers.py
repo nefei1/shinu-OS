@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import sys
 import tempfile
 import time
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from qemu_wait_for_markers import run_until_markers
+from qemu_userland_test import read_qmp_greeting
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
@@ -47,6 +49,25 @@ class QemuWaitForMarkersTests(unittest.TestCase):
             self.assertEqual(run_until_markers(command, log, ("NEVER",), 0.2), 1)
             self.assertLess(time.monotonic() - started, 5)
 
+
+
+
+class QemuQmpGreetingTests(unittest.TestCase):
+    def test_skips_startup_events_before_greeting(self) -> None:
+        stream = io.BytesIO(
+            b'{"timestamp":{"seconds":1},"event":"RESUME"}\\r\\n'
+            b'{"QMP":{"version":{},"capabilities":[]}}\\r\\n'
+        )
+        self.assertIn("QMP", read_qmp_greeting(stream))
+
+    def test_rejects_non_event_message_before_greeting(self) -> None:
+        stream = io.BytesIO(b'{"return":{}}\\r\\n')
+        with self.assertRaisesRegex(RuntimeError, "unexpected QMP greeting"):
+            read_qmp_greeting(stream)
+
+    def test_reports_closed_connection_before_greeting(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "closed before greeting"):
+            read_qmp_greeting(io.BytesIO())
 
 if __name__ == "__main__":
     unittest.main()

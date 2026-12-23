@@ -72,6 +72,23 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
+def read_qmp_greeting(stream):
+    while True:
+        line = stream.readline()
+        if not line:
+            raise RuntimeError("QMP connection closed before greeting")
+        message = json.loads(line)
+        if not isinstance(message, dict):
+            raise RuntimeError(f"unexpected QMP greeting: {message}")
+        if "QMP" in message:
+            return message
+        # QEMU can publish an asynchronous startup event (for example RESUME)
+        # immediately after accepting the socket, before the greeting arrives.
+        if "event" in message:
+            continue
+        raise RuntimeError(f"unexpected QMP greeting: {message}")
+
+
 def select_ps2_mouse(stream) -> None:
     mice = qmp_command(stream, "query-mice").get("return", [])
     ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
@@ -321,9 +338,7 @@ def main() -> int:
 
     with connection:
         stream = connection.makefile("rwb", buffering=0)
-        greeting = json.loads(stream.readline())
-        if "QMP" not in greeting:
-            raise RuntimeError(f"unexpected QMP greeting: {greeting}")
+        read_qmp_greeting(stream)
         qmp_command(stream, "qmp_capabilities")
 
         wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 1, args.timeout)
