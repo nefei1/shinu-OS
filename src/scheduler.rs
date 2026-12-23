@@ -1182,6 +1182,56 @@ fn trace_resource_release(stage: &[u8], process_id: u64, slot: usize) {
 #[cfg(not(feature = "smp-test-hooks"))]
 fn trace_resource_release(_: &[u8], _: u64, _: usize) {}
 
+#[cfg(feature = "smp-test-hooks")]
+fn trace_wait_child_failure(
+    stage: &[u8],
+    requested_pid: u64,
+    current: usize,
+    child_slot: Option<usize>,
+    state: &SchedulerState,
+) {
+    crate::serial_write_raw(b"SHINU_WAIT_CHILD_FAILURE stage=");
+    crate::serial_write_raw(stage);
+    crate::serial_write_raw(b" requested_pid=");
+    crate::serial_write_u64_raw(requested_pid);
+    crate::serial_write_raw(b" caller_pid=");
+    crate::serial_write_u64_raw(state.tasks[current].process_id);
+    crate::serial_write_raw(b" caller_slot=");
+    crate::serial_write_u64_raw(current as u64);
+    crate::serial_write_raw(b" caller_generation=");
+    crate::serial_write_u64_raw(state.tasks[current].generation);
+    crate::serial_write_raw(b" child_slot=");
+    let Some(slot) = child_slot else {
+        crate::serial_write_u64_raw(u64::MAX);
+        crate::serial_write_raw(b"\\r\\n");
+        return;
+    };
+    let child = &state.tasks[slot];
+    crate::serial_write_u64_raw(slot as u64);
+    crate::serial_write_raw(b" child_generation=");
+    crate::serial_write_u64_raw(child.generation);
+    crate::serial_write_raw(b" child_pid=");
+    crate::serial_write_u64_raw(child.process_id);
+    crate::serial_write_raw(b" child_parent_slot=");
+    crate::serial_write_u64_raw(child.parent.map_or(u64::MAX, |parent| parent.slot as u64));
+    crate::serial_write_raw(b" child_parent_generation=");
+    crate::serial_write_u64_raw(child.parent.map_or(u64::MAX, |parent| parent.generation));
+    crate::serial_write_raw(b" consumed=");
+    crate::serial_write_u64_raw(child.completion_consumed as u64);
+    crate::serial_write_raw(b" child_state=");
+    crate::serial_write_u64_raw(child.state as u64);
+    crate::serial_write_raw(b"\\r\\n");
+}
+
+#[cfg(not(feature = "smp-test-hooks"))]
+fn trace_wait_child_failure(
+    _: &[u8],
+    _: u64,
+    _: usize,
+    _: Option<usize>,
+    _: &SchedulerState,
+) {}
+
 fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
     let process_id = state.tasks[slot].process_id;
     trace_resource_release(b"begin", process_id, slot);
@@ -6040,7 +6090,10 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             });
 
             match child_slot {
-                None => Err(WaitError::InvalidTaskId),
+                None => {
+                    trace_wait_child_failure(b"initial-missing", process_id.as_raw(), current, None, state);
+                    Err(WaitError::InvalidTaskId)
+                }
                 Some(slot) if slot == current => Err(WaitError::SelfWait),
                 Some(slot) => {
                     let child_generation = state.tasks[slot].generation;
@@ -6054,6 +6107,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                         generation: child_generation,
                     };
                     if child_parent != Some(parent_id) || child_consumed {
+                        trace_wait_child_failure(b"initial-not-child", process_id.as_raw(), current, Some(slot), state);
                         Err(WaitError::NotChild)
                     } else if child_state == TaskState::Terminated
                         && (!state.current_tasks.contains(&slot)
@@ -6123,6 +6177,7 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             && state.tasks[child_id.slot].state != TaskState::Empty;
 
         if !child_is_valid {
+            trace_wait_child_failure(b"after-wake-invalid", process_id.as_raw(), current, Some(child_id.slot), state);
             state.tasks[current].waiting_for = None;
             unsafe {
                 asm!("sti", options(nostack));
