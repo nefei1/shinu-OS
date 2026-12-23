@@ -1355,7 +1355,10 @@ fn run(server_pid: u64) -> i64 {
     let mut shell_output_history_len = 0usize;
     loop {
         #[cfg(feature = "qemu-self-test")]
-        if resize_input_ready_pending {
+        // Resize waits can defer unrelated window IPC. Report readiness only
+        // after those queued messages have been dispatched, otherwise input
+        // sent immediately after this marker can race the deferred backlog.
+        if resize_input_ready_pending && deferred_ipc.is_empty() {
             let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_INPUT_READY\n");
             resize_input_ready_pending = false;
         }

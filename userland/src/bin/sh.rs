@@ -1062,9 +1062,28 @@ fn execute_external(
     }
 
     if background {
-        let _ = runtime::write_all(STDOUT, b"background PID: ");
-        write_unsigned_to(STDOUT, process_id as u64);
-        let _ = runtime::write_all(STDOUT, b"\n");
+        // The child inherits this output stream and may run immediately. Write
+        // the complete PID line in one pipe operation so child output cannot
+        // split the parent's prefix, number, and newline.
+        let prefix = b"background PID: ";
+        let mut line = [0u8; 37];
+        line[..prefix.len()].copy_from_slice(prefix);
+        let mut digits = [0u8; 20];
+        let mut digit_cursor = digits.len();
+        let mut value = process_id as u64;
+        loop {
+            digit_cursor -= 1;
+            digits[digit_cursor] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        let digit_count = digits.len() - digit_cursor;
+        let line_end = prefix.len() + digit_count;
+        line[prefix.len()..line_end].copy_from_slice(&digits[digit_cursor..]);
+        line[line_end] = b'\n';
+        let _ = runtime::write_all(STDOUT, &line[..=line_end]);
         return 0;
     }
 
