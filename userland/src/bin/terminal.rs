@@ -1505,11 +1505,7 @@ fn run(server_pid: u64) -> i64 {
                 #[cfg(feature = "qemu-self-test")]
                 if clipboard_output_occurrences >= 1
                     && !clipboard_source_reported
-                    && contains_streamed_pattern(
-                        shell_output,
-                        shell_output_history_len,
-                        b"shinu$ ",
-                    )
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
                 {
                     let _ = write_all(
                         shinu_userland::STDERR,
@@ -1520,11 +1516,7 @@ fn run(server_pid: u64) -> i64 {
                 #[cfg(feature = "qemu-self-test")]
                 if clipboard_output_occurrences >= 2
                     && !clipboard_roundtrip_reported
-                    && contains_streamed_pattern(
-                        shell_output,
-                        shell_output_history_len,
-                        b"shinu$ ",
-                    )
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
                 {
                     let _ = write_all(
                         shinu_userland::STDERR,
@@ -1545,11 +1537,7 @@ fn run(server_pid: u64) -> i64 {
                 #[cfg(feature = "qemu-self-test")]
                 if prompt_interrupt_seen
                     && !prompt_interrupt_reported
-                    && contains_streamed_pattern(
-                        shell_output,
-                        shell_output_history_len,
-                        b"shinu$ ",
-                    )
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
                 {
                     let _ = write_all(
                         shinu_userland::STDERR,
@@ -1565,10 +1553,7 @@ fn run(server_pid: u64) -> i64 {
                         b"SHINU_SIGINT_WAIT_READY",
                     )
                 {
-                    let _ = write_all(
-                        shinu_userland::STDERR,
-                        b"SHINU_DESK03_SIGINT_WAIT_READY\n",
-                    );
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SIGINT_WAIT_READY\n");
                     sigint_wait_ready_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
@@ -1579,10 +1564,7 @@ fn run(server_pid: u64) -> i64 {
                         b"SHINU_SIGINT_KEYBOARD_INTERRUPT_OK",
                     )
                 {
-                    let _ = write_all(
-                        shinu_userland::STDERR,
-                        b"SHINU_DESK03_SIGINT_DELIVERY_OK\n",
-                    );
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SIGINT_DELIVERY_OK\n");
                     sigint_delivery_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
@@ -1598,16 +1580,9 @@ fn run(server_pid: u64) -> i64 {
                 #[cfg(feature = "qemu-self-test")]
                 if sigint_exit_seen
                     && !sigint_exit_reported
-                    && contains_streamed_pattern(
-                        shell_output,
-                        shell_output_history_len,
-                        b"shinu$ ",
-                    )
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
                 {
-                    let _ = write_all(
-                        shinu_userland::STDERR,
-                        b"SHINU_DESK03_SIGINT_EXIT_OK\n",
-                    );
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SIGINT_EXIT_OK\n");
                     sigint_exit_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
@@ -2040,9 +2015,7 @@ fn run(server_pid: u64) -> i64 {
                         if key == InputKeyCode::Escape {
                             selection = None;
                         }
-                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0
-                            && key == InputKeyCode::C
-                        {
+                        if event.modifiers & INPUT_MODIFIER_CONTROL != 0 && key == InputKeyCode::C {
                             let mut copy_failed = false;
                             let selected = if let Some(active) = selection {
                                 match selected_text(&scrollback, active) {

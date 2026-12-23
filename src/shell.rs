@@ -48,6 +48,7 @@ fn wait_error_name(error: scheduler::WaitError) -> &'static [u8] {
         WaitError::SelfWait => b"SelfWait",
         WaitError::NotUserTask => b"NotUserTask",
         WaitError::NotChild => b"NotChild",
+        WaitError::Interrupted => b"Interrupted",
         WaitError::MissingExitCode => b"MissingExitCode",
     }
 }
