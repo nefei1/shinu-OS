@@ -167,12 +167,16 @@ impl WindowRect {
             && self.width <= i32::MAX as u32
             && self.height <= i32::MAX as u32 - WINDOW_TITLEBAR_HEIGHT
             && self.x.checked_add(self.width as i32).is_some()
-            && self.y
-                .checked_add(self.height as i32)
-                .and_then(|bottom| bottom.checked_add(WINDOW_TITLEBAR_HEIGHT as i32))
-                .is_some()
+            && self.outer_bottom_valid()
             && self.height.checked_add(WINDOW_TITLEBAR_HEIGHT).is_some()
             && self.width.checked_mul(self.height).is_some()
+    }
+
+    const fn outer_bottom_valid(self) -> bool {
+        let Some(client_bottom) = self.y.checked_add(self.height as i32) else {
+            return false;
+        };
+        client_bottom.checked_add(WINDOW_TITLEBAR_HEIGHT as i32).is_some()
     }
 
     /// Desktop-space bounds including the title bar and client area.
