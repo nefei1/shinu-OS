@@ -937,10 +937,7 @@ fn handle_pointer(
         }
         #[cfg(feature = "qemu-self-test")]
         if *selecting {
-            let _ = write_all(
-                shinu_userland::STDERR,
-                b"SHINU_DESK03_SELECTION_RELEASED\n",
-            );
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_RELEASED\n");
         }
         *selecting = false;
     }
