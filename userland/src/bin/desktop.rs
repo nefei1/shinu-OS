@@ -517,7 +517,9 @@ fn handle_message(
             return false;
         }
         let max_x = screen_width.saturating_sub(width).min(i32::MAX as u32) as i32;
-        let max_y = screen_height.saturating_sub(outer_height).min(i32::MAX as u32) as i32;
+        let max_y = screen_height
+            .saturating_sub(outer_height)
+            .min(i32::MAX as u32) as i32;
         let rect = WindowRect {
             x: x.clamp(0, max_x),
             y: y.clamp(0, max_y),
