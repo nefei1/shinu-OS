@@ -15,6 +15,8 @@ pub const MAX_TITLE_BYTES: usize = 64;
 pub const WINDOW_TITLE_CHUNK_BYTES: usize = 30;
 pub const MIN_WINDOW_WIDTH: u32 = 96;
 pub const MIN_WINDOW_HEIGHT: u32 = 64;
+/// Height of the server-owned title bar above each client surface.
+pub const WINDOW_TITLEBAR_HEIGHT: u32 = 22;
 
 pub const WINDOW_FLAG_VISIBLE: u16 = 1 << 0;
 pub const WINDOW_FLAG_RESIZABLE: u16 = 1 << 1;
@@ -157,12 +159,59 @@ pub struct WindowRect {
 }
 
 impl WindowRect {
+    /// Client dimensions are measured below the server-owned title bar. The
+    /// stored x/y remain the outer window's top-left corner.
     pub const fn valid(self) -> bool {
         self.width >= MIN_WINDOW_WIDTH
             && self.height >= MIN_WINDOW_HEIGHT
+            && self.width <= i32::MAX as u32
+            && self.height <= i32::MAX as u32 - WINDOW_TITLEBAR_HEIGHT
             && self.x.checked_add(self.width as i32).is_some()
-            && self.y.checked_add(self.height as i32).is_some()
+            && self.y
+                .checked_add(self.height as i32)
+                .and_then(|bottom| bottom.checked_add(WINDOW_TITLEBAR_HEIGHT as i32))
+                .is_some()
+            && self.height.checked_add(WINDOW_TITLEBAR_HEIGHT).is_some()
             && self.width.checked_mul(self.height).is_some()
+    }
+
+    /// Desktop-space bounds including the title bar and client area.
+    pub const fn outer_rect(self) -> Option<Self> {
+        if !self.valid() {
+            return None;
+        }
+        let Some(height) = self.height.checked_add(WINDOW_TITLEBAR_HEIGHT) else {
+            return None;
+        };
+        Some(Self { height, ..self })
+    }
+
+    /// Desktop-space origin and dimensions of the client-owned surface.
+    pub const fn client_rect(self) -> Option<Self> {
+        if !self.valid() {
+            return None;
+        }
+        let Some(y) = self.y.checked_add(WINDOW_TITLEBAR_HEIGHT as i32) else {
+            return None;
+        };
+        Some(Self { y, ..self })
+    }
+
+    /// Tests against the complete decorated window, not only its client area.
+    pub const fn contains_window(self, x: i32, y: i32) -> bool {
+        if !self.valid() {
+            return false;
+        }
+        let Some(right) = self.x.checked_add(self.width as i32) else {
+            return false;
+        };
+        let Some(client_bottom) = self.y.checked_add(self.height as i32) else {
+            return false;
+        };
+        let Some(bottom) = client_bottom.checked_add(WINDOW_TITLEBAR_HEIGHT as i32) else {
+            return false;
+        };
+        x >= self.x && y >= self.y && x < right && y < bottom
     }
 
     pub const fn pixel_bytes(self) -> Option<usize> {
@@ -306,6 +355,17 @@ mod tests {
         assert_eq!(valid.pixel_bytes(), Some(640 * 480 * 4));
         assert!(valid.contains(10, 20));
         assert!(!valid.contains(650, 500));
+        assert_eq!(
+            valid.outer_rect(),
+            Some(WindowRect { height: 480 + WINDOW_TITLEBAR_HEIGHT, ..valid })
+        );
+        assert_eq!(
+            valid.client_rect(),
+            Some(WindowRect { y: 20 + WINDOW_TITLEBAR_HEIGHT as i32, ..valid })
+        );
+        assert!(valid.contains_window(10, 20));
+        assert!(valid.contains_window(10, 20 + 480 + WINDOW_TITLEBAR_HEIGHT as i32 - 1));
+        assert!(!valid.contains_window(10, 20 + 480 + WINDOW_TITLEBAR_HEIGHT as i32));
         assert!(
             WindowRect {
                 x: i32::MAX,
