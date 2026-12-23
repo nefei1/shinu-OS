@@ -903,8 +903,8 @@ fn handle_pointer(
         let _ = write_all(shinu_userland::STDERR, b" buttons=");
         write_test_number(event.buttons as usize);
         let _ = write_all(shinu_userland::STDERR, b" selecting=");
-        write_test_number(usize::from(*selecting));
-        let _ = write_all(shinu_userland::STDERR, b"\\n");
+        write_test_number(if *selecting { 1 } else { 0 });
+        let _ = write_all(shinu_userland::STDERR, b"\n");
     }
     let Some(position) = pointer_position(event, canvas, scrollback) else {
         #[cfg(feature = "qemu-self-test")]
