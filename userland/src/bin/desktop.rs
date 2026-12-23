@@ -1293,7 +1293,10 @@ fn run() -> i64 {
                                     } else {
                                         pointer_capture = Some(id);
                                         #[cfg(feature = "qemu-self-test")]
-                                        let _ = write_all(STDERR, b"SHINU_DESK03_POINTER_CAPTURE_START\n");
+                                        let _ = write_all(
+                                            STDERR,
+                                            b"SHINU_DESK03_POINTER_CAPTURE_START\n",
+                                        );
                                         forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
