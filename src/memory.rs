@@ -211,9 +211,10 @@ impl Drop for FreePageLockGuard {
 
 /// Inserts a reclaimed frame into the address-ordered free list.
 ///
-/// `recent` is only a locality hint. Sequential releases of adjacent frames can
-/// be linked directly after the previous insertion instead of rescanning every
-/// earlier free frame. Any allocator removal invalidates the hint.
+/// \`recent\` is a lower-bound cursor for monotonically increasing releases.
+/// Starting after it avoids rescanning the already-visited prefix, even when
+/// other allocated frames create gaps between consecutive releases. Any
+/// allocator removal invalidates the cursor.
 unsafe fn insert_free_page(
     head: &mut *mut FreePage,
     recent: &mut *mut FreePage,
@@ -222,30 +223,18 @@ unsafe fn insert_free_page(
     let node_address = node as usize;
     let recent_node = *recent;
 
-    if !recent_node.is_null() {
-        let recent_address = recent_node as usize;
-        if recent_node == node {
-            return Err(PageFreeError::AlreadyFree);
-        }
-
-        if recent_address.checked_add(PAGE_SIZE as usize) == Some(node_address) {
-            let next = unsafe { (*recent_node).next };
-            if next == node {
-                return Err(PageFreeError::AlreadyFree);
-            }
-            if next.is_null() || (next as usize) > node_address {
-                unsafe {
-                    (*node).next = next;
-                    (*recent_node).next = node;
-                }
-                *recent = node;
-                return Ok(true);
-            }
-        }
+    if recent_node == node {
+        return Err(PageFreeError::AlreadyFree);
     }
 
-    let mut previous: *mut FreePage = null_mut();
-    let mut current = *head;
+    let (mut previous, mut current) = if !recent_node.is_null()
+        && (recent_node as usize) < node_address
+    {
+        (recent_node, unsafe { (*recent_node).next })
+    } else {
+        (null_mut(), *head)
+    };
+
     while !current.is_null() && (current as usize) < node_address {
         previous = current;
         current = unsafe { (*current).next };
@@ -264,7 +253,7 @@ unsafe fn insert_free_page(
         }
     }
     *recent = node;
-    Ok(false)
+    Ok(!previous.is_null() && previous == recent_node)
 }
 
 fn take_reclaimed_pages_below(
