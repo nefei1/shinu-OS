@@ -531,6 +531,20 @@ pub fn pop_char() -> Option<u8> {
     }
 }
 
+// TTY_EVENTS is separate from KEY_EVENTS. publish_key_event() notifies
+// readers of the latter; notify again only after this queue contains the
+// character so an SMP waiter cannot consume the earlier notification,
+// observe an empty TTY queue, and park past the event.
+fn publish_tty_event_after_enqueue<const N: usize>(
+    queue: &input::SpscQueue<KeyEvent, N>,
+    event: KeyEvent,
+    notify: impl FnOnce(),
+) -> bool {
+    let published = queue.push(event);
+    notify();
+    published
+}
+
 /// Feeds one translated set-1 byte. Kept public for deterministic host tests.
 pub fn handle_scancode(byte: u8) -> bool {
     let (event, key_down, modifiers) = unsafe {
@@ -549,7 +563,10 @@ pub fn handle_scancode(byte: u8) -> bool {
     // canonical TTY queue independent by admitting characters only while its
     // focus generation remains unchanged across event publication.
     if tty_input && input::tty_reader_accepts_focus(focus.0) && input::focus_snapshot() == focus {
-        let _ = input::TTY_EVENTS.push(event);
+        let _ = publish_tty_event_after_enqueue(&input::TTY_EVENTS, event, || {
+            #[cfg(target_os = "none")]
+            crate::scheduler::notify_input_ready();
+        });
     }
     true
 }
@@ -575,6 +592,24 @@ pub fn handle_interrupt() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tty_waiter_notification_follows_tty_queue_publication() {
+        let queue = input::SpscQueue::<KeyEvent, 1>::new();
+        let event = KeyEvent {
+            code: KeyCode::A,
+            state: KeyState::Pressed,
+            modifiers: Modifiers(0),
+            character: Some(b'a'),
+            repeat: false,
+        };
+        let mut notified = false;
+        assert!(publish_tty_event_after_enqueue(&queue, event, || {
+            assert_eq!(queue.peek(), Some(event));
+            notified = true;
+        }));
+        assert!(notified);
+    }
 
     #[test]
     fn tty_queue_overflow_diagnostic_is_bounded_and_reported_once_per_drop_count() {

@@ -1460,7 +1460,9 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_RECT=",), interactive_timeout)
-        time.sleep(0.1)
+        # Geometry is reported before composition; wait for the server's
+        # post-render marker before inspecting the newly exposed framebuffer area.
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_COMPOSED",), interactive_timeout)
         resize_log = args.log.read_text(errors="replace")
         initial_rect = re.search(
             r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",

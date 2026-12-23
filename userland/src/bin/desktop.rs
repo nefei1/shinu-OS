@@ -782,7 +782,14 @@ fn handle_message(
         if send_ack(sender, active.id, message.sequence) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(message.sequence);
         }
-        return render(manager, surface, cursor);
+        let rendered = render(manager, surface, cursor);
+        #[cfg(feature = "qemu-self-test")]
+        if rendered {
+            // The test waits for this after the geometry marker. The marker is
+            // emitted only after the new outer frame reached the display surface.
+            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\\n");
+        }
+        return rendered;
     }
 
     if message.kind == WindowMessageKind::SetTitle as u16 {

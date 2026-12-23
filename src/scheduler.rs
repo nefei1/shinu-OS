@@ -2167,9 +2167,10 @@ pub fn input_wait_verification() -> Option<bool> {
 /// Parks the current task until the caller's input predicate becomes true.
 ///
 /// The predicate is checked with local maskable interrupts disabled before
-/// publishing WaitingInput. The keyboard IRQ publishes its byte before calling
-/// notify_input_ready(), so STI;HLT cannot lose an input event at the
-/// empty-check/park boundary. The predicate must be bounded and IRQ-independent.
+/// publishing WaitingInput. The keyboard IRQ publishes the event to the queue
+/// observed by this predicate before its final notify_input_ready() call, so
+/// STI;HLT cannot lose an input event at the empty-check/park boundary. The
+/// predicate must be bounded and IRQ-independent.
 ///
 /// System calls enter through an interrupt gate with IF already clear. This
 /// routine temporarily enables interrupts while parked, then restores the
