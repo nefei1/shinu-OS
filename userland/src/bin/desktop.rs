@@ -1231,6 +1231,8 @@ fn run() -> i64 {
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
                         if let Some(id) = pointer_capture.take() {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(STDERR, b"SHINU_DESK03_POINTER_CAPTURE_RELEASE\n");
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
                         if let Some((id, width, height)) = resize_target.take() {
@@ -1290,6 +1292,8 @@ fn run() -> i64 {
                                         pointer_capture = None;
                                     } else {
                                         pointer_capture = Some(id);
+                                        #[cfg(feature = "qemu-self-test")]
+                                        let _ = write_all(STDERR, b"SHINU_DESK03_POINTER_CAPTURE_START\n");
                                         forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
