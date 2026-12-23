@@ -801,6 +801,59 @@ fn request_clipboard(
     }
 }
 
+#[cfg(feature = "qemu-self-test")]
+fn write_test_number(mut value: usize) {
+    let mut digits = [0u8; 20];
+    let mut cursor = digits.len();
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let _ = write_all(shinu_userland::STDERR, &digits[cursor..]);
+}
+
+#[cfg(feature = "qemu-self-test")]
+fn visible_text_position(
+    scrollback: &Scrollback,
+    canvas: &Canvas,
+    needle: &[u8],
+) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let visible_rows = canvas
+        .height()
+        .saturating_sub(78)
+        .div_ceil(10)
+        .min(TERMINAL_ROWS_MAX)
+        .max(1);
+    for row in 0..visible_rows {
+        let offset = scrollback
+            .view_offset()
+            .saturating_add(visible_rows.saturating_sub(row + 1));
+        let Some(cells) = scrollback.line_from_bottom(offset) else {
+            continue;
+        };
+        if cells.len() < needle.len() {
+            continue;
+        }
+        for column in 0..=cells.len() - needle.len() {
+            if cells[column..column + needle.len()]
+                .iter()
+                .zip(needle)
+                .all(|(cell, byte)| cell.character as u32 == u32::from(*byte))
+            {
+                return Some((column, row));
+            }
+        }
+    }
+    None
+}
+
 fn pointer_position(
     event: InputEvent,
     canvas: &Canvas,
@@ -853,6 +906,10 @@ fn handle_pointer(
     } else if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
         if let Some(active) = selection.as_mut() {
             active.extent = position;
+        }
+        #[cfg(feature = "qemu-self-test")]
+        if *selecting {
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_RELEASED\n");
         }
         *selecting = false;
     }
@@ -1511,6 +1568,23 @@ fn run(server_pid: u64) -> i64 {
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_CLIPBOARD_SOURCE_READY\n",
                     );
+                    if let Some((column, row)) =
+                        visible_text_position(&scrollback, &canvas, b"desk03_clipboard_ok")
+                    {
+                        let _ = write_all(
+                            shinu_userland::STDERR,
+                            b"SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",
+                        );
+                        write_test_number(column);
+                        let _ = write_all(shinu_userland::STDERR, b",");
+                        write_test_number(row);
+                        let _ = write_all(shinu_userland::STDERR, b"\n");
+                    } else {
+                        let _ = write_all(
+                            shinu_userland::STDERR,
+                            b"SHINU_DESK03_CLIPBOARD_TEXT_POSITION_NOT_FOUND\n",
+                        );
+                    }
                     clipboard_source_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]

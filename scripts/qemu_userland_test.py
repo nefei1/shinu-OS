@@ -772,11 +772,12 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_OK",), args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "test process-abi-selftest")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
-        wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
         type_text(stream, "wait 0")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Usage: wait [PID] (PID must be a positive decimal integer)",), args.timeout)
@@ -1492,19 +1493,34 @@ def main() -> int:
         type_text(stream, "echo desk03_clipboard_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SOURCE_READY",), interactive_timeout)
-        time.sleep(0.1)
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",
+                "SHINU_DESK03_CLIPBOARD_TEXT_POSITION_NOT_FOUND",
+            ),
+            interactive_timeout,
+        )
+        log_text = args.log.read_text(errors="replace")
         rect_match = re.search(
             r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
-            args.log.read_text(errors="replace"),
+            log_text,
+        )
+        position_match = re.search(
+            r"SHINU_DESK03_CLIPBOARD_TEXT_POSITION=(\d+),(\d+)",
+            log_text,
         )
         if rect_match is None:
             raise RuntimeError("terminal window bounds were not reported before text selection")
-        terminal_x, terminal_y, _, terminal_height = map(int, rect_match.groups())
-        visible_rows = min(56, max(1, (terminal_height - 78 + 9) // 10))
-        selection_y = terminal_y + 22 + 12 + (visible_rows - 2) * 10 + 5
-        selection_start_x = terminal_x + 12
-        selection_end_x = selection_start_x + len("desk03_clipboard_ok") * 6
+        if position_match is None:
+            raise RuntimeError("terminal could not locate clipboard test text in its visible rows")
+        terminal_x, terminal_y, _, _ = map(int, rect_match.groups())
+        selection_column, selection_row = map(int, position_match.groups())
+        selection_start_x = terminal_x + 12 + selection_column * 6 + 1
+        selection_end_x = terminal_x + 12 + (selection_column + len("desk03_clipboard_ok")) * 6 + 1
+        selection_y = terminal_y + 22 + 12 + selection_row * 10 + 5
         drag_pointer_to(selection_start_x, selection_y, selection_end_x, selection_y)
+        wait_for_log(args.log, ("SHINU_DESK03_SELECTION_RELEASED",), interactive_timeout)
         press_keys(stream, ["ctrl", "c"])
         wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_COPY_OK", "SHINU_DESK03_CLIPBOARD_SET_OK"), interactive_timeout)
         press_key(stream, "esc")
