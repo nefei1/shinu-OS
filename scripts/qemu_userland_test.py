@@ -32,7 +32,13 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
             # shell has emitted the next prompt and resumed its input loop.
             # Do not inject the next command during that transition.
             if any("exit status" in marker for marker in markers):
-                if not last.endswith("shinu$ "):
+                status_markers = [marker for marker in markers if "exit status" in marker]
+                status_position = max(last.rfind(marker) for marker in status_markers)
+                # The shell appends SHINU_TTY_READER_READY to the prompt line,
+                # so the log does not end with the bare "shinu$ " token.
+                # Require a prompt after this command's exit status.
+                prompt_position = last.find("shinu$ ", status_position + 1)
+                if prompt_position < 0:
                     last = wait_for_occurrences(
                         path, "shinu$ ", initial_shell_prompt_count + 1, timeout
                     )
