@@ -1203,7 +1203,7 @@ fn trace_wait_child_failure(
     crate::serial_write_raw(b" child_slot=");
     let Some(slot) = child_slot else {
         crate::serial_write_u64_raw(u64::MAX);
-        crate::serial_write_raw(b"\\r\\n");
+        crate::serial_write_raw(b"\r\n");
         return;
     };
     let child = &state.tasks[slot];
@@ -1220,7 +1220,7 @@ fn trace_wait_child_failure(
     crate::serial_write_u64_raw(child.completion_consumed as u64);
     crate::serial_write_raw(b" child_state=");
     crate::serial_write_u64_raw(child.state as u64);
-    crate::serial_write_raw(b"\\r\\n");
+    crate::serial_write_raw(b"\r\n");
 }
 
 #[cfg(not(feature = "smp-test-hooks"))]
@@ -1801,7 +1801,7 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                         );
                     }
                 }
-                crate::serial_write_raw(b"\\r\\n");
+                crate::serial_write_raw(b"\r\n");
             }
             if let Some(parent_id) = state.tasks[current].parent {
                 if parent_id.slot < state.task_count
@@ -6091,7 +6091,13 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 
             match child_slot {
                 None => {
-                    trace_wait_child_failure(b"initial-missing", process_id.as_raw(), current, None, state);
+                    trace_wait_child_failure(
+                        b"initial-missing",
+                        process_id.as_raw(),
+                        current,
+                        None,
+                        state,
+                    );
                     Err(WaitError::InvalidTaskId)
                 }
                 Some(slot) if slot == current => Err(WaitError::SelfWait),
@@ -6107,7 +6113,13 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
                         generation: child_generation,
                     };
                     if child_parent != Some(parent_id) || child_consumed {
-                        trace_wait_child_failure(b"initial-not-child", process_id.as_raw(), current, Some(slot), state);
+                        trace_wait_child_failure(
+                            b"initial-not-child",
+                            process_id.as_raw(),
+                            current,
+                            Some(slot),
+                            state,
+                        );
                         Err(WaitError::NotChild)
                     } else if child_state == TaskState::Terminated
                         && (!state.current_tasks.contains(&slot)
@@ -6177,7 +6189,13 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
             && state.tasks[child_id.slot].state != TaskState::Empty;
 
         if !child_is_valid {
-            trace_wait_child_failure(b"after-wake-invalid", process_id.as_raw(), current, Some(child_id.slot), state);
+            trace_wait_child_failure(
+                b"after-wake-invalid",
+                process_id.as_raw(),
+                current,
+                Some(child_id.slot),
+                state,
+            );
             state.tasks[current].waiting_for = None;
             unsafe {
                 asm!("sti", options(nostack));
@@ -6955,7 +6973,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
                 crate::serial_write_u64_raw(target.slot as u64);
                 crate::serial_write_raw(b" owner=");
                 crate::serial_write_u64_raw(owner as u64);
-                crate::serial_write_raw(b"\\r\\n");
+                crate::serial_write_raw(b"\r\n");
             }
             if owner != cpu {
                 let _ = crate::smp::send_reschedule_ipi(owner);
@@ -7046,7 +7064,7 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
         crate::serial_write_u64_raw(current as u64);
         crate::serial_write_raw(b" next=");
         crate::serial_write_u64_raw(next as u64);
-        crate::serial_write_raw(b"\\r\\n");
+        crate::serial_write_raw(b"\r\n");
     }
     state.tasks[next].state = TaskState::Running;
     state.runnable_sets[cpu] &= !(1u64 << next);
