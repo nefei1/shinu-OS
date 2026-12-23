@@ -923,7 +923,10 @@ fn handle_pointer(
         *selection = Some(TextSelection::new(position, position));
         *selecting = true;
         #[cfg(feature = "qemu-self-test")]
-        let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_PRESS_RECEIVED\\n");
+        let _ = write_all(
+            shinu_userland::STDERR,
+            b"SHINU_DESK03_SELECTION_PRESS_RECEIVED\\n",
+        );
     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 && *selecting {
         if let Some(active) = selection.as_mut() {
             active.extent = position;
@@ -934,7 +937,10 @@ fn handle_pointer(
         }
         #[cfg(feature = "qemu-self-test")]
         if *selecting {
-            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SELECTION_RELEASED\\n");
+            let _ = write_all(
+                shinu_userland::STDERR,
+                b"SHINU_DESK03_SELECTION_RELEASED\\n",
+            );
         }
         *selecting = false;
     }
