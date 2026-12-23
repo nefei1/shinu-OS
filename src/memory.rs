@@ -227,9 +227,8 @@ unsafe fn insert_free_page(
         return Err(PageFreeError::AlreadyFree);
     }
 
-    let (mut previous, mut current) = if !recent_node.is_null()
-        && (recent_node as usize) < node_address
-    {
+    let used_recent = !recent_node.is_null() && (recent_node as usize) < node_address;
+    let (mut previous, mut current) = if used_recent {
         (recent_node, unsafe { (*recent_node).next })
     } else {
         (null_mut(), *head)
@@ -253,7 +252,7 @@ unsafe fn insert_free_page(
         }
     }
     *recent = node;
-    Ok(!previous.is_null() && previous == recent_node)
+    Ok(used_recent)
 }
 
 fn take_reclaimed_pages_below(
@@ -667,11 +666,7 @@ mod free_page_list_tests {
 
         for index in 0..COUNT {
             let fast_path = unsafe {
-                insert_free_page(
-                    &mut head,
-                    &mut recent,
-                    &mut storage[index].node,
-                )
+                insert_free_page(&mut head, &mut recent, &mut storage[index].node)
             }
             .expect("unique frame insertion must succeed");
             assert_eq!(fast_path, index != 0);
@@ -693,11 +688,7 @@ mod free_page_list_tests {
 
         for index in [2usize, 0, 1, 3] {
             unsafe {
-                insert_free_page(
-                    &mut head,
-                    &mut recent,
-                    &mut storage[index].node,
-                )
+                insert_free_page(&mut head, &mut recent, &mut storage[index].node)
             }
             .expect("unique frame insertion must succeed");
         }
@@ -710,11 +701,7 @@ mod free_page_list_tests {
         assert!(current.is_null());
 
         let duplicate = unsafe {
-            insert_free_page(
-                &mut head,
-                &mut recent,
-                &mut storage[1].node,
-            )
+            insert_free_page(&mut head, &mut recent, &mut storage[1].node)
         };
         assert_eq!(duplicate, Err(PageFreeError::AlreadyFree));
     }
