@@ -302,7 +302,9 @@ fn send_focus_notifications_with_input_resync(
                     if let Ok(rect) = manager.rect(client.id) {
                         client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
                         client.pointer_y =
-                            snapshot.pointer_y.saturating_sub(rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32));
+                            snapshot.pointer_y.saturating_sub(rect.y.saturating_add(
+                                shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                            ));
                     }
                 }
             }
@@ -504,12 +506,18 @@ fn handle_message(
             let _ = shm_close(message.sequence);
             return false;
         }
-        if width > screen_width || height > screen_height {
+        let Some(outer_height) =
+            height.checked_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT)
+        else {
+            let _ = shm_close(message.sequence);
+            return false;
+        };
+        if width > screen_width || outer_height > screen_height {
             let _ = shm_close(message.sequence);
             return false;
         }
         let max_x = screen_width.saturating_sub(width).min(i32::MAX as u32) as i32;
-        let max_y = screen_height.saturating_sub(height).min(i32::MAX as u32) as i32;
+        let max_y = screen_height.saturating_sub(outer_height).min(i32::MAX as u32) as i32;
         let rect = WindowRect {
             x: x.clamp(0, max_x),
             y: y.clamp(0, max_y),
@@ -530,7 +538,22 @@ fn handle_message(
             let _ = shm_close(message.sequence);
             return false;
         }
-        let id = match manager.create_for_process(sender, rect, b"Application") {
+        // The terminal PID is selected before either client registers. If the
+        // demo wins the startup race, leave focus empty until the preferred
+        // terminal window exists instead of briefly focusing the demo. When a
+        // background client registers after that, insert it below the focused
+        // window so z-order remains consistent with the focus policy.
+        let focus_on_create = if preferred_focus_pid != 0 {
+            sender == preferred_focus_pid
+        } else {
+            manager.focused().is_none()
+        };
+        let create_result = if focus_on_create {
+            manager.create_for_process(sender, rect, b"Application")
+        } else {
+            manager.create_for_process_background(sender, rect, b"Application")
+        };
+        let id = match create_result {
             Ok(id) => id,
             Err(_) => {
                 let _ = shm_unmap(message.sequence);
@@ -538,14 +561,7 @@ fn handle_message(
                 return false;
             }
         };
-        // The terminal PID is selected before either client registers. If the
-        // demo wins the startup race, leave focus empty until the preferred
-        // terminal window exists instead of briefly focusing the demo.
-        let focus_changed = if preferred_focus_pid != 0 {
-            sender == preferred_focus_pid && manager.focus(id).is_ok()
-        } else {
-            manager.focused().is_none() && manager.focus(id).is_ok()
-        };
+        let focus_changed = focus_on_create && manager.focus(id).is_ok();
         clients[slot] = Some(ClientWindow {
             process_id: sender,
             id,
@@ -981,7 +997,10 @@ fn forward_pointer_event(
         return;
     };
     event.pointer_x = event.pointer_x.saturating_sub(rect.x);
-    event.pointer_y = event.pointer_y.saturating_sub(rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32));
+    event.pointer_y = event.pointer_y.saturating_sub(
+        rect.y
+            .saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32),
+    );
     let Some(slot) = client_index(clients, owner, id.raw()) else {
         return;
     };
@@ -1223,14 +1242,19 @@ fn run() -> i64 {
                         if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
                             if manager.focus(id).is_ok() {
                                 if let Ok(rect) = manager.rect(id) {
-                                    let title_bottom = rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32);
+                                    let title_bottom = rect.y.saturating_add(
+                                        shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                                    );
                                     let close_left =
                                         rect.x.saturating_add(rect.width as i32).saturating_sub(22);
                                     let resize_left =
                                         rect.x.saturating_add(rect.width as i32).saturating_sub(16);
                                     let resize_top = rect
                                         .y
-                                        .saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32)
+                                        .saturating_add(
+                                            shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT
+                                                as i32,
+                                        )
                                         .saturating_add(rect.height as i32)
                                         .saturating_sub(16);
                                     if event.pointer_y < title_bottom
@@ -1299,7 +1323,10 @@ fn run() -> i64 {
                             #[cfg(feature = "qemu-self-test")]
                             let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_HIT\n");
                             if let Ok(rect) = manager.rect(id) {
-                                if event.pointer_y >= rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32)
+                                if event.pointer_y
+                                    >= rect.y.saturating_add(
+                                        shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                                    )
                                     && manager.focus(id).is_ok()
                                 {
                                     pointer_capture = Some(id);
@@ -1338,7 +1365,9 @@ fn run() -> i64 {
                             let height = event
                                 .pointer_y
                                 .saturating_sub(origin_y)
-                                .saturating_sub(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32)
+                                .saturating_sub(
+                                    shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                                )
                                 .max(0) as u32;
                             let width = width.clamp(
                                 shinu_userland::window_abi::MIN_WINDOW_WIDTH,
@@ -1428,7 +1457,9 @@ fn run() -> i64 {
                                 let max_height = info
                                     .height
                                     .saturating_sub(rect.y.max(0) as u32)
-                                    .saturating_sub(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT);
+                                    .saturating_sub(
+                                        shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT,
+                                    );
                                 let _request_sent = send_resize_request(
                                     &mut clients,
                                     id,

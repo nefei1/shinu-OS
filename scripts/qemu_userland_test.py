@@ -717,9 +717,6 @@ def main() -> int:
             stream, fault_visible_path, width - 16, height - 16,
             (255, 0, 255), min(args.timeout, 5.0),
         )
-        # Release the faulting child only after its committed surface has
-        # reached scanout; this removes the fixed-delay race from the test.
-        press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
         wait_for_screen_pixel(

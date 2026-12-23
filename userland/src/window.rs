@@ -236,6 +236,60 @@ impl WindowManager {
         self.create_inner(owner_pid, rect, title)
     }
 
+    /// Creates a process-owned window immediately below the current focused
+    /// window. This is used for background clients that must not cover the
+    /// application selected for initial focus.
+    pub fn create_for_process_background(
+        &mut self,
+        owner_pid: u64,
+        rect: WindowRect,
+        title: &[u8],
+    ) -> Result<WindowId, i64> {
+        let id = self.create_for_process(owner_pid, rect, title)?;
+        let Some(focused) = self.focused else {
+            return Ok(id);
+        };
+        self.slot(focused)?;
+
+        let mut ordered = [(0usize, 0u64); window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut count = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.active && index != id.slot() {
+                ordered[count] = (index, slot.z_order);
+                count += 1;
+            }
+        }
+
+        // The session has at most four windows, so a bounded insertion sort
+        // keeps this operation allocation-free and deterministic.
+        for index in 1..count {
+            let item = ordered[index];
+            let mut cursor = index;
+            while cursor > 0 && ordered[cursor - 1].1 > item.1 {
+                ordered[cursor] = ordered[cursor - 1];
+                cursor -= 1;
+            }
+            ordered[cursor] = item;
+        }
+
+        let mut next_z_order = 1u64;
+        let mut focused_found = false;
+        for &(index, _) in &ordered[..count] {
+            if index == focused.slot() {
+                self.slots[id.slot()].z_order = next_z_order;
+                next_z_order += 1;
+                focused_found = true;
+            }
+            self.slots[index].z_order = next_z_order;
+            next_z_order += 1;
+        }
+        if !focused_found {
+            return Err(-5);
+        }
+        self.next_z_order = next_z_order;
+        Ok(id)
+    }
+
     fn create_inner(
         &mut self,
         owner_pid: u64,
@@ -1015,6 +1069,38 @@ mod tests {
         assert_eq!(manager.cycle_focus(), Some(first));
         manager.set_visible(second, false).unwrap();
         assert_eq!(manager.cycle_focus(), Some(third));
+    }
+
+    #[test]
+    fn background_client_stays_below_the_initially_focused_window() {
+        let mut manager = WindowManager::new();
+        let terminal = manager
+            .create_for_process(100, rect(80, 72, 800, 480), b"Terminal")
+            .unwrap();
+        manager.focus(terminal).unwrap();
+
+        let demo = manager
+            .create_for_process_background(101, rect(440, 418, 360, 200), b"Demo")
+            .unwrap();
+        let terminal_frame = alloc::vec![0x001C_1E22; 800 * 480];
+        let demo_frame = alloc::vec![0x0010_1113; 360 * 200];
+        manager.present(terminal, 1, &terminal_frame).unwrap();
+        manager.present(demo, 1, &demo_frame).unwrap();
+
+        let mut output = Canvas::new(960, 640, 960 * 640 * 4).unwrap();
+        manager.composite(&mut output);
+        assert_eq!(manager.hit_test(700, 570), Some(terminal));
+        assert_eq!(output.pixel(700, 570), Some(0x001C_1E22));
+
+        assert_eq!(manager.cycle_focus(), Some(demo));
+        manager.composite(&mut output);
+        assert_eq!(manager.hit_test(700, 570), Some(demo));
+        assert_eq!(output.pixel(700, 570), Some(0x0010_1113));
+
+        assert_eq!(manager.cycle_focus(), Some(terminal));
+        manager.composite(&mut output);
+        assert_eq!(manager.hit_test(700, 570), Some(terminal));
+        assert_eq!(output.pixel(700, 570), Some(0x001C_1E22));
     }
 
     #[test]

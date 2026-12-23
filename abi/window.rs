@@ -176,7 +176,9 @@ impl WindowRect {
         let Some(client_bottom) = self.y.checked_add(self.height as i32) else {
             return false;
         };
-        client_bottom.checked_add(WINDOW_TITLEBAR_HEIGHT as i32).is_some()
+        client_bottom
+            .checked_add(WINDOW_TITLEBAR_HEIGHT as i32)
+            .is_some()
     }
 
     /// Desktop-space bounds including the title bar and client area.
@@ -361,11 +363,17 @@ mod tests {
         assert!(!valid.contains(650, 500));
         assert_eq!(
             valid.outer_rect(),
-            Some(WindowRect { height: 480 + WINDOW_TITLEBAR_HEIGHT, ..valid })
+            Some(WindowRect {
+                height: 480 + WINDOW_TITLEBAR_HEIGHT,
+                ..valid
+            })
         );
         assert_eq!(
             valid.client_rect(),
-            Some(WindowRect { y: 20 + WINDOW_TITLEBAR_HEIGHT as i32, ..valid })
+            Some(WindowRect {
+                y: 20 + WINDOW_TITLEBAR_HEIGHT as i32,
+                ..valid
+            })
         );
         assert!(valid.contains_window(10, 20));
         assert!(valid.contains_window(10, 20 + 480 + WINDOW_TITLEBAR_HEIGHT as i32 - 1));

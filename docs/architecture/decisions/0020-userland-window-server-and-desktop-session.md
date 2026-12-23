@@ -30,7 +30,7 @@ Revocation is part of process-context teardown and occurs before ownership trans
 
 ### Window and application model
 
-The initial session supports at most four application windows and one top-level window per application process. Window IDs are generation-tagged and session-local. Each record includes live owner identity, bounded UTF-8 title, checked outer/client geometry, minimum size, visibility, z-order, focus, shared pixel-buffer registration, and accepted frame sequence.
+The initial session supports at most four application windows and one top-level window per application process. Window IDs are generation-tagged and session-local. Each record includes live owner identity, bounded UTF-8 title, checked outer/client geometry, minimum size, visibility, z-order, focus, shared pixel-buffer registration, and accepted frame sequence. A client created without taking focus is inserted immediately below the currently focused window; focusing an existing window raises it to the top. This keeps initial-focus policy and visible stacking consistent even when application registration order differs from process launch order.
 
 Pixel storage is capped at 256 MiB per window and 1 GiB per session, while the initial window count remains four. Creation and resize are transactional: validate and reserve replacement resources before publishing them. Failure preserves the existing window/frame. Stale generations, foreign senders, malformed requests, and quota violations fail closed.
 
