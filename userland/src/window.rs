@@ -178,9 +178,15 @@ impl WindowManager {
 
     fn invalidate_title(&mut self, rect: WindowRect) {
         self.invalidate(WindowRect {
-            height: rect.height.min(22),
+            height: rect.height.min(window_abi::WINDOW_TITLEBAR_HEIGHT),
             ..rect
         });
+    }
+
+    fn invalidate_window(&mut self, rect: WindowRect) {
+        if let Some(outer) = rect.outer_rect() {
+            self.invalidate(outer);
+        }
     }
 
     fn slot(&self, id: WindowId) -> Result<&WindowSlot, i64> {
@@ -269,7 +275,7 @@ impl WindowManager {
         slot.frame_sequence = 0;
         slot.z_order = z_order;
         self.committed_bytes += bytes;
-        self.invalidate(rect);
+        self.invalidate_window(rect);
         Ok(WindowId::new(index as u32, generation).ok_or(-5i64)?)
     }
 
@@ -343,7 +349,7 @@ impl WindowManager {
         let remaining_bytes = self.committed_bytes.checked_sub(bytes).ok_or(-5i64)?;
         let was_focused = self.focused == Some(id);
         self.slots[id.slot()].clear();
-        self.invalidate(old_rect);
+        self.invalidate_window(old_rect);
         self.committed_bytes = remaining_bytes;
         if was_focused {
             self.focused = None;
@@ -392,8 +398,8 @@ impl WindowManager {
         slot.rect = rect;
         slot.frame_sequence = next_sequence;
         self.committed_bytes = base + new_bytes;
-        self.invalidate(old_rect);
-        self.invalidate(rect);
+        self.invalidate_window(old_rect);
+        self.invalidate_window(rect);
         Ok(())
     }
 
@@ -404,8 +410,8 @@ impl WindowManager {
             return Err(-22);
         }
         self.slot_mut(id)?.rect = rect;
-        self.invalidate(old);
-        self.invalidate(rect);
+        self.invalidate_window(old);
+        self.invalidate_window(rect);
         Ok(())
     }
 
@@ -421,10 +427,15 @@ impl WindowManager {
         screen_height: u32,
     ) -> Result<(WindowRect, WindowRect), i64> {
         let slot = self.slot(id)?;
+        let outer_height = slot
+            .rect
+            .height
+            .checked_add(window_abi::WINDOW_TITLEBAR_HEIGHT)
+            .ok_or(-22i64)?;
         if screen_width == 0
             || screen_height == 0
             || slot.rect.width > screen_width
-            || slot.rect.height > screen_height
+            || outer_height > screen_height
             || screen_width > i32::MAX as u32
             || screen_height > i32::MAX as u32
         {
@@ -432,15 +443,15 @@ impl WindowManager {
         }
         let old = slot.rect;
         let max_x = (screen_width - old.width) as i32;
-        let max_y = (screen_height - old.height) as i32;
+        let max_y = (screen_height - outer_height) as i32;
         let new = WindowRect {
             x: requested_x.clamp(0, max_x),
             y: requested_y.clamp(0, max_y),
             ..old
         };
         self.slot_mut(id)?.rect = new;
-        self.invalidate(old);
-        self.invalidate(new);
+        self.invalidate_window(old);
+        self.invalidate_window(new);
         Ok((old, new))
     }
 
@@ -454,8 +465,11 @@ impl WindowManager {
         screen_width: u32,
         screen_height: u32,
     ) -> Result<(WindowRect, WindowRect), i64> {
+        let minimum_outer_height = window_abi::MIN_WINDOW_HEIGHT
+            .checked_add(window_abi::WINDOW_TITLEBAR_HEIGHT)
+            .ok_or(-22i64)?;
         if screen_width < window_abi::MIN_WINDOW_WIDTH
-            || screen_height < window_abi::MIN_WINDOW_HEIGHT
+            || screen_height < minimum_outer_height
             || screen_width > i32::MAX as u32
             || screen_height > i32::MAX as u32
             || requested_width == 0
@@ -465,9 +479,11 @@ impl WindowManager {
         }
         let old = self.slot(id)?.rect;
         let width = requested_width.clamp(window_abi::MIN_WINDOW_WIDTH, screen_width);
-        let height = requested_height.clamp(window_abi::MIN_WINDOW_HEIGHT, screen_height);
+        let max_client_height = screen_height - window_abi::WINDOW_TITLEBAR_HEIGHT;
+        let height = requested_height.clamp(window_abi::MIN_WINDOW_HEIGHT, max_client_height);
+        let outer_height = height + window_abi::WINDOW_TITLEBAR_HEIGHT;
         let x = old.x.clamp(0, (screen_width - width) as i32);
-        let y = old.y.clamp(0, (screen_height - height) as i32);
+        let y = old.y.clamp(0, (screen_height - outer_height) as i32);
         let new = WindowRect {
             x,
             y,
@@ -500,7 +516,7 @@ impl WindowManager {
         let revoke_focus = !visible && self.focused == Some(id);
         let rect = self.slot(id)?.rect;
         self.slot_mut(id)?.visible = visible;
-        self.invalidate(rect);
+        self.invalidate_window(rect);
         if revoke_focus {
             self.slots[id.slot()].focused = false;
             self.focused = None;
@@ -597,6 +613,7 @@ impl WindowManager {
             return Err(-22);
         }
         let rect = slot.rect;
+        let client_rect = rect.client_rect().ok_or(-22i64)?;
         let stride = slot.rect.width as usize;
         let x = x as usize;
         let y = y as usize;
@@ -608,8 +625,8 @@ impl WindowManager {
         }
         slot.frame_sequence = sequence;
         let damage_rect = WindowRect {
-            x: i32::try_from(rect.x as i64 + x as i64).map_err(|_| -22i64)?,
-            y: i32::try_from(rect.y as i64 + y as i64).map_err(|_| -22i64)?,
+            x: i32::try_from(client_rect.x as i64 + x as i64).map_err(|_| -22i64)?,
+            y: i32::try_from(client_rect.y as i64 + y as i64).map_err(|_| -22i64)?,
             width: width as u32,
             height: height as u32,
         };
@@ -625,7 +642,7 @@ impl WindowManager {
     pub fn hit_test(&self, x: i32, y: i32) -> Option<WindowId> {
         let mut candidate: Option<(u64, WindowId)> = None;
         for (index, slot) in self.slots.iter().enumerate() {
-            if !slot.active || !slot.visible || !slot.rect.contains(x, y) {
+            if !slot.active || !slot.visible || !slot.rect.contains_window(x, y) {
                 continue;
             }
             let id = WindowId::new(index as u32, slot.generation)?;
@@ -690,34 +707,41 @@ impl WindowManager {
             };
             drawn[index] = true;
             let slot = &self.slots[index];
-            let Some(window_damage) = intersect_rect(slot.rect, clipped) else {
+            let Some(outer_rect) = slot.rect.outer_rect() else {
                 continue;
             };
-            let source_x = (window_damage.x as i64 - slot.rect.x as i64) as usize;
-            let source_y = (window_damage.y as i64 - slot.rect.y as i64) as usize;
-            let destination_x = window_damage.x.saturating_sub(origin_x);
-            let destination_y = window_damage.y.saturating_sub(origin_y);
-            for row in 0..window_damage.height as usize {
-                let source_start = (source_y + row) * slot.rect.width as usize + source_x;
-                let source_end = source_start + window_damage.width as usize;
-                let Some(pixels) = slot.pixels.get(source_start..source_end) else {
-                    continue;
-                };
-                for (column, color) in pixels.iter().enumerate() {
-                    output.put_pixel(
-                        destination_x.saturating_add(column as i32),
-                        destination_y.saturating_add(row as i32),
-                        *color,
-                    );
+            if intersect_rect(outer_rect, clipped).is_none() {
+                continue;
+            }
+            if let Some(client_rect) = slot.rect.client_rect() {
+                if let Some(window_damage) = intersect_rect(client_rect, clipped) {
+                    let source_x = (window_damage.x as i64 - client_rect.x as i64) as usize;
+                    let source_y = (window_damage.y as i64 - client_rect.y as i64) as usize;
+                    let destination_x = window_damage.x.saturating_sub(origin_x);
+                    let destination_y = window_damage.y.saturating_sub(origin_y);
+                    for row in 0..window_damage.height as usize {
+                        let source_start = (source_y + row) * slot.rect.width as usize + source_x;
+                        let source_end = source_start + window_damage.width as usize;
+                        let Some(pixels) = slot.pixels.get(source_start..source_end) else {
+                            continue;
+                        };
+                        for (column, color) in pixels.iter().enumerate() {
+                            output.put_pixel(
+                                destination_x.saturating_add(column as i32),
+                                destination_y.saturating_add(row as i32),
+                                *color,
+                            );
+                        }
+                    }
                 }
             }
 
-            // Decorations are overlaid after client pixels and obey the same
-            // active clip; a tiny damage update never redraws a full titlebar.
-            let x = slot.rect.x.saturating_sub(origin_x);
-            let y = slot.rect.y.saturating_sub(origin_y);
-            let width = slot.rect.width;
-            let height = slot.rect.height;
+            // Client pixels begin below the server-owned title bar. The same
+            // outer bounds drive damage, hit testing, borders, and movement.
+            let x = outer_rect.x.saturating_sub(origin_x);
+            let y = outer_rect.y.saturating_sub(origin_y);
+            let width = outer_rect.width;
+            let height = outer_rect.height;
             let title_color = if slot.focused {
                 ACTIVE_TITLE
             } else {
@@ -733,7 +757,7 @@ impl WindowManager {
             } else {
                 INACTIVE_TITLE_TEXT
             };
-            output.fill_rect(x, y, width, 22, title_color);
+            output.fill_rect(x, y, width, window_abi::WINDOW_TITLEBAR_HEIGHT, title_color);
             output.fill_rect(x, y, width, 2, border_color);
             output.fill_rect(x, y, 2, height, border_color);
             output.fill_rect(
