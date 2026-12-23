@@ -1536,7 +1536,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_COPY_OK", "SHINU_DESK03_CLIPBOARD_SET_OK"), interactive_timeout)
         press_key(stream, "esc")
         type_text(stream, "echo ")
-        press_keys(stream, ["ctrl", "shift", "v"])
+        press_keys(stream, ["ctrl", "v"])
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_PASTE_OK",), interactive_timeout)
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK",), interactive_timeout)

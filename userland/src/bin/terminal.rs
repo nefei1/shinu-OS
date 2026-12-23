@@ -2215,7 +2215,7 @@ fn run(server_pid: u64) -> i64 {
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
-                            && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                            && event.modifiers & INPUT_MODIFIER_SHIFT == 0
                             && key == InputKeyCode::V
                         {
                             if let Ok(text) = request_clipboard(
