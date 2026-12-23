@@ -1168,13 +1168,29 @@ fn close_terminated_user_io(state: &mut SchedulerState, slot: usize) {
     state.tasks[slot].terminated_cleanup_done = true;
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn trace_resource_release(stage: &[u8], process_id: u64, slot: usize) {
+    crate::serial_write_raw(b"SHINU_REAP_TRACE stage=");
+    crate::serial_write_raw(stage);
+    crate::serial_write_raw(b" pid=");
+    crate::serial_write_u64_raw(process_id);
+    crate::serial_write_raw(b" slot=");
+    crate::serial_write_u64_raw(slot as u64);
+    crate::serial_write_raw(b"\r\n");
+}
+
+#[cfg(not(feature = "smp-test-hooks"))]
+fn trace_resource_release(_: &[u8], _: u64, _: usize) {}
+
 fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
     let process_id = state.tasks[slot].process_id;
+    trace_resource_release(b"begin", process_id, slot);
     if process_id != 0 {
         // Release a terminated child's abandoned TTY read before restoring
         // parent focus. Otherwise the first key typed at the returned prompt
         // can arrive while the dead child's reader gate is still held.
         crate::tty::release_reader_for_process(process_id);
+        trace_resource_release(b"after-tty-release", process_id, slot);
         let parent_process_id = state.tasks[slot].parent.and_then(|parent_id| {
             if parent_id.slot >= state.task_count {
                 return None;
@@ -1187,16 +1203,21 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
             .then_some(parent.process_id)
         });
         crate::input::process_exited(process_id, parent_process_id);
+        trace_resource_release(b"after-input-exit", process_id, slot);
     }
     if let Some(owner) = ProcessId::from_raw(process_id) {
         crate::display::cleanup_process(owner);
     }
+    trace_resource_release(b"after-display-cleanup", process_id, slot);
     close_terminated_user_io(state, slot);
+    trace_resource_release(b"after-io-close", process_id, slot);
     if !vfs::cleanup_temporary_files_for_process(state.tasks[slot].process_id) {
+        trace_resource_release(b"vfs-cleanup-pending", process_id, slot);
         state.tasks[slot].completion_consumed = true;
         REAP_PENDING.store(true, Ordering::Release);
         return false;
     }
+    trace_resource_release(b"after-vfs-cleanup", process_id, slot);
     // wait() can consume a cancelled child's completion before the deferred
     // reaper runs. Release its abandoned canonical-TTY read before clearing
     // the PID below, otherwise the reader gate would retain an unreachable owner.
@@ -1228,10 +1249,13 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
         let task = &mut state.tasks[slot];
         // Drop the address space before releasing private frames. No stale PTE
         // can retain access when the final physical frame is returned.
+        trace_resource_release(b"before-address-space-drop", process_id, slot);
         drop(task.address_space.take());
+        trace_resource_release(b"after-address-space-drop", process_id, slot);
         for page in &mut task.user_pages {
             drop(page.take());
         }
+        trace_resource_release(b"after-user-pages", process_id, slot);
 
         if private_accounting_valid {
             for page in &mut task.user_heap_page_owners {
@@ -1305,6 +1329,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
                 .iter()
                 .any(|descriptor| descriptor.state == MappingState::Quarantined)
             || !private_accounting_valid;
+        trace_resource_release(b"after-private-page-release", process_id, slot);
 
         if task.user_heap_page_count == 0 {
             task.user_heap_page_owners = Vec::new();
@@ -1338,9 +1363,11 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
         state.dynamic_user_pages -= released_heap_pages + released_mapping_pages;
     }
 
+    trace_resource_release(b"before-shared-handle-release", process_id, slot);
     for handle in handles.into_iter().flatten() {
         release_shared_handle_reference(state, handle);
     }
+    trace_resource_release(b"complete", process_id, slot);
     true
 }
 
@@ -6150,7 +6177,9 @@ pub fn wait_for_child(process_id: ProcessId) -> Result<i64, WaitError> {
 /// Completion is consumed immediately; resource reclamation remains deferred
 /// until the child is no longer current on any CPU.
 pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitError> {
+    trace_resource_release(b"wait-enter", process_id.as_raw(), usize::MAX);
     let _kernel_lock = crate::kernel_lock::acquire_if_needed().unwrap_or_else(|_| crate::halt());
+    trace_resource_release(b"wait-lock-acquired", process_id.as_raw(), usize::MAX);
     if interrupts_are_disabled() {
         return Err(WaitError::InterruptsDisabled);
     }
@@ -6189,6 +6218,7 @@ pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitErro
                         match child.exit_code {
                             None => Err(WaitError::MissingExitCode),
                             Some(exit_code) => {
+                                trace_resource_release(b"wait-child-terminated", process_id.as_raw(), slot);
                                 let owner_cpu = child.owner_cpu;
                                 if crate::smp::cpu_failed(owner_cpu)
                                     || state.current_tasks.contains(&slot)
@@ -6196,7 +6226,9 @@ pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitErro
                                     state.tasks[slot].completion_consumed = true;
                                     REAP_PENDING.store(true, Ordering::Release);
                                 } else {
+                                    trace_resource_release(b"wait-before-release", process_id.as_raw(), slot);
                                     let _ = release_user_resources(state, slot);
+                                    trace_resource_release(b"wait-after-release", process_id.as_raw(), slot);
                                 }
                                 Ok(Some(exit_code))
                             }
