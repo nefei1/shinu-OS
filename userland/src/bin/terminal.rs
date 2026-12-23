@@ -1809,6 +1809,22 @@ fn run(server_pid: u64) -> i64 {
                                 shinu_userland::STDERR,
                                 b"SHINU_CLIPBOARD_C_KEY_EVENT\\n",
                             );
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                if event.modifiers & INPUT_MODIFIER_CONTROL != 0 {
+                                    b"SHINU_CLIPBOARD_C_CONTROL_HELD\\n"
+                                } else {
+                                    b"SHINU_CLIPBOARD_C_CONTROL_MISSING\\n"
+                                },
+                            );
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                if event.modifiers & INPUT_MODIFIER_SHIFT != 0 {
+                                    b"SHINU_CLIPBOARD_C_SHIFT_HELD\\n"
+                                } else {
+                                    b"SHINU_CLIPBOARD_C_SHIFT_MISSING\\n"
+                                },
+                            );
                             if event.modifiers & INPUT_MODIFIER_CONTROL != 0
                                 && event.modifiers & INPUT_MODIFIER_SHIFT != 0
                             {

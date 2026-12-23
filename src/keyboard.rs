@@ -634,6 +634,29 @@ mod tests {
     }
 
     #[test]
+    fn control_shift_chord_modifiers_are_captured_on_target_key() {
+        let mut parser = KeyboardParser::new();
+        let control = parser.feed(0x1D).unwrap();
+        assert_eq!(control.code, KeyCode::LeftControl);
+        assert!(control.modifiers.contains(Modifiers::CONTROL));
+
+        let shift = parser.feed(0x2A).unwrap();
+        assert_eq!(shift.code, KeyCode::LeftShift);
+        assert!(shift.modifiers.contains(Modifiers::CONTROL));
+        assert!(shift.modifiers.contains(Modifiers::SHIFT));
+
+        let target = parser.feed(0x2E).unwrap();
+        assert_eq!(target.code, KeyCode::C);
+        assert!(target.modifiers.contains(Modifiers::CONTROL));
+        assert!(target.modifiers.contains(Modifiers::SHIFT));
+
+        parser.feed(0xAE);
+        parser.feed(0xAA);
+        let control_release = parser.feed(0x9D).unwrap();
+        assert_eq!(control_release.modifiers.0, 0);
+    }
+
+    #[test]
     fn transport_error_clears_partial_extended_sequence() {
         let mut parser = KeyboardParser::new();
         parser.feed(0xE0);
