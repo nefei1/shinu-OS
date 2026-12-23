@@ -3612,12 +3612,23 @@ fn display_fault_child(parent_pid: u64) -> i64 {
     };
     surface.canvas_mut().clear(0x00FF_00FF);
     if let Err(error) = surface.present() { return error; }
+    if shinu_userland::ipc_allow(parent_pid) != 0 { return 288; }
     if !process_supervision_notify_parent(parent_pid, b"F") { return 289; }
-    // Keep the committed surface available while QMP polls for the actual
-    // framebuffer pixel. This test hold is separate from the observed scanout
-    // assertion and does not depend on terminal stdin or process focus.
-    if shinu_userland::sleep_millis(1_500) != 0 { return 290; }
-    // Deliberately fault this ring-3 task after its surface is committed. The
+
+    // Keep the surface committed until the parent confirms that the host-side
+    // QMP framebuffer assertion has observed it. This is a real test barrier,
+    // not a timing guess: the host releases the child only after the magenta
+    // pixel is present in scanout.
+    let mut release = [0u8; 1];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 1
+        || sender != parent_pid
+        || release[0] != b"G"
+    {
+        return 290;
+    }
+
+    // Deliberately fault this ring-3 task after its surface was visible. The
     // kernel must reclaim the surface without relying on Rust Drop.
     unsafe {
         let _ = core::ptr::read_volatile(0x0000_7FFF_FFFF_F000usize as *const u8);
@@ -3923,6 +3934,18 @@ fn display_self_test() -> i64 {
         return 292;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_VISIBLE\n");
+
+    // QMP returns a newline only after the host has verified the framebuffer
+    // pixel. Relay that acknowledgement to the child before allowing the
+    // deliberate fault to proceed.
+    let mut release = [0u8; 1];
+    if shinu_userland::read(0, &mut release) != 1
+        || shinu_userland::ipc_send(child as u64, b"G") != 1
+    {
+        return 293;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_RELEASE_SENT\n");
+
     let mut fault_status = 0i64;
     if shinu_userland::wait(child as u64, &mut fault_status) != 0 || fault_status >= 0 {
         return 295;
