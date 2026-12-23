@@ -43,6 +43,22 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
 
 
 
+def wait_for_any_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
+    if not markers:
+        raise ValueError("at least one marker is required")
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        if any(marker in last for marker in markers):
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(f"serial log did not contain any of {markers!r}; last output:\n{last}")
+
+
 def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) -> str:
     deadline = time.monotonic() + timeout
     last = ""
@@ -1498,7 +1514,7 @@ def main() -> int:
         type_text(stream, "echo desk03_clipboard_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SOURCE_READY",), interactive_timeout)
-        wait_for_log(
+        wait_for_any_log(
             args.log,
             (
                 "SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",

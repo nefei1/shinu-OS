@@ -8,7 +8,33 @@ import unittest
 from pathlib import Path
 
 from qemu_wait_for_markers import run_until_markers
-from qemu_userland_test import normalize_qmp_key, read_qmp_greeting
+from qemu_userland_test import (
+    normalize_qmp_key,
+    read_qmp_greeting,
+    wait_for_any_log,
+)
+
+
+class QemuLogWaitTests(unittest.TestCase):
+    def test_wait_for_any_log_accepts_each_alternative(self) -> None:
+        markers = (
+            "SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",
+            "SHINU_DESK03_CLIPBOARD_TEXT_POSITION_NOT_FOUND",
+        )
+        for marker in markers:
+            with self.subTest(marker=marker):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "serial.log"
+                    path.write_text(f"serial output {marker}\\n")
+                    result = wait_for_any_log(path, markers, 0.1)
+                    self.assertIn(marker, result)
+
+    def test_wait_for_any_log_times_out_without_an_alternative(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial.log"
+            path.write_text("serial output without either marker")
+            with self.assertRaisesRegex(TimeoutError, "did not contain any"):
+                wait_for_any_log(path, ("POSITION=", "POSITION_NOT_FOUND"), 0.01)
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
