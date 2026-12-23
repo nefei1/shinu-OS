@@ -188,6 +188,14 @@ def assert_screen_pixel(path: Path, x: int, y: int, expected: tuple[int, int, in
         )
 
 
+def screen_pixel(path: Path, x: int, y: int) -> tuple[int, int, int]:
+    width, height, pixels = ppm_image(path)
+    if not (0 <= x < width and 0 <= y < height):
+        raise RuntimeError(f"screen sample ({x}, {y}) is outside {width}x{height}")
+    offset = (y * width + x) * 3
+    return tuple(pixels[offset:offset + 3])
+
+
 def capture_screen(stream, path: Path) -> tuple[int, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
     qmp_command(stream, "screendump", {"filename": str(path.resolve())})
@@ -1605,40 +1613,133 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_PREVIEW_OK",), interactive_timeout)
         time.sleep(0.1)
         paste_preview_screen = args.log.with_name("desk03-multiline-paste-preview.ppm")
-        capture_screen(stream, paste_preview_screen)
-        assert_screen_pixel(paste_preview_screen, 100, 510, (255, 252, 245))
+        # The terminal emits the model-ready marker before its asynchronous
+        # PRESENT is composed by the desktop server. Wait for the actual
+        # framebuffer pixel rather than sampling whichever frame arrived first.
+        wait_for_screen_pixel(
+            stream,
+            paste_preview_screen,
+            100,
+            510,
+            (255, 252, 245),
+            min(interactive_timeout, 5.0),
+        )
         press_key(stream, "esc")
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), interactive_timeout)
-        # The demo window begins at (440, 560); click inside its title bar,
-        # then move it up and left while holding the button.
-        move_pointer_to(466, 566)
+        # The terminal is the foreground window, so it initially covers the
+        # demo title bar. Raise the demo through its exposed client area before
+        # grabbing the now-visible title bar. The exposed strip remains available
+        # at the bottom of the display after decorated-window clamping.
+        reveal_demo_x = 760
+        reveal_demo_y = screen_height - 20
+        drag_start_x = 700
+        drag_start_y = demo_top + 6
+        drag_end_x = 400
+        drag_end_y = 216
+
+        # Preserve the terminal pixel underneath the old cursor position. After
+        # the drag, that region must be restored exactly, not left with a cursor
+        # or stale window pixels.
+        move_pointer_to(screen_width - 16, screen_height - 16)
+        pointer_baseline_screen = args.log.with_name("desk03-pointer-baseline.ppm")
+        capture_screen(stream, pointer_baseline_screen)
+        pointer_underlay = screen_pixel(
+            pointer_baseline_screen, drag_start_x, drag_start_y
+        )
+
+        demo_focus_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_DEMO_FOCUS_OK"
+        )
+        move_pointer_to(reveal_demo_x, reveal_demo_y)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        )
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1,
+            interactive_timeout,
+        )
+        activated_demo_screen = args.log.with_name("desk03-demo-raised-for-drag.ppm")
+        wait_for_screen_pixel(
+            stream,
+            activated_demo_screen,
+            700,
+            stacking_sample_y,
+            (230, 181, 102),
+            min(interactive_timeout, 5.0),
+        )
+
+        # The raise exposes the complete title bar. Move to a safe point away
+        # from its close control, wait until the software cursor is visible,
+        # then drag the window to a new desktop position.
+        move_pointer_to(drag_start_x, drag_start_y)
+        drag_start_screen = args.log.with_name("desk03-drag-start.ppm")
+        wait_for_screen_pixel(
+            stream,
+            drag_start_screen,
+            drag_start_x,
+            drag_start_y,
+            (255, 255, 255),
+            min(interactive_timeout, 5.0),
+        )
         qmp_command(
             stream,
             "input-send-event",
             {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
         )
         time.sleep(0.1)
-        move_pointer_to(166, 216)
+        move_pointer_to(drag_end_x, drag_end_y)
         qmp_command(
             stream,
             "input-send-event",
             {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
         )
-        time.sleep(0.2)
+
         moved_demo_screen = args.log.with_name("desk03-moved-demo.ppm")
-        capture_screen(stream, moved_demo_screen)
-        assert_screen_pixel(moved_demo_screen, 480, 220, (230, 181, 102))
-        # The old demo title bar and old cursor position must be fully erased.
-        assert_screen_pixel(moved_demo_screen, 700, 570, (16, 17, 19))
-        assert_screen_pixel(moved_demo_screen, 466, 566, (16, 17, 19))
-        # The cursor is redrawn at its new position above the moved window.
-        assert_screen_pixel(moved_demo_screen, 166, 216, (255, 255, 255))
+        moved_demo_left = 440 + drag_end_x - drag_start_x
+        moved_demo_top = demo_top + drag_end_y - drag_start_y
+        moved_demo_sample_x = moved_demo_left + 340
+        moved_demo_sample_y = moved_demo_top + 10
+        wait_for_screen_pixel(
+            stream,
+            moved_demo_screen,
+            moved_demo_sample_x,
+            moved_demo_sample_y,
+            (230, 181, 102),
+            min(interactive_timeout, 5.0),
+        )
+
+        # The old window client area is now back to the desktop background.
+        # The old cursor position is restored to the exact terminal pixel that
+        # was present before the drag, while the cursor is drawn at its new site.
+        assert_screen_pixel(
+            moved_demo_screen, 700, screen_height - 40, (16, 17, 19)
+        )
+        restored_pointer_pixel = screen_pixel(
+            moved_demo_screen, drag_start_x, drag_start_y
+        )
+        if restored_pointer_pixel != pointer_underlay:
+            raise RuntimeError(
+                "old cursor position was not restored: "
+                f"was {pointer_underlay}, now {restored_pointer_pixel}"
+            )
+        assert_screen_pixel(
+            moved_demo_screen, drag_end_x, drag_end_y, (255, 255, 255)
+        )
         press_keys(stream, ["alt", "tab"])
         wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 3, interactive_timeout)
         stacked_screen = args.log.with_name("desk03-stacked.ppm")
-        capture_screen(stream, stacked_screen)
+        wait_for_screen_pixel(
+            stream, stacked_screen, moved_demo_sample_x, moved_demo_sample_y,
+            (28, 30, 34), min(interactive_timeout, 5.0),
+        )
         assert_screen_pixel(stacked_screen, 200, 80, (230, 181, 102))
-        assert_screen_pixel(stacked_screen, 480, 220, (28, 30, 34))
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), interactive_timeout)
