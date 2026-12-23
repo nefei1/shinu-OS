@@ -55,13 +55,15 @@ class QemuWaitForMarkersTests(unittest.TestCase):
 class QemuQmpGreetingTests(unittest.TestCase):
     def test_skips_startup_events_before_greeting(self) -> None:
         stream = io.BytesIO(
-            b'{"timestamp":{"seconds":1},"event":"RESUME"}\\r\\n'
-            b'{"QMP":{"version":{},"capabilities":[]}}\\r\\n'
+            b'{"timestamp":{"seconds":1},"event":"RESUME"}'
+            + bytes([10])
+            + b'{"QMP":{"version":{},"capabilities":[]}}'
+            + bytes([10])
         )
         self.assertIn("QMP", read_qmp_greeting(stream))
 
     def test_rejects_non_event_message_before_greeting(self) -> None:
-        stream = io.BytesIO(b'{"return":{}}\\r\\n')
+        stream = io.BytesIO(b'{"return":{}}' + bytes([10]))
         with self.assertRaisesRegex(RuntimeError, "unexpected QMP greeting"):
             read_qmp_greeting(stream)
 

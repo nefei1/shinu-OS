@@ -142,6 +142,8 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
         pending[index] = true;
     }
     let mut remaining = process_ids.len();
+    let mut reaped_count = 0usize;
+    let mut wait_any_calls = 0usize;
     for _ in 0..5_000 {
         let mut progress = false;
         for (index, process_id) in process_ids.iter().enumerate() {
@@ -158,7 +160,11 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
                 }
                 pending[index] = false;
                 remaining -= 1;
+                reaped_count += 1;
                 progress = true;
+                if reaped_count % 8 == 0 || remaining == 0 {
+                    write_debug_i64(b"capacity: children reaped=", reaped_count as i64);
+                }
             } else if result != -11 {
                 write_debug_i64(b"capacity: child pid=", *process_id as i64);
                 write_debug_i64(b"capacity: wait result=", result);
@@ -169,7 +175,14 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
             return true;
         }
         if !progress {
+            wait_any_calls += 1;
+            if wait_any_calls <= 4 {
+                write_debug_i64(b"capacity: wait-any call=", wait_any_calls as i64);
+            }
             let ready = wait_any(WAIT_ANY_CHILD, None);
+            if wait_any_calls <= 4 {
+                write_debug_i64(b"capacity: wait-any ready=", ready);
+            }
             if ready < 0 || (ready as u64 & WAIT_ANY_CHILD) == 0 {
                 write_debug_i64(b"capacity: wait-any result=", ready);
                 return false;
