@@ -224,21 +224,18 @@ def send_key_event(stream, key: str, down: bool) -> None:
     )
 
 
-def press_keys(stream, keys: list[str]) -> None:
-    # Keep key-down and key-up in separate QMP requests. Sending both in one
-    # batch can collapse a short press before the emulated PS/2 controller
-    # raises the keyboard IRQ, especially while the guest is in HLT. For
-    # chords, also separate each transition so the guest observes modifiers
-    # before the key they modify (and releases the key before the modifier).
+def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
+    # QMP acknowledging input-send-event only confirms that QEMU accepted the
+    # event; it does not mean the guest has serviced the PS/2 IRQ. Keep the key
+    # down long enough for a contended one-vCPU guest to observe it before the
+    # release. Modifier transitions remain separated so chords are unambiguous.
     for index, key in enumerate(keys):
         send_key_event(stream, key, True)
         if len(keys) > 1 and index + 1 < len(keys):
-            # Leave enough guest time to service the modifier transition on
-            # one-vCPU QEMU runs under host contention.
             time.sleep(0.25)
-    # Keep ordinary key taps short so a command's trailing Enter release is
-    # consumed by the shell before it hands focus to the spawned process.
-    time.sleep(0.05)
+    if hold_seconds is None:
+        hold_seconds = 0.2 if len(keys) > 1 else 0.1
+    time.sleep(hold_seconds)
     for index, key in enumerate(reversed(keys)):
         send_key_event(stream, key, False)
         if len(keys) > 1 and index + 1 < len(keys):
@@ -246,12 +243,11 @@ def press_keys(stream, keys: list[str]) -> None:
     time.sleep(0.05)
 
 
-def press_key(stream, key: str) -> None:
-    press_keys(stream, [key])
+def press_key(stream, key: str, hold_seconds: float = 0.1) -> None:
+    press_keys(stream, [key], hold_seconds=hold_seconds)
     if key == "ret":
-        # The shell can still be dispatching the previous command after QMP
-        # acknowledges the Enter key. Give the guest time to consume the line
-        # and restore its input wait before the next command starts arriving.
+        # Let the shell consume the completed line and restore its input wait
+        # before the next command begins arriving.
         time.sleep(0.1)
 
 
@@ -262,13 +258,16 @@ def type_text(stream, text: str) -> None:
     time.sleep(0.2)
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
     shifted_keys = {"|": "backslash", "&": "7", "!": "1", "_": "minus"}
-    for character in text:
+    for index, character in enumerate(text):
+        # The first character follows a prompt/command transition most often;
+        # give that key a wider service window on contended QEMU runners.
+        hold_seconds = 0.2 if index == 0 else 0.1
         shifted_key = shifted_keys.get(character)
         if shifted_key is not None:
-            press_keys(stream, ["shift", shifted_key])
+            press_keys(stream, ["shift", shifted_key], hold_seconds=0.2)
             continue
         key = mapping.get(character, character)
-        press_key(stream, key)
+        press_key(stream, key, hold_seconds=hold_seconds)
 
 
 def latest_task_table(path: Path) -> str:
@@ -1457,6 +1456,8 @@ def main() -> int:
         capture_screen(stream, light_theme_screen)
         assert_screen_pixel(light_theme_screen, 850, 520, (243, 240, 232))
         press_keys(stream, ["alt", "shift", "right"])
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_SHORTCUT_RECEIVED",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_REQUEST_SENT",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_RECT=",), interactive_timeout)

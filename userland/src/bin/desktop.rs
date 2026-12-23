@@ -978,21 +978,21 @@ fn send_resize_request(
     id: WindowId,
     width: u32,
     height: u32,
-) {
+) -> bool {
     let Some(slot) = clients
         .iter()
         .position(|client| client.is_some_and(|active| active.id == id))
     else {
-        return;
+        return false;
     };
     let Some(client) = clients[slot].as_mut() else {
-        return;
+        return false;
     };
     if client.resize_pending {
-        return;
+        return false;
     }
     let Some(sequence) = client.last_sequence.checked_add(1) else {
-        return;
+        return false;
     };
     let mut request = WindowMessage::empty(WindowMessageKind::Resize);
     request.window_id = client.id.raw();
@@ -1002,9 +1002,11 @@ fn send_resize_request(
     request.payload[4..8].copy_from_slice(&height.to_le_bytes());
     if ipc_send(client.process_id, message_bytes(&request)) >= 0 {
         client.resize_pending = true;
+        true
+    } else {
+        false
     }
 }
-
 fn start_client(path: &[u8], name: &'static [u8], server_pid: u64) -> i64 {
     let mut pid_text = [0u8; 21];
     let mut value = server_pid;
@@ -1378,6 +1380,8 @@ fn run() -> i64 {
                                 || code == InputKeyCode::Down as u16
                         )
                     {
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_SHORTCUT_RECEIVED\n");
                         if let Some(id) = manager.focused() {
                             if let Ok(rect) = manager.rect(id) {
                                 let width = match event.key_code {
@@ -1403,7 +1407,7 @@ fn run() -> i64 {
                                     .height
                                     .saturating_sub(rect.y.max(0) as u32)
                                     .saturating_sub(22);
-                                send_resize_request(
+                                let _request_sent = send_resize_request(
                                     &mut clients,
                                     id,
                                     width.clamp(
@@ -1416,6 +1420,15 @@ fn run() -> i64 {
                                             .max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT),
                                     ),
                                 );
+                                #[cfg(feature = "qemu-self-test")]
+                                {
+                                    let marker: &[u8] = if _request_sent {
+                                        b"SHINU_DESK03_RESIZE_REQUEST_SENT\n"
+                                    } else {
+                                        b"SHINU_DESK03_RESIZE_REQUEST_FAILED\n"
+                                    };
+                                    let _ = write_all(STDERR, marker);
+                                }
                             }
                         }
                         continue;
