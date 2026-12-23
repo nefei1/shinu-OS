@@ -156,6 +156,33 @@ def capture_screen(stream, path: Path) -> tuple[int, int]:
     return width, height
 
 
+def wait_for_screen_pixel(
+    stream,
+    path: Path,
+    x: int,
+    y: int,
+    expected: tuple[int, int, int],
+    timeout: float,
+) -> None:
+    """Wait for an asynchronously composed framebuffer update to reach scanout."""
+    deadline = time.monotonic() + timeout
+    last_error: str | None = None
+    while True:
+        capture_screen(stream, path)
+        try:
+            assert_screen_pixel(path, x, y, expected)
+            return
+        except RuntimeError as error:
+            last_error = str(error)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"framebuffer pixel ({x}, {y}) did not reach {expected} "
+                f"within {timeout:.1f}s; last sample: {last_error}"
+            )
+        time.sleep(min(0.1, remaining))
+
+
 def send_key_event(stream, key: str, down: bool) -> None:
     qmp_command(
         stream,
@@ -560,7 +587,12 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_log(
             args.log,
-            ("SHINU_USERLAND_CAPACITY_LIMIT_OK", "exit status: 0"),
+            (
+                "SHINU_USERLAND_CAPACITY_LIMIT_OK",
+                "SHINU_USERLAND_CAPACITY_OPTIONS_LIMIT_OK",
+                "SHINU_USERLAND_CAPACITY_SLOT_REUSE_OK",
+                "exit status: 0",
+            ),
             args.timeout,
         )
 
@@ -617,8 +649,10 @@ def main() -> int:
         assert_screen_pixel(termination_visible_path, width - 16, height - 16, (0, 0, 255))
         wait_for_log(args.log, ("SHINU_DISPLAY_TERMINATION_STAGE_RESTORED",), args.timeout)
         termination_restored_path = args.log.parent / "display-termination-restored.ppm"
-        capture_screen(stream, termination_restored_path)
-        assert_screen_pixel(termination_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_screen_pixel(
+            stream, termination_restored_path, width - 16, height - 16,
+            (11, 16, 30), min(args.timeout, 5.0),
+        )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_VISIBLE",), args.timeout)
         exit_visible_path = args.log.parent / "display-exit-visible.ppm"
@@ -626,8 +660,10 @@ def main() -> int:
         assert_screen_pixel(exit_visible_path, width - 16, height - 16, (255, 255, 0))
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
         exit_restored_path = args.log.parent / "display-exit-restored.ppm"
-        capture_screen(stream, exit_restored_path)
-        assert_screen_pixel(exit_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_screen_pixel(
+            stream, exit_restored_path, width - 16, height - 16,
+            (11, 16, 30), min(args.timeout, 5.0),
+        )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
         fault_visible_path = args.log.parent / "display-fault-visible.ppm"
@@ -635,8 +671,10 @@ def main() -> int:
         assert_screen_pixel(fault_visible_path, width - 16, height - 16, (255, 0, 255))
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
-        capture_screen(stream, fault_restored_path)
-        assert_screen_pixel(fault_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_screen_pixel(
+            stream, fault_restored_path, width - 16, height - 16,
+            (11, 16, 30), min(args.timeout, 5.0),
+        )
         wait_for_log(args.log, ("SHINU_DISPLAY_QUOTAS_OK",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
@@ -1345,10 +1383,11 @@ def main() -> int:
             ("SHINU_DESK03_TERMINAL_RIGHT_BUTTON_RECEIVED", "SHINU_DESK03_CONTEXT_MENU_OK"),
             args.timeout,
         )
-        time.sleep(0.1)
         context_menu_screen = args.log.with_name("desk03-context-menu.ppm")
-        capture_screen(stream, context_menu_screen)
-        assert_screen_pixel(context_menu_screen, 100, 140, (28, 30, 34))
+        wait_for_screen_pixel(
+            stream, context_menu_screen, 100, 140, (28, 30, 34),
+            min(args.timeout, 5.0),
+        )
         press_key(stream, "esc")
         press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 1, args.timeout)
