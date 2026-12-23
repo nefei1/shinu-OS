@@ -123,6 +123,15 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
     }
 
     let _reader = ReaderGuard::acquire()?;
+    #[cfg(feature = "smp-test-hooks")]
+    {
+        let focus_owner = input::focus_snapshot().0;
+        serial_write(b"SHINU_TTY_READER_READY pid=");
+        crate::serial_write_u64_raw(_reader.owner);
+        serial_write(b" focus=");
+        crate::serial_write_u64_raw(focus_owner);
+        serial_write(b"\\n");
+    }
     // SAFETY: READER_OWNER guarantees that this is the only reader and the
     // IRQ handler never accesses the TTY state.
     let state = unsafe { &mut *STATE.0.get() };
