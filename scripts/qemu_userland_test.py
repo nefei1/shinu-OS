@@ -657,6 +657,7 @@ def main() -> int:
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        tty_reader_ready_count = args.log.read_text(errors="replace").count("SHINU_TTY_READER_READY")
         type_text(stream, "test display-selftest")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DISPLAY_SCROLL_STAGE_OK",), args.timeout)
@@ -726,7 +727,11 @@ def main() -> int:
             (255, 0, 255), min(args.timeout, 5.0),
         )
         # The child is held by an IPC barrier until this exact scanout check
-        # succeeds. Release it only after the screenshot contains the pixel.
+        # succeeds. Wait until the test process owns the canonical TTY reader
+        # before injecting Enter, avoiding a focus-handoff input race.
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        )
         press_key(stream, "ret")
         wait_for_log(
             args.log, ("SHINU_DISPLAY_FAULT_RELEASE_SENT",), args.timeout
@@ -1765,6 +1770,8 @@ def main() -> int:
         # exclusive display ownership only after all session descendants exited.
         server_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SERVER_READY")
         terminal_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_TERMINAL_READY")
+        second_app_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SECOND_APP_READY")
+        client_exit_count = args.log.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
         session_exit_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SESSION_EXIT_OK")
         alt_f4_count = args.log.read_text(errors="replace").count("SHINU_DESK03_ALT_F4_CLOSE_OK")
         shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
@@ -1776,10 +1783,22 @@ def main() -> int:
         wait_for_occurrences(
             args.log, "SHINU_DESK03_TERMINAL_READY", terminal_ready_count + 1, interactive_timeout
         )
-        press_keys(stream, ["alt", "f4"])
         wait_for_occurrences(
-            args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 1, interactive_timeout
+            args.log, "SHINU_DESK03_SECOND_APP_READY", second_app_ready_count + 1, interactive_timeout
         )
+        # Alt+F4 closes the focused window, not the whole desktop session.
+        # Wait for each client process to be reaped so focus has moved before
+        # issuing the next close request.
+        for _ in range(2):
+            press_keys(stream, ["alt", "f4"])
+            alt_f4_count += 1
+            wait_for_occurrences(
+                args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count, interactive_timeout
+            )
+            client_exit_count += 1
+            wait_for_occurrences(
+                args.log, "SHINU_DESK03_CLIENT_EXITED", client_exit_count, interactive_timeout
+            )
         wait_for_occurrences(
             args.log, "SHINU_DESK03_SESSION_EXIT_OK", session_exit_count + 1, interactive_timeout
         )
