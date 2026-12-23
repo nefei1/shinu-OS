@@ -130,7 +130,7 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
         crate::serial_write_u64_raw(_reader.owner);
         serial_write(b" focus=");
         crate::serial_write_u64_raw(focus_owner);
-        serial_write(b"\\n");
+        serial_write(b"\n");
     }
     // SAFETY: READER_OWNER guarantees that this is the only reader and the
     // IRQ handler never accesses the TTY state.
