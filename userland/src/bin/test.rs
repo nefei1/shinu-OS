@@ -3623,7 +3623,7 @@ fn display_fault_child(parent_pid: u64) -> i64 {
     let mut sender = 0u64;
     if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 1
         || sender != parent_pid
-        || release[0] != b"G"
+        || release[0] != b'G'
     {
         return 290;
     }
