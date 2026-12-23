@@ -596,13 +596,17 @@ def main() -> int:
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")
 
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "missing")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -2)",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "bad")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -8)",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
         type_text(stream, "capacity")
         press_key(stream, "ret")
@@ -688,8 +692,10 @@ def main() -> int:
 
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
         fault_visible_path = args.log.parent / "display-fault-visible.ppm"
-        capture_screen(stream, fault_visible_path)
-        assert_screen_pixel(fault_visible_path, width - 16, height - 16, (255, 0, 255))
+        wait_for_screen_pixel(
+            stream, fault_visible_path, width - 16, height - 16,
+            (255, 0, 255), min(args.timeout, 5.0),
+        )
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
         wait_for_screen_pixel(
@@ -1425,7 +1431,7 @@ def main() -> int:
         assert_screen_pixel(light_theme_screen, 850, 520, (243, 240, 232))
         press_keys(stream, ["alt", "shift", "right"])
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), args.timeout)
-        time.sleep(0.1)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), args.timeout)
         resized_screen = args.log.with_name("desk03-resized.ppm")
         capture_screen(stream, resized_screen)
         assert_screen_pixel(resized_screen, 885, 80, (230, 181, 102))

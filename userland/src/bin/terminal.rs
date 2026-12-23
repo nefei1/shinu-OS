@@ -63,6 +63,17 @@ fn defer_ipc_message(
     Ok(())
 }
 
+#[cfg(feature = "qemu-self-test")]
+fn contains_streamed_pattern(window: &[u8], previous_length: usize, pattern: &[u8]) -> bool {
+    !pattern.is_empty()
+        && window
+            .windows(pattern.len())
+            .enumerate()
+            .any(|(start, candidate)| {
+                start + pattern.len() > previous_length && candidate == pattern
+            })
+}
+
 struct Window {
     server_pid: u64,
     id: u64,
@@ -1304,7 +1315,18 @@ fn run(server_pid: u64) -> i64 {
     let mut wait_any_reported = false;
     #[cfg(feature = "qemu-self-test")]
     let mut input_routing_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut resize_input_ready_pending = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut shell_output_history = [0u8; 64];
+    #[cfg(feature = "qemu-self-test")]
+    let mut shell_output_history_len = 0usize;
     loop {
+        #[cfg(feature = "qemu-self-test")]
+        if resize_input_ready_pending {
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_INPUT_READY\n");
+            resize_input_ready_pending = false;
+        }
         let ready = if deferred_ipc.is_empty() {
             wait_any(
                 WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD,
@@ -1359,60 +1381,92 @@ fn run(server_pid: u64) -> i64 {
                     break;
                 }
                 #[cfg(feature = "qemu-self-test")]
+                let mut shell_output_window = [0u8; 320];
+                #[cfg(feature = "qemu-self-test")]
+                let shell_output_window_len = {
+                    let current_length = count as usize;
+                    shell_output_window[..shell_output_history_len]
+                        .copy_from_slice(&shell_output_history[..shell_output_history_len]);
+                    shell_output_window
+                        [shell_output_history_len..shell_output_history_len + current_length]
+                        .copy_from_slice(&output[..current_length]);
+                    shell_output_history_len + current_length
+                };
+                #[cfg(feature = "qemu-self-test")]
+                let shell_output = &shell_output_window[..shell_output_window_len];
+                #[cfg(feature = "qemu-self-test")]
                 if !shell_output_reported {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SHELL_PIPE_OK\n");
                     shell_output_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
-                if output[..count as usize]
-                    .windows(b"SHINU_DESK03_PIPELINE_STDIN_READY".len())
-                    .any(|window| window == b"SHINU_DESK03_PIPELINE_STDIN_READY")
-                {
+                if contains_streamed_pattern(
+                    shell_output,
+                    shell_output_history_len,
+                    b"SHINU_DESK03_PIPELINE_STDIN_READY",
+                ) {
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_PIPELINE_STDIN_READY_ROUTING_OK\n",
                     );
                 }
                 #[cfg(feature = "qemu-self-test")]
-                if output[..count as usize]
-                    .windows(b"SHINU_DESK03_PIPELINE_STDIN_OK".len())
-                    .any(|window| window == b"SHINU_DESK03_PIPELINE_STDIN_OK")
-                {
+                if contains_streamed_pattern(
+                    shell_output,
+                    shell_output_history_len,
+                    b"SHINU_DESK03_PIPELINE_STDIN_OK",
+                ) {
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK\n",
                     );
                 }
                 #[cfg(feature = "qemu-self-test")]
-                if output[..count as usize]
-                    .windows(b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK".len())
-                    .any(|window| window == b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK")
-                {
+                if contains_streamed_pattern(
+                    shell_output,
+                    shell_output_history_len,
+                    b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK",
+                ) {
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK\n",
                     );
                 }
-                if output[..count as usize]
-                    .windows(b"desk03_input_ok".len())
-                    .any(|window| window == b"desk03_input_ok")
-                {
+                #[cfg(feature = "qemu-self-test")]
+                if contains_streamed_pattern(
+                    shell_output,
+                    shell_output_history_len,
+                    b"desk03_input_ok",
+                ) {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_KEYBOARD_PIPE_OK\n");
                 }
-                if output[..count as usize]
-                    .windows(b"sh: spawn failed".len())
-                    .any(|window| window == b"sh: spawn failed")
-                {
+                #[cfg(feature = "qemu-self-test")]
+                if contains_streamed_pattern(
+                    shell_output,
+                    shell_output_history_len,
+                    b"sh: spawn failed",
+                ) {
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_STDERR_PIPE_OK\n");
                 }
-                if output[..count as usize]
-                    .windows(b"desk03_clipboard_ok".len())
-                    .any(|window| window == b"desk03_clipboard_ok")
-                {
+                #[cfg(feature = "qemu-self-test")]
+                if contains_streamed_pattern(
+                    shell_output,
+                    shell_output_history_len,
+                    b"desk03_clipboard_ok",
+                ) {
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK\n",
                     );
+                }
+                #[cfg(feature = "qemu-self-test")]
+                {
+                    let keep = shell_output_window_len.min(shell_output_history.len());
+                    shell_output_history[..keep].copy_from_slice(
+                        &shell_output_window
+                            [shell_output_window_len - keep..shell_output_window_len],
+                    );
+                    shell_output_history_len = keep;
                 }
                 feed_output(
                     &output[..count as usize],
@@ -1586,7 +1640,11 @@ fn run(server_pid: u64) -> i64 {
                                 &mut frame_dirty,
                             );
                             #[cfg(feature = "qemu-self-test")]
-                            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_OK\n");
+                            {
+                                let _ =
+                                    write_all(shinu_userland::STDERR, b"SHINU_DESK03_RESIZE_OK\n");
+                                resize_input_ready_pending = true;
+                            }
                         } else {
                             send_resize_failure(&window);
                         }
