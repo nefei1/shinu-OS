@@ -1382,14 +1382,14 @@ fn map_wait_any_error(error: scheduler::WaitAnyError) -> u64 {
     }
 }
 
-fn map_wait_error(error: scheduler::WaitError) -> u64 {fn map_sleep_error(error: scheduler::SleepError) -> u64 {
+fn map_sleep_error(error: scheduler::SleepError) -> u64 {
     match error {
         scheduler::SleepError::Interrupted => ERROR_INTERRUPTED,
         _ => ERROR_IO,
     }
 }
 
-
+fn map_wait_error(error: scheduler::WaitError) -> u64 {
     match error {
         scheduler::WaitError::NotUserTask => ERROR_NOT_PERMITTED,
         scheduler::WaitError::SchedulerInactive

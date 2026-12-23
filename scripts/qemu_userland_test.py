@@ -1444,6 +1444,7 @@ def main() -> int:
         press_keys(stream, ["ctrl", "c"])
         wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_SIGINT_SENT",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_PROMPT_INTERRUPT_OK",), interactive_timeout)
+        time.sleep(0.1)
         press_keys(stream, ["ctrl", "shift", "space"])
         wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 2, interactive_timeout)
         press_keys(stream, ["ctrl", "shift", "p"])
@@ -1456,6 +1457,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_RECT=",), interactive_timeout)
+        time.sleep(0.1)
         resize_log = args.log.read_text(errors="replace")
         initial_rect = re.search(
             r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
@@ -1511,6 +1513,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_PASTE_OK",), interactive_timeout)
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK",), interactive_timeout)
+        time.sleep(0.1)
         type_text(stream, "test sigint-wait-child")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_SIGINT_WAIT_READY",), interactive_timeout)

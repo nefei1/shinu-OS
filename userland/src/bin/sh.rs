@@ -784,7 +784,7 @@ fn execute_jobs() {
     }
 }
 
-fn wait_for_child_status(process_id: u64) -> i64 {fn wait_for_child_with_sigint(
+fn wait_for_child_with_sigint(
     process_id: u64,
     signal_targets: &[u64],
     status: &mut i64,
@@ -804,7 +804,7 @@ fn wait_for_child_status(process_id: u64) -> i64 {fn wait_for_child_with_sigint(
     }
 }
 
-
+fn wait_for_child_status(process_id: u64) -> i64 {
     let mut status = 0i64;
     let targets = [process_id];
     let result = wait_for_child_with_sigint(process_id, &targets, &mut status);
