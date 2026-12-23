@@ -911,7 +911,7 @@ fn handle_pointer(
         if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
             let _ = write_all(
                 shinu_userland::STDERR,
-                b"SHINU_DESK03_POINTER_RELEASE_OUTSIDE_CONTENT\\n",
+                b"SHINU_DESK03_POINTER_RELEASE_OUTSIDE_CONTENT\n",
             );
         }
         if event.flags & shinu_userland::input::INPUT_EVENT_RELEASED != 0 {
@@ -925,7 +925,7 @@ fn handle_pointer(
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(
             shinu_userland::STDERR,
-            b"SHINU_DESK03_SELECTION_PRESS_RECEIVED\\n",
+            b"SHINU_DESK03_SELECTION_PRESS_RECEIVED\n",
         );
     } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 && *selecting {
         if let Some(active) = selection.as_mut() {
@@ -939,7 +939,7 @@ fn handle_pointer(
         if *selecting {
             let _ = write_all(
                 shinu_userland::STDERR,
-                b"SHINU_DESK03_SELECTION_RELEASED\\n",
+                b"SHINU_DESK03_SELECTION_RELEASED\n",
             );
         }
         *selecting = false;
