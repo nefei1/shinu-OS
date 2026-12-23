@@ -196,13 +196,24 @@ fn send_or_queue_client_reply(
     message: WindowMessage,
     close_handle: Option<u64>,
 ) {
-    if ipc_send(client.process_id, message_bytes(&message)) < 0 {
+    let sent = ipc_send(client.process_id, message_bytes(&message));
+    if sent < 0 {
+        #[cfg(feature = "qemu-self-test")]
+        if message.kind == WindowMessageKind::ClipboardAck as u16 {
+            let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_ACK_QUEUED\n");
+        }
         client.pending_clipboard_reply = Some(PendingClientReply {
             message,
             close_handle,
         });
-    } else if let Some(handle) = close_handle {
-        let _ = shm_close(handle);
+    } else {
+        #[cfg(feature = "qemu-self-test")]
+        if message.kind == WindowMessageKind::ClipboardAck as u16 {
+            let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_ACK_SENT\n");
+        }
+        if let Some(handle) = close_handle {
+            let _ = shm_close(handle);
+        }
     }
 }
 
@@ -828,6 +839,8 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::ClipboardSet as u16 {
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_REQUEST_RECEIVED\n");
         let token = u64::from_le_bytes(message.payload[0..8].try_into().unwrap_or([0; 8]));
         let length = read_u32(&message.payload, 8) as usize;
         let mut generation = 0u64;
@@ -838,13 +851,29 @@ fn handle_message(
                 && base != 0
                 && mapped_size >= length as u64
             {
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_MAP_OK\n");
                 let bytes = unsafe { slice::from_raw_parts(base as *const u8, length) };
-                generation = clipboard
-                    .set_expiring(session_id, sender, bytes, uptime_millis(), 60_000)
-                    .unwrap_or(0);
+                match clipboard.set_expiring(session_id, sender, bytes, uptime_millis(), 60_000) {
+                    Ok(value) => {
+                        generation = value;
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_STORE_OK\n");
+                    }
+                    Err(_) => {
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_STORE_FAILED\n");
+                    }
+                }
                 let _ = shm_unmap(token);
+            } else {
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_MAP_FAILED\n");
             }
             let _ = shm_close(token);
+        } else {
+            #[cfg(feature = "qemu-self-test")]
+            let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_BAD_DESCRIPTOR\n");
         }
         let mut ack = WindowMessage::empty(WindowMessageKind::ClipboardAck);
         ack.window_id = active.id.raw();
