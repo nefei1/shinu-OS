@@ -25,6 +25,10 @@ struct FreePage {
 }
 
 static FREE_PAGE_HEAD: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
+// The last inserted node is a locality hint for monotonically increasing page
+// releases (notably process teardown). It is invalidated whenever allocation
+// removes a node from the free list.
+static FREE_PAGE_RECENT: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
 static FREE_PAGE_LOCK: AtomicBool = AtomicBool::new(false);
 static FREE_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "smp-test-hooks")]
@@ -205,6 +209,64 @@ impl Drop for FreePageLockGuard {
     }
 }
 
+/// Inserts a reclaimed frame into the address-ordered free list.
+///
+/// `recent` is only a locality hint. Sequential releases of adjacent frames can
+/// be linked directly after the previous insertion instead of rescanning every
+/// earlier free frame. Any allocator removal invalidates the hint.
+unsafe fn insert_free_page(
+    head: &mut *mut FreePage,
+    recent: &mut *mut FreePage,
+    node: *mut FreePage,
+) -> Result<bool, PageFreeError> {
+    let node_address = node as usize;
+    let recent_node = *recent;
+
+    if !recent_node.is_null() {
+        let recent_address = recent_node as usize;
+        if recent_node == node {
+            return Err(PageFreeError::AlreadyFree);
+        }
+
+        if recent_address.checked_add(PAGE_SIZE as usize) == Some(node_address) {
+            let next = unsafe { (*recent_node).next };
+            if next == node {
+                return Err(PageFreeError::AlreadyFree);
+            }
+            if next.is_null() || (next as usize) > node_address {
+                unsafe {
+                    (*node).next = next;
+                    (*recent_node).next = node;
+                }
+                *recent = node;
+                return Ok(true);
+            }
+        }
+    }
+
+    let mut previous: *mut FreePage = null_mut();
+    let mut current = *head;
+    while !current.is_null() && (current as usize) < node_address {
+        previous = current;
+        current = unsafe { (*current).next };
+    }
+
+    if current == node {
+        return Err(PageFreeError::AlreadyFree);
+    }
+
+    unsafe {
+        (*node).next = current;
+        if previous.is_null() {
+            *head = node;
+        } else {
+            (*previous).next = node;
+        }
+    }
+    *recent = node;
+    Ok(false)
+}
+
 fn take_reclaimed_pages_below(
     page_count: usize,
     max_physical_exclusive: u64,
@@ -251,6 +313,9 @@ fn take_reclaimed_pages_below(
                         (*run_previous).next = next;
                     }
                 }
+                // The cached insertion node may have been part of the removed
+                // run. Clear it while the free-list lock is still held.
+                FREE_PAGE_RECENT.store(null_mut(), Ordering::Relaxed);
                 FREE_PAGE_COUNT.fetch_sub(page_count, Ordering::Relaxed);
                 result = NonNull::new(run_start.cast::<u8>());
                 break;
@@ -450,26 +515,13 @@ pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
 
     let _guard = lock_free_pages();
     let node = page.as_ptr().cast::<FreePage>();
-    let mut previous: *mut FreePage = null_mut();
-    let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
-
-    while !current.is_null() && (current as usize) < node as usize {
-        previous = current;
-        current = unsafe { (*current).next };
-    }
-
-    if current == node {
-        return Err(PageFreeError::AlreadyFree);
-    }
-
+    let mut head = FREE_PAGE_HEAD.load(Ordering::Acquire);
+    let mut recent = FREE_PAGE_RECENT.load(Ordering::Relaxed);
     unsafe {
-        node.write(FreePage { next: current });
-        if previous.is_null() {
-            FREE_PAGE_HEAD.store(node, Ordering::Release);
-        } else {
-            (*previous).next = node;
-        }
+        insert_free_page(&mut head, &mut recent, node)?;
     }
+    FREE_PAGE_HEAD.store(head, Ordering::Release);
+    FREE_PAGE_RECENT.store(recent, Ordering::Relaxed);
     FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "smp-test-hooks")]
     ALLOCATED_PAGE_COUNT.fetch_sub(1, Ordering::AcqRel);
@@ -599,4 +651,82 @@ pub fn allocation_failure_self_test() -> bool {
 
 pub fn region_count() -> usize {
     REGION_COUNT.load(Ordering::Acquire)
+}
+
+
+#[cfg(test)]
+mod free_page_list_tests {
+    use super::*;
+
+    #[repr(C, align(4096))]
+    struct TestPage {
+        node: FreePage,
+    }
+
+    fn pages<const N: usize>() -> [TestPage; N] {
+        core::array::from_fn(|_| TestPage {
+            node: FreePage { next: null_mut() },
+        })
+    }
+
+    #[test]
+    fn contiguous_releases_use_recent_cursor_and_preserve_order() {
+        const COUNT: usize = 32;
+        let mut storage = pages::<COUNT>();
+        let mut head = null_mut();
+        let mut recent = null_mut();
+
+        for index in 0..COUNT {
+            let fast_path = unsafe {
+                insert_free_page(
+                    &mut head,
+                    &mut recent,
+                    &mut storage[index].node,
+                )
+            }
+            .expect("unique frame insertion must succeed");
+            assert_eq!(fast_path, index != 0);
+        }
+
+        let mut current = head;
+        for page in &mut storage {
+            assert_eq!(current, &mut page.node as *mut FreePage);
+            current = unsafe { (*current).next };
+        }
+        assert!(current.is_null());
+    }
+
+    #[test]
+    fn out_of_order_releases_remain_sorted_and_duplicates_are_rejected() {
+        let mut storage = pages::<4>();
+        let mut head = null_mut();
+        let mut recent = null_mut();
+
+        for index in [2usize, 0, 1, 3] {
+            unsafe {
+                insert_free_page(
+                    &mut head,
+                    &mut recent,
+                    &mut storage[index].node,
+                )
+            }
+            .expect("unique frame insertion must succeed");
+        }
+
+        let mut current = head;
+        for page in &mut storage {
+            assert_eq!(current, &mut page.node as *mut FreePage);
+            current = unsafe { (*current).next };
+        }
+        assert!(current.is_null());
+
+        let duplicate = unsafe {
+            insert_free_page(
+                &mut head,
+                &mut recent,
+                &mut storage[1].node,
+            )
+        };
+        assert_eq!(duplicate, Err(PageFreeError::AlreadyFree));
+    }
 }
