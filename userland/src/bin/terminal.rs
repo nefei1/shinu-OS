@@ -524,7 +524,10 @@ fn send_clipboard_set(
 ) -> i64 {
     if text.is_empty() || text.len() > TERMINAL_CLIPBOARD_MAX_BYTES {
         #[cfg(feature = "qemu-self-test")]
-        let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_INVALID_LENGTH\n");
+        let _ = write_all(
+            shinu_userland::STDERR,
+            b"SHINU_CLIPBOARD_COPY_INVALID_LENGTH\n",
+        );
         return -22;
     }
     #[cfg(feature = "qemu-self-test")]
@@ -548,7 +551,10 @@ fn send_clipboard_set(
         core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len());
     }
     #[cfg(feature = "qemu-self-test")]
-    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_BUFFER_READY\n");
+    let _ = write_all(
+        shinu_userland::STDERR,
+        b"SHINU_CLIPBOARD_COPY_BUFFER_READY\n",
+    );
     let grant = shm_grant(window.server_pid, handle, SHM_RIGHT_READ);
     if grant <= 0 {
         let _ = shm_unmap(handle);
@@ -566,7 +572,10 @@ fn send_clipboard_set(
     };
     window.clipboard_sequence = request_id;
     #[cfg(feature = "qemu-self-test")]
-    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_GRANT_READY\n");
+    let _ = write_all(
+        shinu_userland::STDERR,
+        b"SHINU_CLIPBOARD_COPY_GRANT_READY\n",
+    );
     let mut message = WindowMessage::empty(WindowMessageKind::ClipboardSet);
     message.window_id = window.id;
     message.generation = window.generation;
@@ -581,7 +590,10 @@ fn send_clipboard_set(
         return sent;
     }
     #[cfg(feature = "qemu-self-test")]
-    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_REQUEST_SENT\n");
+    let _ = write_all(
+        shinu_userland::STDERR,
+        b"SHINU_CLIPBOARD_COPY_REQUEST_SENT\n",
+    );
 
     let mut status: i64;
     loop {
@@ -637,9 +649,8 @@ fn send_clipboard_set(
                 )
                 && response.sequence == request_id
             {
-                let generation = u64::from_le_bytes(
-                    response.payload[0..8].try_into().unwrap_or([0; 8]),
-                );
+                let generation =
+                    u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]));
                 #[cfg(feature = "qemu-self-test")]
                 let _ = write_all(
                     shinu_userland::STDERR,
@@ -655,7 +666,10 @@ fn send_clipboard_set(
         }
         if let Err(error) = defer_ipc_message(deferred_ipc, sender, &bytes, received as usize) {
             #[cfg(feature = "qemu-self-test")]
-            let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_DEFER_FAILED\n");
+            let _ = write_all(
+                shinu_userland::STDERR,
+                b"SHINU_CLIPBOARD_COPY_DEFER_FAILED\n",
+            );
             status = error;
             break;
         }
