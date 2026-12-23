@@ -725,6 +725,12 @@ def main() -> int:
             stream, fault_visible_path, width - 16, height - 16,
             (255, 0, 255), min(args.timeout, 5.0),
         )
+        # The child is held by an IPC barrier until this exact scanout check
+        # succeeds. Release it only after the screenshot contains the pixel.
+        press_key(stream, "ret")
+        wait_for_log(
+            args.log, ("SHINU_DISPLAY_FAULT_RELEASE_SENT",), args.timeout
+        )
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
         wait_for_screen_pixel(
