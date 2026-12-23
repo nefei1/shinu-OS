@@ -262,6 +262,15 @@ fn send_focus_notifications(
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     focused: Option<WindowId>,
 ) {
+    send_focus_notifications_with_input_resync(manager, clients, focused, false);
+}
+
+fn send_focus_notifications_with_input_resync(
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    focused: Option<WindowId>,
+    resync_pointer_state: bool,
+) {
     let input_snapshot = input::info()
         .ok()
         .filter(|info| info.flags & input::INPUT_INFO_FOCUSED != 0);
@@ -281,11 +290,20 @@ fn send_focus_notifications(
                     let word = snapshot.key_down[index / 8].to_le_bytes();
                     *state_byte = word[index % 8];
                 }
-                client.buttons = snapshot.pointer_buttons;
                 client.modifiers = snapshot.modifiers;
-                if let Ok(rect) = manager.rect(client.id) {
-                    client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
-                    client.pointer_y = snapshot.pointer_y.saturating_sub(rect.y.saturating_add(22));
+                // InputInfo is a live device snapshot, not a snapshot at the
+                // sequence of the event just forwarded to this client. It may
+                // already include a later mouse release, so applying it during
+                // an ordinary focus notification can cancel an active drag.
+                // Reconcile pointer state only after the kernel reports that
+                // its event queue dropped an event prefix.
+                if resync_pointer_state {
+                    client.buttons = snapshot.pointer_buttons;
+                    if let Ok(rect) = manager.rect(client.id) {
+                        client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
+                        client.pointer_y =
+                            snapshot.pointer_y.saturating_sub(rect.y.saturating_add(22));
+                    }
                 }
             }
         } else {
@@ -305,7 +323,6 @@ fn send_focus_notifications(
         }
     }
 }
-
 fn update_input_state(client: &mut ClientWindow, event: InputEvent) {
     client.last_input_sequence = event.sequence;
     client.modifiers = event.modifiers;
@@ -1179,7 +1196,12 @@ fn run() -> i64 {
                         // The kernel discarded an overflowing event prefix.
                         // Rebuild client key/button state from the authoritative
                         // snapshot before accepting any later input events.
-                        send_focus_notifications(&manager, &mut clients, manager.focused());
+                        send_focus_notifications_with_input_resync(
+                            &manager,
+                            &mut clients,
+                            manager.focused(),
+                            true,
+                        );
                         break;
                     }
                     Err(error) => return error,

@@ -1553,8 +1553,8 @@ def main() -> int:
         capture_screen(stream, selection_screen)
         assert_screen_pixel(
             selection_screen,
-            selection_start_x + 5,
-            selection_y + 8,
+            selection_start_x + 4,
+            selection_y,
             (233, 215, 181),
         )
         press_keys(stream, ["ctrl", "c"])
