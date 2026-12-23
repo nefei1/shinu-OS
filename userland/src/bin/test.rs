@@ -3612,14 +3612,30 @@ fn display_fault_child(parent_pid: u64) -> i64 {
     };
     surface.canvas_mut().clear(0x00FF_00FF);
     if let Err(error) = surface.present() { return error; }
-    if !process_supervision_notify_parent(parent_pid, b"F") { return 288; }
-    if shinu_userland::sleep_millis(1_500) != 0 { return 289; }
+    #[cfg(feature = "qemu-self-test")]
+    if shinu_userland::ipc_allow(parent_pid) != 0 { return 288; }
+    if !process_supervision_notify_parent(parent_pid, b"F") { return 289; }
+    #[cfg(feature = "qemu-self-test")]
+    {
+        // Keep the committed surface alive until QMP has verified the pixel.
+        // The parent releases this child through a one-byte IPC handshake.
+        let mut release = [0u8; 1];
+        let mut sender = 0u64;
+        if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 1
+            || sender != parent_pid
+            || release[0] != b'F'
+        {
+            return 290;
+        }
+    }
+    #[cfg(not(feature = "qemu-self-test"))]
+    if shinu_userland::sleep_millis(1_500) != 0 { return 290; }
     // Deliberately fault this ring-3 task after its surface is committed. The
     // kernel must reclaim the surface without relying on Rust Drop.
     unsafe {
         let _ = core::ptr::read_volatile(0x0000_7FFF_FFFF_F000usize as *const u8);
     }
-    290
+    291
 }
 
 fn display_no_device_self_test() -> i64 {
@@ -3920,9 +3936,19 @@ fn display_self_test() -> i64 {
         return 292;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_VISIBLE\n");
+    #[cfg(feature = "qemu-self-test")]
+    {
+        let mut release = [0u8; 1];
+        if shinu_userland::read(0, &mut release) != 1 {
+            return 293;
+        }
+        if shinu_userland::ipc_send(child as u64, b"F") != 1 {
+            return 294;
+        }
+    }
     let mut fault_status = 0i64;
     if shinu_userland::wait(child as u64, &mut fault_status) != 0 || fault_status >= 0 {
-        return 293;
+        return 295;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_RESTORED\n");
 
