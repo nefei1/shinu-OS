@@ -1330,8 +1330,12 @@ def main() -> int:
         screen_width, screen_height = capture_screen(stream, initial_screen)
         if screen_width < 920 or screen_height < 620:
             raise RuntimeError(f"DESK-03 graphical session requires at least 920x620, got {screen_width}x{screen_height}")
+        # The demo requests y=560; sample ten pixels into its title bar after
+        # clamping the complete decorated window to the active GOP height.
+        demo_top = min(560, screen_height - 200 - 22)
+        stacking_sample_y = demo_top + 10
         assert_screen_pixel(initial_screen, 200, 80, (230, 181, 102))
-        assert_screen_pixel(initial_screen, 700, 570, (28, 30, 34))
+        assert_screen_pixel(initial_screen, 700, stacking_sample_y, (28, 30, 34))
         assert_screen_pixel(initial_screen, 24, 24, (255, 255, 255))
 
         press_keys(stream, ["alt", "tab"])
@@ -1341,7 +1345,7 @@ def main() -> int:
         demo_focused_screen = args.log.with_name("desk03-demo-focused.ppm")
         capture_screen(stream, demo_focused_screen)
         assert_screen_pixel(demo_focused_screen, 200, 80, (28, 30, 34))
-        assert_screen_pixel(demo_focused_screen, 700, 570, (230, 181, 102))
+        assert_screen_pixel(demo_focused_screen, 700, stacking_sample_y, (230, 181, 102))
 
         terminal_focus_count = args.log.read_text(errors="replace").count(
             "SHINU_DESK03_TERMINAL_FOCUS_OK"
@@ -1353,7 +1357,7 @@ def main() -> int:
         terminal_focused_screen = args.log.with_name("desk03-terminal-focused.ppm")
         capture_screen(stream, terminal_focused_screen)
         assert_screen_pixel(terminal_focused_screen, 200, 80, (230, 181, 102))
-        assert_screen_pixel(terminal_focused_screen, 700, 570, (28, 30, 34))
+        assert_screen_pixel(terminal_focused_screen, 700, stacking_sample_y, (28, 30, 34))
         type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",), interactive_timeout)

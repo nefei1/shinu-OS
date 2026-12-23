@@ -245,11 +245,15 @@ impl WindowManager {
         rect: WindowRect,
         title: &[u8],
     ) -> Result<WindowId, i64> {
+        let focused = self.focused;
+        if let Some(focused) = focused {
+            self.slot(focused)?;
+        }
         let id = self.create_for_process(owner_pid, rect, title)?;
-        let Some(focused) = self.focused else {
+        let Some(focused) = focused else {
             return Ok(id);
         };
-        self.slot(focused)?;
+        let focused_slot = focused.slot();
 
         let mut ordered = [(0usize, 0u64); window_abi::MAX_WINDOWS_PER_SESSION];
         let mut count = 0;
@@ -273,18 +277,13 @@ impl WindowManager {
         }
 
         let mut next_z_order = 1u64;
-        let mut focused_found = false;
         for &(index, _) in &ordered[..count] {
-            if index == focused.slot() {
+            if index == focused_slot {
                 self.slots[id.slot()].z_order = next_z_order;
                 next_z_order += 1;
-                focused_found = true;
             }
             self.slots[index].z_order = next_z_order;
             next_z_order += 1;
-        }
-        if !focused_found {
-            return Err(-5);
         }
         self.next_z_order = next_z_order;
         Ok(id)
