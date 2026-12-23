@@ -523,8 +523,12 @@ fn send_clipboard_set(
     deferred_ipc: &mut Vec<DeferredIpcMessage>,
 ) -> i64 {
     if text.is_empty() || text.len() > TERMINAL_CLIPBOARD_MAX_BYTES {
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_INVALID_LENGTH\n");
         return -22;
     }
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_BEGIN\n");
     let handle = shm_create(text.len());
     if handle < 0 {
         return handle;
@@ -543,6 +547,8 @@ fn send_clipboard_set(
     unsafe {
         core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len());
     }
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_BUFFER_READY\n");
     let grant = shm_grant(window.server_pid, handle, SHM_RIGHT_READ);
     if grant <= 0 {
         let _ = shm_unmap(handle);
@@ -559,6 +565,8 @@ fn send_clipboard_set(
         }
     };
     window.clipboard_sequence = request_id;
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_GRANT_READY\n");
     let mut message = WindowMessage::empty(WindowMessageKind::ClipboardSet);
     message.window_id = window.id;
     message.generation = window.generation;
@@ -572,6 +580,8 @@ fn send_clipboard_set(
         let _ = shm_close(handle);
         return sent;
     }
+    #[cfg(feature = "qemu-self-test")]
+    let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_REQUEST_SENT\n");
 
     let mut status: i64;
     loop {
@@ -627,17 +637,25 @@ fn send_clipboard_set(
                 )
                 && response.sequence == request_id
             {
-                status = if u64::from_le_bytes(response.payload[0..8].try_into().unwrap_or([0; 8]))
-                    == 0
-                {
-                    -5
-                } else {
-                    0
-                };
+                let generation = u64::from_le_bytes(
+                    response.payload[0..8].try_into().unwrap_or([0; 8]),
+                );
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(
+                    shinu_userland::STDERR,
+                    if generation == 0 {
+                        b"SHINU_CLIPBOARD_COPY_ACK_EMPTY\n"
+                    } else {
+                        b"SHINU_CLIPBOARD_COPY_ACK_OK\n"
+                    },
+                );
+                status = if generation == 0 { -5 } else { 0 };
                 break;
             }
         }
         if let Err(error) = defer_ipc_message(deferred_ipc, sender, &bytes, received as usize) {
+            #[cfg(feature = "qemu-self-test")]
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_CLIPBOARD_COPY_DEFER_FAILED\n");
             status = error;
             break;
         }
@@ -1900,15 +1918,22 @@ fn run(server_pid: u64) -> i64 {
                                 Ok(text)
                             };
                             if let Ok(text) = copied {
-                                if send_clipboard_set(
+                                let clipboard_status = send_clipboard_set(
                                     &mut window,
                                     &text,
                                     &canvas,
                                     &mut frame_pending,
                                     &mut frame_dirty,
                                     &mut deferred_ipc,
-                                ) == 0
-                                {
+                                );
+                                #[cfg(feature = "qemu-self-test")]
+                                if clipboard_status < 0 {
+                                    let _ = write_all(
+                                        shinu_userland::STDERR,
+                                        b"SHINU_CLIPBOARD_COPY_CALL_FAILED\n",
+                                    );
+                                }
+                                if clipboard_status == 0 {
                                     #[cfg(feature = "qemu-self-test")]
                                     let _ = write_all(
                                         shinu_userland::STDERR,
