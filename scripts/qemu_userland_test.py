@@ -1634,7 +1634,10 @@ def main() -> int:
         reveal_demo_y = screen_height - 20
         drag_start_x = 700
         drag_start_y = demo_top + 6
-        drag_end_x = 400
+        # Place the moved window against the right edge. The terminal ends
+        # at x=880, so its inactive title bar remains visible in the exposed
+        # strip to the right instead of being hidden by the opaque terminal.
+        drag_end_x = screen_width - 100
         drag_end_y = 216
 
         # Preserve the terminal pixel underneath the old cursor position. After
