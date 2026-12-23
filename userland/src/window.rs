@@ -878,7 +878,11 @@ mod tests {
         let mut output = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
         manager.composite(&mut output);
         assert_eq!(output.pixel(5, 5), Some(ACTIVE_TITLE));
+        assert_eq!(output.pixel(30, 21), Some(ACTIVE_TITLE));
+        assert_eq!(output.pixel(30, 22), Some(0x0000_00FF));
         assert_eq!(output.pixel(30, 30), Some(0x0000_00FF));
+        assert_eq!(manager.hit_test(5, 90), Some(front));
+        assert_eq!(manager.hit_test(5, 102), None);
         manager.set_visible(front, false).unwrap();
         manager.composite(&mut output);
         assert_eq!(output.pixel(5, 5), Some(INACTIVE_TITLE));
@@ -931,18 +935,18 @@ mod tests {
         let mut manager = WindowManager::new();
         let original = rect(10, 10, 120, 80);
         let id = manager.create(original, b"Damage").unwrap();
-        assert_eq!(manager.pending_damage(), Some(original));
+        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 120, 102)));
 
         manager.clear_damage();
         let frame = alloc::vec![0x0012_3456; 120 * 80];
         manager
             .present_damage(id, 1, &frame, (5, 24, 3, 2))
             .unwrap();
-        assert_eq!(manager.pending_damage(), Some(rect(15, 34, 3, 2)));
+        assert_eq!(manager.pending_damage(), Some(rect(15, 56, 3, 2)));
 
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
-        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 100)));
+        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
     }
 
     #[test]
@@ -988,7 +992,7 @@ mod tests {
         let id = manager.create(rect(500, 400, 100, 80), b"Resize").unwrap();
         let (old, new) = manager.resize_clamped(id, 4096, 4096, 640, 480).unwrap();
         assert_eq!(old, rect(500, 400, 100, 80));
-        assert_eq!(new, rect(0, 0, 640, 480));
+        assert_eq!(new, rect(0, 0, 640, 458));
         assert_eq!(manager.slot(id).unwrap().rect, new);
         assert_eq!(manager.resize_clamped(id, 0, 10, 640, 480), Err(-22));
     }
