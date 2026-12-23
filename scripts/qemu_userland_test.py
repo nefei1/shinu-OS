@@ -717,6 +717,9 @@ def main() -> int:
             stream, fault_visible_path, width - 16, height - 16,
             (255, 0, 255), min(args.timeout, 5.0),
         )
+        # Release the faulting child only after its committed surface has
+        # reached scanout; this removes the fixed-delay race from the test.
+        press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
         wait_for_screen_pixel(
@@ -1529,33 +1532,47 @@ def main() -> int:
             interactive_timeout,
         )
         log_text = args.log.read_text(errors="replace")
-        rect_match = re.search(
-            r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
-            log_text,
+        window_rects = [
+            tuple(map(int, match))
+            for match in re.findall(
+                r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
+                log_text,
+            )
+        ]
+        # The right-click at (100, 120) targets the terminal title bar. Window
+        # enumeration order is not stable across SMP scheduling, so identify
+        # that window by hit-testing the same known desktop coordinate.
+        terminal_rect = next(
+            (
+                rect for rect in window_rects
+                if rect[0] <= 100 < rect[0] + rect[2]
+                and rect[1] <= 120 < rect[1] + rect[3] + 22
+            ),
+            None,
         )
         position_match = re.search(
             r"SHINU_DESK03_CLIPBOARD_TEXT_POSITION=(\d+),(\d+)",
             log_text,
         )
-        if rect_match is None:
-            raise RuntimeError("terminal window bounds were not reported before text selection")
+        if terminal_rect is None:
+            raise RuntimeError("terminal window bounds were not reported at the right-click target")
         if position_match is None:
             raise RuntimeError("terminal could not locate clipboard test text in its visible rows")
-        terminal_x, terminal_y, _, _ = map(int, rect_match.groups())
+        terminal_x, terminal_y, _, _ = terminal_rect
         selection_column, selection_row = map(int, position_match.groups())
         selection_start_x = terminal_x + 12 + selection_column * 6 + 1
         selection_end_x = terminal_x + 12 + (selection_column + len("desk03_clipboard_ok")) * 6 + 1
         selection_y = terminal_y + 22 + 12 + selection_row * 10 + 5
         drag_pointer_to(selection_start_x, selection_y, selection_end_x, selection_y)
         wait_for_log(args.log, ("SHINU_DESK03_SELECTION_RELEASED",), interactive_timeout)
-        time.sleep(0.1)
         selection_screen = args.log.with_name("desk03-selection-highlight.ppm")
-        capture_screen(stream, selection_screen)
-        assert_screen_pixel(
+        wait_for_screen_pixel(
+            stream,
             selection_screen,
             selection_start_x + 4,
             selection_y,
             (233, 215, 181),
+            min(interactive_timeout, 5.0),
         )
         press_keys(stream, ["ctrl", "c"])
         wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_COPY_OK", "SHINU_DESK03_CLIPBOARD_SET_OK"), interactive_timeout)
