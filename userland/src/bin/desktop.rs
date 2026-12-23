@@ -302,7 +302,7 @@ fn send_focus_notifications_with_input_resync(
                     if let Ok(rect) = manager.rect(client.id) {
                         client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
                         client.pointer_y =
-                            snapshot.pointer_y.saturating_sub(rect.y.saturating_add(22));
+                            snapshot.pointer_y.saturating_sub(rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32));
                     }
                 }
             }
@@ -981,7 +981,7 @@ fn forward_pointer_event(
         return;
     };
     event.pointer_x = event.pointer_x.saturating_sub(rect.x);
-    event.pointer_y = event.pointer_y.saturating_sub(rect.y.saturating_add(22));
+    event.pointer_y = event.pointer_y.saturating_sub(rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32));
     let Some(slot) = client_index(clients, owner, id.raw()) else {
         return;
     };
@@ -1223,14 +1223,14 @@ fn run() -> i64 {
                         if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
                             if manager.focus(id).is_ok() {
                                 if let Ok(rect) = manager.rect(id) {
-                                    let title_bottom = rect.y.saturating_add(22);
+                                    let title_bottom = rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32);
                                     let close_left =
                                         rect.x.saturating_add(rect.width as i32).saturating_sub(22);
                                     let resize_left =
                                         rect.x.saturating_add(rect.width as i32).saturating_sub(16);
                                     let resize_top = rect
                                         .y
-                                        .saturating_add(22)
+                                        .saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32)
                                         .saturating_add(rect.height as i32)
                                         .saturating_sub(16);
                                     if event.pointer_y < title_bottom
@@ -1299,7 +1299,7 @@ fn run() -> i64 {
                             #[cfg(feature = "qemu-self-test")]
                             let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_HIT\n");
                             if let Ok(rect) = manager.rect(id) {
-                                if event.pointer_y >= rect.y.saturating_add(22)
+                                if event.pointer_y >= rect.y.saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32)
                                     && manager.focus(id).is_ok()
                                 {
                                     pointer_capture = Some(id);
@@ -1355,7 +1355,7 @@ fn run() -> i64 {
                                 event.pointer_x.saturating_add(offset_x),
                                 event.pointer_y.saturating_add(offset_y),
                                 info.width,
-                                info.height.saturating_sub(22),
+                                info.height,
                             );
                         } else if let Some(id) = pointer_capture {
                             forward_pointer_event(&manager, &mut clients, id, event);
@@ -1428,7 +1428,7 @@ fn run() -> i64 {
                                 let max_height = info
                                     .height
                                     .saturating_sub(rect.y.max(0) as u32)
-                                    .saturating_sub(22);
+                                    .saturating_sub(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT);
                                 let _request_sent = send_resize_request(
                                     &mut clients,
                                     id,
