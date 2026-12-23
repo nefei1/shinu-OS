@@ -1801,6 +1801,21 @@ fn run(server_pid: u64) -> i64 {
                     if event.key_code <= 99 {
                         let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
                         #[cfg(feature = "qemu-self-test")]
+                        if key == InputKeyCode::C {
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                b"SHINU_CLIPBOARD_C_KEY_EVENT\\n",
+                            );
+                            if event.modifiers & INPUT_MODIFIER_CONTROL != 0
+                                && event.modifiers & INPUT_MODIFIER_SHIFT != 0
+                            {
+                                let _ = write_all(
+                                    shinu_userland::STDERR,
+                                    b"SHINU_CLIPBOARD_C_CHORD_OK\\n",
+                                );
+                            }
+                        }
+                        #[cfg(feature = "qemu-self-test")]
                         if key == InputKeyCode::M
                             && event.modifiers & INPUT_MODIFIER_CONTROL != 0
                             && event.modifiers & INPUT_MODIFIER_SHIFT != 0
