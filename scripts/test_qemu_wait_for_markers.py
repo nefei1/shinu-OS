@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from qemu_wait_for_markers import run_until_markers
-from qemu_userland_test import read_qmp_greeting
+from qemu_userland_test import normalize_qmp_key, read_qmp_greeting
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
@@ -70,6 +70,11 @@ class QemuQmpGreetingTests(unittest.TestCase):
     def test_reports_closed_connection_before_greeting(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "closed before greeting"):
             read_qmp_greeting(io.BytesIO())
+
+    def test_normalizes_qmp_space_key_name(self) -> None:
+        self.assertEqual(normalize_qmp_key("space"), "spc")
+        self.assertEqual(normalize_qmp_key("spc"), "spc")
+        self.assertEqual(normalize_qmp_key("ret"), "ret")
 
 if __name__ == "__main__":
     unittest.main()

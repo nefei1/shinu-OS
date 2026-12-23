@@ -200,7 +200,13 @@ def wait_for_screen_pixel(
         time.sleep(min(0.1, remaining))
 
 
+def normalize_qmp_key(key: str) -> str:
+    # QEMU's QKeyCode enum calls the space bar "spc", not "space".
+    return {"space": "spc"}.get(key, key)
+
+
 def send_key_event(stream, key: str, down: bool) -> None:
+    key = normalize_qmp_key(key)
     qmp_command(
         stream,
         "input-send-event",

@@ -55,7 +55,6 @@ fn capacity_hold_child(parent_pid: u64) -> i64 {
         write_debug_i64(b"capacity: child release sender=", sender as i64);
         return 242;
     }
-    let _ = write_all(STDERR, b"SHINU_CAPACITY_CHILD_RELEASE_RECEIVED\n");
     23
 }
 
@@ -144,6 +143,7 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
     let mut remaining = process_ids.len();
     let mut reaped_count = 0usize;
     let mut wait_any_calls = 0usize;
+    let mut wait_calls = 0usize;
     for _ in 0..5_000 {
         let mut progress = false;
         for (index, process_id) in process_ids.iter().enumerate() {
@@ -151,7 +151,14 @@ fn release_and_wait(process_ids: &[u64]) -> bool {
                 continue;
             }
             let mut status = 0i64;
+            wait_calls += 1;
+            if wait_calls <= 64 {
+                write_debug_i64(b"capacity: wait begin index=", index as i64);
+            }
             let result = wait_nonblocking(*process_id, &mut status);
+            if wait_calls <= 64 {
+                write_debug_i64(b"capacity: wait end result=", result);
+            }
             if result == 0 {
                 if status != 23 {
                     write_debug_i64(b"capacity: child pid=", *process_id as i64);
