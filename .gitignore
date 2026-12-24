@@ -12,6 +12,10 @@
 
 # Downloaded build-time bootloader
 /tools/limine*/
+**/target/
+tools/*/target/
+tools/*/Cargo.lock
+userland/target/
 
 # Local editor and OS files
 /.idea/
@@ -25,3 +29,7 @@ Thumbs.db
 # Local Cargo credentials and cache
 .cargo/credentials.toml
 .cargo/.global-cache/
+
+# Python cache
+**/__pycache__/
+*.py[cod]
