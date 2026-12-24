@@ -1711,4 +1711,3 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         }
     }
 }
-
