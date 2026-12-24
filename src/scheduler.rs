@@ -1178,6 +1178,11 @@ fn trace_resource_release(stage: &[u8], process_id: u64, slot: usize) {
     crate::serial_write_u64_raw(process_id);
     crate::serial_write_raw(b" slot=");
     crate::serial_write_u64_raw(slot as u64);
+    let (gs_base, gs_self) = crate::smp::debug_gs_anchor();
+    crate::serial_write_raw(b" gs=");
+    crate::serial_write_u64_raw(gs_base as u64);
+    crate::serial_write_raw(b" self=");
+    crate::serial_write_u64_raw(gs_self as u64);
     crate::serial_write_raw(b"\r\n");
 }
 
