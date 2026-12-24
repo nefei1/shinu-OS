@@ -3950,7 +3950,7 @@ fn display_self_test() -> i64 {
     // that normal-exit cleanup restored the console beneath the yellow one.
     let mut restore_ack = [0u8; 1];
     if shinu_userland::read(0, &mut restore_ack) != 1 {
-        return 300;
+        return 317;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT\n");
 
