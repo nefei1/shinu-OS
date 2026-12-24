@@ -77,6 +77,7 @@ mod scheduler;
 mod shell;
 mod smp;
 mod smp_validation;
+mod spinlock;
 mod storage_sync_policy;
 mod syscall;
 mod terminal;
