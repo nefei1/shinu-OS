@@ -5441,17 +5441,13 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                 continue;
             }
             if handle.mapped_base != 0 {
-                if unmap_shared_handle(state, slot, handle.token).is_err() {
-                    state.shared_objects[source.object_slot].quarantined = true;
-                    return Err(SharedMemoryError::MappingInconsistent);
-                }
                 let owner = state.tasks[slot].owner_cpu;
-                if owner != current_cpu_index()
+                let remote_is_running = owner != current_cpu_index()
                     && state
                         .current_tasks
                         .get(owner)
-                        .is_some_and(|&running| running == slot)
-                {
+                        .is_some_and(|&running| running == slot);
+                let generation = if remote_is_running {
                     let generation = NEXT_TLB_GENERATION.fetch_update(
                         Ordering::AcqRel,
                         Ordering::Acquire,
@@ -5462,42 +5458,26 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                         return Err(SharedMemoryError::MappingInconsistent);
                     };
                     if !crate::smp::send_tlb_shootdown(owner, generation) {
-                        // The remote CPU did not confirm invalidation. Restore the
-                        // mapping before returning: its address space is still live,
-                        // and it may either retain a cached translation or fault on
-                        // the now-absent PTE. The object stays quarantined so its
-                        // frames cannot be reused while remote ownership is uncertain.
-                        let mapped_base = handle.mapped_base;
-                        let page_count = state.shared_objects[source.object_slot].page_count;
-                        let writable = handle.rights & SHM_RIGHT_WRITE != 0;
-                        let restored = state.tasks[slot]
-                            .address_space
-                            .as_mut()
-                            .is_some_and(|address_space| {
-                                address_space
-                                    .map_user_shared_frames(
-                                        mapped_base,
-                                        &state.shared_objects[source.object_slot].frames[..page_count],
-                                        writable,
-                                    )
-                                    .is_ok()
-                            });
-                        if restored {
-                            if let Some(restored_handle) =
-                                state.tasks[slot].shared_handles[handle_index].as_mut()
-                            {
-                                restored_handle.mapped_base = mapped_base;
-                            } else {
-                                state.shared_objects[source.object_slot].quarantined = true;
-                                return Err(SharedMemoryError::MappingInconsistent);
-                            }
-                        } else {
-                            state.shared_objects[source.object_slot].quarantined = true;
-                            return Err(SharedMemoryError::MappingInconsistent);
-                        }
+                        // A timeout leaves the mapping untouched. The rendezvous
+                        // releases the AP without allowing it to observe a PTE
+                        // removal that the BSP cannot safely complete.
                         state.shared_objects[source.object_slot].quarantined = true;
                         return Err(SharedMemoryError::MappingInconsistent);
                     }
+                    Some(generation)
+                } else {
+                    None
+                };
+
+                if unmap_shared_handle(state, slot, handle.token).is_err() {
+                    if let Some(generation) = generation {
+                        crate::smp::release_tlb_shootdown(owner, generation);
+                    }
+                    state.shared_objects[source.object_slot].quarantined = true;
+                    return Err(SharedMemoryError::MappingInconsistent);
+                }
+                if let Some(generation) = generation {
+                    crate::smp::release_tlb_shootdown(owner, generation);
                 }
             }
             state.tasks[slot].shared_handles[handle_index] = None;
