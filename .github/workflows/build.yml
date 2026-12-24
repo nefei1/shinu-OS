@@ -1,11 +1,10 @@
 name: Build
 
 on:
-  # Default-branch integration is validated on push; feature revisions are
-  # validated by their pull_request event to avoid duplicate full CI matrices.
+  # Run CI for every branch push, including feature branches.
   push:
     branches:
-      - main
+      - '**'
   pull_request:
     # Validate completed PR revisions on open and every subsequent update.
     types: [opened, reopened, ready_for_review, synchronize]
@@ -47,10 +46,10 @@ on:
         required: false
         default: false
 
-# Keep only the newest pull-request revision running the full CI matrix.
-# Main-branch and manual runs use their own ref-scoped concurrency group.
+# Pushes and pull_request runs for the same head branch share one group.
+# A newer run on that branch cancels the older run, regardless of event type.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
