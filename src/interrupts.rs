@@ -104,6 +104,8 @@ global_asm!(
     movq %r8, %r10
     andq $-64, %r10
     movq %r10, %r12
+    movq (%r10), %rax
+    movq %rax, %r14
     movl $16, %ecx
 .Lshinu_scan_cpu_local\@:
     movq (%r10), %rax
@@ -165,6 +167,8 @@ global_asm!(
     shinu_write_hex64 %r13
     shinu_write_text .Lshinu_gs_self_msg\@
     shinu_write_hex64 %r15
+    shinu_write_text .Lshinu_gs_candidate_msg\@
+    shinu_write_hex64 %r14
     shinu_write_text .Lshinu_gs_newline\@
     cli
 .Lshinu_gs_fatal_loop\@:
@@ -176,6 +180,8 @@ global_asm!(
     .asciz " KGS="
 .Lshinu_gs_self_msg\@:
     .asciz " SELF="
+.Lshinu_gs_candidate_msg\@:
+    .asciz " CAND="
 .Lshinu_gs_newline\@:
     .asciz "\r\n"
 
