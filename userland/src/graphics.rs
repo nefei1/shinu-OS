@@ -469,8 +469,137 @@ fn glyph(character: char) -> [u8; 7] {
         '8' => [14, 17, 17, 14, 17, 17, 14],
         '9' => [14, 17, 17, 15, 1, 1, 14],
         '.' => [0, 0, 0, 0, 0, 12, 12],
+        ',' => [0, 0, 0, 0, 0, 12, 8],
         ':' => [0, 12, 12, 0, 12, 12, 0],
+        ';' => [0, 12, 12, 0, 12, 8, 16],
+        '!' => [4, 4, 4, 4, 4, 0, 4],
+        '?' => [14, 17, 1, 2, 4, 0, 4],
         '-' => [0, 0, 0, 31, 0, 0, 0],
+        '_' => [0, 0, 0, 0, 0, 0, 31],
+        '=' => [0, 31, 0, 31, 0, 0, 0],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        '*' => [0, 21, 14, 31, 14, 21, 0],
+        '/' => [1, 2, 2, 4, 8, 8, 16],
+        '\\\\' => [16, 8, 8, 4, 2, 2, 1],
+        '|' => [4, 4, 4, 4, 4, 4, 4],
+        '<' => [2, 4, 8, 16, 8, 4, 2],
+        '>' => [8, 4, 2, 1, 2, 4, 8],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
+        '[' => [14, 8, 8, 8, 8, 8, 14],
+        ']' => [14, 2, 2, 2, 2, 2, 14],
+        '{' => [3, 4, 4, 24, 4, 4, 3],
+        '}' => [24, 4, 4, 3, 4, 4, 24],
+        '\\\'' => [4, 4, 8, 0, 0, 0, 0],
+        '"' => [10, 10, 10, 0, 0, 0, 0],
+        '#' => [10, 31, 10, 10, 31, 10, 0],
+        '        _ => [31, 17, 17, 17, 17, 17, 31],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_limits_clear_rect_text_and_damage_without_touching_other_pixels() {
+        let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
+        canvas.clear(0x0000_0011);
+        canvas.damage = None;
+        canvas.set_clip_rect(4, 2, 3, 3);
+        canvas.fill_rect(0, 0, 12, 8, 0x0000_0033);
+        canvas.clear(0x0000_0022);
+        canvas.put_pixel(3, 2, 0x0000_0044);
+        canvas.draw_text(4, 2, "A", 0x0000_FFFF);
+        canvas.reset_clip();
+
+        for y in 0..8 {
+            for x in 0..12 {
+                let pixel = canvas.pixel(x, y).unwrap();
+                if (4..7).contains(&x) && (2..5).contains(&y) {
+                    assert!(pixel == 0x0000_0022 || pixel == 0x0000_FFFF);
+                } else {
+                    assert_eq!(pixel, 0x0000_0011);
+                }
+            }
+        }
+        assert_eq!(canvas.damage, Some((4, 2, 7, 5)));
+    }
+
+    #[test]
+    fn fill_rect_clips_negative_origin_and_large_extent() {
+        let mut canvas = Canvas::new(4, 3, 48).unwrap();
+        canvas.fill_rect(-2, -1, u32::MAX, u32::MAX, 0x12AB_CDEF);
+        assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x00AB_CDEF));
+        assert_eq!(canvas.damage, Some((0, 0, 4, 3)));
+    }
+
+    #[test]
+    fn line_clips_extreme_endpoints_without_overflow() {
+        let mut canvas = Canvas::new(10, 10, 400).unwrap();
+        canvas.line(i32::MIN, i32::MIN, i32::MAX, i32::MAX, 0x00FF_0000);
+        for coordinate in 0..10 {
+            assert_eq!(canvas.pixels[coordinate * 10 + coordinate], 0x00FF_0000);
+        }
+        assert_eq!(canvas.damage, Some((0, 0, 10, 10)));
+    }
+
+    #[test]
+    fn text_draws_ascii_and_tracks_damage() {
+        let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
+        canvas.draw_text(1, 1, "A\nB", 0x00FF_FFFF);
+        assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
+        let (left, top, right, bottom) = canvas.damage.unwrap();
+        assert_eq!((left, top), (1, 1));
+        assert!(right > left && bottom > 8);
+    }
+
+    #[test]
+    fn common_ascii_symbols_have_dedicated_glyphs() {
+        for character in "!?,;_ =+*/\\\\|<>()[ ]{}'\"#$%&@^~`".chars() {
+            if character == ' ' { continue; }
+            assert_ne!(glyph(character), [31, 17, 17, 17, 17, 17, 31], "{character}");
+        }
+    }
+
+    #[test]
+    fn unsupported_glyph_uses_visible_replacement_box() {
+        assert_eq!(glyph('🛰'), [31, 17, 17, 17, 17, 17, 31]);
+    }
+
+    #[test]
+    fn text_renderer_preserves_case_and_renders_cyrillic_utf8() {
+        let mut lower = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        let mut upper = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        lower.draw_text(0, 0, "a", 0x00FF_FFFF);
+        upper.draw_text(0, 0, "A", 0x00FF_FFFF);
+        assert_ne!(lower.pixels, upper.pixels);
+
+        let mut russian = Canvas::new(48, 8, 48 * 8 * 4).unwrap();
+        russian.draw_text(0, 0, "Привет", 0x00FF_FFFF);
+        assert!(russian.pixels.iter().any(|pixel| *pixel != 0));
+        assert_eq!(russian.damage, Some((0, 0, 35, 7)));
+    }
+
+    #[test]
+    fn damage_is_the_union_of_mutations_and_clear_marks_full_canvas() {
+        let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
+        canvas.put_pixel(2, 3, 0x0000_FF00);
+        canvas.fill_rect(8, 1, 2, 2, 0x0000_00FF);
+        assert_eq!(canvas.damage, Some((2, 1, 10, 4)));
+        canvas.damage = None;
+        canvas.clear(0x0012_3456);
+        assert_eq!(canvas.damage, Some((0, 0, 12, 8)));
+        assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x0012_3456));
+    }
+}
+ => [4, 15, 20, 14, 5, 30, 4],
+        '%' => [24, 25, 2, 4, 8, 19, 3],
+        '&' => [12, 18, 20, 8, 21, 18, 13],
+        '@' => [14, 17, 23, 21, 23, 16, 14],
+        '^' => [4, 10, 17, 0, 0, 0, 0],
+        '~' => [0, 0, 9, 22, 0, 0, 0],
+        '`' => [8, 4, 0, 0, 0, 0, 0],
         ' ' => [0; 7],
         _ => [31, 17, 17, 17, 17, 17, 31],
     }
