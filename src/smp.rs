@@ -296,14 +296,15 @@ pub fn current_cpu_index() -> Option<usize> {
 /// depends on the GS anchor being valid in the first place.
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
-    let Some(lapic_id) = apic::local_apic_id() else {
-        return 0;
-    };
+    // CPUID avoids touching the LAPIC MMIO page here: an interrupt may
+    // arrive while a process address space is active and that mapping is not
+    // guaranteed to be present in every CR3.
+    let lapic_id = unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 };
     let count = CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS);
     let mut matched = None;
     for index in 0..count {
         let local = unsafe { &*local_ptr(index) };
-        if local.lapic_id == lapic_id as u32
+        if local.lapic_id == lapic_id
             && local.logical_id == index as u32
             && local.state() != CpuState::Empty
         {
