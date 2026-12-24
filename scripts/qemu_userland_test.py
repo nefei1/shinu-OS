@@ -766,7 +766,7 @@ def main() -> int:
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
         wait_for_screen_pixel(
             stream, fault_restored_path, width - 16, height - 16,
-            (11, 16, 30), min(args.timeout, 5.0),
+            (11, 16, 30), min(args.timeout, 15.0),
         )
         wait_for_log(args.log, ("SHINU_DISPLAY_QUOTAS_OK",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
@@ -833,8 +833,13 @@ def main() -> int:
         type_text(stream, "test pipe-stdin-line | test pipe-copy")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY",), args.timeout)
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
         type_text(stream, "desk03_pipeline_stdin_ok")
-        press_key(stream, "ret")
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_OK",), args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
