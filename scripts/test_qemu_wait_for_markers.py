@@ -12,6 +12,7 @@ from qemu_userland_test import (
     normalize_qmp_key,
     read_qmp_greeting,
     wait_for_any_log,
+    wait_for_new_occurrence,
 )
 
 
