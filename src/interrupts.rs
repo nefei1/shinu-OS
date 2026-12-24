@@ -98,22 +98,30 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
-    // A corrupted anchor may point anywhere inside CpuLocal after a
-    // context transition. Search a bounded, cache-line-aligned window for
-    // the self-identifying record instead of assuming one historical skew.
+    // A stale anchor can point before or after the real CpuLocal record.
+    // Probe a bounded window in both directions and accept only a record
+    // whose self_pointer exactly matches its cache-line-aligned address.
     movq %r8, %r10
     andq $-64, %r10
+    movq %r10, %r12
     movl $16, %ecx
 .Lshinu_scan_cpu_local\@:
     movq (%r10), %rax
     cmpq %r10, %rax
-    je .Lshinu_cpu_local_found\@
+    je .Lshinu_cpu_local_found_back\@
+    movq (%r12), %rax
+    cmpq %r12, %rax
+    je .Lshinu_cpu_local_found_forward\@
     subq $64, %r10
+    addq $64, %r12
     loop .Lshinu_scan_cpu_local\@
     jmp .Lshinu_try_kernel_gs\@
 
-.Lshinu_cpu_local_found\@:
+.Lshinu_cpu_local_found_back\@:
     movq %r10, %r8
+    jmp .Lshinu_install_recovered_gs\@
+.Lshinu_cpu_local_found_forward\@:
+    movq %r12, %r8
 
 .Lshinu_install_recovered_gs\@:
     movl $0xC0000101, %ecx
