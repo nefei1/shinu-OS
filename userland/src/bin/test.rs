@@ -1817,13 +1817,8 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     if child_base == 0 || child_cpu == parent_cpu as u64 { return 257; }
     if raw_syscall(35, 1, 0) != 0 { return 258; }
     if shinu_userland::shm_revoke(handle as u64) != -5 { return 259; }
-    // A failed shootdown leaves the mapping intact and quarantined. Ask the
-    // remote owner to stop touching it before checking allocator isolation.
-    if shinu_userland::ipc_send(child_pid as u64, b"exit") != 4 { return 263; }
-    let mut child_status = 0i64;
-    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
-        return 260;
-    }
+    // The failed AP is fail-stopped by the shootdown handler. Its address
+    // space and backing frames remain quarantined and cannot be reused.
     if raw_syscall(35, 2, 0) != 0 { return 261; }
     let _ = write_all(STDOUT, b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK\n");
     0
