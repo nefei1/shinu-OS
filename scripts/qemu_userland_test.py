@@ -739,8 +739,10 @@ def main() -> int:
 
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_VISIBLE",), args.timeout)
         exit_visible_path = args.log.parent / "display-exit-visible.ppm"
-        capture_screen(stream, exit_visible_path)
-        assert_screen_pixel(exit_visible_path, width - 16, height - 16, (255, 255, 0))
+        wait_for_screen_pixel(
+            stream, exit_visible_path, width - 16, height - 16,
+            (255, 255, 0), min(args.timeout, 5.0),
+        )
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
         exit_restored_path = args.log.parent / "display-exit-restored.ppm"
         wait_for_screen_pixel(
@@ -837,6 +839,13 @@ def main() -> int:
         )
         wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
+        # Capture the TTY baseline before launching the pipeline: its first
+        # stage may acquire the canonical reader before the parent emits the
+        # pipeline-ready marker, so taking the baseline afterward loses the
+        # event and waits forever.
+        tty_reader_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
         pipeline_ready_count = args.log.read_text(errors="replace").count(
             "SHINU_DESK03_PIPELINE_STDIN_READY"
         )
@@ -847,12 +856,6 @@ def main() -> int:
             "SHINU_DESK03_PIPELINE_STDIN_READY",
             pipeline_ready_count,
             args.timeout,
-        )
-        # The pipeline-ready marker can occur many times in earlier tests.
-        # Take the reader baseline only after this pipeline's own ready marker,
-        # then wait for its first stage to acquire the canonical TTY reader.
-        tty_reader_ready_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_READER_READY"
         )
         wait_for_new_occurrence(
             args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count, args.timeout
