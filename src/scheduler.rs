@@ -5459,13 +5459,9 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                     };
                     if !crate::smp::send_tlb_shootdown(owner, generation) {
                         // The remote CPU did not confirm invalidation. Keep the
-                        // backing object quarantined, but terminate its owner so
-                        // it cannot continue dereferencing the still-live mapping.
-                        // Reaping the process drops its address space; quarantined
-                        // frames remain unavailable for reuse.
+                        // mapping and backing object quarantined; the caller must
+                        // arrange for the remote owner to stop using this mapping.
                         state.shared_objects[source.object_slot].quarantined = true;
-                        let process_id = ProcessId(state.tasks[slot].process_id);
-                        let _ = request_process_termination(process_id);
                         return Err(SharedMemoryError::MappingInconsistent);
                     }
                     Some(generation)
