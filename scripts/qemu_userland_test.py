@@ -281,6 +281,27 @@ def press_key(stream, key: str, hold_seconds: float = 0.1) -> None:
         time.sleep(0.1)
 
 
+def press_enter_until_tty_receives(
+    stream, log_path: Path, expected_count: int, timeout: float
+) -> None:
+    marker = "SHINU_TTY_ENTER_EVENT_RECEIVED"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = log_path.read_text(errors="replace").count(marker)
+        if current >= expected_count:
+            return
+        press_key(stream, "ret", hold_seconds=0.3)
+        retry_deadline = min(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < retry_deadline:
+            current = log_path.read_text(errors="replace").count(marker)
+            if current >= expected_count:
+                return
+            time.sleep(0.05)
+    raise TimeoutError(
+        f"TTY did not receive Enter; expected {expected_count} occurrences of {marker}"
+    )
+
+
 def type_text(stream, text: str) -> None:
     # Completion markers can be emitted just before the shell/editor returns
     # to its blocking input loop. Let the guest finish that transition before
@@ -732,7 +753,12 @@ def main() -> int:
         wait_for_occurrences(
             args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
         )
-        press_key(stream, "ret")
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
         wait_for_log(
             args.log, ("SHINU_DISPLAY_FAULT_RELEASE_SENT",), args.timeout
         )
