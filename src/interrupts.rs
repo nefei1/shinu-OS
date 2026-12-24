@@ -55,15 +55,15 @@ global_asm!(
     shlq $32, %r9
     orq %r9, %r8
     testq %r8, %r8
-    jz .Lshinu_try_kernel_gs\\@
+    jz .Lshinu_try_kernel_gs\@
     movabsq $0xffff800000000000, %r10
     cmpq %r10, %r8
-    jb .Lshinu_try_kernel_gs\\@
+    jb .Lshinu_try_kernel_gs\@
     movq %gs:0, %rax
     cmpq %r8, %rax
-    je .Lshinu_kernel_gs_done\\@
+    je .Lshinu_kernel_gs_done\@
 
-.Lshinu_try_kernel_gs\\@:
+.Lshinu_try_kernel_gs\@:
     movl $0xC0000102, %ecx
     rdmsr
     movl %eax, %r8d
@@ -71,44 +71,44 @@ global_asm!(
     shlq $32, %r9
     orq %r9, %r8
     testq %r8, %r8
-    jz .Lshinu_kernel_gs_fatal\\@
+    jz .Lshinu_kernel_gs_fatal\@
     movabsq $0xffff800000000000, %r10
     cmpq %r10, %r8
-    jb .Lshinu_kernel_gs_fatal\\@
+    jb .Lshinu_kernel_gs_fatal\@
     swapgs
     movq %gs:0, %rax
     cmpq %r8, %rax
-    jne .Lshinu_kernel_gs_fatal\\@
+    jne .Lshinu_kernel_gs_fatal\@
 
-    leaq .Lshinu_gs_recovered_msg\\@(%rip), %rsi
+    leaq .Lshinu_gs_recovered_msg\@(%rip), %rsi
     movw $0x3f8, %dx
-.Lshinu_gs_recovered_write\\@:
+.Lshinu_gs_recovered_write\@:
     lodsb
     testb %al, %al
-    jz .Lshinu_kernel_gs_done\\@
+    jz .Lshinu_kernel_gs_done\@
     outb %al, %dx
-    jmp .Lshinu_gs_recovered_write\\@
-.Lshinu_gs_recovered_msg\\@:
-    .asciz "SHINU_IRQ_GS_RECOVERED\\r\\n"
+    jmp .Lshinu_gs_recovered_write\@
+.Lshinu_gs_recovered_msg\@:
+    .asciz "SHINU_IRQ_GS_RECOVERED\r\n"
 
-.Lshinu_kernel_gs_fatal\\@:
-    leaq .Lshinu_gs_fatal_msg\\@(%rip), %rsi
+.Lshinu_kernel_gs_fatal\@:
+    leaq .Lshinu_gs_fatal_msg\@(%rip), %rsi
     movw $0x3f8, %dx
-.Lshinu_gs_fatal_write\\@:
+.Lshinu_gs_fatal_write\@:
     lodsb
     testb %al, %al
-    jz .Lshinu_gs_fatal_halt\\@
+    jz .Lshinu_gs_fatal_halt\@
     outb %al, %dx
-    jmp .Lshinu_gs_fatal_write\\@
-.Lshinu_gs_fatal_msg\\@:
-    .asciz "SHINU_IRQ_GS_FATAL\\r\\n"
-.Lshinu_gs_fatal_halt\\@:
+    jmp .Lshinu_gs_fatal_write\@
+.Lshinu_gs_fatal_msg\@:
+    .asciz "SHINU_IRQ_GS_FATAL\r\n"
+.Lshinu_gs_fatal_halt\@:
     cli
-.Lshinu_gs_fatal_loop\\@:
+.Lshinu_gs_fatal_loop\@:
     hlt
-    jmp .Lshinu_gs_fatal_loop\\@
+    jmp .Lshinu_gs_fatal_loop\@
 
-.Lshinu_kernel_gs_done\\@:
+.Lshinu_kernel_gs_done\@:
     movq %gs:0, %rax
 .endm
 .global shinu_isr_0
