@@ -17,7 +17,8 @@ use crate::{
     apic, cpu, fpu, gdt, interrupts,
     smp_validation::{
         CpuIdentity, CpuState, SmpError, is_valid_transition, madt_processor_matches,
-        validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
+        should_send_reschedule_ipi, validate_cpu_array_pointer, validate_cpu_record_pointer,
+        validate_topology,
     },
 };
 
@@ -1070,24 +1071,9 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
         return false;
     }
     request_reschedule(local);
-    if current_cpu_index() == Some(index) {
+    if !should_send_reschedule_ipi(current_cpu_index(), index) {
         return true;
     }
-    apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
-}
-
-/// Sends a reschedule IPI even when the target is the current CPU.
-///
-/// Exit paths use this when the current task is about to halt and must be
-/// interrupted so a newly-ready parent or child can run immediately.
-pub fn send_reschedule_ipi_force(index: usize) -> bool {
-    let Some(local) = local_at(index) else {
-        return false;
-    };
-    if !scheduler_online(index) {
-        return false;
-    }
-    request_reschedule(local);
     apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
 }
 
