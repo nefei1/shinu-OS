@@ -288,7 +288,6 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
-
 /// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
 /// The pointer is dereferenced only after proving it identifies an array slot.
 #[cfg(feature = "smp-test-hooks")]
