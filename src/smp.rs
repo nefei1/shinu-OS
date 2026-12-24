@@ -1711,3 +1711,20 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         }
     }
 }
+
+
+#[cfg(test)]
+mod reschedule_ipi_policy_tests {
+    use super::should_send_reschedule_ipi;
+
+    #[test]
+    fn local_reschedule_uses_pending_flag_without_self_ipi() {
+        assert!(!should_send_reschedule_ipi(Some(1), 1));
+    }
+
+    #[test]
+    fn remote_reschedule_requires_ipi_delivery() {
+        assert!(should_send_reschedule_ipi(Some(0), 1));
+        assert!(should_send_reschedule_ipi(None, 1));
+    }
+}
