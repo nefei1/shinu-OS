@@ -286,6 +286,25 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
+/// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
+/// The pointer is dereferenced only after proving it identifies an array slot.
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn debug_gs_anchor() -> (usize, usize) {
+    let pointer = read_msr(IA32_GS_BASE) as usize;
+    let start = CPU_LOCALS.0.get() as usize;
+    let length = size_of::<CpuLocal>() * MAX_CPUS;
+    let end = start.saturating_add(length);
+    let valid = pointer >= start
+        && pointer < end
+        && (pointer - start) % size_of::<CpuLocal>() == 0;
+    let first_word = if valid {
+        unsafe { (pointer as *const usize).read_volatile() }
+    } else {
+        0
+    };
+    (pointer, first_word)
+}
+
 pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
     current_cpu()
         .map(CpuLocal::irq_fx_scratch_ptr)
