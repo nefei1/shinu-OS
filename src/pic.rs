@@ -302,20 +302,6 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
             // Release before the assembly epilogue switches to another task.
             drop(kernel_lock);
             #[cfg(feature = "smp-test-hooks")]
-            if crate::smp::tlb_ack_timeout_test_requested() && switch.stack_pointer != frame {
-                crate::serial_write_raw(b"SHINU_TLB_IRQ_RETURN cpu=");
-                crate::serial_write_u64_raw(
-                    crate::smp::current_cpu_index().unwrap_or(usize::MAX) as u64
-                );
-                crate::serial_write_raw(b" frame=");
-                crate::serial_write_u64_raw(frame as u64);
-                crate::serial_write_raw(b" stack=");
-                crate::serial_write_u64_raw(switch.stack_pointer as u64);
-                crate::serial_write_raw(b" fx=");
-                crate::serial_write_u64_raw(switch.fx_state as u64);
-                crate::serial_write_raw(b"\r\n");
-            }
-            #[cfg(feature = "smp-test-hooks")]
             if crate::smp::tlb_ack_timeout_test_requested()
                 && (switch.stack_pointer as usize) < 0x1_0000
             {
