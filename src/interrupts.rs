@@ -98,30 +98,21 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
-    // Recover a stale GS base that points 0x44 bytes into CpuLocal.
-    // This exact skew is observed after the AP TLB-timeout/reaper path; do
-    // not trust it until the candidate's self_pointer validates in memory.
+    // A corrupted anchor may point anywhere inside CpuLocal after a
+    // context transition. Search a bounded, cache-line-aligned window for
+    // the self-identifying record instead of assuming one historical skew.
     movq %r8, %r10
-    andq $63, %r10
-    cmpq $4, %r10
-    jne .Lshinu_try_kernel_gs\@
-    movq %r8, %r10
-    subq $0x44, %r10
+    andq $-64, %r10
+    movl $16, %ecx
+.Lshinu_scan_cpu_local\@:
     movq (%r10), %rax
-    movq %rax, %r14
     cmpq %r10, %rax
-    jne .Lshinu_try_four_byte_skew\@
-    movq %r10, %r8
-    jmp .Lshinu_install_recovered_gs\@
+    je .Lshinu_cpu_local_found\@
+    subq $64, %r10
+    loop .Lshinu_scan_cpu_local\@
+    jmp .Lshinu_try_kernel_gs\@
 
-.Lshinu_try_four_byte_skew\@:
-    // Retain the earlier, independently validated +4-byte recovery.
-    movq %r8, %r10
-    subq $4, %r10
-    movq (%r10), %rax
-    movq %rax, %r12
-    cmpq %r10, %rax
-    jne .Lshinu_try_kernel_gs\@
+.Lshinu_cpu_local_found\@:
     movq %r10, %r8
 
 .Lshinu_install_recovered_gs\@:
@@ -166,10 +157,6 @@ global_asm!(
     shinu_write_hex64 %r13
     shinu_write_text .Lshinu_gs_self_msg\@
     shinu_write_hex64 %r15
-    shinu_write_text .Lshinu_gs_candidate44_msg\@
-    shinu_write_hex64 %r14
-    shinu_write_text .Lshinu_gs_candidate04_msg\@
-    shinu_write_hex64 %r12
     shinu_write_text .Lshinu_gs_newline\@
     cli
 .Lshinu_gs_fatal_loop\@:
@@ -181,10 +168,6 @@ global_asm!(
     .asciz " KGS="
 .Lshinu_gs_self_msg\@:
     .asciz " SELF="
-.Lshinu_gs_candidate44_msg\@:
-    .asciz " C44="
-.Lshinu_gs_candidate04_msg\@:
-    .asciz " C04="
 .Lshinu_gs_newline\@:
     .asciz "\r\n"
 
