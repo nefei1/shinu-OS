@@ -3594,8 +3594,19 @@ fn display_normal_exit_child(parent_pid: u64) -> i64 {
     // Prove normal process teardown is authoritative even when Drop cannot
     // release the kernel-owned surface.
     core::mem::forget(surface);
-    if !process_supervision_notify_parent(parent_pid, b"N") { return 294; }
-    if shinu_userland::sleep_millis(1_500) != 0 { return 295; }
+    if shinu_userland::ipc_allow(parent_pid) != 0 { return 294; }
+    if !process_supervision_notify_parent(parent_pid, b"N") { return 295; }
+
+    // Keep the yellow surface committed until QMP has verified the scanout
+    // pixel. The parent relays the host acknowledgement over IPC.
+    let mut release = [0u8; 1];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 1
+        || sender != parent_pid
+        || release[0] != b'G'
+    {
+        return 296;
+    }
     0
 }
 
@@ -3919,9 +3930,19 @@ fn display_self_test() -> i64 {
         return 297;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_VISIBLE\n");
+
+    // QMP returns a newline only after the host has verified the yellow
+    // framebuffer pixel. Release the child only after that acknowledgement.
+    let mut release = [0u8; 1];
+    if shinu_userland::read(0, &mut release) != 1
+        || shinu_userland::ipc_send(child as u64, b"G") != 1
+    {
+        return 298;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_RELEASE_SENT\n");
     let mut exit_status = -1i64;
     if shinu_userland::wait(child as u64, &mut exit_status) != 0 || exit_status != 0 {
-        return 298;
+        return 299;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_RESTORED\n");
 
