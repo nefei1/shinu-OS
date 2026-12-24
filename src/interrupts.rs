@@ -98,9 +98,31 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
-    // A stale anchor can point before or after the real CpuLocal record.
-    // Probe a bounded window in both directions and accept only a record
-    // whose self_pointer exactly matches its cache-line-aligned address.
+    // Recover the observed four-byte GS skew without trusting self_pointer:
+    // validate the candidate against this CPU's APIC ID and logical index,
+    // then repair the anchor word before installing the corrected base.
+    movq %r8, %r10
+    andq $63, %r10
+    cmpq $4, %r10
+    jne .Lshinu_scan_cpu_local_start\@
+    movq %r8, %r10
+    subq $4, %r10
+    movl 8(%r10), %eax
+    cmpl $16, %eax
+    jae .Lshinu_scan_cpu_local_start\@
+    movl 16(%r10), %edx
+    movl $1, %eax
+    cpuid
+    shrl $24, %ebx
+    cmpl %ebx, %edx
+    jne .Lshinu_scan_cpu_local_start\@
+    movq %r10, (%r10)
+    movq %r10, %r8
+    jmp .Lshinu_install_recovered_gs\@
+
+.Lshinu_scan_cpu_local_start\@:
+    // Other stale anchors may point before or after CpuLocal. Probe a bounded
+    // window in both directions, accepting only a self-identifying record.
     movq %r8, %r10
     andq $-64, %r10
     movq %r10, %r12
@@ -137,19 +159,6 @@ global_asm!(
     je .Lshinu_kernel_gs_done\@
 
 .Lshinu_try_kernel_gs\@:
-    // The GS anchor can be damaged independently of the task's user GS.
-    // Recover it from the local APIC identity without dereferencing GS.
-    movq %rsp, %rbx
-    andq $-16, %rsp
-    call shinu_recover_kernel_gs
-    movq %rbx, %rsp
-    testq %rax, %rax
-    jz .Lshinu_try_kernel_gs_msr\@
-    movq %gs:0, %r15
-    cmpq %rax, %r15
-    je .Lshinu_kernel_gs_done\@
-
-.Lshinu_try_kernel_gs_msr\@:
     movl $0xC0000102, %ecx
     rdmsr
     movl %eax, %r8d
