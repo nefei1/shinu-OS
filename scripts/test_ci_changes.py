@@ -6,6 +6,35 @@ from ci_changes import classify
 
 
 class CiChangeClassificationTests(unittest.TestCase):
+    def test_empty_change_set_fails_safe_to_full_verification(self) -> None:
+        result = classify([])
+        self.assertTrue(
+            all(
+                result[name]
+                for name in (
+                    "host_tests",
+                    "userland_build",
+                    "qemu_tests",
+                    "uefi_tests",
+                )
+            )
+        )
+        self.assertFalse(result["ci_image"])
+
+    def test_whitespace_only_change_set_fails_safe_to_full_verification(self) -> None:
+        result = classify(["", "  ", "\\n"])
+        self.assertTrue(
+            all(
+                result[name]
+                for name in (
+                    "host_tests",
+                    "userland_build",
+                    "qemu_tests",
+                    "uefi_tests",
+                )
+            )
+        )
+
     def test_documentation_only_changes_skip_expensive_checks(self) -> None:
         result = classify(["README.md", "docs/architecture/overview.md", "LICENSE", "LICENSE.thirdparty"])
         self.assertEqual(
