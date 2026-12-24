@@ -837,15 +837,23 @@ def main() -> int:
         )
         wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
-        tty_reader_ready_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_READER_READY"
+        pipeline_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_PIPELINE_STDIN_READY"
         )
         type_text(stream, "test pipe-stdin-line | test pipe-copy")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY",), args.timeout)
-        # The shell announces the pipeline before the first stage has
-        # necessarily acquired the canonical TTY reader. Input published
-        # before ReaderGuard acquisition is intentionally rejected.
+        wait_for_new_occurrence(
+            args.log,
+            "SHINU_DESK03_PIPELINE_STDIN_READY",
+            pipeline_ready_count,
+            args.timeout,
+        )
+        # The pipeline-ready marker can occur many times in earlier tests.
+        # Take the reader baseline only after this pipeline's own ready marker,
+        # then wait for its first stage to acquire the canonical TTY reader.
+        tty_reader_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
         wait_for_new_occurrence(
             args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count, args.timeout
         )
