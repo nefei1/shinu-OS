@@ -359,9 +359,7 @@ pub fn handle_ipi() {
                 // Keep the target CPU out of user mode until the caller has
                 // finished changing the page tables. This closes the window
                 // between acknowledging the invalidation and removing PTEs.
-                while TLB_SHOOTDOWN_RELEASE_GENERATION[index].load(Ordering::Acquire)
-                    != request
-                {
+                while TLB_SHOOTDOWN_RELEASE_GENERATION[index].load(Ordering::Acquire) != request {
                     core::hint::spin_loop();
                 }
             }
