@@ -760,6 +760,23 @@ def main() -> int:
             stream, exit_restored_path, width - 16, height - 16,
             (11, 16, 30), min(args.timeout, 5.0),
         )
+        # The parent must not spawn the magenta fault surface until this
+        # restored-console scanout has been observed by QMP.
+        tty_reader_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        wait_for_log(
+            args.log, ("SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT",), args.timeout
+        )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
         fault_visible_path = args.log.parent / "display-fault-visible.ppm"
