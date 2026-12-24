@@ -1,21 +1,26 @@
 # Rust build output
 /target/
+**/target/
+
+# Python cache
+**/__pycache__/
+*.py[cod]
 
 # Persistent local QEMU storage (outside build/ so make clean preserves it)
 /.local/
 
 # Generated boot images and ISO staging
 /build/
-/*.iso
-/*.img
-/*.qcow2
+*.iso
+*.img
+*.qcow2
 
 # Downloaded build-time bootloader
 /tools/limine*/
 
 # Local editor and OS files
 /.idea/
-/.vscode/
+.vscode/
 .DS_Store
 Thumbs.db
 *.swp
