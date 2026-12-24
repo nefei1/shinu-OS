@@ -3946,6 +3946,14 @@ fn display_self_test() -> i64 {
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_RESTORED\n");
 
+    // Do not let the next magenta fault surface race the host's assertion
+    // that normal-exit cleanup restored the console beneath the yellow one.
+    let mut restore_ack = [0u8; 1];
+    if shinu_userland::read(0, &mut restore_ack) != 1 {
+        return 300;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT\n");
+
     let child = process_supervision_spawn(
         b"display-surface-fault-child\0", Some(parent_pid), None, None,
     );
