@@ -155,6 +155,12 @@ pub fn read(output: &mut [u8]) -> Result<usize, TtyError> {
                 .map_err(|_| TtyError::SchedulerUnavailable)?;
             continue;
         };
+        #[cfg(feature = "smp-test-hooks")]
+        if event.state == crate::input::KeyState::Pressed
+            && event.code == crate::input::KeyCode::Enter
+        {
+            serial_write(b"SHINU_TTY_ENTER_EVENT_RECEIVED\n");
+        }
         if event.state != crate::input::KeyState::Pressed {
             continue;
         }
