@@ -111,6 +111,12 @@ pub fn madt_processor_matches(
     processor_uid == madt_processor_uid && lapic_id == madt_lapic_id && flags & 0x3 != 0
 }
 
+/// A local reschedule is observed by the next interrupt on that CPU; only
+/// remote targets require an APIC IPI.
+pub fn should_send_reschedule_ipi(current_cpu: Option<usize>, target_cpu: usize) -> bool {
+    current_cpu != Some(target_cpu)
+}
+
 /// The AP lifecycle is deliberately one-way. Failed is terminal.
 pub fn is_valid_transition(from: CpuState, to: CpuState) -> bool {
     matches!(
