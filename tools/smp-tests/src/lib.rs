@@ -5,8 +5,8 @@ mod smp_validation;
 mod tests {
     use super::smp_validation::{
         CpuIdentity, CpuState, MAX_CPUS, SmpError, is_valid_transition, madt_processor_matches,
-        should_send_reschedule_ipi,
-        validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
+        should_send_reschedule_ipi, validate_cpu_array_pointer, validate_cpu_record_pointer,
+        validate_topology,
     };
 
     fn cpu(uid: u32, apic_id: u32) -> CpuIdentity {
