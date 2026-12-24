@@ -1861,11 +1861,11 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
     }
     let _ = crate::kernel_lock::release_current();
     if let Some(owner_cpu) = parent_cpu_to_wake {
-        let _ = crate::smp::send_reschedule_ipi_force(owner_cpu);
+        let _ = crate::smp::send_reschedule_ipi(owner_cpu);
     }
     for owner_cpu in session_cpus_to_wake.iter().take(session_cpu_count) {
         if *owner_cpu < crate::smp::MAX_CPUS && !crate::smp::cpu_failed(*owner_cpu) {
-            let _ = crate::smp::send_reschedule_ipi_force(*owner_cpu);
+            let _ = crate::smp::send_reschedule_ipi(*owner_cpu);
         }
     }
 
@@ -5689,7 +5689,7 @@ pub fn send_ipc(target_pid: ProcessId, payload: &[u8]) -> Result<(), IpcError> {
                                 if owner == current_cpu_index() {
                                     // A local waiter may be asleep in HLT; a pending
                                     // flag alone cannot wake it without a timer interrupt.
-                                    let _ = crate::smp::send_reschedule_ipi_force(owner);
+                                    let _ = crate::smp::send_reschedule_ipi(owner);
                                 } else {
                                     let _ = crate::smp::send_reschedule_ipi(owner);
                                 }
