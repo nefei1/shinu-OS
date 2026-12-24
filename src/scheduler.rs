@@ -5462,6 +5462,39 @@ pub fn shared_memory_revoke(token: u64) -> Result<usize, SharedMemoryError> {
                         return Err(SharedMemoryError::MappingInconsistent);
                     };
                     if !crate::smp::send_tlb_shootdown(owner, generation) {
+                        // The remote CPU did not confirm invalidation. Restore the
+                        // mapping before returning: its address space is still live,
+                        // and it may either retain a cached translation or fault on
+                        // the now-absent PTE. The object stays quarantined so its
+                        // frames cannot be reused while remote ownership is uncertain.
+                        let mapped_base = handle.mapped_base;
+                        let page_count = state.shared_objects[source.object_slot].page_count;
+                        let writable = handle.rights & SHM_RIGHT_WRITE != 0;
+                        let restored = state.tasks[slot]
+                            .address_space
+                            .as_mut()
+                            .is_some_and(|address_space| {
+                                address_space
+                                    .map_user_shared_frames(
+                                        mapped_base,
+                                        &state.shared_objects[source.object_slot].frames[..page_count],
+                                        writable,
+                                    )
+                                    .is_ok()
+                            });
+                        if restored {
+                            if let Some(restored_handle) =
+                                state.tasks[slot].shared_handles[handle_index].as_mut()
+                            {
+                                restored_handle.mapped_base = mapped_base;
+                            } else {
+                                state.shared_objects[source.object_slot].quarantined = true;
+                                return Err(SharedMemoryError::MappingInconsistent);
+                            }
+                        } else {
+                            state.shared_objects[source.object_slot].quarantined = true;
+                            return Err(SharedMemoryError::MappingInconsistent);
+                        }
                         state.shared_objects[source.object_slot].quarantined = true;
                         return Err(SharedMemoryError::MappingInconsistent);
                     }
