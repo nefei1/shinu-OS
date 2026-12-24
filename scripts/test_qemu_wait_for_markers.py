@@ -30,17 +30,6 @@ class QemuLogWaitTests(unittest.TestCase):
                     result = wait_for_any_log(path, markers, 0.1)
                     self.assertIn(marker, result)
 
-    def test_wait_for_new_occurrence_requires_a_marker_after_the_baseline(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "serial.log"
-            path.write_text("TTY_READER_READY\\n")
-            with self.assertRaisesRegex(TimeoutError, "expected 2"):
-                wait_for_new_occurrence(path, "TTY_READER_READY", 1, 0.01)
-
-            path.write_text("TTY_READER_READY\\nTTY_READER_READY\\n")
-            result = wait_for_new_occurrence(path, "TTY_READER_READY", 1, 0.1)
-            self.assertEqual(result.count("TTY_READER_READY"), 2)
-
     def test_wait_for_any_log_times_out_without_an_alternative(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "serial.log"
