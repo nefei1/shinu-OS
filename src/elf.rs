@@ -7,7 +7,7 @@ const MAX_PROGRAM_HEADERS: usize = MAX_LOAD_SEGMENTS;
 pub const MAX_LOAD_PAGES: usize = 44;
 const PAGE_SIZE: u64 = 4096;
 const USER_ADDRESS_MIN: u64 = 0x1_0000;
-const USER_ADDRESS_END: u64 = 0x0000_7FFF_FFFF_A000;
+const USER_ADDRESS_END: u64 = 0x0000_7FFF_FF00_0000;
 
 const ET_EXEC: u16 = 2;
 const EM_X86_64: u16 = 62;
@@ -104,8 +104,8 @@ pub fn parse(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         return Err(ElfError::UnsupportedVersion);
     }
     let entry_point = read_u64(bytes, 24)?;
-    let program_header_offset = usize::try_from(read_u64(bytes, 32)?)
-        .map_err(|_| ElfError::IntegerOverflow)?;
+    let program_header_offset =
+        usize::try_from(read_u64(bytes, 32)?).map_err(|_| ElfError::IntegerOverflow)?;
     if read_u16(bytes, 52)? as usize != ELF_HEADER_SIZE {
         return Err(ElfError::InvalidHeaderSize);
     }
@@ -193,8 +193,7 @@ pub fn parse(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         }
 
         let page_start = virtual_address & !(PAGE_SIZE - 1);
-        let page_end = align_up(virtual_end, PAGE_SIZE)
-            .ok_or(ElfError::IntegerOverflow)?;
+        let page_end = align_up(virtual_end, PAGE_SIZE).ok_or(ElfError::IntegerOverflow)?;
         if page_start < USER_ADDRESS_MIN
             || page_end > USER_ADDRESS_END
             || crate::user_layout::overlaps_reserved(page_start, page_end)
@@ -205,12 +204,11 @@ pub fn parse(bytes: &[u8]) -> Result<ElfImage, ElfError> {
             return Err(ElfError::SegmentOverlap);
         }
 
-        let file_offset = usize::try_from(file_offset_u64)
-            .map_err(|_| ElfError::IntegerOverflow)?;
-        let file_size = usize::try_from(file_size_u64)
-            .map_err(|_| ElfError::IntegerOverflow)?;
-        let memory_size = usize::try_from(memory_size_u64)
-            .map_err(|_| ElfError::IntegerOverflow)?;
+        let file_offset =
+            usize::try_from(file_offset_u64).map_err(|_| ElfError::IntegerOverflow)?;
+        let file_size = usize::try_from(file_size_u64).map_err(|_| ElfError::IntegerOverflow)?;
+        let memory_size =
+            usize::try_from(memory_size_u64).map_err(|_| ElfError::IntegerOverflow)?;
         let file_end = file_offset
             .checked_add(file_size)
             .ok_or(ElfError::IntegerOverflow)?;
@@ -228,10 +226,7 @@ pub fn parse(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         }
 
         let executable = flags & PF_X != 0;
-        if executable
-            && entry_point >= virtual_address
-            && entry_point < virtual_end
-        {
+        if executable && entry_point >= virtual_address && entry_point < virtual_end {
             entry_is_executable = true;
         }
 
@@ -285,11 +280,9 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, ElfError> {
     let end = offset.checked_add(8).ok_or(ElfError::IntegerOverflow)?;
     let value = bytes.get(offset..end).ok_or(ElfError::TruncatedFile)?;
     Ok(u64::from_le_bytes([
-        value[0], value[1], value[2], value[3],
-        value[4], value[5], value[6], value[7],
+        value[0], value[1], value[2], value[3], value[4], value[5], value[6], value[7],
     ]))
 }
-
 
 /// Exercises the static ELF64 parser with a minimal executable and malformed variants.
 pub fn self_test() -> bool {
@@ -350,9 +343,11 @@ pub fn self_test() -> bool {
     ] {
         let mut reserved_image = valid.clone();
         reserved_image[24..32].copy_from_slice(&reserved_address.to_le_bytes());
-        reserved_image[header + 16..header + 24]
-            .copy_from_slice(&reserved_address.to_le_bytes());
-        if !matches!(parse(&reserved_image), Err(ElfError::SegmentOutsideUserRange)) {
+        reserved_image[header + 16..header + 24].copy_from_slice(&reserved_address.to_le_bytes());
+        if !matches!(
+            parse(&reserved_image),
+            Err(ElfError::SegmentOutsideUserRange)
+        ) {
             return false;
         }
     }

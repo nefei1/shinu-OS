@@ -271,7 +271,7 @@ fn command_argument<'a>(arguments: &[*const u8; MAX_ARGUMENTS], index: usize) ->
 fn print_help() {
     let _ = runtime::write_all(
         STDOUT,
-        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, reboot, poweroff, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
+        b"Commands: help, clear, sysinfo, status, edit <path>, echo, pwd, cd <path>, cat <path>, ls [path], touch <path>, write <path> <text>, append <path> <text>, truncate <path> <size>, mkdir <path>, rm <path>, rmdir <path>, mv <source> <destination>, cp <source> <destination>, lsof [path], jobs, wait [PID], kill PID, desktop, reboot, poweroff, exit\nExternal programs: /bin/<name>.elf; quote arguments with single or double quotes; append an unquoted & to start one external command in the background\nPipelines: up to four external commands joined by unquoted |; built-ins and background pipelines are not supported\nNo command chaining, expansion, or globbing is supported. Background jobs use stdin-at-EOF; their output shares the console.\n",
     );
 }
 
@@ -714,7 +714,7 @@ fn is_builtin_command(command: *const u8) -> bool {
     [
         b"help".as_slice(), b"clear", b"sysinfo", b"status", b"exit", b"echo", b"pwd", b"cd", b"cat", b"ls",
         b"touch", b"write", b"append", b"truncate", b"mkdir", b"rm", b"rmdir",
-        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill", b"reboot", b"poweroff",
+        b"mv", b"cp", b"lsof", b"jobs", b"wait", b"kill", b"desktop", b"reboot", b"poweroff",
     ].iter().any(|name| argument_equals(command, name))
 }
 
@@ -784,9 +784,30 @@ fn execute_jobs() {
     }
 }
 
+fn wait_for_child_with_sigint(
+    process_id: u64,
+    signal_targets: &[u64],
+    status: &mut i64,
+) -> i64 {
+    loop {
+        let result = runtime::wait(process_id, status);
+        if result != -4 {
+            return result;
+        }
+        let signal = runtime::take_signal();
+        if signal != runtime::PROCESS_SIGNAL_SIGINT as i64 {
+            return result;
+        }
+        for target in signal_targets {
+            let _ = runtime::send_signal(*target, runtime::PROCESS_SIGNAL_SIGINT);
+        }
+    }
+}
+
 fn wait_for_child_status(process_id: u64) -> i64 {
     let mut status = 0i64;
-    let result = runtime::wait(process_id, &mut status);
+    let targets = [process_id];
+    let result = wait_for_child_with_sigint(process_id, &targets, &mut status);
     if result < 0 {
         write_error(b"sh: wait failed (errno ");
         write_signed(result);
@@ -826,6 +847,32 @@ fn execute_wait(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) -> i64 {
     status
 }
 
+fn execute_desktop(count: usize) -> i64 {
+    if count != 1 {
+        write_error(b"Usage: desktop\n");
+        return -22;
+    }
+    let mut path = [0u8; PATH_CAPACITY];
+    let path_length = match build_executable_path(b"desktop", &mut path) {
+        Ok(length) => length,
+        Err(()) => {
+            write_error(b"desktop: executable path is too long\n");
+            return -36;
+        }
+    };
+    let argument = b"desktop\0";
+    let argv = [argument.as_ptr()];
+    let process_id = runtime::spawn_display_service(&path[..path_length], &argv);
+    if process_id < 0 {
+        write_error(b"desktop: could not start graphical session (errno ");
+        write_signed_to(STDERR, process_id);
+        write_error(b")\n");
+        return process_id;
+    }
+    let _ = runtime::write_all(STDOUT, b"Starting graphical desktop...\n");
+    wait_for_child_status(process_id as u64)
+}
+
 fn execute_kill(arguments: &[*const u8; MAX_ARGUMENTS], count: usize) {
     if count != 2 {
         write_error(b"Usage: kill PID\n");
@@ -858,7 +905,11 @@ fn wait_for_pipeline_children(
     let mut wait_error = 0i64;
     for index in 0..count {
         let mut status = 0i64;
-        let result = runtime::wait(process_ids[index], &mut status);
+        let result = wait_for_child_with_sigint(
+            process_ids[index],
+            &process_ids[..count],
+            &mut status,
+        );
         if result < 0 {
             write_error(b"sh: pipeline wait failed (errno ");
             write_signed_to(STDERR, result);
@@ -886,11 +937,21 @@ fn wait_for_pipeline_children(
     if final_status_available { final_status } else if wait_error < 0 { wait_error } else { 0 }
 }
 
+fn terminate_pipeline_children(
+    process_ids: &[u64; runtime::MAX_PIPE_COMMANDS],
+    started: usize,
+) {
+    for process_id in process_ids.iter().take(started) {
+        let _ = runtime::terminate_child(*process_id);
+    }
+}
+
 fn execute_pipeline(
     arguments: &[[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
     argument_counts: &[usize; runtime::MAX_PIPE_COMMANDS],
     command_count: usize,
     path: &mut [u8; PATH_CAPACITY],
+    terminal_managed_input: bool,
 ) -> i64 {
     for stage in 0..command_count {
         if is_builtin_command(arguments[stage][0]) {
@@ -910,6 +971,7 @@ fn execute_pipeline(
             Err(()) => {
                 write_error(b"sh: executable path is too long\n");
                 if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+                terminate_pipeline_children(&process_ids, started);
                 wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
                 return -36;
             }
@@ -923,6 +985,7 @@ fn execute_pipeline(
                     write_signed(error);
                     write_error(b")\n");
                     if let Some(fd) = previous_read.take() { let _ = runtime::close(fd); }
+                    terminate_pipeline_children(&process_ids, started);
                     wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
                     return error;
                 }
@@ -931,11 +994,15 @@ fn execute_pipeline(
 
         let stdin_fd = previous_read;
         let stdout_fd = next_pipe.map(|(_, write_fd)| write_fd);
-        let process_id = runtime::spawn_with_stdio(
+        let process_id = runtime::spawn_with_stdio_v2_with_focus(
             &path[..path_length],
             &arguments[stage][..argument_counts[stage]],
             stdin_fd,
             stdout_fd,
+            None,
+            false,
+            true,
+            stage == 0 && !terminal_managed_input,
         );
 
         if process_id < 0 {
@@ -947,6 +1014,7 @@ fn execute_pipeline(
                 let _ = runtime::close(read_fd);
                 let _ = runtime::close(write_fd);
             }
+            terminate_pipeline_children(&process_ids, started);
             wait_for_pipeline_children(&process_ids, started, command_count - 1, false);
             return process_id;
         }
@@ -961,6 +1029,13 @@ fn execute_pipeline(
         } else { None };
     }
 
+    // Foreground pipeline input focus was transferred atomically with the
+    // first child spawn; do not overwrite a newer focus generation here.
+    #[cfg(feature = "qemu-self-test")]
+    let _ = runtime::write_all(STDERR, b"SHINU_DESK03_PIPELINE_STDIN_READY\n");
+
+    // Child exit restores focus to the live parent through the kernel's
+    // generation-checked process-exit path.
     wait_for_pipeline_children(&process_ids, started, command_count - 1, true)
 }
 
@@ -969,6 +1044,7 @@ fn execute_external(
     count: usize,
     path: &mut [u8; PATH_CAPACITY],
     background: bool,
+    terminal_managed_input: bool,
 ) -> i64 {
     let command = command_argument(arguments, 0);
     let path_length = match build_executable_path(command, path) {
@@ -993,11 +1069,16 @@ fn execute_external(
         return -1;
     }
 
-    let process_id = if background {
-        runtime::spawn_with_options(&path[..path_length], &arguments[..count], None, None, true)
-    } else {
-        runtime::spawn(&path[..path_length], &arguments[..count])
-    };
+    let process_id = runtime::spawn_with_stdio_v2_with_focus(
+        &path[..path_length],
+        &arguments[..count],
+        None,
+        None,
+        None,
+        background,
+        true,
+        !background && !terminal_managed_input,
+    );
     if process_id < 0 {
         write_error(b"sh: spawn failed (errno ");
         write_signed(process_id);
@@ -1006,35 +1087,49 @@ fn execute_external(
     }
 
     if background {
-        let _ = runtime::write_all(STDOUT, b"background PID: ");
-        write_unsigned_to(STDOUT, process_id as u64);
-        let _ = runtime::write_all(STDOUT, b"\n");
+        // The child inherits this output stream and may run immediately. Write
+        // the complete PID line in one pipe operation so child output cannot
+        // split the parent's prefix, number, and newline.
+        let prefix = b"background PID: ";
+        let mut line = [0u8; 37];
+        line[..prefix.len()].copy_from_slice(prefix);
+        let mut digits = [0u8; 20];
+        let mut digit_cursor = digits.len();
+        let mut value = process_id as u64;
+        loop {
+            digit_cursor -= 1;
+            digits[digit_cursor] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        let digit_count = digits.len() - digit_cursor;
+        let line_end = prefix.len() + digit_count;
+        line[prefix.len()..line_end].copy_from_slice(&digits[digit_cursor..]);
+        line[line_end] = b'\n';
+        let _ = runtime::write_all(STDOUT, &line[..=line_end]);
         return 0;
     }
 
-    // The shell is the session process: it grants the foreground child input
-    // focus before waiting. Background jobs keep the shell as the focus owner.
-    let focus_result = runtime::input::set_focus(process_id as u64);
-    if focus_result < 0 {
-        write_error(b"sh: could not transfer input focus (errno ");
-        write_signed(focus_result);
-        write_error(b")\n");
+    // Standalone-shell focus was transferred atomically with process creation.
+    // A graphical terminal keeps focus in its window server and routes input by pipe.
+    #[cfg(feature = "qemu-self-test")]
+    if terminal_managed_input {
+        let _ = runtime::write_all(STDERR, b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK\n");
     }
 
     let mut status = 0i64;
-    let result = runtime::wait(process_id as u64, &mut status);
+    let child_process_id = process_id as u64;
+    let targets = [child_process_id];
+    let result = wait_for_child_with_sigint(child_process_id, &targets, &mut status);
     if result < 0 {
         write_error(b"sh: wait failed (errno ");
         write_signed(result);
         write_error(b")\n");
         return result;
     }
-    // Process teardown normally restores focus atomically. This idempotent
-    // parent-side restoration also covers a child that exited before transfer.
-    let shell_pid = runtime::getpid();
-    if shell_pid > 0 {
-        let _ = runtime::input::set_focus(shell_pid as u64);
-    }
+    // Process teardown restores focus to the live parent before wait returns.
     let _ = runtime::write_all(STDOUT, b"exit status: ");
     write_signed(status);
     let _ = runtime::write_all(STDOUT, b"\n");
@@ -1160,7 +1255,7 @@ fn run_directory_syscall_self_test() {
 
     // Fill the process-wide descriptor table rather than assuming a fixed
     // number of slots are free after earlier self-tests have run.
-    let mut extra_descriptors = [-1i64; 8];
+    let mut extra_descriptors = [-1i64; runtime::MAX_USER_FILE_DESCRIPTORS];
     let mut extra_count = 0usize;
     loop {
         let opened = runtime::open(b"/readme.txt", OPEN_READ);
@@ -1518,9 +1613,16 @@ fn run_filesystem_mutation_self_test() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
+pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
+    let terminal_managed_input = argc > 1 && !argv.is_null() && {
+        let marker = unsafe { *argv.add(1) };
+        !marker.is_null() && argument_equals(marker, b"--terminal-managed-input")
+    };
+    // The graphical terminal owns pipe-backed input, not the kernel TTY.
+    // Boot-time QEMU self-tests exercise the canonical TTY and global input
+    // focus, so they belong to the initial console shell only.
     #[cfg(feature = "qemu-self-test")]
-    {
+    if !terminal_managed_input {
         run_qemu_self_test();
         run_directory_syscall_self_test();
         run_filesystem_mutation_self_test();
@@ -1544,6 +1646,21 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         let _ = runtime::write_all(STDOUT, b"shinu$ ");
         let length = match read_line(input) {
             Ok(length) => length,
+            Err(error) if error == -4 => {
+                let signal = runtime::take_signal();
+                if signal == runtime::PROCESS_SIGNAL_SIGINT as i64 {
+                    write_error(b"^C\n");
+                    #[cfg(feature = "qemu-self-test")]
+                    write_error(b"SHINU_SHELL_PROMPT_INTERRUPT_OK\n");
+                    last_status = 130;
+                } else {
+                    write_error(b"sh: input error (errno ");
+                    write_signed(error);
+                    write_error(b")\n");
+                    last_status = error;
+                }
+                continue;
+            }
             Err(error) => {
                 write_error(b"sh: input error (errno ");
                 write_signed(error);
@@ -1604,6 +1721,7 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 argument_counts,
                 command_count,
                 path,
+                terminal_managed_input,
             );
             continue;
         }
@@ -1637,7 +1755,14 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
                 let _ = runtime::write_all(STDOUT, b"\n");
             }
         } else if argument_equals(arguments[0], b"exit") {
-            return 0;
+            if count != 1 {
+                write_error(b"Usage: exit\n");
+                command_status = -22;
+            } else {
+                return 0;
+            }
+        } else if argument_equals(arguments[0], b"desktop") {
+            command_status = execute_desktop(count);
         } else if argument_equals(arguments[0], b"reboot") {
             if count != 1 {
                 write_error(b"Usage: reboot\n");
@@ -1724,7 +1849,13 @@ pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
         } else if argument_equals(arguments[0], b"kill") {
             execute_kill(arguments, count);
         } else {
-            command_status = execute_external(arguments, count, path, background);
+            command_status = execute_external(
+                arguments,
+                count,
+                path,
+                background,
+                terminal_managed_input,
+            );
         }
         last_status = if COMMAND_ERROR.load(Ordering::Relaxed) && command_status == 0 {
             -1

@@ -3,7 +3,11 @@
 //! The kernel reports exact-object handles and current-working-directory users.
 //! This is diagnostic information, not an authorization boundary.
 
-pub const MAX_RECORDS: usize = 32;
+/// Maximum file/directory handles returned for one exact object query.
+pub const MAX_DIRECT_RECORDS: usize = 128;
+/// One current-working-directory record can be returned per live task.
+pub const MAX_CWD_RECORDS: usize = 32;
+pub const MAX_RECORDS: usize = MAX_DIRECT_RECORDS + MAX_CWD_RECORDS;
 pub const KIND_FILE: u8 = 1;
 pub const KIND_DIRECTORY: u8 = 2;
 pub const KIND_CWD: u8 = 3;

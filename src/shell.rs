@@ -3,12 +3,55 @@ use core::arch::asm;
 
 use crate::{
     block::{BlockError, SECTOR_SIZE},
-    clock, cpu, interrupts, memory, pci, scheduler, serial_write, serial_write_hex,
-    serial_write_u64, terminal, tty, vfs, virtio_blk,
+    clock, cpu, interrupts, memory, pci, scheduler, serial_write, serial_write_u64, terminal, tty,
+    vfs, virtio_blk,
 };
 
 const INPUT_CAPACITY: usize = tty::LINE_CAPACITY;
 const MAX_EXECUTABLE_FILE_SIZE: usize = 1024 * 1024;
+
+fn scheduler_error_name(error: scheduler::SchedulerError) -> &'static [u8] {
+    use scheduler::SchedulerError;
+    match error {
+        SchedulerError::InterruptsEnabled => b"InterruptsEnabled",
+        SchedulerError::AlreadyInitialized => b"AlreadyInitialized",
+        SchedulerError::NotInitialized => b"NotInitialized",
+        SchedulerError::AlreadyStarted => b"AlreadyStarted",
+        SchedulerError::InvalidTaskStack => b"InvalidTaskStack",
+        SchedulerError::TaskCapacityReached => b"TaskCapacityReached",
+        SchedulerError::TaskGenerationExhausted => b"TaskGenerationExhausted",
+        SchedulerError::ProcessIdExhausted => b"ProcessIdExhausted",
+        SchedulerError::IpcPermissionCapacity => b"IpcPermissionCapacity",
+        SchedulerError::PipeInvariant => b"PipeInvariant",
+        SchedulerError::DisplayServiceBusy => b"DisplayServiceBusy",
+        SchedulerError::SessionClosed => b"SessionClosed",
+        SchedulerError::InvalidPipeDescriptor => b"InvalidPipeDescriptor",
+        SchedulerError::PipeDirectionMismatch => b"PipeDirectionMismatch",
+        SchedulerError::NotUserTask => b"NotUserTask",
+        SchedulerError::SchedulerInactive => b"SchedulerInactive",
+        SchedulerError::InvalidUserProgram => b"InvalidUserProgram",
+        SchedulerError::UserProgramTooLarge => b"UserProgramTooLarge",
+        SchedulerError::OutOfMemory => b"OutOfMemory",
+        SchedulerError::AddressSpaceCreationFailed => b"AddressSpaceCreationFailed",
+        SchedulerError::Paging(_) => b"Paging",
+        SchedulerError::Elf(_) => b"Elf",
+    }
+}
+
+fn wait_error_name(error: scheduler::WaitError) -> &'static [u8] {
+    use scheduler::WaitError;
+    match error {
+        WaitError::InterruptsDisabled => b"InterruptsDisabled",
+        WaitError::SchedulerInactive => b"SchedulerInactive",
+        WaitError::InvalidCurrentTask => b"InvalidCurrentTask",
+        WaitError::InvalidTaskId => b"InvalidTaskId",
+        WaitError::SelfWait => b"SelfWait",
+        WaitError::NotUserTask => b"NotUserTask",
+        WaitError::NotChild => b"NotChild",
+        WaitError::Interrupted => b"Interrupted",
+        WaitError::MissingExitCode => b"MissingExitCode",
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecoveryReason {
@@ -556,7 +599,10 @@ fn report_mounted_root(info: vfs::MountInfo, provisioned: bool) {
 }
 
 fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutcome {
-    match vfs::initialize() {
+    let vfs_initialization = vfs::initialize();
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_VFS_DISCOVERY");
+    match vfs_initialization {
         Ok(Some(info)) => {
             report_mounted_root(info, false);
             StorageStartupOutcome::ExistingRoot
@@ -567,9 +613,17 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 Ok(plan) => plan,
                 Err(_) => fail_storage_self_test(b"test provisioning plan could not be created"),
             };
+            serial_write(b"SHINU_VFS_PROVISION_PLAN=");
+            serial_write(alloc::format!("{plan:?}").as_bytes());
+            serial_write(b"\r\n");
             let info = match vfs::commit_root_provisioning(plan) {
                 Ok(info) => info,
-                Err(_) => fail_storage_self_test(b"test provisioning failed"),
+                Err(error) => {
+                    serial_write(b"SHINU_VFS_PROVISION_ERROR=");
+                    serial_write(alloc::format!("{error:?}").as_bytes());
+                    serial_write(b"\r\n");
+                    fail_storage_self_test(b"test provisioning failed");
+                }
             };
             report_mounted_root(info, true);
             StorageStartupOutcome::ProvisionedRoot
@@ -581,7 +635,10 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
         }
         Ok(None) => {
             serial_write(b"No mountable JFS root volume found. Inspecting partition table without writing.\r\n");
-            let info = match vfs::provisioning_info() {
+            let provisioning_info = vfs::provisioning_info();
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_PROVISIONING_INFO");
+            let info = match provisioning_info {
                 Ok(info) => info,
                 Err(vfs::VfsError::Provisioning(
                     crate::partition_provision::ProvisionError::ExistingFat32Damaged,
@@ -664,6 +721,8 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 serial_write(b"Interactive input unavailable; disk left unchanged.\r\n");
                 return StorageStartupOutcome::NoRootVolume;
             };
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_SIZE_INPUT");
             let choice = &input[..length];
             let plan = if choice.eq_ignore_ascii_case(b"cancel") {
                 serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
@@ -685,6 +744,8 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                     return StorageStartupOutcome::NoRootVolume;
                 }
             };
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_SIZE_PLAN");
             serial_write(b"Proposed JFS partition: LBA ");
             serial_write_u64(plan.start_lba);
             serial_write(b" through ");
@@ -699,11 +760,16 @@ fn initialize_vfs(vfs_test: bool, provisioning_test: bool) -> StorageStartupOutc
                 serial_write(b"Interactive confirmation unavailable; disk left unchanged.\r\n");
                 return StorageStartupOutcome::NoRootVolume;
             };
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_CONFIRM_INPUT");
             if !input[..confirm_length].eq_ignore_ascii_case(b"yes") {
                 serial_write(b"Provisioning cancelled; disk left unchanged.\r\n");
                 return StorageStartupOutcome::NoRootVolume;
             }
-            match vfs::commit_root_provisioning(plan) {
+            let provisioning_commit = vfs::commit_root_provisioning(plan);
+            #[cfg(feature = "smp-test-hooks")]
+            report_scheduler_active(b"AFTER_PROVISIONING_COMMIT");
+            match provisioning_commit {
                 Ok(info) => {
                     report_mounted_root(info, true);
                     StorageStartupOutcome::ProvisionedRoot
@@ -2799,6 +2865,33 @@ fn serial_write_i64(value: i64) {
 
 /// Attempts to run the installed ring-3 shell. Every failure returns to the
 /// privileged kernel shell; no user executable is a boot requirement.
+#[cfg(feature = "smp-test-hooks")]
+fn report_scheduler_active(stage: &[u8]) {
+    let (initialized, active, task_count, current_task, guards_intact) =
+        scheduler::diagnostic_state_for_test();
+    serial_write(b"SHINU_SCHEDULER_ACTIVE_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write(if active { b"1" } else { b"0" });
+    serial_write(b"\r\nSHINU_SCHEDULER_INITIALIZED_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write(if initialized { b"1" } else { b"0" });
+    serial_write(b"\r\nSHINU_SCHEDULER_TASK_COUNT_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write_u64(task_count as u64);
+    serial_write(b"\r\nSHINU_SCHEDULER_CURRENT_TASK_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write_u64(current_task as u64);
+    serial_write(b"\r\nSHINU_SCHEDULER_STACK_GUARDS_");
+    serial_write(stage);
+    serial_write(b"=");
+    serial_write(if guards_intact { b"1" } else { b"0" });
+    serial_write(b"\r\n");
+}
+
 fn run_user_shell_if_available() -> UserShellOutcome {
     let _kernel_lock = match crate::kernel_lock::acquire() {
         Ok(guard) => guard,
@@ -2851,12 +2944,27 @@ fn run_user_shell_if_available() -> UserShellOutcome {
     let arguments: [&[u8]; 1] = [b"/bin/sh.elf"];
     let task = match scheduler::spawn_initial_shell_elf(&image, &arguments) {
         Ok(task) => task,
-        Err(_) => {
+        Err(error) => {
+            serial_write(b"SHINU_USER_SHELL_START_ERROR=");
+            serial_write(scheduler_error_name(error));
+            serial_write(b"\r\n");
+            let (active, terminated, capacity) = scheduler::task_counts();
+            serial_write(b"SHINU_USER_SHELL_TASK_COUNTS=");
+            serial_write_u64(active as u64);
+            serial_write(b",");
+            serial_write_u64(terminated as u64);
+            serial_write(b",");
+            serial_write_u64(capacity as u64);
+            serial_write(b"\r\n");
             serial_write(b"User shell ELF validation or startup failed; using kernel shell.\r\n");
             return UserShellOutcome::StartFailed;
         }
     };
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_USER_SHELL_SPAWN");
     serial_write(b"SHINU_USER_SHELL_STARTED\r\n");
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"BEFORE_USER_SHELL_WAIT");
     let outcome = match scheduler::wait_for(task) {
         Ok(status) => {
             serial_write(b"User shell exited with status ");
@@ -2867,11 +2975,16 @@ fn run_user_shell_if_available() -> UserShellOutcome {
             serial_write(b"\r\n");
             UserShellOutcome::Exited
         }
-        Err(_) => {
+        Err(error) => {
+            serial_write(b"SHINU_USER_SHELL_WAIT_ERROR=");
+            serial_write(wait_error_name(error));
+            serial_write(b"\r\n");
             serial_write(b"User shell wait failed; using kernel shell.\r\n");
             UserShellOutcome::WaitFailed
         }
     };
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_USER_SHELL_WAIT");
 
     let mut ap_user_execution = false;
     for cpu in 0..crate::smp::MAX_CPUS {
@@ -2914,7 +3027,16 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     print_banner();
     let mut input = [0u8; INPUT_CAPACITY];
     interrupts::enable();
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"BEFORE_VFS");
     let storage_outcome = initialize_vfs(vfs_test, provisioning_test);
+    if !crate::bootstrap_stack_guard_intact() {
+        serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_FAILED_AFTER_VFS\r\n");
+        crate::halt();
+    }
+    serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_OK_AFTER_VFS\r\n");
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_VFS");
     if block_test {
         run_block_self_test();
     }
@@ -2974,6 +3096,13 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
         BootstrapStartupOutcome::NotRequired
     };
 
+    if !crate::bootstrap_stack_guard_intact() {
+        serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_FAILED_AFTER_BOOTSTRAP\r\n");
+        crate::halt();
+    }
+    serial_write(b"SHINU_BOOTSTRAP_STACK_GUARD_OK_AFTER_BOOTSTRAP\r\n");
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_BOOTSTRAP");
     let calibrated_aps = crate::smp::prepare_scheduler_aps();
     let scheduler_online_cpus = crate::smp::start_scheduler_aps();
     serial_write(b"SMP scheduler-online CPUs: ");
@@ -2983,6 +3112,8 @@ pub fn run(block_test: bool, vfs_test: bool, provisioning_test: bool) -> ! {
     serial_write(b")\r\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
     serial_write_u64(scheduler_online_cpus as u64);
     serial_write(b"\r\n");
+    #[cfg(feature = "smp-test-hooks")]
+    report_scheduler_active(b"AFTER_AP_START");
     if let Some(passed) = crate::smp::finish_ap_timer_failure_test() {
         serial_write(b"SHINU_SMP_AP_TIMER_FAILURE_RESULT=");
         serial_write(if passed { b"PASS" } else { b"FAIL" });

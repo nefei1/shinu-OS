@@ -1,0 +1,1586 @@
+#![no_std]
+#![no_main]
+
+use core::slice;
+
+use shinu_userland::graphics::Surface;
+use shinu_userland::input::{
+    self, INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_RELEASED,
+    INPUT_MODIFIER_ALT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT, InputEvent,
+    InputKeyCode,
+};
+use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
+use shinu_userland::{
+    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
+    WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
+    ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
+    uptime_millis, wait, wait_any, wait_nonblocking, write_all,
+};
+
+fn write_i32(value: i32) {
+    let mut digits = [0u8; 10];
+    let mut cursor = digits.len();
+    let mut remaining = value.unsigned_abs();
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        let _ = write_all(STDERR, b"-");
+    }
+    let _ = write_all(STDERR, &digits[cursor..]);
+}
+
+#[derive(Clone, Copy)]
+struct ClientWindow {
+    process_id: u64,
+    id: WindowId,
+    shared_handle: u64,
+    shared_base: u64,
+    shared_size: u64,
+    buffer_generation: u64,
+    width: u32,
+    height: u32,
+    last_sequence: u64,
+    resize_pending: bool,
+    input_overflow: bool,
+    keys_down: [u8; 13],
+    buttons: u8,
+    modifiers: u8,
+    pointer_x: i32,
+    pointer_y: i32,
+    last_input_sequence: u64,
+    pending_frame_ack: Option<u64>,
+    pending_clipboard_reply: Option<PendingClientReply>,
+    pending_close_request: Option<WindowMessage>,
+    close_pending: bool,
+    title_sequence: u64,
+    pending_title_sequence: u64,
+    pending_title_length: u8,
+    pending_title_received: u8,
+    pending_title: [u8; shinu_userland::window_abi::MAX_TITLE_BYTES],
+}
+
+#[derive(Clone, Copy)]
+struct PendingClientReply {
+    message: WindowMessage,
+    close_handle: Option<u64>,
+}
+
+struct OutputTile {
+    surface: Surface,
+    origin_x: u32,
+    origin_y: u32,
+}
+
+struct DesktopOutput {
+    tiles: [Option<OutputTile>; shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS as usize],
+    width: u32,
+    height: u32,
+    last_cursor: Option<(i32, i32)>,
+}
+
+impl DesktopOutput {
+    fn create(info: shinu_userland::display_abi::DisplayInfo) -> Result<Self, i64> {
+        if info.version != shinu_userland::display_abi::DISPLAY_ABI_VERSION
+            || info.size as usize
+                != core::mem::size_of::<shinu_userland::display_abi::DisplayInfo>()
+            || info.pixel_format != shinu_userland::display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888
+            || info.width == 0
+            || info.height == 0
+            || info.width > i32::MAX as u32
+            || info.height > i32::MAX as u32
+            || info.max_surface_bytes < 4
+        {
+            return Err(-22);
+        }
+        let total_bytes = u64::from(info.width)
+            .checked_mul(u64::from(info.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(-75i64)?;
+        if total_bytes > u64::from(info.max_process_bytes) {
+            return Err(-12);
+        }
+        let max_pixels = info.max_surface_bytes as u64 / 4;
+        let tile_width = u64::from(info.width).min(max_pixels) as u32;
+        let tile_height = (max_pixels / u64::from(tile_width)).min(u64::from(info.height)) as u32;
+        if tile_width == 0 || tile_height == 0 {
+            return Err(-22);
+        }
+        let columns = info.width.div_ceil(tile_width);
+        let rows = info.height.div_ceil(tile_height);
+        let tile_count = columns.checked_mul(rows).ok_or(-75i64)?;
+        if tile_count == 0
+            || tile_count
+                > info
+                    .max_surfaces_per_process
+                    .min(shinu_userland::display_abi::MAX_SURFACES_PER_PROCESS)
+        {
+            return Err(-12);
+        }
+
+        let mut tiles = core::array::from_fn(|_| None);
+        let mut index = 0usize;
+        for row in 0..rows {
+            for column in 0..columns {
+                let origin_x = column * tile_width;
+                let origin_y = row * tile_height;
+                let width = tile_width.min(info.width - origin_x);
+                let height = tile_height.min(info.height - origin_y);
+                let surface = Surface::create(width, height, origin_x as i32, origin_y as i32)?;
+                tiles[index] = Some(OutputTile {
+                    surface,
+                    origin_x,
+                    origin_y,
+                });
+                index += 1;
+            }
+        }
+        Ok(Self {
+            tiles,
+            width: info.width,
+            height: info.height,
+            last_cursor: None,
+        })
+    }
+}
+
+fn message_bytes(message: &WindowMessage) -> &[u8] {
+    unsafe {
+        slice::from_raw_parts(
+            message as *const WindowMessage as *const u8,
+            core::mem::size_of::<WindowMessage>(),
+        )
+    }
+}
+
+fn send_ack(process_id: u64, id: WindowId, sequence: u64) -> i64 {
+    let mut ack = WindowMessage::empty(WindowMessageKind::FrameAck);
+    ack.window_id = id.raw();
+    ack.generation = id.generation() as u64;
+    ack.sequence = sequence;
+    ipc_send(process_id, message_bytes(&ack))
+}
+
+fn flush_pending_non_frame_replies(client: &mut ClientWindow) {
+    if let Some(reply) = client.pending_clipboard_reply {
+        if ipc_send(client.process_id, message_bytes(&reply.message)) >= 0 {
+            if let Some(handle) = reply.close_handle {
+                let _ = shm_close(handle);
+            }
+            client.pending_clipboard_reply = None;
+        }
+    }
+    if let Some(request) = client.pending_close_request {
+        if ipc_send(client.process_id, message_bytes(&request)) >= 0 {
+            client.pending_close_request = None;
+        }
+    }
+}
+
+fn flush_pending_client_replies(client: &mut ClientWindow) {
+    if let Some(sequence) = client.pending_frame_ack {
+        if send_ack(client.process_id, client.id, sequence) >= 0 {
+            client.pending_frame_ack = None;
+        }
+    }
+    flush_pending_non_frame_replies(client);
+}
+
+fn send_or_queue_client_reply(
+    client: &mut ClientWindow,
+    message: WindowMessage,
+    close_handle: Option<u64>,
+) {
+    let sent = ipc_send(client.process_id, message_bytes(&message));
+    if sent < 0 {
+        #[cfg(feature = "qemu-self-test")]
+        if message.kind == WindowMessageKind::ClipboardAck as u16 {
+            let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_ACK_QUEUED\n");
+        }
+        client.pending_clipboard_reply = Some(PendingClientReply {
+            message,
+            close_handle,
+        });
+    } else {
+        #[cfg(feature = "qemu-self-test")]
+        if message.kind == WindowMessageKind::ClipboardAck as u16 {
+            let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_ACK_SENT\n");
+        }
+        if let Some(handle) = close_handle {
+            let _ = shm_close(handle);
+        }
+    }
+}
+
+fn flush_pending_frame_acks(
+    manager: &mut WindowManager,
+    surface: &mut DesktopOutput,
+    cursor: (i32, i32),
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+) {
+    let frame_pending = clients
+        .iter()
+        .flatten()
+        .any(|client| client.pending_frame_ack.is_some());
+    if frame_pending && !render(manager, surface, cursor) {
+        for client in clients.iter_mut().flatten() {
+            flush_pending_non_frame_replies(client);
+        }
+        return;
+    }
+    for client in clients.iter_mut().flatten() {
+        flush_pending_client_replies(client);
+    }
+}
+
+fn send_close_request(client: &mut ClientWindow) {
+    let mut request = WindowMessage::empty(WindowMessageKind::Close);
+    request.window_id = client.id.raw();
+    request.generation = client.id.generation() as u64;
+    if ipc_send(client.process_id, message_bytes(&request)) < 0 {
+        client.pending_close_request = Some(request);
+    }
+}
+
+fn fill_input_snapshot(message: &mut WindowMessage, client: &ClientWindow, focused: bool) {
+    message.payload[0] = u8::from(focused);
+    message.payload[1..14].copy_from_slice(&client.keys_down);
+    message.payload[14..18].copy_from_slice(&u32::from(client.buttons).to_le_bytes());
+    message.payload[18..22].copy_from_slice(&u32::from(client.modifiers).to_le_bytes());
+    message.payload[22..26].copy_from_slice(&client.pointer_x.to_le_bytes());
+    message.payload[26..30].copy_from_slice(&client.pointer_y.to_le_bytes());
+    message.sequence = client.last_input_sequence;
+}
+
+fn send_focus_notifications(
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    focused: Option<WindowId>,
+) {
+    send_focus_notifications_with_input_resync(manager, clients, focused, false);
+}
+
+fn send_focus_notifications_with_input_resync(
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    focused: Option<WindowId>,
+    resync_pointer_state: bool,
+) {
+    let input_snapshot = input::info()
+        .ok()
+        .filter(|info| info.flags & input::INPUT_INFO_FOCUSED != 0);
+
+    for slot in clients.iter_mut() {
+        let Some(client) = slot.as_mut() else {
+            continue;
+        };
+        if client.close_pending {
+            continue;
+        }
+
+        let is_focused = focused == Some(client.id);
+        if is_focused {
+            if let Some(snapshot) = input_snapshot {
+                for (index, state_byte) in client.keys_down.iter_mut().enumerate() {
+                    let word = snapshot.key_down[index / 8].to_le_bytes();
+                    *state_byte = word[index % 8];
+                }
+                client.modifiers = snapshot.modifiers;
+                // InputInfo is a live device snapshot, not a snapshot at the
+                // sequence of the event just forwarded to this client. It may
+                // already include a later mouse release, so applying it during
+                // an ordinary focus notification can cancel an active drag.
+                // Reconcile pointer state only after the kernel reports that
+                // its event queue dropped an event prefix.
+                if resync_pointer_state {
+                    client.buttons = snapshot.pointer_buttons;
+                    if let Ok(rect) = manager.rect(client.id) {
+                        client.pointer_x = snapshot.pointer_x.saturating_sub(rect.x);
+                        client.pointer_y =
+                            snapshot.pointer_y.saturating_sub(rect.y.saturating_add(
+                                shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                            ));
+                    }
+                }
+            }
+        } else {
+            client.keys_down.fill(0);
+            client.buttons = 0;
+            client.modifiers = 0;
+        }
+
+        let mut message = WindowMessage::empty(WindowMessageKind::Focus);
+        message.window_id = client.id.raw();
+        message.generation = client.id.generation() as u64;
+        fill_input_snapshot(&mut message, client, is_focused);
+        if ipc_send(client.process_id, message_bytes(&message)) < 0 {
+            client.input_overflow = true;
+        } else {
+            client.input_overflow = false;
+        }
+    }
+}
+fn update_input_state(client: &mut ClientWindow, event: InputEvent) {
+    client.last_input_sequence = event.sequence;
+    client.modifiers = event.modifiers;
+    if event.kind == INPUT_EVENT_POINTER {
+        client.buttons = event.buttons;
+        client.pointer_x = event.pointer_x;
+        client.pointer_y = event.pointer_y;
+    } else if event.kind == INPUT_EVENT_KEY && event.key_code < 104 {
+        let index = event.key_code as usize / 8;
+        let mask = 1u8 << (event.key_code as usize % 8);
+        if event.flags & INPUT_EVENT_PRESSED != 0 {
+            client.keys_down[index] |= mask;
+        }
+        if event.flags & INPUT_EVENT_RELEASED != 0 {
+            client.keys_down[index] &= !mask;
+        }
+    }
+}
+
+fn send_client_input(client: &mut ClientWindow, event: InputEvent, focused: bool) {
+    if client.input_overflow {
+        let mut snapshot = WindowMessage::empty(WindowMessageKind::Focus);
+        snapshot.window_id = client.id.raw();
+        snapshot.generation = client.id.generation() as u64;
+        fill_input_snapshot(&mut snapshot, client, focused);
+        if ipc_send(client.process_id, message_bytes(&snapshot)) < 0 {
+            update_input_state(client, event);
+            return;
+        }
+        client.input_overflow = false;
+    }
+    update_input_state(client, event);
+    let bytes = unsafe {
+        slice::from_raw_parts(
+            &event as *const InputEvent as *const u8,
+            core::mem::size_of::<InputEvent>(),
+        )
+    };
+    if ipc_send(client.process_id, bytes) < 0 {
+        client.input_overflow = true;
+    }
+}
+
+fn read_u32(payload: &[u8; 32], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        payload[offset],
+        payload[offset + 1],
+        payload[offset + 2],
+        payload[offset + 3],
+    ])
+}
+
+fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
+    let canvas = surface.canvas_mut();
+    for row in 0..13 {
+        canvas.fill_rect(x + row / 3, y + row, 2, 1, 0x00FF_FFFF);
+    }
+    canvas.fill_rect(x + 4, y + 8, 5, 2, 0x00FF_FFFF);
+    canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
+}
+
+fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
+    const CURSOR_WIDTH: u32 = 12;
+    const CURSOR_HEIGHT: u32 = 14;
+    let cursor_rect = |position: (i32, i32)| WindowRect {
+        x: position.0,
+        y: position.1,
+        width: CURSOR_WIDTH,
+        height: CURSOR_HEIGHT,
+    };
+
+    match output.last_cursor {
+        Some(previous) if previous != cursor => {
+            manager.invalidate(cursor_rect(previous));
+            manager.invalidate(cursor_rect(cursor));
+        }
+        None => manager.invalidate(WindowRect {
+            x: 0,
+            y: 0,
+            width: output.width,
+            height: output.height,
+        }),
+        _ => {}
+    }
+
+    let Some(damage) = manager.pending_damage() else {
+        return true;
+    };
+    for tile in output.tiles.iter_mut().flatten() {
+        let origin_x = tile.origin_x as i32;
+        let origin_y = tile.origin_y as i32;
+        let Some(clipped) =
+            manager.composite_region_damage(tile.surface.canvas_mut(), origin_x, origin_y, damage)
+        else {
+            continue;
+        };
+
+        let local_x = clipped.x.saturating_sub(origin_x);
+        let local_y = clipped.y.saturating_sub(origin_y);
+        tile.surface
+            .canvas_mut()
+            .set_clip_rect(local_x, local_y, clipped.width, clipped.height);
+        draw_cursor(
+            &mut tile.surface,
+            cursor.0.saturating_sub(origin_x),
+            cursor.1.saturating_sub(origin_y),
+        );
+        tile.surface.canvas_mut().reset_clip();
+        if tile.surface.present().is_err() {
+            return false;
+        }
+    }
+    manager.clear_damage();
+    output.last_cursor = Some(cursor);
+    true
+}
+
+fn client_index(
+    clients: &[Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    sender: u64,
+    id: u64,
+) -> Option<usize> {
+    clients.iter().position(|client| {
+        client.is_some_and(|active| active.process_id == sender && active.id.raw() == id)
+    })
+}
+
+fn handle_message(
+    bytes: &[u8; 64],
+    sender: u64,
+    manager: &mut WindowManager,
+    surface: &mut DesktopOutput,
+    cursor: (i32, i32),
+    screen_width: u32,
+    screen_height: u32,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    clipboard: &mut ClipboardBroker,
+    session_id: u64,
+    preferred_focus_pid: u64,
+) -> bool {
+    let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
+    if !message.header_valid() {
+        return false;
+    }
+
+    if message.kind == WindowMessageKind::Create as u16 {
+        if sender == 0 || message.sequence == 0 {
+            return false;
+        }
+        if message.generation == 0 {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+        if clients
+            .iter()
+            .flatten()
+            .any(|client| client.process_id == sender)
+        {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+        let Some(slot) = clients.iter().position(Option::is_none) else {
+            let _ = shm_close(message.sequence);
+            return false;
+        };
+        let x = read_u32(&message.payload, 0) as i32;
+        let y = read_u32(&message.payload, 4) as i32;
+        let width = read_u32(&message.payload, 8);
+        let height = read_u32(&message.payload, 12);
+        let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
+            let _ = shm_close(message.sequence);
+            return false;
+        };
+        let Some(byte_count) = pixel_count.checked_mul(4) else {
+            let _ = shm_close(message.sequence);
+            return false;
+        };
+        if width == 0 || height == 0 {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+        let Some(outer_height) =
+            height.checked_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT)
+        else {
+            let _ = shm_close(message.sequence);
+            return false;
+        };
+        if width > screen_width || outer_height > screen_height {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+        let max_x = screen_width.saturating_sub(width).min(i32::MAX as u32) as i32;
+        let max_y = screen_height
+            .saturating_sub(outer_height)
+            .min(i32::MAX as u32) as i32;
+        let rect = WindowRect {
+            x: x.clamp(0, max_x),
+            y: y.clamp(0, max_y),
+            width,
+            height,
+        };
+        if rect.pixel_bytes() != Some(byte_count) {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+
+        let mut base = 0u64;
+        let mut mapped_size = 0u64;
+        if shm_map(message.sequence, &mut base, &mut mapped_size) < 0
+            || base == 0
+            || mapped_size < byte_count as u64
+        {
+            let _ = shm_close(message.sequence);
+            return false;
+        }
+        // The terminal PID is selected before either client registers. If the
+        // demo wins the startup race, leave focus empty until the preferred
+        // terminal window exists instead of briefly focusing the demo. When a
+        // background client registers after that, insert it below the focused
+        // window so z-order remains consistent with the focus policy.
+        let focus_on_create = if preferred_focus_pid != 0 {
+            sender == preferred_focus_pid
+        } else {
+            manager.focused().is_none()
+        };
+        let create_result = if focus_on_create {
+            manager.create_for_process(sender, rect, b"Application")
+        } else {
+            manager.create_for_process_background(sender, rect, b"Application")
+        };
+        let id = match create_result {
+            Ok(id) => id,
+            Err(_) => {
+                let _ = shm_unmap(message.sequence);
+                let _ = shm_close(message.sequence);
+                return false;
+            }
+        };
+        let focus_changed = focus_on_create && manager.focus(id).is_ok();
+        clients[slot] = Some(ClientWindow {
+            process_id: sender,
+            id,
+            shared_handle: message.sequence,
+            shared_base: base,
+            shared_size: mapped_size,
+            buffer_generation: message.generation,
+            width,
+            height,
+            last_sequence: 0,
+            resize_pending: false,
+            input_overflow: false,
+            keys_down: [0; 13],
+            buttons: 0,
+            modifiers: 0,
+            pointer_x: 0,
+            pointer_y: 0,
+            last_input_sequence: 0,
+            pending_frame_ack: None,
+            pending_clipboard_reply: None,
+            pending_close_request: None,
+            close_pending: false,
+            title_sequence: 0,
+            pending_title_sequence: 0,
+            pending_title_length: 0,
+            pending_title_received: 0,
+            pending_title: [0; shinu_userland::window_abi::MAX_TITLE_BYTES],
+        });
+        if !render(manager, surface, cursor) {
+            return false;
+        }
+        // Complete the create handshake before notifying the client about
+        // focus. The client waits synchronously for its initial frame ACK;
+        // an earlier Focus message would be consumed by that handshake and
+        // lost before the client's normal IPC event loop starts.
+        if send_ack(sender, id, 0) < 0 {
+            clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+        }
+        if focus_changed {
+            send_focus_notifications(manager, clients, manager.focused());
+        }
+        #[cfg(feature = "qemu-self-test")]
+        if sender != preferred_focus_pid && preferred_focus_pid != 0 {
+            let _ = write_all(STDERR, b"SHINU_DESK03_DEMO_INITIAL_FOCUS_DENIED_OK\n");
+        }
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
+        return true;
+    }
+
+    let Some(slot) = client_index(clients, sender, message.window_id) else {
+        return false;
+    };
+    let Some(active) = clients[slot] else {
+        return false;
+    };
+    if !message.valid_for(
+        sender,
+        active.process_id,
+        active.id.raw(),
+        active.id.generation() as u64,
+    ) {
+        return false;
+    }
+
+    if message.kind == WindowMessageKind::FrameAckPoll as u16 {
+        if clients[slot].is_some_and(|client| client.pending_frame_ack.is_some())
+            && !render(manager, surface, cursor)
+        {
+            flush_pending_non_frame_replies(clients[slot].as_mut().unwrap());
+            return false;
+        }
+        let close_pending = {
+            let client = clients[slot].as_mut().unwrap();
+            flush_pending_client_replies(client);
+            if client.input_overflow && !client.close_pending {
+                let mut snapshot = WindowMessage::empty(WindowMessageKind::Focus);
+                snapshot.window_id = client.id.raw();
+                snapshot.generation = client.id.generation() as u64;
+                fill_input_snapshot(&mut snapshot, client, manager.focused() == Some(client.id));
+                if ipc_send(client.process_id, message_bytes(&snapshot)) >= 0 {
+                    client.input_overflow = false;
+                }
+            }
+            client.close_pending && client.pending_frame_ack.is_none()
+        };
+        if close_pending {
+            clients[slot] = None;
+            send_focus_notifications(manager, clients, manager.focused());
+            return render(manager, surface, cursor);
+        }
+        return false;
+    }
+
+    if active.close_pending {
+        return false;
+    }
+
+    if message.kind == WindowMessageKind::Close as u16 {
+        let Some(expected_sequence) = active.last_sequence.checked_add(1) else {
+            return false;
+        };
+        if message.sequence != expected_sequence {
+            return false;
+        }
+        let _ = manager.close_owned(sender, active.id);
+        let _ = shm_unmap(active.shared_handle);
+        let _ = shm_close(active.shared_handle);
+        if let Some(reply) = active.pending_clipboard_reply {
+            if let Some(handle) = reply.close_handle {
+                let _ = shm_revoke(handle);
+                let _ = shm_close(handle);
+            }
+        }
+        if send_ack(sender, active.id, message.sequence) < 0 {
+            if let Some(client) = clients[slot].as_mut() {
+                client.shared_handle = 0;
+                client.pending_clipboard_reply = None;
+                client.pending_close_request = None;
+                client.pending_frame_ack = Some(message.sequence);
+                client.close_pending = true;
+            }
+        } else {
+            clients[slot] = None;
+        }
+        send_focus_notifications(manager, clients, manager.focused());
+        return render(manager, surface, cursor);
+    }
+
+    if message.kind == WindowMessageKind::Present as u16 {
+        let Some(damage) =
+            message.present_damage(active.width, active.height, active.buffer_generation)
+        else {
+            return false;
+        };
+        let pixel_count = active.width as usize * active.height as usize;
+        if pixel_count
+            .checked_mul(4)
+            .is_none_or(|bytes| bytes as u64 > active.shared_size)
+        {
+            return false;
+        }
+        let pixels =
+            unsafe { slice::from_raw_parts(active.shared_base as *const u32, pixel_count) };
+        if manager
+            .present_for_process(sender, active.id, message.sequence, pixels, damage)
+            .is_err()
+        {
+            return false;
+        }
+        let current = clients[slot].as_mut().unwrap();
+        current.last_sequence = message.sequence;
+        current.pending_frame_ack = Some(message.sequence);
+        if !render(manager, surface, cursor) {
+            return false;
+        }
+        flush_pending_client_replies(current);
+        return true;
+    }
+
+    if message.kind == WindowMessageKind::ResizeAck as u16 {
+        let token = u64::from_le_bytes(message.payload[0..8].try_into().unwrap_or([0; 8]));
+        let buffer_generation =
+            u64::from_le_bytes(message.payload[8..16].try_into().unwrap_or([0; 8]));
+        let width = read_u32(&message.payload, 16);
+        let height = read_u32(&message.payload, 20);
+        let Some(expected_sequence) = active.last_sequence.checked_add(1) else {
+            return false;
+        };
+        if !active.resize_pending || message.sequence != expected_sequence {
+            return false;
+        }
+        if token == 0 || buffer_generation <= active.buffer_generation || width == 0 || height == 0
+        {
+            if token != 0 {
+                let _ = shm_close(token);
+            }
+            clients[slot].as_mut().unwrap().resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+            }
+            return false;
+        }
+        let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
+            let _ = shm_close(token);
+            let current = clients[slot].as_mut().unwrap();
+            current.resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                current.pending_frame_ack = Some(0);
+            }
+            return false;
+        };
+        let Some(byte_count) = pixel_count.checked_mul(4) else {
+            let _ = shm_close(token);
+            let current = clients[slot].as_mut().unwrap();
+            current.resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                current.pending_frame_ack = Some(0);
+            }
+            return false;
+        };
+        let mut new_base = 0u64;
+        let mut new_size = 0u64;
+        if shm_map(token, &mut new_base, &mut new_size) < 0
+            || new_base == 0
+            || new_size < byte_count as u64
+        {
+            let _ = shm_close(token);
+            clients[slot].as_mut().unwrap().resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+            }
+            return false;
+        }
+        if manager
+            .resize_clamped(active.id, width, height, screen_width, screen_height)
+            .is_err()
+        {
+            let _ = shm_unmap(token);
+            let _ = shm_close(token);
+            clients[slot].as_mut().unwrap().resize_pending = false;
+            if send_ack(sender, active.id, 0) < 0 {
+                clients[slot].as_mut().unwrap().pending_frame_ack = Some(0);
+            }
+            return false;
+        }
+        #[cfg(feature = "qemu-self-test")]
+        if let Ok(rect) = manager.rect(active.id) {
+            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_RECT=");
+            write_i32(rect.x);
+            let _ = write_all(STDERR, b",");
+            write_i32(rect.y);
+            let _ = write_all(STDERR, b",");
+            write_i32(rect.width as i32);
+            let _ = write_all(STDERR, b",");
+            write_i32(rect.height as i32);
+            let _ = write_all(STDERR, b"\n");
+        }
+        let old_handle = active.shared_handle;
+        let current = clients[slot].as_mut().unwrap();
+        current.shared_handle = token;
+        current.shared_base = new_base;
+        current.shared_size = new_size;
+        current.buffer_generation = buffer_generation;
+        current.width = width;
+        current.height = height;
+        current.last_sequence = message.sequence;
+        current.resize_pending = false;
+        let _ = shm_unmap(old_handle);
+        let _ = shm_close(old_handle);
+        if send_ack(sender, active.id, message.sequence) < 0 {
+            clients[slot].as_mut().unwrap().pending_frame_ack = Some(message.sequence);
+        }
+        let rendered = render(manager, surface, cursor);
+        #[cfg(feature = "qemu-self-test")]
+        if rendered {
+            // The test waits for this after the geometry marker. The marker is
+            // emitted only after the new outer frame reached the display surface.
+            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\\n");
+        }
+        return rendered;
+    }
+
+    if message.kind == WindowMessageKind::SetTitle as u16 {
+        let title_length = message.payload[0] as usize;
+        let offset = message.payload[1] as usize;
+        if title_length == 0
+            || title_length > shinu_userland::window_abi::MAX_TITLE_BYTES
+            || offset >= title_length
+            || offset % shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES != 0
+            || message.sequence == 0
+        {
+            return false;
+        }
+        let chunk_length =
+            (title_length - offset).min(shinu_userland::window_abi::WINDOW_TITLE_CHUNK_BYTES);
+        if message.payload[2 + chunk_length..]
+            .iter()
+            .any(|byte| *byte != 0)
+        {
+            return false;
+        }
+
+        let client = clients[slot].as_mut().unwrap();
+        if offset == 0 {
+            if message.sequence <= client.title_sequence {
+                return false;
+            }
+            client.pending_title.fill(0);
+            client.pending_title_sequence = message.sequence;
+            client.pending_title_length = title_length as u8;
+            client.pending_title_received = 0;
+        }
+        if client.pending_title_sequence != message.sequence
+            || client.pending_title_length as usize != title_length
+            || client.pending_title_received as usize != offset
+        {
+            client.pending_title_sequence = 0;
+            client.pending_title_length = 0;
+            client.pending_title_received = 0;
+            client.pending_title.fill(0);
+            return false;
+        }
+
+        client.pending_title[offset..offset + chunk_length]
+            .copy_from_slice(&message.payload[2..2 + chunk_length]);
+        client.pending_title_received = (offset + chunk_length) as u8;
+        if client.pending_title_received as usize == title_length {
+            if manager
+                .set_title_for_process(sender, active.id, &client.pending_title[..title_length])
+                .is_err()
+            {
+                client.pending_title_sequence = 0;
+                client.pending_title_length = 0;
+                client.pending_title_received = 0;
+                client.pending_title.fill(0);
+                return false;
+            }
+            client.title_sequence = message.sequence;
+            client.pending_title_sequence = 0;
+            client.pending_title_length = 0;
+            client.pending_title_received = 0;
+            client.pending_title.fill(0);
+            return render(manager, surface, cursor);
+        }
+        return true;
+    }
+
+    if message.kind == WindowMessageKind::ClipboardSet as u16 {
+        #[cfg(feature = "qemu-self-test")]
+        let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_REQUEST_RECEIVED\n");
+        let token = u64::from_le_bytes(message.payload[0..8].try_into().unwrap_or([0; 8]));
+        let length = read_u32(&message.payload, 8) as usize;
+        let mut generation = 0u64;
+        if token != 0 && length <= TERMINAL_CLIPBOARD_MAX_BYTES {
+            let mut base = 0u64;
+            let mut mapped_size = 0u64;
+            if shm_map(token, &mut base, &mut mapped_size) >= 0
+                && base != 0
+                && mapped_size >= length as u64
+            {
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_MAP_OK\n");
+                let bytes = unsafe { slice::from_raw_parts(base as *const u8, length) };
+                match clipboard.set_expiring(session_id, sender, bytes, uptime_millis(), 60_000) {
+                    Ok(value) => {
+                        generation = value;
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_STORE_OK\n");
+                    }
+                    Err(_) => {
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_STORE_FAILED\n");
+                    }
+                }
+                let _ = shm_unmap(token);
+            } else {
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_MAP_FAILED\n");
+            }
+            let _ = shm_close(token);
+        } else {
+            #[cfg(feature = "qemu-self-test")]
+            let _ = write_all(STDERR, b"SHINU_CLIPBOARD_SERVER_BAD_DESCRIPTOR\n");
+        }
+        let mut ack = WindowMessage::empty(WindowMessageKind::ClipboardAck);
+        ack.window_id = active.id.raw();
+        ack.generation = active.id.generation() as u64;
+        ack.sequence = message.sequence;
+        ack.payload[0..8].copy_from_slice(&generation.to_le_bytes());
+        send_or_queue_client_reply(clients[slot].as_mut().unwrap(), ack, None);
+        return true;
+    }
+
+    if message.kind == WindowMessageKind::ClipboardGet as u16 {
+        let (generation, text) = match clipboard.get_at(session_id, uptime_millis()) {
+            Ok(value) => value,
+            Err(_) => (0, &[][..]),
+        };
+        let mut token = 0u64;
+        let mut retained_handle = None;
+        if !text.is_empty() {
+            let handle = shm_create(text.len());
+            if handle > 0 {
+                let handle = handle as u64;
+                let mut base = 0u64;
+                let mut mapped_size = 0u64;
+                if shm_map(handle, &mut base, &mut mapped_size) >= 0
+                    && base != 0
+                    && mapped_size >= text.len() as u64
+                {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(text.as_ptr(), base as *mut u8, text.len());
+                    }
+                    let _ = shm_unmap(handle);
+                    let grant = shm_grant(sender, handle, SHM_RIGHT_READ);
+                    if grant > 0 {
+                        token = grant as u64;
+                        retained_handle = Some(handle);
+                    } else {
+                        let _ = shm_close(handle);
+                    }
+                } else {
+                    let _ = shm_unmap(handle);
+                    let _ = shm_close(handle);
+                }
+            }
+        }
+        let mut data = WindowMessage::empty(WindowMessageKind::ClipboardData);
+        data.window_id = active.id.raw();
+        data.generation = active.id.generation() as u64;
+        data.sequence = message.sequence;
+        data.payload[0..8].copy_from_slice(&token.to_le_bytes());
+        data.payload[8..12]
+            .copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
+        data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
+        send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, retained_handle);
+        return true;
+    }
+    false
+}
+
+fn forward_pointer_event(
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    id: WindowId,
+    mut event: InputEvent,
+) {
+    let Ok(owner) = manager.owner(id) else {
+        return;
+    };
+    let Ok(rect) = manager.rect(id) else {
+        return;
+    };
+    event.pointer_x = event.pointer_x.saturating_sub(rect.x);
+    event.pointer_y = event.pointer_y.saturating_sub(
+        rect.y
+            .saturating_add(shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32),
+    );
+    let Some(slot) = client_index(clients, owner, id.raw()) else {
+        return;
+    };
+    if let Some(client) = clients[slot].as_mut() {
+        send_client_input(client, event, manager.focused() == Some(id));
+    }
+}
+
+fn send_resize_request(
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    id: WindowId,
+    width: u32,
+    height: u32,
+) -> bool {
+    let Some(slot) = clients
+        .iter()
+        .position(|client| client.is_some_and(|active| active.id == id))
+    else {
+        return false;
+    };
+    let Some(client) = clients[slot].as_mut() else {
+        return false;
+    };
+    if client.resize_pending {
+        return false;
+    }
+    let Some(sequence) = client.last_sequence.checked_add(1) else {
+        return false;
+    };
+    let mut request = WindowMessage::empty(WindowMessageKind::Resize);
+    request.window_id = client.id.raw();
+    request.generation = client.id.generation() as u64;
+    request.sequence = sequence;
+    request.payload[0..4].copy_from_slice(&width.to_le_bytes());
+    request.payload[4..8].copy_from_slice(&height.to_le_bytes());
+    if ipc_send(client.process_id, message_bytes(&request)) >= 0 {
+        client.resize_pending = true;
+        true
+    } else {
+        false
+    }
+}
+fn start_client(path: &[u8], name: &'static [u8], server_pid: u64) -> i64 {
+    let mut pid_text = [0u8; 21];
+    let mut value = server_pid;
+    let mut cursor = pid_text.len() - 1;
+    loop {
+        cursor -= 1;
+        pid_text[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let argv = [name.as_ptr(), pid_text[cursor..].as_ptr()];
+    shinu_userland::spawn(path, &argv)
+}
+
+fn cleanup_process(
+    process_id: u64,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    manager: &mut WindowManager,
+    surface: &mut DesktopOutput,
+    cursor: (i32, i32),
+) {
+    for slot in 0..clients.len() {
+        if clients[slot].is_some_and(|client| client.process_id == process_id) {
+            if let Some(client) = clients[slot].take() {
+                if let Some(reply) = client.pending_clipboard_reply {
+                    if let Some(handle) = reply.close_handle {
+                        let _ = shm_revoke(handle);
+                        let _ = shm_close(handle);
+                    }
+                }
+                let _ = manager.close_owned(process_id, client.id);
+                let _ = shm_unmap(client.shared_handle);
+                let _ = shm_close(client.shared_handle);
+            }
+        }
+    }
+    let _ = manager.close_process(process_id);
+    send_focus_notifications(manager, clients, manager.focused());
+    let _ = render(manager, surface, cursor);
+}
+
+fn run() -> i64 {
+    let info = match display_info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    if info.width == 0 || info.height == 0 {
+        return -19;
+    }
+    let input_info = match input::info() {
+        Ok(info) => info,
+        Err(error) => return error,
+    };
+    let required_capabilities = input::INPUT_CAPABILITY_KEYBOARD | input::INPUT_CAPABILITY_POINTER;
+    if input_info.capabilities & required_capabilities != required_capabilities {
+        return -19;
+    }
+    let mut surface = match DesktopOutput::create(info) {
+        Ok(surface) => surface,
+        Err(error) => return error,
+    };
+    let mut manager = WindowManager::new();
+    let server_pid = shinu_userland::getpid();
+    if server_pid <= 0 {
+        return -5;
+    }
+    let mut clipboard = match ClipboardBroker::new(server_pid as u64, server_pid as u64) {
+        Ok(clipboard) => clipboard,
+        Err(error) => return error,
+    };
+    let mut cursor = (24, 24);
+    if !render(&mut manager, &mut surface, cursor) {
+        return -5;
+    }
+
+    let terminal_pid = start_client(b"/bin/terminal.elf", b"terminal\0", server_pid as u64);
+    if terminal_pid <= 0 {
+        return terminal_pid;
+    }
+    let demo_pid = start_client(b"/bin/demo.elf", b"demo\0", server_pid as u64);
+    if demo_pid <= 0 {
+        let _ = shinu_userland::terminate_child(terminal_pid as u64);
+        let mut status = 0;
+        let _ = wait(terminal_pid as u64, &mut status);
+        return demo_pid;
+    }
+    let terminal_pid = terminal_pid as u64;
+    let demo_pid = demo_pid as u64;
+    if shinu_userland::ipc_allow(terminal_pid) < 0
+        || shinu_userland::ipc_allow(demo_pid) < 0
+        || input::set_focus(server_pid as u64) < 0
+    {
+        let _ = shinu_userland::terminate_child(terminal_pid);
+        let _ = shinu_userland::terminate_child(demo_pid);
+        let mut status = 0;
+        let _ = wait(terminal_pid, &mut status);
+        let _ = wait(demo_pid, &mut status);
+        return -13;
+    }
+
+    #[cfg(feature = "qemu-self-test")]
+    {
+        let _ = write_all(STDERR, b"SHINU_DESK03_POINTER_BASELINE_X=");
+        write_i32(input_info.pointer_x);
+        let _ = write_all(STDERR, b"\nSHINU_DESK03_POINTER_BASELINE_Y=");
+        write_i32(input_info.pointer_y);
+        let _ = write_all(STDERR, b"\nSHINU_DESK03_SERVER_READY\n");
+    }
+    let mut children = [terminal_pid, demo_pid];
+    let mut clients = [None; shinu_userland::window::MAX_WINDOWS_PER_SESSION];
+    let mut drag: Option<(WindowId, i32, i32)> = None;
+    let mut resize_drag: Option<(WindowId, i32, i32)> = None;
+    let mut pointer_capture: Option<WindowId> = None;
+    let mut resize_target: Option<(WindowId, u32, u32)> = None;
+    let mut exit_status = 0i64;
+
+    loop {
+        let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
+        if ready < 0 {
+            for child in children {
+                if child != 0 {
+                    let _ = shinu_userland::terminate_child(child);
+                    let mut status = 0;
+                    let _ = wait(child, &mut status);
+                    cleanup_process(child, &mut clients, &mut manager, &mut surface, cursor);
+                }
+            }
+            // The kernel restores focus to the live parent when this process exits.
+            return ready;
+        }
+        let ready = ready as u64;
+
+        if ready & WAIT_ANY_IPC != 0 {
+            loop {
+                let mut bytes = [0u8; 64];
+                let mut sender = 0u64;
+                let received = ipc_receive(&mut bytes, Some(&mut sender), IPC_RECEIVE_NONBLOCK);
+                if received == -11 {
+                    break;
+                }
+                if received < 0 {
+                    break;
+                }
+                if received as usize == bytes.len() {
+                    let _ = handle_message(
+                        &bytes,
+                        sender,
+                        &mut manager,
+                        &mut surface,
+                        cursor,
+                        info.width,
+                        info.height,
+                        &mut clients,
+                        &mut clipboard,
+                        server_pid as u64,
+                        terminal_pid,
+                    );
+                }
+            }
+        }
+
+        if ready & WAIT_ANY_INPUT != 0 {
+            loop {
+                let event = match input::read_event(true) {
+                    Ok(event) => event,
+                    Err(-11) => break,
+                    Err(-75) => {
+                        // The kernel discarded an overflowing event prefix.
+                        // Rebuild client key/button state from the authoritative
+                        // snapshot before accepting any later input events.
+                        send_focus_notifications_with_input_resync(
+                            &manager,
+                            &mut clients,
+                            manager.focused(),
+                            true,
+                        );
+                        break;
+                    }
+                    Err(error) => return error,
+                };
+                if event.kind == INPUT_EVENT_POINTER {
+                    cursor = (event.pointer_x, event.pointer_y);
+                    if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
+                        if let Some(id) = pointer_capture.take() {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(STDERR, b"SHINU_DESK03_POINTER_CAPTURE_RELEASE\n");
+                            forward_pointer_event(&manager, &mut clients, id, event);
+                        }
+                        if let Some((id, width, height)) = resize_target.take() {
+                            send_resize_request(&mut clients, id, width, height);
+                        }
+                        resize_drag = None;
+                        drag = None;
+                    } else if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.buttons & INPUT_POINTER_BUTTON_LEFT != 0
+                    {
+                        if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
+                            if manager.focus(id).is_ok() {
+                                if let Ok(rect) = manager.rect(id) {
+                                    let title_bottom = rect.y.saturating_add(
+                                        shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                                    );
+                                    let close_left =
+                                        rect.x.saturating_add(rect.width as i32).saturating_sub(22);
+                                    let resize_left =
+                                        rect.x.saturating_add(rect.width as i32).saturating_sub(16);
+                                    let resize_top = rect
+                                        .y
+                                        .saturating_add(
+                                            shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT
+                                                as i32,
+                                        )
+                                        .saturating_add(rect.height as i32)
+                                        .saturating_sub(16);
+                                    if event.pointer_y < title_bottom
+                                        && event.pointer_x >= close_left
+                                    {
+                                        if let Some(slot) = client_index(
+                                            &clients,
+                                            manager.owner(id).unwrap_or(0),
+                                            id.raw(),
+                                        ) {
+                                            if let Some(client) = clients[slot].as_mut() {
+                                                send_close_request(client);
+                                            }
+                                        }
+                                        drag = None;
+                                        resize_drag = None;
+                                        pointer_capture = None;
+                                    } else if event.pointer_x >= resize_left
+                                        && event.pointer_y >= resize_top
+                                    {
+                                        resize_drag = Some((id, rect.x, rect.y));
+                                        drag = None;
+                                        pointer_capture = None;
+                                    } else if event.pointer_y < title_bottom {
+                                        drag = Some((
+                                            id,
+                                            rect.x.saturating_sub(event.pointer_x),
+                                            rect.y.saturating_sub(event.pointer_y),
+                                        ));
+                                        resize_drag = None;
+                                        pointer_capture = None;
+                                    } else {
+                                        pointer_capture = Some(id);
+                                        #[cfg(feature = "qemu-self-test")]
+                                        let _ = write_all(
+                                            STDERR,
+                                            b"SHINU_DESK03_POINTER_CAPTURE_START\n",
+                                        );
+                                        forward_pointer_event(&manager, &mut clients, id, event);
+                                    }
+                                }
+                                let _ = render(&mut manager, &mut surface, cursor);
+                                send_focus_notifications(&manager, &mut clients, manager.focused());
+                            }
+                        }
+                    } else if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.buttons & INPUT_POINTER_BUTTON_RIGHT != 0
+                    {
+                        #[cfg(feature = "qemu-self-test")]
+                        {
+                            let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_SEEN X=");
+                            write_i32(event.pointer_x);
+                            let _ = write_all(STDERR, b" Y=");
+                            write_i32(event.pointer_y);
+                            let _ = write_all(STDERR, b"\n");
+                            for client in clients.iter().flatten() {
+                                if let Ok(rect) = manager.rect(client.id) {
+                                    let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_RECT X=");
+                                    write_i32(rect.x);
+                                    let _ = write_all(STDERR, b" Y=");
+                                    write_i32(rect.y);
+                                    let _ = write_all(STDERR, b" W=");
+                                    write_i32(rect.width as i32);
+                                    let _ = write_all(STDERR, b" H=");
+                                    write_i32(rect.height as i32);
+                                    let _ = write_all(STDERR, b"\n");
+                                }
+                            }
+                        }
+                        if let Some(id) = manager.hit_test(event.pointer_x, event.pointer_y) {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_HIT\n");
+                            if let Ok(rect) = manager.rect(id) {
+                                if event.pointer_y
+                                    >= rect.y.saturating_add(
+                                        shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                                    )
+                                    && manager.focus(id).is_ok()
+                                {
+                                    pointer_capture = Some(id);
+                                    drag = None;
+                                    resize_drag = None;
+                                    forward_pointer_event(&manager, &mut clients, id, event);
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ =
+                                        write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_FORWARDED\n");
+                                    let _ = render(&mut manager, &mut surface, cursor);
+                                    send_focus_notifications(
+                                        &manager,
+                                        &mut clients,
+                                        manager.focused(),
+                                    );
+                                } else {
+                                    #[cfg(feature = "qemu-self-test")]
+                                    let _ = write_all(
+                                        STDERR,
+                                        b"SHINU_DESK03_RIGHT_BUTTON_OUTSIDE_CLIENT\n",
+                                    );
+                                }
+                            }
+                        } else {
+                            #[cfg(feature = "qemu-self-test")]
+                            let _ = write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_NO_HIT\n");
+                        }
+                    } else if event.buttons & INPUT_POINTER_BUTTON_LEFT != 0 {
+                        if let Some((id, origin_x, origin_y)) = resize_drag {
+                            let max_width = info.width.saturating_sub(origin_x.max(0) as u32);
+                            let max_height = info
+                                .height
+                                .saturating_sub(origin_y.max(0) as u32)
+                                .saturating_sub(22);
+                            let width = event.pointer_x.saturating_sub(origin_x).max(0) as u32;
+                            let height = event
+                                .pointer_y
+                                .saturating_sub(origin_y)
+                                .saturating_sub(
+                                    shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT as i32,
+                                )
+                                .max(0) as u32;
+                            let width = width.clamp(
+                                shinu_userland::window_abi::MIN_WINDOW_WIDTH,
+                                max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH),
+                            );
+                            let height = height.clamp(
+                                shinu_userland::window_abi::MIN_WINDOW_HEIGHT,
+                                max_height.max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT),
+                            );
+                            resize_target = Some((id, width, height));
+                        } else if let Some((id, offset_x, offset_y)) = drag {
+                            let _ = manager.move_clamped(
+                                id,
+                                event.pointer_x.saturating_add(offset_x),
+                                event.pointer_y.saturating_add(offset_y),
+                                info.width,
+                                info.height,
+                            );
+                        } else if let Some(id) = pointer_capture {
+                            forward_pointer_event(&manager, &mut clients, id, event);
+                        }
+                        let _ = render(&mut manager, &mut surface, cursor);
+                    } else if drag.is_some() || resize_drag.is_some() {
+                        // A server-side move/resize capture remains active until
+                        // every button held during the interaction is released.
+                    } else {
+                        let target = pointer_capture
+                            .or_else(|| manager.hit_test(event.pointer_x, event.pointer_y));
+                        if let Some(id) = target {
+                            forward_pointer_event(&manager, &mut clients, id, event);
+                        }
+                        let _ = render(&mut manager, &mut surface, cursor);
+                    }
+                } else if event.kind == INPUT_EVENT_KEY {
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.key_code == InputKeyCode::F4 as u16
+                    {
+                        if let Some(id) = manager.focused() {
+                            if let Ok(owner) = manager.owner(id) {
+                                if let Some(slot) = client_index(&clients, owner, id.raw()) {
+                                    if let Some(client) = clients[slot].as_mut() {
+                                        send_close_request(client);
+                                        #[cfg(feature = "qemu-self-test")]
+                                        let _ =
+                                            write_all(STDERR, b"SHINU_DESK03_ALT_F4_CLOSE_OK\n");
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.modifiers & shinu_userland::input::INPUT_MODIFIER_SHIFT != 0
+                        && matches!(
+                            event.key_code,
+                            code if code == InputKeyCode::Left as u16
+                                || code == InputKeyCode::Right as u16
+                                || code == InputKeyCode::Up as u16
+                                || code == InputKeyCode::Down as u16
+                        )
+                    {
+                        #[cfg(feature = "qemu-self-test")]
+                        let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_SHORTCUT_RECEIVED\n");
+                        if let Some(id) = manager.focused() {
+                            if let Ok(rect) = manager.rect(id) {
+                                let width = match event.key_code {
+                                    code if code == InputKeyCode::Left as u16 => {
+                                        rect.width.saturating_sub(32)
+                                    }
+                                    code if code == InputKeyCode::Right as u16 => {
+                                        rect.width.saturating_add(32)
+                                    }
+                                    _ => rect.width,
+                                };
+                                let height = match event.key_code {
+                                    code if code == InputKeyCode::Up as u16 => {
+                                        rect.height.saturating_sub(32)
+                                    }
+                                    code if code == InputKeyCode::Down as u16 => {
+                                        rect.height.saturating_add(32)
+                                    }
+                                    _ => rect.height,
+                                };
+                                let max_width = info.width.saturating_sub(rect.x.max(0) as u32);
+                                let max_height = info
+                                    .height
+                                    .saturating_sub(rect.y.max(0) as u32)
+                                    .saturating_sub(
+                                        shinu_userland::window_abi::WINDOW_TITLEBAR_HEIGHT,
+                                    );
+                                let _request_sent = send_resize_request(
+                                    &mut clients,
+                                    id,
+                                    width.clamp(
+                                        shinu_userland::window_abi::MIN_WINDOW_WIDTH,
+                                        max_width.max(shinu_userland::window_abi::MIN_WINDOW_WIDTH),
+                                    ),
+                                    height.clamp(
+                                        shinu_userland::window_abi::MIN_WINDOW_HEIGHT,
+                                        max_height
+                                            .max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT),
+                                    ),
+                                );
+                                #[cfg(feature = "qemu-self-test")]
+                                {
+                                    let marker: &[u8] = if _request_sent {
+                                        b"SHINU_DESK03_RESIZE_REQUEST_SENT\n"
+                                    } else {
+                                        b"SHINU_DESK03_RESIZE_REQUEST_FAILED\n"
+                                    };
+                                    let _ = write_all(STDERR, marker);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    #[cfg(feature = "qemu-self-test")]
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.key_code == InputKeyCode::Tab as u16
+                    {
+                        let _ = write_all(STDERR, b"SHINU_DESK03_TAB_KEY_RECEIVED\n");
+                    }
+                    if event.flags & INPUT_EVENT_PRESSED != 0
+                        && event.modifiers & INPUT_MODIFIER_ALT != 0
+                        && event.key_code == InputKeyCode::Tab as u16
+                    {
+                        let _ = manager.cycle_focus();
+                        let _ = render(&mut manager, &mut surface, cursor);
+                        send_focus_notifications(&manager, &mut clients, manager.focused());
+                        #[cfg(feature = "qemu-self-test")]
+                        if manager.focused().and_then(|id| manager.owner(id).ok()) == Some(demo_pid)
+                        {
+                            let _ = write_all(STDERR, b"SHINU_DESK03_DEMO_FOCUS_SELECTED\n");
+                        }
+                        #[cfg(feature = "qemu-self-test")]
+                        if let Some(id) = manager
+                            .focused()
+                            .filter(|id| manager.owner(*id).ok() == Some(demo_pid))
+                        {
+                            if let Some(slot) = client_index(&clients, demo_pid, id.raw()) {
+                                let marker =
+                                    if clients[slot].is_some_and(|client| client.input_overflow) {
+                                        b"SHINU_DESK03_DEMO_FOCUS_SNAPSHOT_FAILED\n" as &[u8]
+                                    } else {
+                                        b"SHINU_DESK03_DEMO_FOCUS_SNAPSHOT_SENT\n" as &[u8]
+                                    };
+                                let _ = write_all(STDERR, marker);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(id) = manager.focused() {
+                        if let Ok(owner) = manager.owner(id) {
+                            if let Some(slot) = client_index(&clients, owner, id.raw()) {
+                                if let Some(client) = clients[slot].as_mut() {
+                                    send_client_input(client, event, true);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if ready & WAIT_ANY_CHILD != 0 {
+            for child in &mut children {
+                if *child == 0 {
+                    continue;
+                }
+                let mut status = 0i64;
+                let result = wait_nonblocking(*child, &mut status);
+                if result == 0 {
+                    if status != 0 {
+                        exit_status = status;
+                    }
+                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    #[cfg(feature = "qemu-self-test")]
+                    {
+                        let _ = write_all(STDERR, b"SHINU_DESK03_CLIENT_EXITED\n");
+                        if *child == terminal_pid {
+                            let _ = write_all(STDERR, b"SHINU_DESK03_TERMINAL_EXITED\n");
+                        }
+                    }
+                    *child = 0;
+                } else if result != -11 {
+                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    *child = 0;
+                }
+            }
+            if children.iter().all(|child| *child == 0) {
+                // Leave focus owned by this process until kernel teardown restores
+                // it to the live parent; clearing it here would strand the shell.
+                #[cfg(feature = "qemu-self-test")]
+                let _ = write_all(STDERR, b"SHINU_DESK03_SESSION_EXIT_OK\n");
+                return exit_status;
+            }
+        }
+        flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shinu_main(_argc: usize, _argv: *const *const u8) -> i64 {
+    run()
+}

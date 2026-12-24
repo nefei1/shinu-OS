@@ -48,7 +48,7 @@ def press_key(stream, key: str) -> None:
 
 def type_text(stream, text: str) -> None:
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
-    shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
+    shifted_keys = {"|": "backslash", "&": "7", "!": "1", "_": "minus"}
     for character in text:
         shifted_key = shifted_keys.get(character)
         if shifted_key is not None:
@@ -160,6 +160,9 @@ def run_boot(
                 wait_markers, input_text, expected_markers = step
                 event_name = (expected_events or {}).get(input_text)
             interactive.wait_for_log(log, wait_markers, timeout)
+            # The prompt is printed immediately before the shell re-enters its
+            # blocking TTY read. Let that reader become active before QMP input.
+            time.sleep(0.1)
             before = log.read_text(errors="replace") if log.exists() else ""
             previous = {marker: before.count(marker) for marker in expected_markers}
             if event_name is not None:
@@ -318,7 +321,7 @@ def run_user_power_scenario(
          ("Type 'yes' to commit partition metadata and format",)),
         (("Type 'yes' to commit partition metadata and format",), "yes",
          ("SHINU_USER_SHELL_READY",)),
-        (("SHINU_USER_SHELL_READY",), "cd /bin/sh.elf",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "cd /bin/sh.elf",
          ("cd: unable to change directory (errno -20)", "shinu$ ")),
         (("shinu$ ",), "pwd", ("\n/\n",)),
     ]
@@ -342,7 +345,7 @@ def run_user_power_scenario(
          ("shinu$ ",)),
         (("shinu$ ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY")),
-        (("SHINU_USER_SHELL_READY",), f"cat /var/lib/shinu/{name}-persistent",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), f"cat /var/lib/shinu/{name}-persistent",
          ("durable",)),
         (("shinu$ ",), f"cat {rename_target}",
          ("rename-payload",)),
@@ -459,11 +462,11 @@ def run_recovery_power_scenario(
     name: str, cpus: int, timeout: float, iso: Path | None = None,
 ) -> str:
     steps = (
-        (("SHINU_USER_SHELL_READY",), "exit",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "exit",
          ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
         (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY")),
-        (("SHINU_USER_SHELL_READY",), "exit",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "exit",
          ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
         (("SHINU_RECOVERY_CONSOLE_READY",), "poweroff", ()),
     )
@@ -489,7 +492,7 @@ def run_recovery_fault_scenario(
     vars_image = directory / f"recovery-power-{fault}-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "exit",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "exit",
          ("SHINU_USER_SHELL_EXIT_STATUS=0", "SHINU_RECOVERY_CONSOLE_READY")),
         (("SHINU_RECOVERY_CONSOLE_READY",), "reboot",
          (error_message, "shinu> ")),
@@ -532,7 +535,7 @@ def run_flush_completion_timeout_scenario(
     qemu_uefi.prepare_vars(template, vars_image)
     error_marker = power_error_marker(-110003)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot",
          (error_marker, "shinu$ ")),
         ((error_marker, "shinu$ "), "echo power-shell-still-usable",
          ("power-shell-still-usable", "shinu$ ")),
@@ -568,12 +571,12 @@ def run_active_process_scenario(
 ) -> str:
     active_error = power_error_marker(-17)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "test power-probe-child | test pipe-copy",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "test power-probe-child | test pipe-copy",
          ("SHINU_POWER_CHILD_UNAUTHORIZED=1", "SHINU_POWER_CHILD_DONE=1", "shinu$ ")),
         (("shinu$ ",), "test power-probe-child &",
-         ("SHINU_POWER_CHILD_UNAUTHORIZED=1",)),
+         ("SHINU_POWER_CHILD_UNAUTHORIZED=1", "shinu$ ")),
         (("SHINU_POWER_CHILD_UNAUTHORIZED=1",), "reboot",
-         (active_error,), None),
+         (active_error, "shinu$ "), None),
         ((active_error,), "wait", ("shinu$ ",)),
         (("shinu$ ",), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
@@ -643,7 +646,7 @@ def run_recoverable_fault_scenario(
     qemu_uefi.prepare_vars(template, vars_image)
     error_marker = power_error_marker(error_code)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot", (error_marker, "shinu$ ")),
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot", (error_marker, "shinu$ ")),
         ((error_marker, "shinu$ "), "reboot",
          ("SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
     )
@@ -692,7 +695,7 @@ def run_ap_release_fatal_scenario(
     vars_image = directory / "power-ap-release-timeout-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot",
          ("SHINU_POWER_FATAL_AP_RELEASE generation=",)),
     )
     log = run_boot(
@@ -727,7 +730,7 @@ def run_duplicate_request_scenario(
     vars_image = directory / "power-duplicate-request-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot",
          ("SHINU_POWER_DUPLICATE_REQUEST_REJECTED=1",
           "SHINU_KERNEL_READY", "SHINU_USER_SHELL_READY"), "RESET"),
     )
@@ -756,7 +759,7 @@ def run_worker_result_timeout_fatal_scenario(
     vars_image = directory / "power-worker-result-timeout-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot",
          ("SHINU_POWER_FATAL_RESULT_HANDOFF_TIMEOUT",)),
     )
     name = "power-worker-result-timeout"
@@ -800,7 +803,7 @@ def run_reset_return_fatal_scenario(
     vars_image = directory / "power-reset-system-returns-vars.fd"
     qemu_uefi.prepare_vars(template, vars_image)
     steps = (
-        (("SHINU_USER_SHELL_READY",), "reboot",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot",
          ("SHINU_POWER_FATAL_RESET_SYSTEM_RETURNED",)),
     )
     log = run_boot(
@@ -831,7 +834,7 @@ def run_bios_unsupported_scenario(
          ("Type 'yes' to commit partition metadata and format",)),
         (("Type 'yes' to commit partition metadata and format",), "yes",
          ("SHINU_USER_SHELL_READY",)),
-        (("SHINU_USER_SHELL_READY",), "reboot",
+        (("SHINU_USER_SHELL_READY", "shinu$ "), "reboot",
          (power_error_marker(-95), "shinu$ ")),
         (("shinu$ ",), "poweroff",
          (power_error_marker(-95), "shinu$ ")),

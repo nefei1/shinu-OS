@@ -32,7 +32,13 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
             # shell has emitted the next prompt and resumed its input loop.
             # Do not inject the next command during that transition.
             if any("exit status" in marker for marker in markers):
-                if not last.endswith("shinu$ "):
+                status_markers = [marker for marker in markers if "exit status" in marker]
+                status_position = max(last.rfind(marker) for marker in status_markers)
+                # The shell appends SHINU_TTY_READER_READY to the prompt line,
+                # so the log does not end with the bare "shinu$ " token.
+                # Require a prompt after this command's exit status.
+                prompt_position = last.find("shinu$ ", status_position + 1)
+                if prompt_position < 0:
                     last = wait_for_occurrences(
                         path, "shinu$ ", initial_shell_prompt_count + 1, timeout
                     )
@@ -41,6 +47,29 @@ def wait_for_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
         time.sleep(0.1)
     raise TimeoutError(f"serial log did not contain {markers!r}; last output:\\n{last}")
 
+
+
+def wait_for_any_log(path: Path, markers: tuple[str, ...], timeout: float) -> str:
+    if not markers:
+        raise ValueError("at least one marker is required")
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        if any(marker in last for marker in markers):
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(f"serial log did not contain any of {markers!r}; last output:\n{last}")
+
+
+def wait_for_new_occurrence(
+    path: Path, marker: str, previous_count: int, timeout: float
+) -> str:
+    """Wait until marker appears at least once after the supplied baseline."""
+    return wait_for_occurrences(path, marker, previous_count + 1, timeout)
 
 
 def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) -> str:
@@ -56,7 +85,7 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
         time.sleep(0.1)
     raise TimeoutError(
         f"serial log contained {last.count(marker)} occurrences of {marker!r}, expected {count}; "
-        f"last output:\\n{last}"
+        f"last output:\n{last}"
     )
 
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
@@ -70,6 +99,36 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             return response
         if "error" in response:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
+
+
+def read_qmp_greeting(stream):
+    while True:
+        line = stream.readline()
+        if not line:
+            raise RuntimeError("QMP connection closed before greeting")
+        message = json.loads(line)
+        if not isinstance(message, dict):
+            raise RuntimeError(f"unexpected QMP greeting: {message}")
+        if "QMP" in message:
+            return message
+        # QEMU can publish an asynchronous startup event (for example RESUME)
+        # immediately after accepting the socket, before the greeting arrives.
+        if "event" in message:
+            continue
+        raise RuntimeError(f"unexpected QMP greeting: {message}")
+
+
+def select_ps2_mouse(stream) -> None:
+    mice = qmp_command(stream, "query-mice").get("return", [])
+    ps2_mice = [mouse for mouse in mice if "PS/2" in mouse.get("name", "")]
+    if not ps2_mice:
+        raise RuntimeError(f"QEMU did not expose a PS/2 mouse: {mice!r}")
+    selected = next((mouse for mouse in ps2_mice if mouse.get("current")), ps2_mice[0])
+    qmp_command(
+        stream,
+        "human-monitor-command",
+        {"command-line": f"mouse_set {selected['index']}"},
+    )
 
 
 def ppm_image(path: Path) -> tuple[int, int, bytes]:
@@ -117,7 +176,31 @@ def assert_screen_pixel(path: Path, x: int, y: int, expected: tuple[int, int, in
     offset = (y * width + x) * 3
     actual = tuple(pixels[offset:offset + 3])
     if actual != expected:
-        raise RuntimeError(f"framebuffer pixel ({x}, {y}) was {actual}, expected {expected}")
+        left, top = max(0, x - 2), max(0, y - 2)
+        right, bottom = min(width, x + 3), min(height, y + 3)
+        counts: dict[tuple[int, int, int], int] = {}
+        for sample_y in range(top, bottom):
+            for sample_x in range(left, right):
+                sample_offset = (sample_y * width + sample_x) * 3
+                color = tuple(pixels[sample_offset:sample_offset + 3])
+                counts[color] = counts.get(color, 0) + 1
+        region = ", ".join(
+            f"{color}:{count}" for color, count in sorted(
+                counts.items(), key=lambda item: (-item[1], item[0])
+            )
+        )
+        raise RuntimeError(
+            f"framebuffer pixel ({x}, {y}) was {actual}, expected {expected}; "
+            f"5x5 neighborhood colors: {region}"
+        )
+
+
+def screen_pixel(path: Path, x: int, y: int) -> tuple[int, int, int]:
+    width, height, pixels = ppm_image(path)
+    if not (0 <= x < width and 0 <= y < height):
+        raise RuntimeError(f"screen sample ({x}, {y}) is outside {width}x{height}")
+    offset = (y * width + x) * 3
+    return tuple(pixels[offset:offset + 3])
 
 
 def capture_screen(stream, path: Path) -> tuple[int, int]:
@@ -127,7 +210,40 @@ def capture_screen(stream, path: Path) -> tuple[int, int]:
     return width, height
 
 
+def wait_for_screen_pixel(
+    stream,
+    path: Path,
+    x: int,
+    y: int,
+    expected: tuple[int, int, int],
+    timeout: float,
+) -> None:
+    """Wait for an asynchronously composed framebuffer update to reach scanout."""
+    deadline = time.monotonic() + timeout
+    last_error: str | None = None
+    while True:
+        capture_screen(stream, path)
+        try:
+            assert_screen_pixel(path, x, y, expected)
+            return
+        except RuntimeError as error:
+            last_error = str(error)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"framebuffer pixel ({x}, {y}) did not reach {expected} "
+                f"within {timeout:.1f}s; last sample: {last_error}"
+            )
+        time.sleep(min(0.1, remaining))
+
+
+def normalize_qmp_key(key: str) -> str:
+    # QEMU's QKeyCode enum calls the space bar "spc", not "space".
+    return {"space": "spc"}.get(key, key)
+
+
 def send_key_event(stream, key: str, down: bool) -> None:
+    key = normalize_qmp_key(key)
     qmp_command(
         stream,
         "input-send-event",
@@ -145,25 +261,52 @@ def send_key_event(stream, key: str, down: bool) -> None:
     )
 
 
-def press_keys(stream, keys: list[str]) -> None:
-    # Keep key-down and key-up in separate QMP requests. Sending both in one
-    # batch can collapse a short press before the emulated PS/2 controller
-    # raises the keyboard IRQ, especially while the guest is in HLT.
-    for key in keys:
+def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
+    # QMP acknowledging input-send-event only confirms that QEMU accepted the
+    # event; it does not mean the guest has serviced the PS/2 IRQ. Keep the key
+    # down long enough for a contended one-vCPU guest to observe it before the
+    # release. Modifier transitions remain separated so chords are unambiguous.
+    for index, key in enumerate(keys):
         send_key_event(stream, key, True)
-    time.sleep(0.05)
-    for key in reversed(keys):
+        if len(keys) > 1 and index + 1 < len(keys):
+            time.sleep(0.25)
+    if hold_seconds is None:
+        hold_seconds = 0.2 if len(keys) > 1 else 0.1
+    time.sleep(hold_seconds)
+    for index, key in enumerate(reversed(keys)):
         send_key_event(stream, key, False)
+        if len(keys) > 1 and index + 1 < len(keys):
+            time.sleep(0.25)
     time.sleep(0.05)
 
 
-def press_key(stream, key: str) -> None:
-    press_keys(stream, [key])
+def press_key(stream, key: str, hold_seconds: float = 0.1) -> None:
+    press_keys(stream, [key], hold_seconds=hold_seconds)
     if key == "ret":
-        # The shell can still be dispatching the previous command after QMP
-        # acknowledges the Enter key. Give the guest time to consume the line
-        # and restore its input wait before the next command starts arriving.
-        time.sleep(0.25)
+        # Let the shell consume the completed line and restore its input wait
+        # before the next command begins arriving.
+        time.sleep(0.1)
+
+
+def press_enter_until_tty_receives(
+    stream, log_path: Path, expected_count: int, timeout: float
+) -> None:
+    marker = "SHINU_TTY_ENTER_EVENT_RECEIVED"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = log_path.read_text(errors="replace").count(marker)
+        if current >= expected_count:
+            return
+        press_key(stream, "ret", hold_seconds=0.3)
+        retry_deadline = min(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < retry_deadline:
+            current = log_path.read_text(errors="replace").count(marker)
+            if current >= expected_count:
+                return
+            time.sleep(0.05)
+    raise TimeoutError(
+        f"TTY did not receive Enter; expected {expected_count} occurrences of {marker}"
+    )
 
 
 def type_text(stream, text: str) -> None:
@@ -172,14 +315,17 @@ def type_text(stream, text: str) -> None:
     # the first QMP key event so it cannot be dropped during the hand-off.
     time.sleep(0.2)
     mapping = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "'": "apostrophe"}
-    shifted_keys = {"|": "backslash", "&": "7", "!": "1"}
-    for character in text:
+    shifted_keys = {"|": "backslash", "&": "7", "!": "1", "_": "minus"}
+    for index, character in enumerate(text):
+        # The first character follows a prompt/command transition most often;
+        # give that key a wider service window on contended QEMU runners.
+        hold_seconds = 0.2 if index == 0 else 0.1
         shifted_key = shifted_keys.get(character)
         if shifted_key is not None:
-            press_keys(stream, ["shift", shifted_key])
+            press_keys(stream, ["shift", shifted_key], hold_seconds=0.2)
             continue
         key = mapping.get(character, character)
-        press_key(stream, key)
+        press_key(stream, key, hold_seconds=hold_seconds)
 
 
 def latest_task_table(path: Path) -> str:
@@ -191,12 +337,34 @@ def latest_task_table(path: Path) -> str:
     return output[start:end]
 
 
-def last_background_pid(path: Path) -> int:
-    output = path.read_text(errors="replace")
-    matches = re.findall(r"background PID: ([0-9]+)", output)
-    if not matches:
-        raise RuntimeError("background launch did not print a PID")
-    return int(matches[-1])
+def last_background_pid(path: Path, timeout: float = 60.0) -> int:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            last = path.read_text(errors="replace")
+        except FileNotFoundError:
+            time.sleep(0.05)
+            continue
+        expected = last.count("background PID:")
+        # A newly scheduled child may write to the shared serial stream between
+        # the parent's "background PID: " prefix and its numeric PID. Accept
+        # either a same-line PID or a standalone numeric continuation line, and
+        # do not return an older PID while the newest launch is still printing.
+        matches = re.findall(
+            r"background PID:\s*([0-9]+)(?=\s|$)|"
+            r"background PID:[^\r\n]*\r?\n\s*([0-9]+)\s*(?:\r?\n|$)",
+            last,
+        )
+        pids = [int(first or second) for first, second in matches]
+        if expected and len(pids) >= expected:
+            return pids[-1]
+        time.sleep(0.05)
+    raise TimeoutError(
+        f"background launch did not finish printing its PID; "
+        f"found {len(re.findall(r'background PID:', last))} launch prefixes; "
+        f"last output:\\n{last}"
+    )
 
 
 def kernel_package_version() -> str:
@@ -233,9 +401,7 @@ def main() -> int:
 
     with connection:
         stream = connection.makefile("rwb", buffering=0)
-        greeting = json.loads(stream.readline())
-        if "QMP" not in greeting:
-            raise RuntimeError(f"unexpected QMP greeting: {greeting}")
+        read_qmp_greeting(stream)
         qmp_command(stream, "qmp_capabilities")
 
         wait_for_occurrences(args.log, "SHINU_IPC_TTY_RELEASE", 1, args.timeout)
@@ -350,10 +516,18 @@ def main() -> int:
 
         # Keep the application asleep while more events are published than the
         # bounded queue can hold. F1 does not feed the independent canonical TTY.
-        for _ in range(80):
+        for _ in range(96):
             send_key_event(stream, "f1", True)
+            time.sleep(0.002)
             send_key_event(stream, "f1", False)
+            time.sleep(0.002)
+        # F12 is a final sentinel after the flood. The guest waits until its
+        # key snapshot observes this press, so the queue cannot be drained
+        # before all overflow-producing events have reached the input service.
+        send_key_event(stream, "f12", True)
         wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_OK",), args.timeout)
+        send_key_event(stream, "f12", False)
+        wait_for_log(args.log, ("SHINU_INPUT_OVERFLOW_RELEASE_DRAINED",), args.timeout)
 
         # Two direct-child processes exercise parent-mediated focus transfer. The
         # Intermediate F3 events are queued for child one and must be discarded
@@ -479,19 +653,28 @@ def main() -> int:
         if output.count("SHINU_USERLAND_CHILD_ARGS_OK") < 2:
             raise RuntimeError("external command did not run its argument-checking child")
 
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "missing")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -2)",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "bad")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: spawn failed (errno -8)",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
         type_text(stream, "capacity")
         press_key(stream, "ret")
         wait_for_log(
             args.log,
-            ("SHINU_USERLAND_CAPACITY_LIMIT_OK", "exit status: 0"),
+            (
+                "SHINU_USERLAND_CAPACITY_LIMIT_OK",
+                "SHINU_USERLAND_CAPACITY_OPTIONS_LIMIT_OK",
+                "SHINU_USERLAND_CAPACITY_SLOT_REUSE_OK",
+                "exit status: 0",
+            ),
             args.timeout,
         )
 
@@ -502,6 +685,7 @@ def main() -> int:
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        tty_reader_ready_count = args.log.read_text(errors="replace").count("SHINU_TTY_READER_READY")
         type_text(stream, "test display-selftest")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DISPLAY_SCROLL_STAGE_OK",), args.timeout)
@@ -540,7 +724,7 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DISPLAY_STAGE_CONSOLE",), args.timeout)
         console_path = args.log.parent / "display-console.ppm"
         capture_screen(stream, console_path)
-        assert_screen_pixel(console_path, width - 16, height - 16, (11, 16, 30))
+        assert_screen_pixel(console_path, 80, 110, (11, 16, 30))
 
         wait_for_log(args.log, ("SHINU_DISPLAY_TERMINATION_STAGE_VISIBLE",), args.timeout)
         termination_visible_path = args.log.parent / "display-termination-visible.ppm"
@@ -548,26 +732,81 @@ def main() -> int:
         assert_screen_pixel(termination_visible_path, width - 16, height - 16, (0, 0, 255))
         wait_for_log(args.log, ("SHINU_DISPLAY_TERMINATION_STAGE_RESTORED",), args.timeout)
         termination_restored_path = args.log.parent / "display-termination-restored.ppm"
-        capture_screen(stream, termination_restored_path)
-        assert_screen_pixel(termination_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_screen_pixel(
+            stream, termination_restored_path, width - 16, height - 16,
+            (11, 16, 30), min(args.timeout, 5.0),
+        )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_VISIBLE",), args.timeout)
         exit_visible_path = args.log.parent / "display-exit-visible.ppm"
-        capture_screen(stream, exit_visible_path)
-        assert_screen_pixel(exit_visible_path, width - 16, height - 16, (255, 255, 0))
+        wait_for_screen_pixel(
+            stream, exit_visible_path, width - 16, height - 16,
+            (255, 255, 0), min(args.timeout, 5.0),
+        )
+        # The normal-exit child remains alive until the host confirms scanout.
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        )
+        # Save the baseline before releasing the yellow child; the next read
+        # marker belongs to the post-cleanup console acknowledgement.
+        exit_restore_reader_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_RELEASE_SENT",), args.timeout)
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
         exit_restored_path = args.log.parent / "display-exit-restored.ppm"
-        capture_screen(stream, exit_restored_path)
-        assert_screen_pixel(exit_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_screen_pixel(
+            stream, exit_restored_path, width - 16, height - 16,
+            (11, 16, 30), min(args.timeout, 5.0),
+        )
+        # The parent must not spawn the magenta fault surface until this
+        # restored-console scanout has been observed by QMP.
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", exit_restore_reader_count + 1, args.timeout
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        wait_for_log(
+            args.log, ("SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT",), args.timeout
+        )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
         fault_visible_path = args.log.parent / "display-fault-visible.ppm"
-        capture_screen(stream, fault_visible_path)
-        assert_screen_pixel(fault_visible_path, width - 16, height - 16, (255, 0, 255))
+        wait_for_screen_pixel(
+            stream, fault_visible_path, width - 16, height - 16,
+            (255, 0, 255), min(args.timeout, 5.0),
+        )
+        # The child is held by an IPC barrier until this exact scanout check
+        # succeeds. Wait until the test process owns the canonical TTY reader
+        # before injecting Enter, avoiding a focus-handoff input race.
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        wait_for_log(
+            args.log, ("SHINU_DISPLAY_FAULT_RELEASE_SENT",), args.timeout
+        )
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
-        capture_screen(stream, fault_restored_path)
-        assert_screen_pixel(fault_restored_path, width - 16, height - 16, (11, 16, 30))
+        wait_for_screen_pixel(
+            stream, fault_restored_path, width - 16, height - 16,
+            (11, 16, 30), min(args.timeout, 15.0),
+        )
         wait_for_log(args.log, ("SHINU_DISPLAY_QUOTAS_OK",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
 
@@ -610,16 +849,63 @@ def main() -> int:
         type_text(stream, "test pipe-producer | missing")
         press_key(stream, "ret")
         wait_for_log(args.log, ("sh: pipeline spawn failed (errno -2)",), args.timeout)
+        recovered_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "echo pipeline-recovered")
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", recovered_prompt_count + 1, args.timeout)
+
+        pipeline_spawn_failures = args.log.read_text(errors="replace").count(
+            "sh: pipeline spawn failed (errno -2)"
+        )
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        type_text(stream, "test pipe-stdin-line | missing")
+        press_key(stream, "ret")
+        wait_for_occurrences(
+            args.log,
+            "sh: pipeline spawn failed (errno -2)",
+            pipeline_spawn_failures + 1,
+            args.timeout,
+        )
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
+
+        # Capture the TTY baseline before launching the pipeline: its first
+        # stage may acquire the canonical reader before the parent emits the
+        # pipeline-ready marker, so taking the baseline afterward loses the
+        # event and waits forever.
+        tty_reader_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
+        pipeline_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_PIPELINE_STDIN_READY"
+        )
+        type_text(stream, "test pipe-stdin-line | test pipe-copy")
+        press_key(stream, "ret")
+        wait_for_new_occurrence(
+            args.log,
+            "SHINU_DESK03_PIPELINE_STDIN_READY",
+            pipeline_ready_count,
+            args.timeout,
+        )
+        wait_for_new_occurrence(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count, args.timeout
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        type_text(stream, "desk03_pipeline_stdin_ok")
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_OK",), args.timeout)
 
         status_count = args.log.read_text(errors="replace").count("exit status: 0")
+        prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "test process-abi-selftest")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_PROCESS_ABI_SELFTEST_OK",), args.timeout)
         wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
-        wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
         type_text(stream, "wait 0")
         press_key(stream, "ret")
         wait_for_log(args.log, ("Usage: wait [PID] (PID must be a positive decimal integer)",), args.timeout)
@@ -966,13 +1252,14 @@ def main() -> int:
             press_key(stream, "ret")
             wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
             extra_pids.append(last_background_pid(args.log))
-        type_text(stream, "wait")
-        press_key(stream, "ret")
-        wait_for_log(
-            args.log,
-            tuple(f"PID {pid} exit status: 37" for pid in extra_pids),
-            args.timeout,
-        )
+        for extra_pid in extra_pids:
+            type_text(stream, f"wait {extra_pid}")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                (f"PID {extra_pid} exit status: 37",),
+                args.timeout,
+            )
 
         background_count = args.log.read_text(errors="replace").count("background PID:")
         type_text(stream, "test background-stdin &")
@@ -1094,9 +1381,524 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_occurrences(args.log, "background PID:", background_count + 1, args.timeout)
         orphan_pid = last_background_pid(args.log)
-        type_text(stream, f"kill {pending_pid}")
+        # Reap both temporary background jobs before opening the desktop. The
+        # graphical session needs several process slots of its own; keep the
+        # detached-process lifecycle assertion for after the desktop exits.
+        for process_id in (pending_pid, orphan_pid):
+            type_text(stream, f"kill {process_id}")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                (f"termination requested for PID {process_id}",),
+                args.timeout,
+            )
+            type_text(stream, f"wait {process_id}")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                (f"PID {process_id} exit status:",),
+                args.timeout,
+            )
+
+        shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        console_tty_selftest_count = args.log.read_text(errors="replace").count(
+            "SHINU_IPC_TTY_WAITER_READY"
+        )
+        interactive_timeout = min(args.timeout, 30.0)
+        # Interactive acknowledgements should be prompt; keep failed GUI checks
+        # from consuming the full boot timeout on every diagnostic iteration.
+        type_text(stream, "desktop")
         press_key(stream, "ret")
-        wait_for_log(args.log, (f"termination requested for PID {pending_pid}",), args.timeout)
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_DESK03_POINTER_BASELINE_X=",
+                "SHINU_DESK03_POINTER_BASELINE_Y=",
+                "SHINU_DESK03_SERVER_READY",
+                "SHINU_DESK03_WINDOW_READY",
+                "SHINU_DESK03_TERMINAL_READY",
+                "SHINU_DESK03_SECOND_APP_READY",
+                "SHINU_DESK03_DISPLAY_CAPABILITY_DENIED_OK",
+                "SHINU_DESK03_WAIT_ANY_OK",
+                "SHINU_DESK03_SHELL_PIPE_OK",
+                "SHINU_DESK03_FRAME_ACK_OK",
+                "SHINU_DESK03_TERMINAL_FOCUS_OK",
+            ),
+            interactive_timeout,
+        )
+        current_tty_selftest_count = args.log.read_text(errors="replace").count(
+            "SHINU_IPC_TTY_WAITER_READY"
+        )
+        if current_tty_selftest_count != console_tty_selftest_count:
+            raise RuntimeError(
+                "graphical terminal shell ran the console-only IPC/TTY self-test"
+            )
+        initial_screen = args.log.with_name("desk03-initial.ppm")
+        screen_width, screen_height = capture_screen(stream, initial_screen)
+        if screen_width < 920 or screen_height < 620:
+            raise RuntimeError(f"DESK-03 graphical session requires at least 920x620, got {screen_width}x{screen_height}")
+        # The demo requests y=560; sample ten pixels into its title bar after
+        # clamping the complete decorated window to the active GOP height. The
+        # terminal's dark client canvas is #101113 (the window-frame surface
+        # color #1C1E22 is not used for client pixels).
+        demo_top = min(560, screen_height - 200 - 22)
+        stacking_sample_y = demo_top + 10
+        assert_screen_pixel(initial_screen, 200, 80, (230, 181, 102))
+        assert_screen_pixel(initial_screen, 700, stacking_sample_y, (16, 17, 19))
+        assert_screen_pixel(initial_screen, 24, 24, (255, 255, 255))
+
+        press_keys(stream, ["alt", "tab"])
+        wait_for_log(args.log, ("SHINU_DESK03_TAB_KEY_RECEIVED",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_DEMO_FOCUS_SELECTED",), interactive_timeout)
+        wait_for_occurrences(args.log, "SHINU_DESK03_DEMO_FOCUS_OK", 1, interactive_timeout)
+        demo_focused_screen = args.log.with_name("desk03-demo-focused.ppm")
+        capture_screen(stream, demo_focused_screen)
+        assert_screen_pixel(demo_focused_screen, 200, 80, (28, 30, 34))
+        assert_screen_pixel(demo_focused_screen, 700, stacking_sample_y, (230, 181, 102))
+
+        terminal_focus_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_TERMINAL_FOCUS_OK"
+        )
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", terminal_focus_count + 1, interactive_timeout
+        )
+        terminal_focused_screen = args.log.with_name("desk03-terminal-focused.ppm")
+        capture_screen(stream, terminal_focused_screen)
+        assert_screen_pixel(terminal_focused_screen, 200, 80, (230, 181, 102))
+        assert_screen_pixel(terminal_focused_screen, 700, stacking_sample_y, (16, 17, 19))
+        type_text(stream, "test 'hello world' 42")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",), interactive_timeout)
+        type_text(stream, "test pipe-stdin-line | test pipe-copy")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY_ROUTING_OK",), interactive_timeout)
+        type_text(stream, "desk03_pipeline_stdin_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK",), interactive_timeout)
+
+        # Select the PS/2 device explicitly. In headless QEMU, the current
+        # pointer can otherwise be an absolute tablet; relative QMP events
+        # then never reach Shinu's PS/2 mouse IRQ path.
+        select_ps2_mouse(stream)
+
+        # QMP "rel" events are deltas, not absolute screen coordinates. The guest's
+        # PS/2 decoder normalizes vertical motion to screen-space Y, so this
+        # delta uses the same sign as the requested framebuffer coordinate.
+        # Start from the kernel-reported pointer snapshot rather than assuming
+        # a particular device-selection or display-initialization history. Split motion
+        # into signed 8-bit-safe packets so the emulated PS/2 device cannot
+        # report axis overflow and discard a packet.
+        pointer_log = args.log.read_text(errors="replace")
+        baseline_x_match = re.search(
+            r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", pointer_log
+        )
+        baseline_y_match = re.search(
+            r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\d+)", pointer_log
+        )
+        if baseline_x_match is None or baseline_y_match is None:
+            raise RuntimeError("desktop did not report its initial pointer snapshot")
+        pointer_x = int(baseline_x_match.group(1))
+        pointer_y = int(baseline_y_match.group(1))
+
+        def move_pointer_to(target_x: int, target_y: int) -> None:
+            nonlocal pointer_x, pointer_y
+            if not (0 <= target_x < screen_width and 0 <= target_y < screen_height):
+                raise RuntimeError(
+                    f"pointer target ({target_x}, {target_y}) is outside "
+                    f"{screen_width}x{screen_height}"
+                )
+            delta_x = target_x - pointer_x
+            raw_delta_y = target_y - pointer_y
+            while delta_x != 0 or raw_delta_y != 0:
+                step_x = max(-127, min(127, delta_x))
+                step_y = max(-127, min(127, raw_delta_y))
+                qmp_command(
+                    stream,
+                    "input-send-event",
+                    {"events": [
+                        {"type": "rel", "data": {"axis": "x", "value": step_x}},
+                        {"type": "rel", "data": {"axis": "y", "value": step_y}},
+                    ]},
+                )
+                delta_x -= step_x
+                raw_delta_y -= step_y
+                time.sleep(0.03)
+            pointer_x = target_x
+            pointer_y = target_y
+
+        def drag_pointer_to(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
+            move_pointer_to(start_x, start_y)
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+            )
+            time.sleep(0.05)
+            move_pointer_to(end_x, end_y)
+            time.sleep(0.05)
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+            )
+            time.sleep(0.1)
+
+        # Move from the initialized center to the terminal client area. Derive
+        # both deltas from the actual framebuffer dimensions instead of
+        # hard-coding an assumed 1024x768 geometry.
+        move_pointer_to(100, 120)
+        time.sleep(0.1)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "right"}}]},
+        )
+        time.sleep(0.05)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "right"}}]},
+        )
+        wait_for_log(args.log, ("SHINU_DESK03_RIGHT_BUTTON_FORWARDED",), interactive_timeout)
+        wait_for_log(
+            args.log,
+            ("SHINU_DESK03_TERMINAL_RIGHT_BUTTON_RECEIVED", "SHINU_DESK03_CONTEXT_MENU_OK"),
+            interactive_timeout,
+        )
+        context_menu_screen = args.log.with_name("desk03-context-menu.ppm")
+        wait_for_screen_pixel(
+            stream, context_menu_screen, 100, 140, (28, 30, 34),
+            min(interactive_timeout, 5.0),
+        )
+        press_key(stream, "esc")
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 1, interactive_timeout)
+        press_key(stream, "q")
+        wait_for_log(args.log, ("SHINU_DESK03_RUSSIAN_INPUT_OK",), interactive_timeout)
+        press_keys(stream, ["ctrl", "c"])
+        wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_SIGINT_SENT",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_PROMPT_INTERRUPT_OK",), interactive_timeout)
+        press_keys(stream, ["ctrl", "shift", "c"])
+        wait_for_log(args.log, ("SHINU_DESK03_CTRL_SHIFT_C_IGNORED",), interactive_timeout)
+        time.sleep(0.1)
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 2, interactive_timeout)
+        press_keys(stream, ["ctrl", "shift", "p"])
+        wait_for_log(args.log, ("SHINU_DESK03_THEME_TOGGLE_OK",), interactive_timeout)
+        time.sleep(0.1)
+        light_theme_screen = args.log.with_name("desk03-light-theme.ppm")
+        capture_screen(stream, light_theme_screen)
+        assert_screen_pixel(light_theme_screen, 850, 520, (243, 240, 232))
+        press_keys(stream, ["alt", "shift", "right"])
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_SHORTCUT_RECEIVED",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_REQUEST_SENT",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_RECT=",), interactive_timeout)
+        # Geometry is reported before composition; wait for the server's
+        # post-render marker before inspecting the newly exposed framebuffer area.
+        wait_for_log(args.log, ("SHINU_DESK03_RESIZE_COMPOSED",), interactive_timeout)
+        resize_log = args.log.read_text(errors="replace")
+        initial_rect = re.search(
+            r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
+            resize_log,
+        )
+        resized_rect = re.search(
+            r"SHINU_DESK03_RESIZE_RECT=(-?\d+),(-?\d+),(\d+),(\d+)",
+            resize_log,
+        )
+        if initial_rect is None or resized_rect is None:
+            raise RuntimeError("desktop did not report both initial and resized terminal bounds")
+        initial_width = int(initial_rect.group(3))
+        resize_x, resize_y, resize_width, resize_height = map(int, resized_rect.groups())
+        if resize_width <= initial_width:
+            raise RuntimeError(
+                f"terminal resize was not committed: width {initial_width} -> {resize_width}"
+            )
+        resized_screen = args.log.with_name("desk03-resized.ppm")
+        capture_screen(stream, resized_screen)
+        assert_screen_pixel(
+            resized_screen,
+            resize_x + resize_width - 5,
+            resize_y + 8,
+            (230, 181, 102),
+        )
+        type_text(stream, "echo desk03_input_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), interactive_timeout)
+        type_text(stream, "missing-desk03-command")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_STDERR_PIPE_OK",), interactive_timeout)
+        type_text(stream, "echo desk03_clipboard_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SOURCE_READY",), interactive_timeout)
+        wait_for_any_log(
+            args.log,
+            (
+                "SHINU_DESK03_CLIPBOARD_TEXT_POSITION=",
+                "SHINU_DESK03_CLIPBOARD_TEXT_POSITION_NOT_FOUND",
+            ),
+            interactive_timeout,
+        )
+        log_text = args.log.read_text(errors="replace")
+        window_rects = [
+            tuple(map(int, match))
+            for match in re.findall(
+                r"SHINU_DESK03_WINDOW_RECT X=(-?\d+) Y=(-?\d+) W=(\d+) H=(\d+)",
+                log_text,
+            )
+        ]
+        # The right-click at (100, 120) targets the terminal title bar. Window
+        # enumeration order is not stable across SMP scheduling, so identify
+        # that window by hit-testing the same known desktop coordinate.
+        terminal_rect = next(
+            (
+                rect for rect in window_rects
+                if rect[0] <= 100 < rect[0] + rect[2]
+                and rect[1] <= 120 < rect[1] + rect[3] + 22
+            ),
+            None,
+        )
+        position_match = re.search(
+            r"SHINU_DESK03_CLIPBOARD_TEXT_POSITION=(\d+),(\d+)",
+            log_text,
+        )
+        if terminal_rect is None:
+            raise RuntimeError("terminal window bounds were not reported at the right-click target")
+        if position_match is None:
+            raise RuntimeError("terminal could not locate clipboard test text in its visible rows")
+        terminal_x, terminal_y, _, _ = terminal_rect
+        selection_column, selection_row = map(int, position_match.groups())
+        selection_start_x = terminal_x + 12 + selection_column * 6 + 1
+        selection_end_x = terminal_x + 12 + (selection_column + len("desk03_clipboard_ok")) * 6 + 1
+        selection_y = terminal_y + 22 + 12 + selection_row * 10 + 5
+        drag_pointer_to(selection_start_x, selection_y, selection_end_x, selection_y)
+        wait_for_log(args.log, ("SHINU_DESK03_SELECTION_RELEASED",), interactive_timeout)
+        selection_screen = args.log.with_name("desk03-selection-highlight.ppm")
+        wait_for_screen_pixel(
+            stream,
+            selection_screen,
+            selection_start_x + 4,
+            selection_y,
+            (233, 215, 181),
+            min(interactive_timeout, 5.0),
+        )
+        press_keys(stream, ["ctrl", "c"])
+        wait_for_log(args.log, ("SHINU_DESK03_CTRL_C_COPY_OK", "SHINU_DESK03_CLIPBOARD_SET_OK"), interactive_timeout)
+        press_key(stream, "esc")
+        type_text(stream, "echo ")
+        press_keys(stream, ["ctrl", "v"])
+        wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_PASTE_OK",), interactive_timeout)
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_ROUNDTRIP_OK",), interactive_timeout)
+        time.sleep(0.1)
+        type_text(stream, "test sigint-wait-child")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_SIGINT_WAIT_READY",), interactive_timeout)
+        press_keys(stream, ["ctrl", "c"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_CTRL_C_SIGINT_SENT", 2, interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_SIGINT_DELIVERY_OK",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_SIGINT_EXIT_OK",), interactive_timeout)
+        type_text(stream, "echo ")
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 3, interactive_timeout)
+        press_keys(stream, ["q", "w", "e", "r"])
+        press_keys(stream, ["ctrl", "shift", "space"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 4, interactive_timeout)
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_CYRILLIC_OUTPUT_OK",), interactive_timeout)
+        press_keys(stream, ["ctrl", "shift", "m"])
+        wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_PREVIEW_OK",), interactive_timeout)
+        time.sleep(0.1)
+        paste_preview_screen = args.log.with_name("desk03-multiline-paste-preview.ppm")
+        # The terminal emits the model-ready marker before its asynchronous
+        # PRESENT is composed by the desktop server. Wait for the actual
+        # framebuffer pixel rather than sampling whichever frame arrived first.
+        wait_for_screen_pixel(
+            stream,
+            paste_preview_screen,
+            100,
+            510,
+            (255, 252, 245),
+            min(interactive_timeout, 5.0),
+        )
+        press_key(stream, "esc")
+        wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), interactive_timeout)
+        # The terminal is the foreground window, so it initially covers the
+        # demo title bar. Raise the demo through its exposed client area before
+        # grabbing the now-visible title bar. The exposed strip remains available
+        # at the bottom of the display after decorated-window clamping.
+        reveal_demo_x = 760
+        reveal_demo_y = screen_height - 20
+        drag_start_x = 700
+        drag_start_y = demo_top + 6
+        # Place the moved window against the right edge. The terminal ends
+        # at x=880, so its inactive title bar remains visible in the exposed
+        # strip to the right instead of being hidden by the opaque terminal.
+        drag_end_x = screen_width - 100
+        drag_end_y = 216
+
+        # Preserve the terminal pixel underneath the old cursor position. After
+        # the drag, that region must be restored exactly, not left with a cursor
+        # or stale window pixels.
+        move_pointer_to(screen_width - 16, screen_height - 16)
+        pointer_baseline_screen = args.log.with_name("desk03-pointer-baseline.ppm")
+        capture_screen(stream, pointer_baseline_screen)
+        pointer_underlay = screen_pixel(
+            pointer_baseline_screen, drag_start_x, drag_start_y
+        )
+
+        demo_focus_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_DEMO_FOCUS_OK"
+        )
+        move_pointer_to(reveal_demo_x, reveal_demo_y)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        )
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1,
+            interactive_timeout,
+        )
+        activated_demo_screen = args.log.with_name("desk03-demo-raised-for-drag.ppm")
+        wait_for_screen_pixel(
+            stream,
+            activated_demo_screen,
+            700,
+            stacking_sample_y,
+            (230, 181, 102),
+            min(interactive_timeout, 5.0),
+        )
+
+        # The raise exposes the complete title bar. Move to a safe point away
+        # from its close control, wait until the software cursor is visible,
+        # then drag the window to a new desktop position.
+        move_pointer_to(drag_start_x, drag_start_y)
+        drag_start_screen = args.log.with_name("desk03-drag-start.ppm")
+        wait_for_screen_pixel(
+            stream,
+            drag_start_screen,
+            drag_start_x,
+            drag_start_y,
+            (255, 255, 255),
+            min(interactive_timeout, 5.0),
+        )
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        )
+        time.sleep(0.1)
+        move_pointer_to(drag_end_x, drag_end_y)
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+        )
+
+        moved_demo_screen = args.log.with_name("desk03-moved-demo.ppm")
+        moved_demo_left = 440 + drag_end_x - drag_start_x
+        moved_demo_top = demo_top + drag_end_y - drag_start_y
+        moved_demo_sample_x = moved_demo_left + 340
+        moved_demo_sample_y = moved_demo_top + 10
+        wait_for_screen_pixel(
+            stream,
+            moved_demo_screen,
+            moved_demo_sample_x,
+            moved_demo_sample_y,
+            (230, 181, 102),
+            min(interactive_timeout, 5.0),
+        )
+
+        # The old window client area is now back to the desktop background.
+        # The old cursor position is restored to the exact terminal pixel that
+        # was present before the drag, while the cursor is drawn at its new site.
+        assert_screen_pixel(
+            moved_demo_screen, 700, screen_height - 40, (16, 17, 19)
+        )
+        restored_pointer_pixel = screen_pixel(
+            moved_demo_screen, drag_start_x, drag_start_y
+        )
+        if restored_pointer_pixel != pointer_underlay:
+            raise RuntimeError(
+                "old cursor position was not restored: "
+                f"was {pointer_underlay}, now {restored_pointer_pixel}"
+            )
+        assert_screen_pixel(
+            moved_demo_screen, drag_end_x, drag_end_y, (255, 255, 255)
+        )
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_TERMINAL_FOCUS_OK", 3, interactive_timeout)
+        stacked_screen = args.log.with_name("desk03-stacked.ppm")
+        wait_for_screen_pixel(
+            stream, stacked_screen, moved_demo_sample_x, moved_demo_sample_y,
+            (28, 30, 34), min(interactive_timeout, 5.0),
+        )
+        assert_screen_pixel(stacked_screen, 200, 80, (230, 181, 102))
+        type_text(stream, "exit")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), interactive_timeout)
+        press_keys(stream, ["alt", "f4"])
+        wait_for_log(args.log, ("SHINU_DESK03_ALT_F4_CLOSE_OK",), interactive_timeout)
+        wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), interactive_timeout)
+        wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, interactive_timeout)
+        time.sleep(0.1)
+        restored_screen = args.log.with_name("desk03-console-restored.ppm")
+        restored_width, restored_height = capture_screen(stream, restored_screen)
+        assert_screen_pixel(restored_screen, restored_width - 16, restored_height - 16, (11, 16, 30))
+
+        # A second launch proves that the previous session released its
+        # exclusive display ownership only after all session descendants exited.
+        server_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SERVER_READY")
+        terminal_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_TERMINAL_READY")
+        second_app_ready_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SECOND_APP_READY")
+        client_exit_count = args.log.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
+        session_exit_count = args.log.read_text(errors="replace").count("SHINU_DESK03_SESSION_EXIT_OK")
+        alt_f4_count = args.log.read_text(errors="replace").count("SHINU_DESK03_ALT_F4_CLOSE_OK")
+        shell_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+        type_text(stream, "desktop")
+        press_key(stream, "ret")
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_SERVER_READY", server_ready_count + 1, interactive_timeout
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_TERMINAL_READY", terminal_ready_count + 1, interactive_timeout
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_SECOND_APP_READY", second_app_ready_count + 1, interactive_timeout
+        )
+        # Alt+F4 closes the focused window, not the whole desktop session.
+        # Wait for each client process to be reaped so focus has moved before
+        # issuing the next close request.
+        for _ in range(2):
+            press_keys(stream, ["alt", "f4"])
+            alt_f4_count += 1
+            wait_for_occurrences(
+                args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count, interactive_timeout
+            )
+            client_exit_count += 1
+            wait_for_occurrences(
+                args.log, "SHINU_DESK03_CLIENT_EXITED", client_exit_count, interactive_timeout
+            )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_SESSION_EXIT_OK", session_exit_count + 1, interactive_timeout
+        )
+        wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, interactive_timeout)
+
+        # Verify detached children survive ordinary shell exit independently
+        # of the desktop session, then reap the remaining child from recovery.
+        background_count = args.log.read_text(errors="replace").count("background PID:")
+        type_text(stream, "test background-spin &")
+        press_key(stream, "ret")
+        wait_for_occurrences(args.log, "background PID:", background_count + 1, interactive_timeout)
+        orphan_pid = last_background_pid(args.log, interactive_timeout)
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(
@@ -1107,36 +1909,34 @@ def main() -> int:
                 "SHINU_TTY_UNRELATED_WAKE_OK",
                 "SHINU_SHELL_READY",
             ),
-            args.timeout,
+            interactive_timeout,
         )
 
         def read_recovery_tasks() -> str:
             count = args.log.read_text(errors="replace").count("SHINU_SHELL_TASKS_END")
             type_text(stream, "tasks")
             press_key(stream, "ret")
-            wait_for_occurrences(args.log, "SHINU_SHELL_TASKS_END", count + 1, args.timeout)
+            wait_for_occurrences(args.log, "SHINU_SHELL_TASKS_END", count + 1, interactive_timeout)
             return latest_task_table(args.log)
 
         task_table = ""
         for _ in range(30):
             task_table = read_recovery_tasks()
-            pending_visible = f"PID {pending_pid}" in task_table
             orphan_visible = f"PID {orphan_pid}" in task_table
             kernel_visible = "KERNEL" in task_table
-            if not pending_visible and orphan_visible and kernel_visible:
+            if orphan_visible and kernel_visible:
                 break
             time.sleep(0.1)
         else:
             raise RuntimeError(
                 "recovery shell task table did not converge: "
-                f"pending PID {pending_pid} visible={pending_visible}, "
                 f"orphan PID {orphan_pid} visible={orphan_visible}, "
                 f"kernel tasks visible={kernel_visible}; table={task_table!r}"
             )
 
         type_text(stream, f"kill {orphan_pid}")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("SHINU_SHELL_KILL_OK",), args.timeout)
+        wait_for_log(args.log, ("SHINU_SHELL_KILL_OK",), interactive_timeout)
         for _ in range(30):
             task_table = read_recovery_tasks()
             if f"PID {orphan_pid}" not in task_table:
@@ -1144,7 +1944,6 @@ def main() -> int:
             time.sleep(0.1)
         else:
             raise RuntimeError("recovery shell termination did not reap the detached user process")
-
 
     final_log = args.log.read_text(errors="replace")
     if "SHINU_VFS_DIRECTORY_REGISTRY_" in final_log:

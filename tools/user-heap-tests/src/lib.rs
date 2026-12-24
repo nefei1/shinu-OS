@@ -137,16 +137,18 @@ fn invalid_alignment_and_failed_growth_do_not_corrupt_the_list() {
 
 #[test]
 fn process_and_global_heap_quotas_enforce_exact_boundaries() {
-    assert_eq!(MAX_USER_HEAP_PAGES, 2048);
-    assert_eq!(MAX_GLOBAL_USER_HEAP_PAGES, 8192);
-    assert_eq!(validate_heap_growth(0, 0, 2048), Ok(2048));
+    const PROCESS_LIMIT: usize = 4_194_304; // 16 GiB
+    const GLOBAL_LIMIT: usize = 8_388_608; // 32 GiB
+    assert_eq!(MAX_USER_HEAP_PAGES, PROCESS_LIMIT);
+    assert_eq!(MAX_GLOBAL_USER_HEAP_PAGES, GLOBAL_LIMIT);
+    assert_eq!(validate_heap_growth(0, 0, PROCESS_LIMIT), Ok(PROCESS_LIMIT));
     assert_eq!(
-        validate_heap_growth(2048, 0, 1),
+        validate_heap_growth(PROCESS_LIMIT, 0, 1),
         Err(HeapGrowthLimitError::OutOfMemory)
     );
-    assert_eq!(validate_heap_growth(0, 8191, 1), Ok(1));
+    assert_eq!(validate_heap_growth(0, GLOBAL_LIMIT - 1, 1), Ok(1));
     assert_eq!(
-        validate_heap_growth(0, 8192, 1),
+        validate_heap_growth(0, GLOBAL_LIMIT, 1),
         Err(HeapGrowthLimitError::OutOfMemory)
     );
     assert_eq!(

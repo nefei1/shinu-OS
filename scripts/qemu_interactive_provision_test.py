@@ -98,8 +98,19 @@ def press_key(stream, key: str) -> None:
 
 def type_text(stream, value: str) -> None:
     keycodes = {" ": "spc", "/": "slash", ".": "dot", "-": "minus"}
+    shifted_keys = {"_": "minus", "!": "1", "&": "7", "|": "backslash"}
     for character in value:
-        press_key(stream, keycodes.get(character, character))
+        shifted_key = shifted_keys.get(character)
+        if shifted_key is not None:
+            command(stream, "send-key", {
+                "keys": [
+                    {"type": "qcode", "data": "shift"},
+                    {"type": "qcode", "data": shifted_key},
+                ],
+                "hold-time": 80,
+            })
+        else:
+            press_key(stream, keycodes.get(character, character))
         time.sleep(0.025)
 
 
@@ -136,6 +147,9 @@ def run_qemu(qemu: str, iso: Path, image: Path, directory: Path, name: str,
         connection, stream = connect_qmp(qmp, process, debug, min(timeout, 20))
         for wait_markers, input_text, expected_markers in steps:
             wait_for_log(log, wait_markers, timeout)
+            # The prompt precedes the shell's next blocking TTY read by a small
+            # amount; avoid racing that transition with the first QMP key.
+            time.sleep(0.1)
             before = log.read_text(errors="replace") if log.exists() else ""
             previous_counts = {marker: before.count(marker) for marker in expected_markers}
             type_text(stream, input_text)

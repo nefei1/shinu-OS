@@ -1,9 +1,7 @@
 use core::{
     arch::asm,
-    ptr::{null_mut, NonNull},
-    sync::atomic::{
-        AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
-    },
+    ptr::{NonNull, null_mut},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering},
 };
 
 use limine::memmap::{Entry, MEMMAP_USABLE};
@@ -27,6 +25,10 @@ struct FreePage {
 }
 
 static FREE_PAGE_HEAD: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
+// The last inserted node is a locality hint for monotonically increasing page
+// releases (notably process teardown). It is invalidated whenever allocation
+// removes a node from the free list.
+static FREE_PAGE_RECENT: AtomicPtr<FreePage> = AtomicPtr::new(null_mut());
 static FREE_PAGE_LOCK: AtomicBool = AtomicBool::new(false);
 static FREE_PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "smp-test-hooks")]
@@ -78,10 +80,7 @@ pub struct MemorySummary {
     pub usable_bytes: u64,
 }
 
-pub fn initialize(
-    entries: &[&Entry],
-    hhdm_offset: u64,
-) -> Result<MemorySummary, InitError> {
+pub fn initialize(entries: &[&Entry], hhdm_offset: u64) -> Result<MemorySummary, InitError> {
     INITIALIZATION_STATE
         .compare_exchange(
             UNINITIALIZED,
@@ -105,10 +104,7 @@ pub fn initialize(
     result
 }
 
-fn initialize_inner(
-    entries: &[&Entry],
-    hhdm_offset: u64,
-) -> Result<MemorySummary, InitError> {
+fn initialize_inner(entries: &[&Entry], hhdm_offset: u64) -> Result<MemorySummary, InitError> {
     let mut region_count = 0usize;
     let mut usable_bytes = 0u64;
 
@@ -213,6 +209,52 @@ impl Drop for FreePageLockGuard {
     }
 }
 
+/// Inserts a reclaimed frame into the address-ordered free list.
+///
+/// \`recent\` is a lower-bound cursor for monotonically increasing releases.
+/// Starting after it avoids rescanning the already-visited prefix, even when
+/// other allocated frames create gaps between consecutive releases. Any
+/// allocator removal invalidates the cursor.
+unsafe fn insert_free_page(
+    head: &mut *mut FreePage,
+    recent: &mut *mut FreePage,
+    node: *mut FreePage,
+) -> Result<bool, PageFreeError> {
+    let node_address = node as usize;
+    let recent_node = *recent;
+
+    if recent_node == node {
+        return Err(PageFreeError::AlreadyFree);
+    }
+
+    let used_recent = !recent_node.is_null() && (recent_node as usize) < node_address;
+    let (mut previous, mut current) = if used_recent {
+        (recent_node, unsafe { (*recent_node).next })
+    } else {
+        (null_mut(), *head)
+    };
+
+    while !current.is_null() && (current as usize) < node_address {
+        previous = current;
+        current = unsafe { (*current).next };
+    }
+
+    if current == node {
+        return Err(PageFreeError::AlreadyFree);
+    }
+
+    unsafe {
+        (*node).next = current;
+        if previous.is_null() {
+            *head = node;
+        } else {
+            (*previous).next = node;
+        }
+    }
+    *recent = node;
+    Ok(used_recent)
+}
+
 fn take_reclaimed_pages_below(
     page_count: usize,
     max_physical_exclusive: u64,
@@ -259,6 +301,9 @@ fn take_reclaimed_pages_below(
                         (*run_previous).next = next;
                     }
                 }
+                // The cached insertion node may have been part of the removed
+                // run. Clear it while the free-list lock is still held.
+                FREE_PAGE_RECENT.store(null_mut(), Ordering::Relaxed);
                 FREE_PAGE_COUNT.fetch_sub(page_count, Ordering::Relaxed);
                 result = NonNull::new(run_start.cast::<u8>());
                 break;
@@ -350,7 +395,10 @@ pub fn allocate_zeroed_pages_below(
     let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
 
     for region in REGIONS.iter().take(region_count) {
-        let end = region.end.load(Ordering::Relaxed).min(max_physical_exclusive);
+        let end = region
+            .end
+            .load(Ordering::Relaxed)
+            .min(max_physical_exclusive);
         let mut current = region.next.load(Ordering::Relaxed);
 
         loop {
@@ -455,26 +503,13 @@ pub unsafe fn free_page(page: NonNull<u8>) -> Result<(), PageFreeError> {
 
     let _guard = lock_free_pages();
     let node = page.as_ptr().cast::<FreePage>();
-    let mut previous: *mut FreePage = null_mut();
-    let mut current = FREE_PAGE_HEAD.load(Ordering::Acquire);
-
-    while !current.is_null() && (current as usize) < node as usize {
-        previous = current;
-        current = unsafe { (*current).next };
-    }
-
-    if current == node {
-        return Err(PageFreeError::AlreadyFree);
-    }
-
+    let mut head = FREE_PAGE_HEAD.load(Ordering::Acquire);
+    let mut recent = FREE_PAGE_RECENT.load(Ordering::Relaxed);
     unsafe {
-        node.write(FreePage { next: current });
-        if previous.is_null() {
-            FREE_PAGE_HEAD.store(node, Ordering::Release);
-        } else {
-            (*previous).next = node;
-        }
+        insert_free_page(&mut head, &mut recent, node)?;
     }
+    FREE_PAGE_HEAD.store(head, Ordering::Release);
+    FREE_PAGE_RECENT.store(recent, Ordering::Relaxed);
     FREE_PAGE_COUNT.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "smp-test-hooks")]
     ALLOCATED_PAGE_COUNT.fetch_sub(1, Ordering::AcqRel);
@@ -513,11 +548,9 @@ pub fn hhdm_offset() -> u64 {
     HHDM_OFFSET.load(Ordering::Acquire)
 }
 
-
 pub fn usable_bytes() -> u64 {
     USABLE_BYTES.load(Ordering::Acquire)
 }
-
 
 /// Number of page frames currently owned by kernel subsystems.
 #[cfg(feature = "smp-test-hooks")]
@@ -606,4 +639,64 @@ pub fn allocation_failure_self_test() -> bool {
 
 pub fn region_count() -> usize {
     REGION_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod free_page_list_tests {
+    use super::*;
+
+    #[repr(C, align(4096))]
+    struct TestPage {
+        node: FreePage,
+    }
+
+    fn pages<const N: usize>() -> [TestPage; N] {
+        core::array::from_fn(|_| TestPage {
+            node: FreePage { next: null_mut() },
+        })
+    }
+
+    #[test]
+    fn contiguous_releases_use_recent_cursor_and_preserve_order() {
+        const COUNT: usize = 32;
+        let mut storage = pages::<COUNT>();
+        let mut head = null_mut();
+        let mut recent = null_mut();
+
+        for index in 0..COUNT {
+            let fast_path =
+                unsafe { insert_free_page(&mut head, &mut recent, &mut storage[index].node) }
+                    .expect("unique frame insertion must succeed");
+            assert_eq!(fast_path, index != 0);
+        }
+
+        let mut current = head;
+        for page in &mut storage {
+            assert_eq!(current, &mut page.node as *mut FreePage);
+            current = unsafe { (*current).next };
+        }
+        assert!(current.is_null());
+    }
+
+    #[test]
+    fn out_of_order_releases_remain_sorted_and_duplicates_are_rejected() {
+        let mut storage = pages::<4>();
+        let mut head = null_mut();
+        let mut recent = null_mut();
+
+        for index in [2usize, 0, 1, 3] {
+            unsafe { insert_free_page(&mut head, &mut recent, &mut storage[index].node) }
+                .expect("unique frame insertion must succeed");
+        }
+
+        let mut current = head;
+        for page in &mut storage {
+            assert_eq!(current, &mut page.node as *mut FreePage);
+            current = unsafe { (*current).next };
+        }
+        assert!(current.is_null());
+
+        let duplicate = unsafe { insert_free_page(&mut head, &mut recent, &mut storage[1].node) };
+        assert_eq!(duplicate, Err(PageFreeError::AlreadyFree));
+    }
 }

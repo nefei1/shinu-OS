@@ -3,11 +3,11 @@
 pub const DISPLAY_ABI_VERSION: u32 = 1;
 pub const DISPLAY_PIXEL_FORMAT_XRGB8888: u32 = 1;
 
-pub const MAX_SURFACE_BYTES: u32 = 4 * 1024 * 1024;
-pub const MAX_PROCESS_BYTES: u32 = 8 * 1024 * 1024;
-pub const MAX_SURFACES_PER_PROCESS: u32 = 4;
-pub const MAX_SURFACES_SYSTEM: u32 = 32;
-pub const MAX_COMMITTED_BYTES_SYSTEM: u32 = 16 * 1024 * 1024;
+pub const MAX_SURFACE_BYTES: u32 = 256 * 1024 * 1024;
+pub const MAX_PROCESS_BYTES: u32 = 1024 * 1024 * 1024;
+pub const MAX_SURFACES_PER_PROCESS: u32 = 16;
+pub const MAX_SURFACES_SYSTEM: u32 = 128;
+pub const MAX_COMMITTED_BYTES_SYSTEM: u32 = 3 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(C)]

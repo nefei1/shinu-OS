@@ -17,7 +17,8 @@ use crate::{
     apic, cpu, fpu, gdt, interrupts,
     smp_validation::{
         CpuIdentity, CpuState, SmpError, is_valid_transition, madt_processor_matches,
-        validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
+        should_send_reschedule_ipi, validate_cpu_array_pointer, validate_cpu_record_pointer,
+        validate_topology,
     },
 };
 
@@ -120,6 +121,8 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
+static TLB_SHOOTDOWN_RELEASE_GENERATION: [AtomicU64; MAX_CPUS] =
+    [const { AtomicU64::new(0) }; MAX_CPUS];
 static NEXT_RESCHEDULE_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 static SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -285,6 +288,23 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
+/// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
+/// The pointer is dereferenced only after proving it identifies an array slot.
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn debug_gs_anchor() -> (usize, usize) {
+    let pointer = read_msr(IA32_GS_BASE) as usize;
+    let start = CPU_LOCALS.0.get() as usize;
+    let length = size_of::<CpuLocal>() * MAX_CPUS;
+    let end = start.saturating_add(length);
+    let valid = pointer >= start && pointer < end && (pointer - start) % size_of::<CpuLocal>() == 0;
+    let first_word = if valid {
+        unsafe { (pointer as *const usize).read_volatile() }
+    } else {
+        0
+    };
+    (pointer, first_word)
+}
+
 pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
     current_cpu()
         .map(CpuLocal::irq_fx_scratch_ptr)
@@ -335,6 +355,17 @@ pub fn handle_ipi() {
                 if !suppress_ack {
                     local.tlb_ack_generation.store(request, Ordering::Release);
                     TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+                }
+                // Keep the target CPU out of user mode until the caller has
+                // finished changing the page tables. This closes the window
+                // between acknowledging the invalidation and removing PTEs.
+                while TLB_SHOOTDOWN_RELEASE_GENERATION[index].load(Ordering::Acquire) != request {
+                    core::hint::spin_loop();
+                }
+                // A failed shootdown makes this CPU permanently unsafe to
+                // schedule: it may still hold translations for live mappings.
+                if local.state() != CpuState::Online {
+                    offline_halt();
                 }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
@@ -639,7 +670,10 @@ pub fn begin_power_quiescence(generation: u64) -> u64 {
     for index in 1..count {
         if target_mask & (1u64 << index) != 0 {
             if let Some(local) = local_at(index) {
-                let _ = apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
+                // The local APIC ICR is shared by every destination. Serialize
+                // each bounded send so a later AP is not silently skipped while
+                // the previous IPI is still in delivery.
+                let _ = apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
             }
         }
     }
@@ -1067,7 +1101,7 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
         return false;
     }
     request_reschedule(local);
-    if current_cpu_index() == Some(index) {
+    if !should_send_reschedule_ipi(current_cpu_index(), index) {
         return true;
     }
     apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
@@ -1151,8 +1185,20 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
+    // A CPU that did not acknowledge a shootdown cannot safely resume:
+    // it may retain stale translations. Mark it failed before releasing the
+    // rendezvous; the IPI handler will halt it instead of returning to user.
+    fail_cpu(index);
+    TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
     report_tlb_shootdown_failure(b"ACK_TIMEOUT", index, generation, Some(local.lapic_id));
     false
+}
+
+/// Releases a CPU parked by a successful TLB shootdown rendezvous.
+pub fn release_tlb_shootdown(index: usize, generation: u64) {
+    if index < MAX_CPUS {
+        TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
+    }
 }
 
 /// Requests independent AP timer calibration while APs remain outside scheduling.

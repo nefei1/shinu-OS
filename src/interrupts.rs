@@ -43,6 +43,137 @@ pub fn irq_fx_scratch_ptr() -> *const FxState {
 global_asm!(
     r#"
 .section .text
+
+// Keep GS anchored to the kernel CpuLocal record before touching per-CPU
+// interrupt state. CS-based SWAPGS is the fast path; this paranoid check
+// repairs a stale user GS base if a context transition left it active.
+.macro shinu_write_text label
+    leaq \label(%rip), %rsi
+    movw $0x3f8, %dx
+.Lshinu_text_write\@:
+    lodsb
+    testb %al, %al
+    jz .Lshinu_text_done\@
+    outb %al, %dx
+    jmp .Lshinu_text_write\@
+.Lshinu_text_done\@:
+.endm
+
+.macro shinu_write_hex64 reg
+    movq \reg, %rax
+    movl $16, %ecx
+.Lshinu_hex_loop\@:
+    rolq $4, %rax
+    movb %al, %bl
+    andb $0x0f, %bl
+    cmpb $10, %bl
+    jb .Lshinu_hex_digit\@
+    addb $55, %bl
+    jmp .Lshinu_hex_emit\@
+.Lshinu_hex_digit\@:
+    addb $48, %bl
+.Lshinu_hex_emit\@:
+    movw $0x3f8, %dx
+    movb %bl, %al
+    outb %al, %dx
+    loop .Lshinu_hex_loop\@
+.endm
+
+.macro shinu_ensure_kernel_gs
+    movl $0xC0000101, %ecx
+    rdmsr
+    movl %eax, %r8d
+    movl %edx, %r9d
+    shlq $32, %r9
+    orq %r9, %r8
+    movq %r8, %r11
+    xorq %r15, %r15
+    testq %r8, %r8
+    jz .Lshinu_try_kernel_gs\@
+    movabsq $0xffff800000000000, %r10
+    cmpq %r10, %r8
+    jb .Lshinu_try_kernel_gs\@
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    je .Lshinu_kernel_gs_done\@
+
+    // A corrupted anchor may point anywhere inside CpuLocal after a
+    // context transition. Search a bounded, cache-line-aligned window for
+    // the self-identifying record instead of assuming one historical skew.
+    movq %r8, %r10
+    andq $-64, %r10
+    movl $16, %ecx
+.Lshinu_scan_cpu_local\@:
+    movq (%r10), %rax
+    cmpq %r10, %rax
+    je .Lshinu_cpu_local_found\@
+    subq $64, %r10
+    loop .Lshinu_scan_cpu_local\@
+    jmp .Lshinu_try_kernel_gs\@
+
+.Lshinu_cpu_local_found\@:
+    movq %r10, %r8
+
+.Lshinu_install_recovered_gs\@:
+    movl $0xC0000101, %ecx
+    movq %r8, %rax
+    movq %r8, %rdx
+    shrq $32, %rdx
+    wrmsr
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    je .Lshinu_kernel_gs_done\@
+
+.Lshinu_try_kernel_gs\@:
+    movl $0xC0000102, %ecx
+    rdmsr
+    movl %eax, %r8d
+    movl %edx, %r9d
+    shlq $32, %r9
+    orq %r9, %r8
+    movq %r8, %r13
+    testq %r8, %r8
+    jz .Lshinu_kernel_gs_fatal\@
+    movabsq $0xffff800000000000, %r10
+    cmpq %r10, %r8
+    jb .Lshinu_kernel_gs_fatal\@
+    swapgs
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    jne .Lshinu_kernel_gs_fatal\@
+
+    shinu_write_text .Lshinu_gs_recovered_msg\@
+    jmp .Lshinu_kernel_gs_done\@
+.Lshinu_gs_recovered_msg\@:
+    .asciz "SHINU_IRQ_GS_RECOVERED\r\n"
+
+.Lshinu_kernel_gs_fatal\@:
+    shinu_write_text .Lshinu_gs_fatal_msg\@
+    shinu_write_hex64 %r11
+    shinu_write_text .Lshinu_gs_kgs_msg\@
+    shinu_write_hex64 %r13
+    shinu_write_text .Lshinu_gs_self_msg\@
+    shinu_write_hex64 %r15
+    shinu_write_text .Lshinu_gs_newline\@
+    cli
+.Lshinu_gs_fatal_loop\@:
+    hlt
+    jmp .Lshinu_gs_fatal_loop\@
+.Lshinu_gs_fatal_msg\@:
+    .asciz "SHINU_IRQ_GS_FATAL GS="
+.Lshinu_gs_kgs_msg\@:
+    .asciz " KGS="
+.Lshinu_gs_self_msg\@:
+    .asciz " SELF="
+.Lshinu_gs_newline\@:
+    .asciz "\r\n"
+
+.Lshinu_kernel_gs_done\@:
+    movq %gs:0, %rax
+.endm
 .global shinu_isr_0
 .type shinu_isr_0, @function
 shinu_isr_0:
@@ -446,8 +577,8 @@ shinu_irq_syscall:
 shinu_irq_common:
     cli
     cld
-    // The selected return frame is checked again before iretq; this also
-    // handles scheduler switches between kernel and user contexts.
+    // Fast path for ordinary user-to-kernel entries. The anchor check below
+    // also covers stale GS state after a context transition.
     testb $3, 24(%rsp)
     jz 2f
     swapgs
@@ -471,7 +602,7 @@ shinu_irq_common:
 
     // The scratch image belongs to this CPU. Maskable IRQs are disabled
     // here; the terminal NMI path never touches or overwrites this slot.
-    movq %gs:0, %rax
+    shinu_ensure_kernel_gs
     fxsave64 {irq_fx_offset}(%rax)
     movq %rsp, %rdi
     andq $-16, %rsp

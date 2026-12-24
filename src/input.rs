@@ -313,6 +313,7 @@ pub struct QueuedKeyEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueuedPointerEvent {
     pub event: PointerEvent,
+    pub flags: u8,
     pub modifiers: u8,
     pub sequence: u64,
     pub focus_generation: u64,
@@ -454,6 +455,10 @@ pub fn focus_snapshot() -> (u64, u64) {
 /// Changes the sole application input owner. Callers serialize writers through
 /// the kernel lock; the sequence counter protects BSP IRQ publication snapshots.
 pub fn set_focus(owner: u64) -> bool {
+    // IRQ producers read the seqlock without taking a lock. Prevent a local
+    // keyboard/mouse IRQ from observing the writer's odd sequence and spinning
+    // forever while the interrupted writer cannot resume.
+    let _critical = QueueCriticalSection::new();
     let (current_owner, current_generation) = focus_snapshot();
     if current_owner == owner {
         return false;
@@ -477,11 +482,18 @@ pub fn set_focus(owner: u64) -> bool {
             break value;
         }
     };
+    let next_generation = current_generation.saturating_add(1);
     FOCUS_OWNER.store(owner, Ordering::Relaxed);
-    FOCUS_GENERATION.store(current_generation.saturating_add(1), Ordering::Relaxed);
+    FOCUS_GENERATION.store(next_generation, Ordering::Relaxed);
     KEY_DROPPED_BASELINE.store(KEY_EVENTS.dropped(), Ordering::Release);
     POINTER_DROPPED_BASELINE.store(POINTER_EVENTS.dropped(), Ordering::Release);
     FOCUS_SEQUENCE.store(sequence.wrapping_add(2), Ordering::Release);
+
+    // Events queued for the previous owner cannot be consumed by the new
+    // owner. Free their bounded queue slots at the handoff so stale shell
+    // input cannot cause the new owner's first keypress to be dropped.
+    discard_stale_input_events(&KEY_EVENTS, &POINTER_EVENTS, next_generation);
+
     #[cfg(target_os = "none")]
     crate::scheduler::notify_input_ready();
     true
@@ -637,6 +649,10 @@ pub fn publish_key_event(event: KeyEvent, key_down: [u64; 2], modifiers: Modifie
     if !published {
         KEY_EVENTS.record_drop();
     }
+    // IRQ producers only publish this atomic predicate. The scheduler's
+    // process-context timer path performs the actual wait-any wakeup.
+    #[cfg(target_os = "none")]
+    crate::scheduler::notify_input_ready();
     published
 }
 
@@ -656,10 +672,11 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     if height != 0 {
         y = y.clamp(0, height.saturating_sub(1).min(i32::MAX as usize) as i32);
     }
+    let buttons = buttons & 0x07;
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     POINTER_X.store(x, Ordering::Relaxed);
     POINTER_Y.store(y, Ordering::Relaxed);
-    POINTER_BUTTONS.store(buttons & 0x07, Ordering::Relaxed);
+    let previous_buttons = POINTER_BUTTONS.swap(buttons, Ordering::Relaxed);
     POINTER_STATE_SEQUENCE.fetch_add(1, Ordering::Release);
 
     let (_, focus_generation) = focus_snapshot();
@@ -671,8 +688,9 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
             delta_y,
             x,
             y,
-            buttons: buttons & 0x07,
+            buttons,
         },
+        flags: pointer_transition_flags(previous_buttons, buttons),
         modifiers,
         sequence,
         focus_generation,
@@ -682,6 +700,10 @@ pub fn publish_pointer(delta_x: i16, delta_y: i16, buttons: u8) -> bool {
     if !published {
         POINTER_EVENTS.record_drop();
     }
+    // Keep pointer and keyboard publication on the same lost-wakeup-safe
+    // notification path, including when a full queue requires resynchronization.
+    #[cfg(target_os = "none")]
+    crate::scheduler::notify_input_ready();
     published
 }
 
@@ -744,11 +766,23 @@ fn key_event_to_abi(queued: QueuedKeyEvent) -> abi::InputEvent {
     }
 }
 
+fn pointer_transition_flags(previous_buttons: u8, buttons: u8) -> u8 {
+    let pressed = buttons & !previous_buttons & 0x07 != 0;
+    let released = previous_buttons & !buttons & 0x07 != 0;
+    (if pressed { abi::INPUT_EVENT_PRESSED } else { 0 })
+        | (if released {
+            abi::INPUT_EVENT_RELEASED
+        } else {
+            0
+        })
+}
+
 fn pointer_event_to_abi(queued: QueuedPointerEvent) -> abi::InputEvent {
     abi::InputEvent {
         version: abi::INPUT_ABI_VERSION,
         size: core::mem::size_of::<abi::InputEvent>() as u32,
         kind: abi::INPUT_EVENT_POINTER,
+        flags: queued.flags,
         modifiers: queued.modifiers,
         sequence: queued.sequence,
         focus_generation: queued.focus_generation,
@@ -807,6 +841,33 @@ pub fn read_event(caller_process_id: u64) -> Result<Option<abi::InputEvent>, Inp
 }
 
 /// Predicate used by the scheduler's lost-wakeup-safe input wait protocol.
+fn discard_stale_input_events<const K: usize, const P: usize>(
+    keys: &SpscQueue<QueuedKeyEvent, K>,
+    pointers: &SpscQueue<QueuedPointerEvent, P>,
+    current_generation: u64,
+) {
+    // Focus generations only increase. Drop the obsolete prefix, but preserve
+    // newer publications that may race a focus handoff.
+    keys.discard_while(|event| event.focus_generation < current_generation);
+    pointers.discard_while(|event| event.focus_generation < current_generation);
+}
+
+fn input_queues_ready<const K: usize, const P: usize>(
+    keys: &SpscQueue<QueuedKeyEvent, K>,
+    pointers: &SpscQueue<QueuedPointerEvent, P>,
+    generation: u64,
+) -> bool {
+    discard_stale_input_events(keys, pointers, generation);
+    keys.peek()
+        .is_some_and(|event| event.focus_generation == generation)
+        || pointers
+            .peek()
+            .is_some_and(|event| event.focus_generation == generation)
+        || !keys.is_empty()
+        || !pointers.is_empty()
+}
+
+/// Predicate used by the scheduler's lost-wakeup-safe input wait protocol.
 pub fn read_ready(caller_process_id: u64) -> bool {
     let (owner, generation) = focus_snapshot();
     if caller_process_id == 0
@@ -816,14 +877,7 @@ pub fn read_ready(caller_process_id: u64) -> bool {
     {
         return true;
     }
-    KEY_EVENTS
-        .peek()
-        .is_some_and(|event| event.focus_generation == generation)
-        || POINTER_EVENTS
-            .peek()
-            .is_some_and(|event| event.focus_generation == generation)
-        || !KEY_EVENTS.is_empty()
-        || !POINTER_EVENTS.is_empty()
+    input_queues_ready(&KEY_EVENTS, &POINTER_EVENTS, generation)
 }
 
 /// Non-focused processes receive capability flags only; global key/pointer
@@ -1052,12 +1106,14 @@ mod tests {
         }));
         assert!(pointers.push(QueuedPointerEvent {
             event: pointer,
+            flags: 0,
             modifiers: 0,
             sequence: 1,
             focus_generation: 7
         }));
         assert!(pointers.push(QueuedPointerEvent {
             event: pointer,
+            flags: 0,
             modifiers: 0,
             sequence: 3,
             focus_generation: 7
@@ -1074,6 +1130,74 @@ mod tests {
         );
         assert_eq!(pop_next_event(&keys, &pointers, 7), None);
         assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn readiness_discards_stale_focus_prefix_and_preserves_newer_events() {
+        let keys = SpscQueue::<QueuedKeyEvent, 4>::new();
+        let pointers = SpscQueue::<QueuedPointerEvent, 4>::new();
+        let key = KeyEvent {
+            code: KeyCode::A,
+            state: KeyState::Pressed,
+            modifiers: Modifiers(0),
+            character: Some(b'a'),
+            repeat: false,
+        };
+        let pointer = PointerEvent {
+            delta_x: 1,
+            delta_y: 2,
+            x: 3,
+            y: 4,
+            buttons: 0,
+        };
+
+        assert!(keys.push(QueuedKeyEvent {
+            event: key,
+            sequence: 1,
+            focus_generation: 6,
+        }));
+        assert!(keys.push(QueuedKeyEvent {
+            event: key,
+            sequence: 2,
+            focus_generation: 7,
+        }));
+        assert!(pointers.push(QueuedPointerEvent {
+            event: pointer,
+            flags: 0,
+            modifiers: 0,
+            sequence: 3,
+            focus_generation: 6,
+        }));
+        assert!(pointers.push(QueuedPointerEvent {
+            event: pointer,
+            flags: 0,
+            modifiers: 0,
+            sequence: 4,
+            focus_generation: 7,
+        }));
+
+        assert!(input_queues_ready(&keys, &pointers, 7));
+        assert_eq!(keys.peek().map(|event| event.sequence), Some(2));
+        assert_eq!(pointers.peek().map(|event| event.sequence), Some(4));
+
+        let stale_only = SpscQueue::<QueuedKeyEvent, 2>::new();
+        let empty_pointers = SpscQueue::<QueuedPointerEvent, 2>::new();
+        assert!(stale_only.push(QueuedKeyEvent {
+            event: key,
+            sequence: 5,
+            focus_generation: 6,
+        }));
+        assert!(!input_queues_ready(&stale_only, &empty_pointers, 7));
+        assert!(stale_only.is_empty());
+
+        let future = SpscQueue::<QueuedKeyEvent, 2>::new();
+        assert!(future.push(QueuedKeyEvent {
+            event: key,
+            sequence: 6,
+            focus_generation: 8,
+        }));
+        assert!(input_queues_ready(&future, &empty_pointers, 7));
+        assert_eq!(future.peek().map(|event| event.focus_generation), Some(8));
     }
 
     #[test]
@@ -1102,6 +1226,52 @@ mod tests {
         assert_eq!(event.reserved0, [0; 3]);
         assert_eq!(event.reserved1, [0; 3]);
         assert_eq!(event.reserved2, [0; 7]);
+    }
+
+    #[test]
+    fn pointer_button_transitions_are_preserved_in_the_abi() {
+        let pointer = PointerEvent {
+            delta_x: 0,
+            delta_y: 0,
+            x: 100,
+            y: 120,
+            buttons: 2,
+        };
+        let pressed = pointer_event_to_abi(QueuedPointerEvent {
+            event: pointer,
+            flags: pointer_transition_flags(0, 2),
+            modifiers: 0,
+            sequence: 10,
+            focus_generation: 3,
+        });
+        assert_eq!(pressed.flags, abi::INPUT_EVENT_PRESSED);
+        assert_eq!(pressed.buttons, 2);
+
+        let released = pointer_event_to_abi(QueuedPointerEvent {
+            event: PointerEvent {
+                buttons: 0,
+                ..pointer
+            },
+            flags: pointer_transition_flags(2, 0),
+            modifiers: 0,
+            sequence: 11,
+            focus_generation: 3,
+        });
+        assert_eq!(released.flags, abi::INPUT_EVENT_RELEASED);
+        assert_eq!(released.buttons, 0);
+
+        let motion = pointer_event_to_abi(QueuedPointerEvent {
+            event: PointerEvent {
+                delta_x: 4,
+                ..pointer
+            },
+            flags: pointer_transition_flags(2, 2),
+            modifiers: 0,
+            sequence: 12,
+            focus_generation: 3,
+        });
+        assert_eq!(motion.flags, 0);
+        assert_eq!(motion.delta_x, 4);
     }
 
     #[test]

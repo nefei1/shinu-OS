@@ -1,5 +1,7 @@
 #[path = "../../../src/ipc.rs"]
 mod ipc;
+#[path = "../../../abi/ipc.rs"]
+mod ipc_abi;
 
 #[cfg(test)]
 mod tests {
@@ -28,18 +30,20 @@ mod tests {
     #[test]
     fn fifo_order_survives_wraparound() {
         let mut mailbox = Mailbox::new();
-        for index in 0..MAILBOX_CAPACITY as u8 {
+        let capacity = MAILBOX_CAPACITY as u8;
+        let half = capacity / 2;
+        for index in 0..capacity {
             mailbox.enqueue(message(100 + index as u64, index)).unwrap();
         }
-        for index in 0..8u8 {
+        for index in 0..half {
             let item = mailbox.dequeue().unwrap();
             assert_eq!(item.sender_pid, 100 + index as u64);
             assert_eq!(item.payload(), &[index]);
         }
-        for index in 16..24u8 {
+        for index in capacity..capacity + half {
             mailbox.enqueue(message(100 + index as u64, index)).unwrap();
         }
-        for index in 8..24u8 {
+        for index in half..capacity + half {
             let item = mailbox.dequeue().unwrap();
             assert_eq!(item.sender_pid, 100 + index as u64);
             assert_eq!(item.payload(), &[index]);

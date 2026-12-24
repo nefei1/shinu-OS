@@ -28,8 +28,9 @@ pub enum ProcessError {
 
 fn map_vfs_error(error: VfsError) -> ProcessError {
     match error {
-        VfsError::Fat32(Fat32Error::NotFound)
-        | VfsError::Jfs(crate::jfs::Error::NotFound) => ProcessError::NotFound,
+        VfsError::Fat32(Fat32Error::NotFound) | VfsError::Jfs(crate::jfs::Error::NotFound) => {
+            ProcessError::NotFound
+        }
         VfsError::Fat32(Fat32Error::InvalidPath)
         | VfsError::Jfs(crate::jfs::Error::InvalidPath | crate::jfs::Error::NotDirectory) => {
             ProcessError::InvalidPath
@@ -44,8 +45,80 @@ fn map_vfs_error(error: VfsError) -> ProcessError {
 }
 
 pub fn spawn_with_options(
-    path: &[u8], argv: &[&[u8]], stdin_read_fd: u64, stdout_write_fd: u64,
+    path: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
     stdin_at_eof: bool,
+) -> Result<ProcessId, ProcessError> {
+    spawn_with_options_internal(
+        path,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        stdin_at_eof,
+        false,
+        false,
+        false,
+    )
+}
+
+/// Starts one direct child with the exclusive graphical display-service capability.
+pub fn spawn_display_service_with_options(
+    path: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+    stdin_at_eof: bool,
+) -> Result<ProcessId, ProcessError> {
+    spawn_with_options_internal(
+        path,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        crate::pipe_abi::NO_PIPE_DESCRIPTOR,
+        stdin_at_eof,
+        false,
+        false,
+        true,
+    )
+}
+
+/// Version-2 launch with explicit stderr and opt-in standard-stream inheritance.
+pub fn spawn_with_options_v2(
+    path: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+    stderr_write_fd: u64,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+    take_input_focus: bool,
+) -> Result<ProcessId, ProcessError> {
+    spawn_with_options_internal(
+        path,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        stderr_write_fd,
+        stdin_at_eof,
+        inherit_stdio,
+        take_input_focus,
+        false,
+    )
+}
+
+fn spawn_with_options_internal(
+    path: &[u8],
+    argv: &[&[u8]],
+    stdin_read_fd: u64,
+    stdout_write_fd: u64,
+    stderr_write_fd: u64,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+    take_input_focus: bool,
+    display_service: bool,
 ) -> Result<ProcessId, ProcessError> {
     if scheduler::current_user_task_id().is_none() {
         return Err(ProcessError::NotUserTask);
@@ -81,8 +154,8 @@ pub fn spawn_with_options(
     }
 
     let mut resolved_path = [0u8; scheduler::MAX_PROCESS_ARGUMENT_LENGTH + 1];
-    let resolved_length = scheduler::resolve_current_path(path, &mut resolved_path)
-        .map_err(|error| match error {
+    let resolved_length =
+        scheduler::resolve_current_path(path, &mut resolved_path).map_err(|error| match error {
             scheduler::CwdError::NotUserTask => ProcessError::NotUserTask,
             scheduler::CwdError::NameTooLong => ProcessError::NameTooLong,
             scheduler::CwdError::InvalidPath
@@ -93,8 +166,7 @@ pub fn spawn_with_options(
 
     // VFS I/O and allocations happen before the scheduler publishes a task.
     let mut file = vfs::open(&resolved_path[..resolved_length]).map_err(map_vfs_error)?;
-    let file_size = usize::try_from(file.size())
-        .map_err(|_| ProcessError::ExecutableTooLarge)?;
+    let file_size = usize::try_from(file.size()).map_err(|_| ProcessError::ExecutableTooLarge)?;
     if file_size < 64 {
         return Err(ProcessError::InvalidExecutable);
     }
@@ -119,12 +191,29 @@ pub fn spawn_with_options(
     }
     drop(file);
 
-    scheduler::spawn_child_elf_with_options(
-        &image,
-        argv,
-        stdin_read_fd,
-        stdout_write_fd,
-        stdin_at_eof,
-    )
-    .map_err(ProcessError::Scheduler)
+    if display_service && take_input_focus {
+        return Err(ProcessError::InvalidArguments);
+    }
+
+    let spawned = if display_service {
+        scheduler::spawn_child_elf_as_display_service(
+            &image,
+            argv,
+            stdin_read_fd,
+            stdout_write_fd,
+            stdin_at_eof,
+        )
+    } else {
+        scheduler::spawn_child_elf_with_options_v2(
+            &image,
+            argv,
+            stdin_read_fd,
+            stdout_write_fd,
+            stderr_write_fd,
+            stdin_at_eof,
+            inherit_stdio,
+            take_input_focus,
+        )
+    };
+    spawned.map_err(ProcessError::Scheduler)
 }

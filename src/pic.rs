@@ -7,6 +7,29 @@ pub struct IrqReturn {
     pub fx_state: *const FxState,
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn report_bad_irq_return(
+    vector: u64,
+    frame: *const u64,
+    stack_pointer: *const u64,
+    fx_state: *const FxState,
+) {
+    if (stack_pointer as usize) >= 0x1_0000 && (fx_state as usize) >= 0x1_0000 {
+        return;
+    }
+    crate::serial_write_raw(b"SHINU_IRQ_BAD_RETURN cpu=");
+    crate::serial_write_u64_raw(crate::smp::current_cpu_index().unwrap_or(usize::MAX) as u64);
+    crate::serial_write_raw(b" vector=");
+    crate::serial_write_u64_raw(vector);
+    crate::serial_write_raw(b" frame=");
+    crate::serial_write_u64_raw(frame as u64);
+    crate::serial_write_raw(b" stack=");
+    crate::serial_write_u64_raw(stack_pointer as u64);
+    crate::serial_write_raw(b" fx=");
+    crate::serial_write_u64_raw(fx_state as u64);
+    crate::serial_write_raw(b"\r\n");
+}
+
 const PIC1_COMMAND: u16 = 0x20;
 const PIC1_DATA: u16 = 0x21;
 const PIC2_COMMAND: u16 = 0xA0;
@@ -276,6 +299,8 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
     // Software syscalls are process context, not hardware IRQ dispatch.
     if vector == u64::from(interrupts::SYSCALL_VECTOR) {
         crate::syscall::dispatch(frame);
+        #[cfg(feature = "smp-test-hooks")]
+        report_bad_irq_return(vector, frame, frame, saved_fx_state);
         return IrqReturn {
             stack_pointer: frame,
             fx_state: saved_fx_state,
@@ -286,6 +311,8 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
 
     // The APIC spurious vector is acknowledged by hardware and must not issue EOI.
     if vector == 255 {
+        #[cfg(feature = "smp-test-hooks")]
+        report_bad_irq_return(vector, frame, frame, saved_fx_state);
         return IrqReturn {
             stack_pointer: frame,
             fx_state: saved_fx_state,
@@ -301,18 +328,24 @@ pub extern "C" fn shinu_irq_dispatch(frame: *const u64) -> IrqReturn {
             let switch = crate::scheduler::on_timer_interrupt(frame, unsafe { &*saved_fx_state });
             // Release before the assembly epilogue switches to another task.
             drop(kernel_lock);
+            #[cfg(feature = "smp-test-hooks")]
+            report_bad_irq_return(vector, frame, switch.stack_pointer, switch.fx_state);
             IrqReturn {
                 stack_pointer: switch.stack_pointer,
                 fx_state: switch.fx_state,
             }
         } else {
             crate::smp::mark_current_reschedule_pending();
+            #[cfg(feature = "smp-test-hooks")]
+            report_bad_irq_return(vector, frame, frame, saved_fx_state);
             IrqReturn {
                 stack_pointer: frame,
                 fx_state: saved_fx_state,
             }
         }
     } else {
+        #[cfg(feature = "smp-test-hooks")]
+        report_bad_irq_return(vector, frame, frame, saved_fx_state);
         IrqReturn {
             stack_pointer: frame,
             fx_state: saved_fx_state,

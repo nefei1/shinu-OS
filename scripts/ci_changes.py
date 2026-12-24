@@ -9,16 +9,50 @@ import sys
 
 CHECKS = ("host_tests", "userland_build", "qemu_tests", "uefi_tests")
 
+DIAGNOSTIC_TARGETS = {
+    "host": {"host_tests": True},
+    "userland-build": {"userland_build": True},
+    "boot": {"userland_build": True, "qemu_tests": True},
+    "exceptions": {"userland_build": True, "qemu_tests": True},
+    "input": {"userland_build": True, "qemu_tests": True},
+    "filesystem": {"userland_build": True, "qemu_tests": True},
+    "virtio": {"userland_build": True, "qemu_tests": True},
+    "gpt": {"userland_build": True, "qemu_tests": True},
+    "partition-provisioning": {"userland_build": True, "qemu_tests": True},
+    "ring3": {"userland_build": True, "qemu_tests": True},
+    "userland-fallback": {"userland_build": True, "qemu_tests": True},
+    "interactive-first-boot": {"userland_build": True, "qemu_tests": True},
+    "uefi": {"uefi_tests": True},
+}
+
 
 def all_checks() -> dict[str, bool]:
     return {name: True for name in CHECKS}
 
 
 def classify(
-    paths: list[str], *, force_all: bool = False, rebuild_ci_image: bool = False
+    paths: list[str],
+    *,
+    force_all: bool = False,
+    rebuild_ci_image: bool = False,
+    diagnostic_target: str = "full",
 ) -> dict[str, bool]:
+    if diagnostic_target != "full":
+        if diagnostic_target not in DIAGNOSTIC_TARGETS:
+            raise ValueError(f"unknown diagnostic target: {diagnostic_target}")
+        result = {name: False for name in CHECKS}
+        result["ci_image"] = rebuild_ci_image
+        result.update(DIAGNOSTIC_TARGETS[diagnostic_target])
+        return result
+
     result = {name: False for name in CHECKS}
     result["ci_image"] = False
+
+    # An empty diff is not evidence that a pull request has no code changes:
+    # shallow/missing comparison history or an unavailable base revision can
+    # otherwise silently skip the entire verification matrix.
+    if not any(path.strip() for path in paths):
+        force_all = True
 
     if force_all:
         result.update(all_checks())
@@ -105,10 +139,17 @@ def main() -> int:
         action="store_true",
         help="also rebuild the shared CI image",
     )
+    parser.add_argument(
+        "--diagnostic-target",
+        choices=("full", *DIAGNOSTIC_TARGETS),
+        default="full",
+        help="run only one named diagnostic group instead of the full suite",
+    )
     args = parser.parse_args()
     paths = sys.stdin.read().splitlines()
     result = classify(
-        paths, force_all=args.all, rebuild_ci_image=args.rebuild_ci_image
+        paths, force_all=args.all, rebuild_ci_image=args.rebuild_ci_image,
+        diagnostic_target=args.diagnostic_target,
     )
     for name, enabled in result.items():
         print(f"{name}={'true' if enabled else 'false'}")

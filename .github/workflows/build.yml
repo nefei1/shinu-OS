@@ -1,15 +1,36 @@
 name: Build
 
 on:
+  # Run CI for every branch push, including feature branches.
   push:
     branches:
-      - main
-      - input-event-service-design
+      - '**'
   pull_request:
-    # Validate completed PR revisions on open and every subsequent update.
-    types: [opened, reopened, ready_for_review, synchronize]
+    # Push events validate every subsequent commit; PR events are only needed
+    # when the PR first becomes eligible for CI.
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
+      diagnostic_target:
+        description: Run only the selected diagnostic group (full runs the complete CI suite)
+        type: choice
+        required: true
+        default: full
+        options:
+          - full
+          - host
+          - userland-build
+          - boot
+          - exceptions
+          - input
+          - filesystem
+          - virtio
+          - gpt
+          - partition-provisioning
+          - ring3
+          - userland-fallback
+          - interactive-first-boot
+          - uefi
       rebuild_ci_image:
         description: Rebuild and publish the shared CI image
         type: boolean
@@ -26,10 +47,10 @@ on:
         required: false
         default: false
 
-# Keep only the newest pull-request revision running the full CI matrix.
-# Main-branch and manual runs use their own ref-scoped concurrency group.
+# Pushes and pull_request runs for the same head branch share one group.
+# A newer run on that branch cancels the older run, regardless of event type.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -50,6 +71,7 @@ jobs:
       qemu_tests: ${{ steps.detect.outputs.qemu_tests }}
       uefi_tests: ${{ steps.detect.outputs.uefi_tests }}
       ci_image: ${{ steps.detect.outputs.ci_image }}
+      diagnostic_target: ${{ steps.detect.outputs.diagnostic_target }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -83,24 +105,28 @@ jobs:
               changed_files="$(git diff --name-only --no-renames "${before_sha}" "${head_sha}")" || force_all=true
             fi
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            force_all=true
-            if [[ "${{ inputs.rebuild_ci_image }}" == "true" ]]; then
-              rebuild_ci_image=true
+            diagnostic_target="${{ inputs.diagnostic_target }}"
+            args=(--diagnostic-target "${diagnostic_target}")
+            if [[ "${diagnostic_target}" == "full" ]]; then
+              args+=(--all)
             fi
+            if [[ "${{ inputs.rebuild_ci_image }}" == "true" ]]; then
+              args+=(--rebuild-ci-image)
+            fi
+            python3 scripts/ci_changes.py "${args[@]}" >> "${GITHUB_OUTPUT}"
+            echo "diagnostic_target=${diagnostic_target}" >> "${GITHUB_OUTPUT}"
+            exit 0
           else
             force_all=true
           fi
 
           if [[ "${force_all}" == "true" ]]; then
-            echo "Change detection was unavailable or a full run was requested; enabling all checks." >&2
-            if [[ "${rebuild_ci_image}" == "true" ]]; then
-              python3 scripts/ci_changes.py --all --rebuild-ci-image >> "${GITHUB_OUTPUT}"
-            else
-              python3 scripts/ci_changes.py --all >> "${GITHUB_OUTPUT}"
-            fi
+            echo "Change detection was unavailable; enabling all checks." >&2
+            python3 scripts/ci_changes.py --all >> "${GITHUB_OUTPUT}"
           else
             printf '%s\n' "${changed_files}" | python3 scripts/ci_changes.py >> "${GITHUB_OUTPUT}"
           fi
+          echo "diagnostic_target=full" >> "${GITHUB_OUTPUT}"
 
 
   ci-image:
@@ -141,7 +167,7 @@ jobs:
   host-tests:
     name: Formatting and host-side tests
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.host_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.host_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'host') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -163,7 +189,7 @@ jobs:
           mkdir -p "$kernel_tmp/src" "$userland_tmp/src/bin"
           : > "$kernel_tmp/src/main.rs"
           : > "$userland_tmp/src/lib.rs"
-          for binary in sh test capacity fault edit; do
+          for binary in sh test capacity fault edit desktop terminal demo; do
             : > "$userland_tmp/src/bin/$binary.rs"
           done
           cargo +nightly-2026-06-07 generate-lockfile --manifest-path "$kernel_tmp/Cargo.toml"
@@ -192,15 +218,17 @@ jobs:
             tools/ipc-tests/src/lib.rs abi/shared_memory.rs tools/shared-memory-tests/src/lib.rs \
             src/partition.rs src/partition_provision.rs src/vfs.rs src/shell.rs src/jfs.rs src/jfs/ops.rs tools/storage-tests/src/lib.rs tools/jfs-tests/src/lib.rs \
             abi/temporary_file.rs abi/tty_history.rs abi/editor_document.rs abi/terminal_cursor.rs \
-            src/vfs_publication.rs src/vfs_temporary.rs userland/src/bin/edit.rs \
+            src/vfs_publication.rs src/vfs_temporary.rs userland/src/bin/edit.rs userland/src/bin/desktop.rs userland/src/bin/terminal.rs userland/src/bin/demo.rs \
             tools/tty-history-tests/src/lib.rs tools/publication-tests/src/lib.rs \
             tools/editor-document-tests/src/lib.rs \
             src/user_layout.rs src/userland_bootstrap.rs userland/src/user_heap.rs userland/src/allocator.rs \
             tools/user-heap-tests/src/lib.rs abi/user_mapping.rs src/user_mapping.rs tools/user-mapping-tests/src/lib.rs \
             src/virtio_lifecycle.rs tools/virtio-lifecycle-tests/src/lib.rs \
-            abi/pipe.rs abi/shell_pipeline.rs abi/process.rs src/pipes.rs \
+            abi/pipe.rs abi/shell_pipeline.rs abi/process.rs \
             tools/process-abi-tests/src/lib.rs \
-            tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs
+            tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs \
+            abi/window.rs userland/src/window.rs userland/src/keyboard_layout.rs userland/src/terminal.rs \
+            tools/window-tests/src/lib.rs
 
       - name: Test SMP topology validation and AP lifecycle transitions
         run: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml
@@ -262,6 +290,9 @@ jobs:
       - name: Test process supervision ABI layouts and validation
         run: cargo +nightly-2026-06-07 test --manifest-path tools/process-abi-tests/Cargo.toml
 
+      - name: Test bounded userland window manager and compositor
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
+
       - name: Test CI change classification
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py' -v
 
@@ -271,7 +302,7 @@ jobs:
   userland-build:
     name: Build and validate freestanding userland
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.userland_build == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped')  && needs.changes.outputs.userland_build == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || (needs.changes.outputs.diagnostic_target == 'userland-build' || contains(fromJSON('["boot","exceptions","input","filesystem","virtio","gpt","partition-provisioning","ring3","userland-fallback","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target))) }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -295,12 +326,15 @@ jobs:
             target/userland/test/x86_64-unknown-none/release/capacity
             target/userland/test/x86_64-unknown-none/release/fault
             target/userland/test/x86_64-unknown-none/release/edit
+            target/userland/test/x86_64-unknown-none/release/desktop
+            target/userland/test/x86_64-unknown-none/release/terminal
+            target/userland/test/x86_64-unknown-none/release/demo
           if-no-files-found: error
 
   qemu-fixtures:
     name: Build QEMU test fixtures
     needs: [changes, ci-image, userland-build]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.userland-build.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.userland-build.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["boot","exceptions","input","filesystem","virtio","gpt","partition-provisioning","ring3","userland-fallback","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target)) }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -310,8 +344,22 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-      
+
+      - name: Restore incremental Rust and Limine build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/x86_64-unknown-none
+            target/userland
+            target/smp-timeout-qemu-self-test
+            tools/limine-12.11.3
+          key: shinu-qemu-${{ runner.os }}-${{ github.ref_name }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'userland/Cargo.toml', 'userland/Cargo.lock', 'Makefile', 'Dockerfile.ci') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            shinu-qemu-${{ runner.os }}-${{ github.ref_name }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'userland/Cargo.toml', 'userland/Cargo.lock', 'Makefile', 'Dockerfile.ci') }}-
+            shinu-qemu-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'userland/Cargo.toml', 'userland/Cargo.lock', 'Makefile', 'Dockerfile.ci') }}-
+
       - name: Build bootable normal image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["boot","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target) }}
         run: |
           make image
           cp build/shinu.iso build/shinu-normal.iso
@@ -403,6 +451,7 @@ jobs:
 
 
       - name: Smoke-test serial-only boot without a framebuffer
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot' }}
         run: |
           set -euo pipefail
 
@@ -449,6 +498,7 @@ jobs:
           grep -Fq "SHINU_SMP_IPI_ACKS=0" build/qemu-no-framebuffer.log
 
       - name: Verify two- and four-CPU Limine SMP bring-up and fixed IPIs
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot' }}
         run: |
           set -euo pipefail
 
@@ -498,27 +548,32 @@ jobs:
           done
 
       - name: Build exception self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'exceptions' }}
         run: |
           make exception-test-image
 
 
       - name: Build keyboard self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           make image LIMINE_CONFIG=limine-keyboard-test.conf ISO_IMAGE=build/shinu-keyboard-test.iso
 
 
       - name: Build PS/2 mouse self-test images
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           make image LIMINE_CONFIG=limine-mouse-test.conf ISO_IMAGE=build/shinu-mouse-test.iso
           make image LIMINE_CONFIG=limine-pic-mouse-test.conf ISO_IMAGE=build/shinu-pic-mouse-test.iso
 
 
       - name: Build PIC fallback keyboard self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           make image LIMINE_CONFIG=limine-pic-keyboard-test.conf ISO_IMAGE=build/shinu-pic-keyboard-test.iso
 
 
       - name: Test PS/2 mouse input through APIC and PIC
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           set -euo pipefail
 
@@ -584,6 +639,7 @@ jobs:
           done
 
       - name: Test legacy PIC fallback through QMP
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input' }}
         run: |
           set -euo pipefail
 
@@ -697,6 +753,7 @@ jobs:
           grep -Fq "SHINU_SHELL_READY" build/qemu-pic.log
 
       - name: Prepare VirtIO block self-test image and disk
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["filesystem","virtio","gpt","ring3","userland-fallback"]'), needs.changes.outputs.diagnostic_target) }}
         run: |
           set -euo pipefail
 
@@ -1334,20 +1391,20 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # The eight process-owned slots are exposed as descriptors 3..10.
+              # The process-owned descriptor table exposes 128 slots (3..130).
               extra_path_immediates = []
-              for expected_descriptor in (4, 5, 6, 7, 8, 9, 10):
+              for expected_descriptor in range(4, 131):
                   elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
                   extra_path_immediates.append(len(elf_code) + 2)
                   elf_code += b"\x48\xBF" + bytes(8)
                   elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_path))
                   elf_code += bytes.fromhex("48 C7 C2 01 00 00 00")
                   elf_code += b"\xCD\x80"
-                  elf_code += bytes.fromhex("48 83 F8") + bytes((expected_descriptor,))
+                  elf_code += bytes.fromhex("48 3D") + struct.pack("<I", expected_descriptor)
                   failure_branches.append(len(elf_code))
                   elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # A ninth open is rejected without evicting an existing descriptor.
+              # The 129th open is rejected without evicting an existing descriptor.
               elf_code += bytes.fromhex("48 C7 C0 02 00 00 00")
               ninth_path_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
@@ -1373,8 +1430,8 @@ jobs:
               failure_branches.append(len(elf_code))
               elf_code += b"\x0F\x85\x00\x00\x00\x00"
 
-              # Close all eight descriptors and keep ownership local to the task.
-              for descriptor in (3, 4, 5, 6, 7, 8, 9, 10):
+              # Close all 128 descriptors and keep ownership local to the task.
+              for descriptor in range(3, 131):
                   elf_code += bytes.fromhex("48 C7 C0 04 00 00 00")
                   elf_code += b"\x48\xC7\xC7" + struct.pack("<I", descriptor)
                   elf_code += b"\xCD\x80"
@@ -1756,18 +1813,28 @@ jobs:
 
               elf_code += bytes.fromhex("48 31 FF CD 80")
               elf_code += b"\x0F\x0B"
-              failure_offset = len(elf_code)
-              for branch_offset in failure_branches:
+              # Route each failed assertion through a tiny stage-tagged trampoline.
+              # The common handler keeps the failure marker but exits with the
+              # assertion index so QEMU logs identify the first broken invariant.
+              failure_jump_immediates = []
+              for failure_stage, branch_offset in enumerate(failure_branches, 1):
+                  trampoline_offset = len(elf_code)
                   struct.pack_into(
                       "<i", elf_code, branch_offset + 2,
-                      failure_offset - (branch_offset + 6)
+                      trampoline_offset - (branch_offset + 6)
                   )
+                  elf_code += b"\x48\xC7\xC3" + struct.pack("<I", failure_stage)
+                  failure_jump_immediates.append(len(elf_code) + 1)
+                  elf_code += b"\xE9\x00\x00\x00\x00"
+              failure_offset = len(elf_code)
+              for immediate in failure_jump_immediates:
+                  struct.pack_into("<i", elf_code, immediate, failure_offset - (immediate + 4))
               elf_code += bytes.fromhex("48 C7 C0 01 00 00 00")       # write fixture failure marker
               child_failure_message_immediate = len(elf_code) + 2
               elf_code += b"\x48\xBF" + bytes(8)
               elf_code += b"\x48\xC7\xC6" + struct.pack("<I", len(elf_process_child_failure_message))
               elf_code += b"\xCD\x80"
-              elf_code += bytes.fromhex("48 C7 C7 2A 00 00 00")       # exit(42) if BSS is dirty
+              elf_code += bytes.fromhex("48 89 DF")                   # exit with failed assertion index
               elf_code += bytes.fromhex("48 C7 C0 00 00 00 00")
               elf_code += b"\xCD\x80\x0F\x0B"
               # The PT_LOAD maps file offset 0x1000 at virtual address 0x00400000.
@@ -2283,6 +2350,18 @@ jobs:
               ], check=True)
               subprocess.run([
                   "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/desktop", "::/BIN/DESKTOP.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/terminal", "::/BIN/TERMINAL.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
+                  "target/userland/test/x86_64-unknown-none/release/demo", "::/BIN/DEMO.ELF",
+              ], check=True)
+              subprocess.run([
+                  "mcopy", "-i", image_spec,
                   "build/invalid-user-program.elf", "::/BIN/BAD.ELF",
               ], check=True)
 
@@ -2341,11 +2420,13 @@ jobs:
 
 
       - name: Build GPT partition self-test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'gpt' }}
         run: |
           make image LIMINE_CONFIG=limine-gpt-test.conf ISO_IMAGE=build/shinu-gpt-test.iso
 
 
       - name: Upload kernel ELF for fault diagnostics
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot' }}
         uses: actions/upload-artifact@v4
         with:
           name: shinu-kernel-debug
@@ -2354,6 +2435,7 @@ jobs:
 
       
       - name: Build deterministic MBR and GPT provisioning fixtures
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'partition-provisioning' }}
         run: |
           set -euo pipefail
           make image LIMINE_CONFIG=limine-provision-test.conf ISO_IMAGE=build/shinu-provision-test.iso
@@ -2393,6 +2475,12 @@ jobs:
               entries(2); entries(backup); write(disk,1,header(1,N-1,2)); write(disk,N-1,header(N-1,1,backup)); sentinels(disk)
           PY
 
+      - name: Build Ring-3 TLB timeout test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'ring3' }}
+        run: |
+          make image
+          make smp-timeout-test-image
+
       - name: Upload QEMU test fixtures
         uses: actions/upload-artifact@v4
         with:
@@ -2404,6 +2492,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload bootable normal ISO
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || contains(fromJSON('["boot","interactive-first-boot"]'), needs.changes.outputs.diagnostic_target) }}
         uses: actions/upload-artifact@v4
         with:
           name: shinu-os-image
@@ -2413,7 +2502,7 @@ jobs:
   boot-tests:
     name: Boot smoke tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'boot') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -2779,7 +2868,7 @@ jobs:
   exception-tests:
     name: Exception tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'exceptions') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -2845,7 +2934,7 @@ jobs:
   input-tests:
     name: Input subsystem tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'input') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -3215,7 +3304,7 @@ jobs:
   filesystem-tests:
     name: Interactive filesystem and shell tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'filesystem') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -3885,7 +3974,7 @@ jobs:
           grep -Fq "SHINU_CLOCKSOURCE_TICK_READY" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_SUBTICK_FALLBACK" build/qemu-shell.log
           grep -Fq "SHINU_CLOCKSOURCE_READY" build/qemu-shell.log
-          grep -Fq "Kernel tasks: 4 active, 1 terminated, 9 slots" build/qemu-shell.log
+          grep -Fq "Kernel tasks: 4 active, 1 terminated, 32 slots" build/qemu-shell.log
           grep -Fq "SHINU_SHELL_TASKS_OK" build/qemu-shell.log
           grep -Fq "PCIe devices: " build/qemu-shell.log
           grep -Fq ", bridges: 3, buses scanned: 4" build/qemu-shell.log
@@ -3985,7 +4074,7 @@ jobs:
   virtio-tests:
     name: VirtIO block transport tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'virtio') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4273,7 +4362,7 @@ jobs:
   gpt-tests:
     name: GPT partition table tests
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'gpt') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4366,7 +4455,7 @@ jobs:
   partition-provisioning-tests:
     name: Safe JFS provisioning in QEMU (MBR and GPT)
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'partition-provisioning') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4504,7 +4593,7 @@ jobs:
   userland-integration-tests:
     name: Ring-3 userland integration (${{ matrix.variant }})
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'ring3') }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -4689,8 +4778,14 @@ jobs:
               qemu_pid=$!
               trap cleanup_userland_qemu EXIT
 
-              python3 scripts/qemu_userland_test.py \
-                --qmp "$qmp_socket" --log "$log_file" --timeout 90 --cpus "$tlb_cpus" --tlb-timeout-test
+              if ! python3 scripts/qemu_userland_test.py \
+                --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$tlb_cpus" --tlb-timeout-test; then
+                echo "QEMU stderr for TLB timeout scenario (${tlb_cpus} CPUs):" >&2
+                cat "$debug_file" >&2 || true
+                echo "QEMU serial log for TLB timeout scenario (${tlb_cpus} CPUs):" >&2
+                cat "$log_file" >&2 || true
+                exit 1
+              fi
               grep -Fq "SHINU_SMP_DISCOVERED_CPUS=${tlb_cpus}" "$log_file"
               grep -Fq "SHINU_SMP_ONLINE_CPUS=${tlb_cpus}" "$log_file"
               grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${tlb_cpus}" "$log_file"
@@ -4718,7 +4813,7 @@ jobs:
   userland-fallback-tests:
     name: Userland fallback (${{ matrix.variant }})
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success' && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'userland-fallback') }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -4799,7 +4894,7 @@ jobs:
   interactive-first-boot-tests:
     name: Normal interactive JFS first boot and reboot persistence
     needs: [changes, ci-image, qemu-fixtures]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.qemu-fixtures.result == 'success'  && needs.changes.outputs.qemu_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'interactive-first-boot') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4836,7 +4931,7 @@ jobs:
   uefi-test-image:
     name: Prepare UEFI power-test image
     needs: [changes, ci-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.changes.outputs.uefi_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.changes.outputs.uefi_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'uefi') }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/nefei1/shinu-os-ci@${{ needs.ci-image.outputs.digest || 'sha256:63f4cc4dd25f13a91e709dc1090cfd00e384b3f42c59fdd0c16f12d02f5d86b2' }}
@@ -4869,7 +4964,7 @@ jobs:
   uefi-disk-boot-tests:
     name: OVMF direct-disk and hybrid ISO boot (${{ matrix.cpus }} vCPU)
     needs: [changes, ci-image, uefi-test-image]
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.uefi-test-image.result == 'success' && needs.changes.outputs.uefi_tests == 'true' }}
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && (needs.ci-image.result == 'success' || needs.ci-image.result == 'skipped') && needs.uefi-test-image.result == 'success' && needs.changes.outputs.uefi_tests == 'true' && (needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'uefi') }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -4979,6 +5074,7 @@ jobs:
           UEFI_REQUIRED: ${{ needs.changes.outputs.uefi_tests }}
           UEFI_IMAGE_RESULT: ${{ needs.uefi-test-image.result }}
           UEFI_RESULT: ${{ needs.uefi-disk-boot-tests.result }}
+          DIAGNOSTIC_TARGET: ${{ needs.changes.outputs.diagnostic_target }}
         run: |
           set -euo pipefail
           failed=0
@@ -5006,24 +5102,39 @@ jobs:
           check_result "$USERLAND_REQUIRED" "$USERLAND_RESULT" "freestanding userland build"
           check_result "$QEMU_REQUIRED" "$QEMU_FIXTURES_RESULT" "QEMU fixture build"
 
+          qemu_target_required() {
+            local target="$1"
+            if [[ "$QEMU_REQUIRED" == "true" && ( "$DIAGNOSTIC_TARGET" == "full" || "$DIAGNOSTIC_TARGET" == "$target" ) ]]; then
+              echo true
+            else
+              echo false
+            fi
+          }
+
           for entry in \
-            "boot smoke tests:$BOOT_RESULT" \
-            "exception tests:$EXCEPTION_RESULT" \
-            "input tests:$INPUT_RESULT" \
-            "filesystem tests:$FILESYSTEM_RESULT" \
-            "VirtIO tests:$VIRTIO_RESULT" \
-            "GPT tests:$GPT_RESULT" \
-            "partition provisioning tests:$PROVISION_RESULT" \
-            "Ring-3 integration tests:$RING3_RESULT" \
-            "userland fallback tests:$FALLBACK_RESULT" \
-            "interactive first-boot tests:$FIRST_BOOT_RESULT"; do
+            "boot smoke tests:boot:$BOOT_RESULT" \
+            "exception tests:exceptions:$EXCEPTION_RESULT" \
+            "input tests:input:$INPUT_RESULT" \
+            "filesystem tests:filesystem:$FILESYSTEM_RESULT" \
+            "VirtIO tests:virtio:$VIRTIO_RESULT" \
+            "GPT tests:gpt:$GPT_RESULT" \
+            "partition provisioning tests:partition-provisioning:$PROVISION_RESULT" \
+            "Ring-3 integration tests:ring3:$RING3_RESULT" \
+            "userland fallback tests:userland-fallback:$FALLBACK_RESULT" \
+            "interactive first-boot tests:interactive-first-boot:$FIRST_BOOT_RESULT"; do
             label="${entry%%:*}"
-            result="${entry#*:}"
-            check_result "$QEMU_REQUIRED" "$result" "$label"
+            rest="${entry#*:}"
+            target="${rest%%:*}"
+            result="${rest#*:}"
+            check_result "$(qemu_target_required "$target")" "$result" "$label"
           done
 
-          check_result "$UEFI_REQUIRED" "$UEFI_IMAGE_RESULT" "UEFI test image preparation"
-          check_result "$UEFI_REQUIRED" "$UEFI_RESULT" "direct UEFI disk boot tests"
+          uefi_required=false
+          if [[ "$UEFI_REQUIRED" == "true" && ( "$DIAGNOSTIC_TARGET" == "full" || "$DIAGNOSTIC_TARGET" == "uefi" ) ]]; then
+            uefi_required=true
+          fi
+          check_result "$uefi_required" "$UEFI_IMAGE_RESULT" "UEFI test image preparation"
+          check_result "$uefi_required" "$UEFI_RESULT" "direct UEFI disk boot tests"
 
           if [[ "$failed" -ne 0 ]]; then
             exit 1

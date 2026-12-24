@@ -13,6 +13,9 @@ use shinu_userland::{Box, String, Vec};
 
 use shinu_userland::{write_all, STDERR, STDOUT};
 
+// Below the ELF loader's minimum user address, independent of stack layout.
+const UNMAPPED_USER_ADDRESS: u64 = 0x0000_0000_0000_1000;
+
 /// Issues a raw syscall so the kernel, rather than the safe runtime wrapper,
 /// validates the deliberately unmapped user address.
 fn raw_syscall4(number: u64, first: u64, second: u64, third: u64, fourth: u64) -> i64 {
@@ -46,12 +49,19 @@ fn heap_limit_child() -> i64 {
         Ok(base) => base,
         Err(_) => return 174,
     };
+    let extra = match shinu_userland::heap_extend(1) {
+        Ok(extra) => extra,
+        Err(_) => return 175,
+    };
     if base.as_ptr() as usize & 4095 != 0
+        || extra.as_ptr() as usize != base.as_ptr() as usize + 8 * 1024 * 1024
         || unsafe {
             base.as_ptr().read_volatile() != 0
                 || base.as_ptr().add(8 * 1024 * 1024 - 1).read_volatile() != 0
+                || extra.as_ptr().read_volatile() != 0
+                || extra.as_ptr().add(4095).read_volatile() != 0
         }
-        || shinu_userland::heap_extend(1) != Err(-12)
+        || shinu_userland::heap_extend(4_194_305) != Err(-12)
     {
         return 175;
     }
@@ -113,7 +123,8 @@ fn run_user_heap_self_test() -> bool {
 
     if shinu_userland::heap_extend(0) != Err(-22)
         || shinu_userland::heap_extend(usize::MAX) != Err(-22)
-        || shinu_userland::heap_extend(2049) != Err(-12)
+        || shinu_userland::heap_extend(2049).is_err()
+        || shinu_userland::heap_extend(4_194_305) != Err(-12)
     {
         return false;
     }
@@ -154,11 +165,6 @@ fn run_user_heap_self_test() -> bool {
     let reused_without_growth = shinu_userland::heap_growth_calls() == growth_after_first;
     drop(reused);
     if !reused_without_growth {
-        return false;
-    }
-
-    let mut oversized = Vec::<u8>::new();
-    if oversized.try_reserve_exact(9 * 1024 * 1024).is_ok() {
         return false;
     }
 
@@ -364,15 +370,22 @@ fn vm_aggregate_parent() -> i64 {
         let _ = shinu_userland::vm_unmap(mapping, 4 * 1024 * 1024);
         return 204;
     }
+    // A small additional object must remain valid above the old 32 MiB
+    // prototype quota. Reject only objects larger than the 512 MiB policy cap.
     let extra_shared = shinu_userland::shm_create(1);
-    let shared_quota_enforced = extra_shared == -12;
-    if extra_shared > 0 {
-        let _ = shinu_userland::shm_close(extra_shared as u64);
+    let extra_shared_closed = extra_shared > 0
+        && shinu_userland::shm_close(extra_shared as u64) == 0;
+    let oversized_shared = shinu_userland::shm_create(
+        shinu_userland::SHM_MAX_OBJECT_SIZE + 1,
+    );
+    let shared_object_limit_enforced = extra_shared_closed && oversized_shared == -22;
+    if oversized_shared > 0 {
+        let _ = shinu_userland::shm_close(oversized_shared as u64);
     }
-    let _ = write_all(STDOUT, if shared_quota_enforced {
-        b"SHINU_VM_AGG_SHARED_QUOTA_OK\n"
+    let _ = write_all(STDOUT, if shared_object_limit_enforced {
+        b"SHINU_VM_SHARED_OBJECT_LIMIT_OK\n"
     } else {
-        b"SHINU_VM_AGG_SHARED_QUOTA_FAILED\n"
+        b"SHINU_VM_SHARED_OBJECT_LIMIT_FAILED\n"
     });
 
     let (mapper, mapper_ready) =
@@ -403,9 +416,9 @@ fn vm_aggregate_parent() -> i64 {
         && sender == probe[0]
         && &message[..8] == b"quota-ok";
     let _ = write_all(STDOUT, if quota_enforced {
-        b"SHINU_VM_AGG_QUOTA_OK\n"
+        b"SHINU_VM_PROCESS_QUOTA_OK\n"
     } else {
-        b"SHINU_VM_AGG_QUOTA_FAILED\n"
+        b"SHINU_VM_PROCESS_QUOTA_FAILED\n"
     });
 
     let children = [mapper[0], probe[0], 0, 0];
@@ -414,7 +427,7 @@ fn vm_aggregate_parent() -> i64 {
     let second_closed = shinu_userland::shm_close(second as u64) == 0;
     let mapping_unmapped =
         shinu_userland::vm_unmap(mapping, 4 * 1024 * 1024) == Ok(());
-    if shared_quota_enforced && quota_enforced && children_exited
+    if shared_object_limit_enforced && quota_enforced && children_exited
         && first_closed && second_closed && mapping_unmapped
     {
         0
@@ -456,14 +469,12 @@ fn vm_aggregate_probe_child(parent_pid: u64) -> i64 {
     if !vm_send_message(parent_pid, b"map-ready") || !vm_wait_for_message(b"probe") {
         return 214;
     }
-    let quota_enforced = match shinu_userland::vm_map(1, shinu_userland::VM_READ) {
-        Err(-12) => true,
-        Ok(mapping) => {
-            let _ = shinu_userland::vm_unmap(mapping, 1);
-            false
-        }
-        Err(_) => false,
-    };
+    let heap_quota_enforced = shinu_userland::heap_extend(4_194_305) == Err(-12);
+    let mapping_quota_enforced = shinu_userland::vm_map(
+        (1usize << 30) + 4096,
+        shinu_userland::VM_READ,
+    ) == Err(-12);
+    let quota_enforced = heap_quota_enforced && mapping_quota_enforced;
     let response: &[u8] = if quota_enforced { b"quota-ok" } else { b"quota-fail" };
     if !vm_send_message(parent_pid, response) {
         return 215;
@@ -521,16 +532,28 @@ fn run_user_mapping_self_test() -> bool {
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_02\n");
     let reused = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
         Ok(base) => base,
-        Err(_) => return false,
+        Err(error) => {
+            write_debug_i64(b"SHINU_VM_REUSE_MAP_ERROR_", error);
+            return false;
+        }
     };
-    if reused != first
-        || shinu_userland::vm_unmap(reused, 4096) != Ok(())
-        || shinu_userland::vm_unmap(second, 4097) != Ok(())
-    {
+    write_debug_i64(b"SHINU_VM_FIRST_ADDRESS_", first.as_ptr() as i64);
+    write_debug_i64(b"SHINU_VM_REUSED_ADDRESS_", reused.as_ptr() as i64);
+    if reused != first {
+        let _ = write_all(STDERR, b"SHINU_VM_REUSE_ADDRESS_MISMATCH\n");
         return false;
     }
+    if let Err(error) = shinu_userland::vm_unmap(reused, 4096) {
+        write_debug_i64(b"SHINU_VM_REUSED_UNMAP_ERROR_", error);
+        return false;
+    }
+    if let Err(error) = shinu_userland::vm_unmap(second, 4097) {
+        write_debug_i64(b"SHINU_VM_SECOND_UNMAP_ERROR_", error);
+        return false;
+    }
+    let _ = write_all(STDOUT, b"SHINU_VM_REUSE_AND_UNMAP_OK\n");
 
-    let mut descriptors = [None; 16];
+    let mut descriptors = [None; shinu_userland::MAX_USER_MAPPINGS];
     for descriptor in &mut descriptors {
         *descriptor = match shinu_userland::vm_map(4096, shinu_userland::VM_READ) {
             Ok(base) => Some(base),
@@ -547,15 +570,12 @@ fn run_user_mapping_self_test() -> bool {
     }
 
     let _ = write_all(STDOUT, b"SHINU_VM_STEP_03\n");
-    let maximum = match shinu_userland::vm_map(
-        4 * 1024 * 1024,
+    // The logical per-process ceiling is 1 GiB. Exercise rejection above
+    // that ceiling without attempting to commit the full 1 GiB on small QEMU RAM.
+    if shinu_userland::vm_map(
+        (1usize << 30) + 4096,
         shinu_userland::VM_READ | shinu_userland::VM_WRITE,
-    ) {
-        Ok(base) => base,
-        Err(_) => return false,
-    };
-    if shinu_userland::vm_map(1, shinu_userland::VM_READ) != Err(-12)
-        || shinu_userland::vm_unmap(maximum, 4 * 1024 * 1024) != Ok(())
+    ) != Err(-12)
     {
         return false;
     }
@@ -915,7 +935,7 @@ fn ipc_server_process(parent_pid: u64) -> i64 {
 
     let mut expected = [0u8; 1];
     let mut sender = 0u64;
-    for index in 0..16u8 {
+    for index in 0..shinu_userland::MAX_IPC_MESSAGES as u8 {
         let received = shinu_userland::ipc_receive(&mut expected, Some(&mut sender), 0);
         if received != 1 || expected[0] != index || sender != parent_pid {
             return 115;
@@ -968,8 +988,10 @@ fn run_ipc_slot_reuse_self_test(main_argument: &[u8; 21]) -> bool {
 }
 
 fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> bool {
-    if !run_ipc_slot_reuse_self_test(parent_argument)
-        || !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
+    if !run_ipc_slot_reuse_self_test(parent_argument) {
+        return false;
+    }
+    if !run_ipc_denied_sender_self_test(parent_argument, b"ipc-revoke-parent\0") {
         return false;
     }
     let server_arguments = [
@@ -1044,9 +1066,9 @@ fn run_ipc_message_self_test(parent_pid: u64, parent_argument: &[u8; 21]) -> boo
         return false;
     }
 
-    for index in 0..16u8 {
+    for index in 0..shinu_userland::MAX_IPC_MESSAGES as u8 {
         if shinu_userland::ipc_send(server_pid as u64, &[index]) != 1 {
-            return false;
+        return false;
         }
     }
     if shinu_userland::ipc_send(server_pid as u64, b"overflow") != -11 {
@@ -1569,25 +1591,25 @@ fn run_smp_ring3_concurrency_self_test(require_full_cpu_coverage: bool) -> bool 
         .iter()
         .take(worker_count)
         .all(|&status| status == -15);
-    if !parent_write_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_PIPE_CLOSE_FAILED\\n"); }
-    if !pipe_read_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_READER_PIPE_CLOSE_FAILED\\n"); }
-    if grants_sent != worker_count { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_HANDLE_GRANTS_FAILED\\n"); }
-    if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\\n"); }
-    if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\\n"); }
-    if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\\n"); }
+    if !parent_write_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_PIPE_CLOSE_FAILED\n"); }
+    if !pipe_read_closed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_READER_PIPE_CLOSE_FAILED\n"); }
+    if grants_sent != worker_count { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_HANDLE_GRANTS_FAILED\n"); }
+    if !pipe_messages_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PIPE_MESSAGES_FAILED\n"); }
+    if waited_mask != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_WAIT_FAILED\n"); }
+    if !worker_statuses_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CHILD_STATUS_FAILED\n"); }
     for index in 0..worker_count {
         write_debug_i64(b"SHINU_SMP_DIAG_CHILD_STATUS_", worker_statuses[index]);
     }
     write_debug_i64(b"SHINU_SMP_DIAG_REVOKED_HANDLES_", revoked_handles);
-    if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\\n"); }
-    if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\\n"); }
-    if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\\n"); }
-    if !workers_finished_before_revoke { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_FINISH_TIMEOUT\\n"); }
-    if !cpu_coverage_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CPU_COVERAGE_FAILED\\n"); }
-    if !remote_syscall_started { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REMOTE_SYSCALL_NOT_STARTED\\n"); }
-    if revoked_handles != worker_count as i64 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REVOKED_HANDLE_COUNT_FAILED\\n"); }
-    if unmap_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_UNMAP_FAILED\\n"); }
-    if close_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_CLOSE_FAILED\\n"); }
+    if !ipc_sender_exit_passed { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_IPC_EXIT_FAILED\n"); }
+    if started != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_STARTED\n"); }
+    if finished != required_mask { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_NOT_FINISHED\n"); }
+    if !workers_finished_before_revoke { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_WORKERS_FINISH_TIMEOUT\n"); }
+    if !cpu_coverage_valid { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_CPU_COVERAGE_FAILED\n"); }
+    if !remote_syscall_started { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REMOTE_SYSCALL_NOT_STARTED\n"); }
+    if revoked_handles != worker_count as i64 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_REVOKED_HANDLE_COUNT_FAILED\n"); }
+    if unmap_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_UNMAP_FAILED\n"); }
+    if close_result != 0 { let _ = write_all(STDERR, b"SHINU_SMP_DIAG_PARENT_CLOSE_FAILED\n"); }
 
     let passed = parent_write_closed
         && pipe_read_closed
@@ -1750,6 +1772,12 @@ fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, &response) != 16 { return 250; }
     loop {
         black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
+        let mut command = [0u8; 8];
+        if shinu_userland::ipc_receive(&mut command, None, 1) == 4
+            && &command[..4] == b"exit"
+        {
+            return -15;
+        }
         core::hint::spin_loop();
     }
 }
@@ -1789,10 +1817,8 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     if child_base == 0 || child_cpu == parent_cpu as u64 { return 257; }
     if raw_syscall(35, 1, 0) != 0 { return 258; }
     if shinu_userland::shm_revoke(handle as u64) != -5 { return 259; }
-    let mut child_status = 0i64;
-    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
-        return 260;
-    }
+    // The failed AP is fail-stopped by the shootdown handler. Its address
+    // space and backing frames remain quarantined and cannot be reused.
     if raw_syscall(35, 2, 0) != 0 { return 261; }
     let _ = write_all(STDOUT, b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK\n");
     0
@@ -1868,7 +1894,7 @@ fn run_shared_memory_self_test() -> bool {
         return false;
     }
 
-    let mut child_handles = [0u64; 8];
+    let mut child_handles = [0u64; shinu_userland::SHM_MAX_HANDLES];
     child_handles[0] = shinu_userland::shm_grant(
         child_pid as u64, handle as u64,
         shinu_userland::SHM_RIGHT_READ | shinu_userland::SHM_RIGHT_WRITE,
@@ -2044,24 +2070,24 @@ fn run_shared_memory_self_test() -> bool {
     }
     let _ = write_all(STDOUT, b"SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK\n");
 
-    // The global quota is shared across objects and is restored after close.
-    let quota_a = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
-    let quota_b = shinu_userland::shm_create(shinu_userland::SHM_MAX_OBJECT_SIZE);
-    if quota_a <= 0 || quota_b <= 0 || shinu_userland::shm_create(4096) != -12 {
+    // Validate the shared quota arithmetic without attempting multi-gigabyte
+    // allocations in a small QEMU guest. The kernel uses this same ABI helper.
+    let total_pages = shinu_userland::SHM_MAX_TOTAL_SIZE / shinu_userland::SHM_PAGE_SIZE;
+    if !shinu_userland::shm_quota_allows(0, total_pages)
+        || !shinu_userland::shm_quota_allows(total_pages - 1, 1)
+        || shinu_userland::shm_quota_allows(total_pages, 1)
+        || shinu_userland::shm_quota_allows(usize::MAX, 1)
+    {
         return false;
     }
-    if shinu_userland::shm_close(quota_a as u64) != 0
-        || shinu_userland::shm_close(quota_b as u64) != 0 {
-        return false;
-    }
-    let recovered = shinu_userland::shm_create(4096);
-    if recovered <= 0 || shinu_userland::shm_close(recovered as u64) != 0 {
+    let quota_probe = shinu_userland::shm_create(4096);
+    if quota_probe <= 0 || shinu_userland::shm_close(quota_probe as u64) != 0 {
         return false;
     }
 
-    // Fill the global object table from two processes while leaving one local
-    // handle slot free in the parent; the ninth object must fail atomically.
-    let mut held_handles = [0u64; 7];
+    // Fill the global object table from two processes. The child owns the
+    // final object, so the next parent allocation must fail atomically.
+    let mut held_handles = [0u64; shinu_userland::SHM_MAX_OBJECTS - 1];
     for slot in 0..held_handles.len() {
         let created = shinu_userland::shm_create(4096);
         if created <= 0 { return false; }
@@ -2120,6 +2146,37 @@ fn pipe_producer() -> i64 {
         if write_all(STDOUT, &payload) != payload.len() as i64 { return 201; }
     }
     0
+}
+
+fn pipe_stdin_line() -> i64 {
+    const EXPECTED: &[u8] = b"desk03_pipeline_stdin_ok";
+    let mut line = [0u8; 64];
+    let mut length = 0usize;
+    loop {
+        let mut chunk = [0u8; 32];
+        let count = shinu_userland::read(shinu_userland::STDIN, &mut chunk);
+        if count <= 0 {
+            return if count < 0 { count } else { 211 };
+        }
+        for byte in chunk[..count as usize].iter().copied() {
+            if byte == b'\n' {
+                if &line[..length] != EXPECTED {
+                    return 212;
+                }
+                let marker = b"SHINU_DESK03_PIPELINE_STDIN_OK\n";
+                return if write_all(STDOUT, marker) == marker.len() as i64 {
+                    0
+                } else {
+                    213
+                };
+            }
+            if length == line.len() {
+                return 214;
+            }
+            line[length] = byte;
+            length += 1;
+        }
+    }
 }
 
 fn pipe_copy() -> i64 {
@@ -2279,7 +2336,7 @@ fn pipe_resource_self_test() -> i64 {
             return 223;
         }
     };
-    let mut file_descriptors = [0u64; 6];
+    let mut file_descriptors = [0u64; shinu_userland::MAX_USER_FILE_DESCRIPTORS];
     let mut file_count = 0usize;
     let mut open_error = 0i64;
     for descriptor in &mut file_descriptors {
@@ -2562,7 +2619,7 @@ fn process_supervision_abi_selftest() -> bool {
     let mut misaligned = AlignedBuffer([0u8; 281]);
     let misaligned_address = misaligned.0.as_mut_ptr() as u64 + 1;
     if misaligned_address & 7 == 0 {
-        let _ = write_all(STDERR, b"SHINU_PROCESS_ABI_SELFTEST_POINTER_ALIGNED\\n");
+        let _ = write_all(STDERR, b"SHINU_PROCESS_ABI_SELFTEST_POINTER_ALIGNED\n");
         return fail(3);
     }
     let misaligned_result = raw_syscall4(36, misaligned_address, size as u64, 0, 0);
@@ -2570,11 +2627,11 @@ fn process_supervision_abi_selftest() -> bool {
         let _ = write_all(
             STDERR,
             if misaligned_result == -22 {
-                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_RETURNED_EINVAL\\n"
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_RETURNED_EINVAL\n"
             } else if misaligned_result == 0 {
-                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_ACCEPTED\\n"
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_ACCEPTED\n"
             } else {
-                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_OTHER_ERROR\\n"
+                b"SHINU_PROCESS_ABI_SELFTEST_MISALIGNED_OTHER_ERROR\n"
             },
         );
         return fail(3);
@@ -2891,9 +2948,19 @@ fn process_supervision_cancellation_selftest() -> bool {
 }
 
 fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Option<i64> {
-    if argc == 3 && argument_equals(arguments[1], b"display-byte-quota-child") {
-        let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(317); };
-        return Some(display_byte_quota_child(parent_pid));
+    if argc == 2 && argument_equals(arguments[1], b"sigint-wait-child") {
+        let _ = write_all(STDOUT, b"SHINU_SIGINT_WAIT_READY\n");
+        let mut byte = [0u8; 1];
+        if shinu_userland::read(0, &mut byte) != -4 {
+            let _ = write_all(STDERR, b"SHINU_SIGINT_WAIT_FAILED\n");
+            return Some(252);
+        }
+        if shinu_userland::take_signal() != shinu_userland::PROCESS_SIGNAL_SIGINT as i64 {
+            let _ = write_all(STDERR, b"SHINU_SIGINT_TAKE_FAILED\n");
+            return Some(253);
+        }
+        let _ = write_all(STDOUT, b"KeyboardInterrupt\nSHINU_SIGINT_KEYBOARD_INTERRUPT_OK\n");
+        return Some(130);
     }
     if argc == 3 && argument_equals(arguments[1], b"display-surface-exit-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(296); };
@@ -3072,7 +3139,7 @@ fn temporary_descriptor_capacity_self_test() -> i64 {
         return 250;
     }
 
-    let mut descriptors = [0u64; 8];
+    let mut descriptors = [0u64; shinu_userland::MAX_USER_FILE_DESCRIPTORS];
     for descriptor in &mut descriptors {
         let opened = shinu_userland::open(fixture_path, shinu_userland::OPEN_READ);
         if opened < 3 {
@@ -3496,48 +3563,6 @@ fn display_foreign_child(handle: u64) -> i64 {
     }
 }
 
-fn display_byte_quota_child(parent_pid: u64) -> i64 {
-    if shinu_userland::ipc_allow(parent_pid) != 0 {
-        return 304;
-    }
-    let first = match shinu_userland::display_surface_create(
-        1024, 1024, i32::MAX as i32, i32::MAX as i32,
-    ) {
-        Ok(handle) => handle,
-        Err(error) => return error,
-    };
-    let second = match shinu_userland::display_surface_create(
-        1024, 1024, i32::MAX as i32, i32::MAX as i32,
-    ) {
-        Ok(handle) => handle,
-        Err(error) => return error,
-    };
-    if !matches!(
-        shinu_userland::display_surface_create(1, 1, 0, 0),
-        Err(-28)
-    ) {
-        return 305;
-    }
-    if !process_supervision_notify_parent(parent_pid, b"Q") {
-        return 306;
-    }
-
-    let mut release = [0u8; 7];
-    let mut sender = 0u64;
-    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 7
-        || release != *b"release"
-        || sender != parent_pid
-    {
-        return 307;
-    }
-    if shinu_userland::display_surface_destroy(first) != 0
-        || shinu_userland::display_surface_destroy(second) != 0
-    {
-        return 308;
-    }
-    0
-}
-
 fn display_termination_child(parent_pid: u64) -> i64 {
     let info = match shinu_userland::display_info() {
         Ok(info) => info,
@@ -3573,8 +3598,19 @@ fn display_normal_exit_child(parent_pid: u64) -> i64 {
     // Prove normal process teardown is authoritative even when Drop cannot
     // release the kernel-owned surface.
     core::mem::forget(surface);
-    if !process_supervision_notify_parent(parent_pid, b"N") { return 294; }
-    if shinu_userland::sleep_millis(1_500) != 0 { return 295; }
+    if shinu_userland::ipc_allow(parent_pid) != 0 { return 294; }
+    if !process_supervision_notify_parent(parent_pid, b"N") { return 295; }
+
+    // Keep the yellow surface committed until QMP has verified the scanout
+    // pixel. The parent relays the host acknowledgement over IPC.
+    let mut release = [0u8; 1];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 1
+        || sender != parent_pid
+        || release[0] != b'G'
+    {
+        return 296;
+    }
     0
 }
 
@@ -3591,14 +3627,28 @@ fn display_fault_child(parent_pid: u64) -> i64 {
     };
     surface.canvas_mut().clear(0x00FF_00FF);
     if let Err(error) = surface.present() { return error; }
-    if !process_supervision_notify_parent(parent_pid, b"F") { return 288; }
-    if shinu_userland::sleep_millis(1_500) != 0 { return 289; }
-    // Deliberately fault this ring-3 task after its surface is committed. The
+    if shinu_userland::ipc_allow(parent_pid) != 0 { return 288; }
+    if !process_supervision_notify_parent(parent_pid, b"F") { return 289; }
+
+    // Keep the surface committed until the parent confirms that the host-side
+    // QMP framebuffer assertion has observed it. This is a real test barrier,
+    // not a timing guess: the host releases the child only after the magenta
+    // pixel is present in scanout.
+    let mut release = [0u8; 1];
+    let mut sender = 0u64;
+    if shinu_userland::ipc_receive(&mut release, Some(&mut sender), 0) != 1
+        || sender != parent_pid
+        || release[0] != b'G'
+    {
+        return 290;
+    }
+
+    // Deliberately fault this ring-3 task after its surface was visible. The
     // kernel must reclaim the surface without relying on Rust Drop.
     unsafe {
         let _ = core::ptr::read_volatile(0x0000_7FFF_FFFF_F000usize as *const u8);
     }
-    290
+    291
 }
 
 fn display_no_device_self_test() -> i64 {
@@ -3783,8 +3833,43 @@ fn display_self_test() -> i64 {
     let extra = match shinu_userland::graphics::Surface::create(1, 1, 0, 0) {
         Ok(surface) => surface, Err(error) => return error,
     };
-    if !matches!(shinu_userland::graphics::Surface::create(1, 1, 0, 0), Err(-28)) {
+    // The display ABI advertises the authoritative per-process quota. Fill
+    // the remaining slots instead of assuming that three surfaces exhaust it.
+    let mut quota_handles = [0u64; 128];
+    let mut quota_count = 0usize;
+    loop {
+        match shinu_userland::display_surface_create(1, 1, 0, 0) {
+            Ok(handle) => {
+                if quota_count == quota_handles.len() {
+                    let _ = shinu_userland::display_surface_destroy(handle);
+                    for existing in quota_handles[..quota_count].iter().copied() {
+                        let _ = shinu_userland::display_surface_destroy(existing);
+                    }
+                    return 265;
+                }
+                quota_handles[quota_count] = handle;
+                quota_count += 1;
+            }
+            Err(-28) => break,
+            Err(error) => {
+                for existing in quota_handles[..quota_count].iter().copied() {
+                    let _ = shinu_userland::display_surface_destroy(existing);
+                }
+                return error;
+            }
+        }
+    }
+    let expected_quota_handles = info.max_surfaces_per_process.saturating_sub(4) as usize;
+    if quota_count != expected_quota_handles {
+        for existing in quota_handles[..quota_count].iter().copied() {
+            let _ = shinu_userland::display_surface_destroy(existing);
+        }
         return 265;
+    }
+    for handle in quota_handles[..quota_count].iter().copied() {
+        if shinu_userland::display_surface_destroy(handle) != 0 {
+            return 265;
+        }
     }
     let mut handle_argument = [0u8; 21];
     write_pid_argument(foreign_handle, &mut handle_argument);
@@ -3849,11 +3934,29 @@ fn display_self_test() -> i64 {
         return 297;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_VISIBLE\n");
-    let mut exit_status = -1i64;
-    if shinu_userland::wait(child as u64, &mut exit_status) != 0 || exit_status != 0 {
+
+    // QMP returns a newline only after the host has verified the yellow
+    // framebuffer pixel. Release the child only after that acknowledgement.
+    let mut release = [0u8; 1];
+    if shinu_userland::read(0, &mut release) != 1
+        || shinu_userland::ipc_send(child as u64, b"G") != 1
+    {
         return 298;
     }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_RELEASE_SENT\n");
+    let mut exit_status = -1i64;
+    if shinu_userland::wait(child as u64, &mut exit_status) != 0 || exit_status != 0 {
+        return 299;
+    }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_STAGE_RESTORED\n");
+
+    // Do not let the next magenta fault surface race the host's assertion
+    // that normal-exit cleanup restored the console beneath the yellow one.
+    let mut restore_ack = [0u8; 1];
+    if shinu_userland::read(0, &mut restore_ack) != 1 {
+        return 317;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT\n");
 
     let child = process_supervision_spawn(
         b"display-surface-fault-child\0", Some(parent_pid), None, None,
@@ -3864,67 +3967,62 @@ fn display_self_test() -> i64 {
         return 292;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_VISIBLE\n");
+
+    // QMP returns a newline only after the host has verified the framebuffer
+    // pixel. Relay that acknowledgement to the child before allowing the
+    // deliberate fault to proceed.
+    let mut release = [0u8; 1];
+    if shinu_userland::read(0, &mut release) != 1
+        || shinu_userland::ipc_send(child as u64, b"G") != 1
+    {
+        return 293;
+    }
+    let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_RELEASE_SENT\n");
+
     let mut fault_status = 0i64;
     if shinu_userland::wait(child as u64, &mut fault_status) != 0 || fault_status >= 0 {
-        return 293;
+        return 295;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_FAULT_STAGE_RESTORED\n");
 
-    // Exercise the actual syscall/registry path at the documented byte limits.
+    // Exercise the actual syscall/registry path using the current ABI limits.
+    // The byte cap is checked before allocation, so this oversized request is
+    // safe even though the supported per-surface budget is now 256 MiB.
+    let oversized_width = info.max_surface_bytes / (4 * 1024) + 1;
     if !matches!(
-        shinu_userland::display_surface_create(1025, 1024, i32::MAX as i32, i32::MAX as i32),
+        shinu_userland::display_surface_create(oversized_width, 1024, 0, 0),
         Err(-22)
     ) {
         return 309;
     }
     let large_first = match shinu_userland::display_surface_create(
-        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+        1024, 1024, 4096, 4096,
     ) {
         Ok(handle) => handle,
         Err(error) => return error,
     };
     let large_second = match shinu_userland::display_surface_create(
-        1024, 1024, i32::MAX as i32, i32::MAX as i32,
+        1024, 1024, 4096, 4096,
     ) {
         Ok(handle) => handle,
-        Err(error) => return error,
+        Err(error) => {
+            let _ = shinu_userland::display_surface_destroy(large_first);
+            return error;
+        }
     };
-    if !matches!(
-        shinu_userland::display_surface_create(1, 1, 0, 0),
-        Err(-28)
-    ) {
-        return 310;
-    }
-
-    let child = process_supervision_spawn(
-        b"display-byte-quota-child\0", Some(parent_pid), None, None,
-    );
-    if child <= 0 || shinu_userland::ipc_allow(child as u64) != 0
-        || !process_supervision_wait_marker(child as u64, b'Q') {
-        if child > 0 { let _ = process_supervision_cancel_and_wait(child as u64); }
-        return 311;
-    }
-    // The parent and child now each own 8 MiB. The next allocation must fail
-    // at the 16 MiB system cap, then succeed after the child releases its quota.
-    if !matches!(
-        shinu_userland::display_surface_create(1, 1, 0, 0),
-        Err(-28)
-    ) {
-        let _ = shinu_userland::ipc_send(child as u64, b"release");
-        let _ = process_supervision_cancel_and_wait(child as u64);
-        return 312;
-    }
-    if shinu_userland::ipc_send(child as u64, b"release") != 7 {
-        let _ = process_supervision_cancel_and_wait(child as u64);
-        return 313;
-    }
-    let mut quota_child_status = -1i64;
-    if shinu_userland::wait(child as u64, &mut quota_child_status) != 0
-        || quota_child_status != 0 {
-        return 314;
-    }
-    if shinu_userland::display_surface_destroy(large_first) != 0
-        || shinu_userland::display_surface_destroy(large_second) != 0 {
+    // Two 4 MiB surfaces are well below the current 1 GiB process budget.
+    let small_after_large = match shinu_userland::display_surface_create(1, 1, 0, 0) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = shinu_userland::display_surface_destroy(large_first);
+            let _ = shinu_userland::display_surface_destroy(large_second);
+            return error;
+        }
+    };
+    if shinu_userland::display_surface_destroy(small_after_large) != 0
+        || shinu_userland::display_surface_destroy(large_first) != 0
+        || shinu_userland::display_surface_destroy(large_second) != 0
+    {
         return 315;
     }
     let recovered = match shinu_userland::display_surface_create(1, 1, 0, 0) {
@@ -3973,23 +4071,35 @@ fn input_focus_child_one(parent_pid: u64) -> i64 {
     }
     let event = match input::read_event(false) {
         Ok(event) => event,
-        Err(_) => return 302,
+        Err(error) => {
+            write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_READ_ERROR=", error);
+            return 302;
+        }
     };
     if event.kind != INPUT_EVENT_KEY
         || event.key_code != InputKeyCode::F2 as u16
         || event.ascii != 0
         || event.flags & INPUT_EVENT_PRESSED == 0
     {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_EVENT_KIND=", event.kind as i64);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_EVENT_KEY=", event.key_code as i64);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_EVENT_FLAGS=", event.flags as i64);
         return 303;
     }
     if shinu_userland::ipc_send(parent_pid, &event.focus_generation.to_le_bytes()) != 8 {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD1_SEND_GENERATION=", -1);
         return 304;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_STALE_READY\n");
     if shinu_userland::ipc_send(parent_pid, b"parked") != 6 {
         return 305;
     }
-    if shinu_userland::sleep_millis(2_000) < 0 {
+    let mut resume = [0u8; 5];
+    let mut resume_sender = 0u64;
+    if shinu_userland::ipc_receive(&mut resume, Some(&mut resume_sender), 0) != 5
+        || resume_sender != parent_pid
+        || &resume != b"check"
+    {
         return 306;
     }
     if input::read_event(true) != Err(-13) {
@@ -4009,9 +4119,19 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
     if process_id <= 0 || shinu_userland::ipc_allow(parent_pid) != 0 {
         return 311;
     }
-    if input::read_event(true) != Err(-13)
-        || !input_focus_send_to_parent(parent_pid, b"denied")
-    {
+    let focus_read = input::read_event(true);
+    if focus_read != Err(-13) {
+        match focus_read {
+            Ok(event) => {
+                write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD2_READ_KIND=", event.kind as i64);
+                write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD2_READ_KEY=", event.key_code as i64);
+            }
+            Err(error) => write_debug_i64(b"SHINU_INPUT_FOCUS_CHILD2_READ_ERROR=", error),
+        }
+        return 312;
+    }
+    if !input_focus_send_to_parent(parent_pid, b"denied") {
+        let _ = write_all(STDERR, b"SHINU_INPUT_FOCUS_CHILD2_DENIED_SEND_FAILED\n");
         return 312;
     }
     let mut previous_generation = [0u8; 8];
@@ -4022,7 +4142,7 @@ fn input_focus_child_two(parent_pid: u64) -> i64 {
         return 313;
     }
     let previous_generation = u64::from_le_bytes(previous_generation);
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD2_READY\n");
     let event = match input::read_event(false) {
         Ok(event) => event,
         Err(_) => return 314,
@@ -4107,7 +4227,7 @@ fn run_input_focus_switch_self_test() -> bool {
     {
         return input_focus_test_failed(5);
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_CHILD1_READY\n");
 
     let mut child_one_generation = None;
     let mut child_one_parked = false;
@@ -4124,6 +4244,14 @@ fn run_input_focus_switch_self_test() -> bool {
         {
             child_one_parked = true;
         } else {
+            write_debug_i64(b"SHINU_INPUT_FOCUS_RECEIVE_LENGTH=", length);
+            write_debug_i64(b"SHINU_INPUT_FOCUS_RECEIVE_SENDER=", sender as i64);
+            write_debug_i64(b"SHINU_INPUT_FOCUS_EXPECTED_SENDER=", child_one as i64);
+            if length > 0 && (length as usize) <= message.len() {
+                let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_RECEIVE_PAYLOAD=");
+                let _ = write_all(STDOUT, &message[..length as usize]);
+                let _ = write_all(STDOUT, b"\n");
+            }
             return input_focus_test_failed(6);
         }
     }
@@ -4138,6 +4266,7 @@ fn run_input_focus_switch_self_test() -> bool {
     // that generation; child two must never observe the stale event.
     if shinu_userland::sleep_millis(500) < 0
         || shinu_userland::input::set_focus(parent_pid as u64) != 0
+        || shinu_userland::ipc_send(child_one as u64, b"check") != 5
     {
         return input_focus_test_failed(9);
     }
@@ -4171,10 +4300,15 @@ fn run_input_focus_switch_self_test() -> bool {
 
     let mut message = [0u8; 16];
     let mut sender = 0u64;
-    if shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0) != 6
-        || sender != child_two as u64
-        || &message[..6] != b"denied"
-    {
+    let denied_length = shinu_userland::ipc_receive(&mut message, Some(&mut sender), 0);
+    if denied_length != 6 || sender != child_two as u64 || &message[..6] != b"denied" {
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_LENGTH=", denied_length);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_SENDER=", sender as i64);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_CHILD=", child_two as i64);
+        let mut child_status = -1i64;
+        let wait_result = shinu_userland::wait_nonblocking(child_two as u64, &mut child_status);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_WAIT_RESULT=", wait_result);
+        write_debug_i64(b"SHINU_INPUT_FOCUS_DENIED_CHILD_STATUS=", child_status);
         return input_focus_test_failed(14);
     }
     if shinu_userland::input::set_focus(child_two as u64) != 0
@@ -4295,7 +4429,7 @@ fn run_input_service_self_test() -> i64 {
         return 280;
     }
 
-    let bad_user_address = 0x0000_7FFF_FFFF_D000u64;
+    let bad_user_address = UNMAPPED_USER_ADDRESS;
     let mut info_output = shinu_userland::input::InputInfo::default();
     let mut event_output = shinu_userland::input::InputEvent::default();
     if raw_syscall4(
@@ -4326,10 +4460,44 @@ fn run_input_service_self_test() -> i64 {
         return 281;
     }
 
-    if input::read_event(true) != Err(-11) {
+    // The shell's Enter key-up can be published after this child has
+    // inherited input focus. Wait until the physical input snapshot is idle,
+    // then drain those launch-transition events before asserting that the
+    // test queue starts empty. The QMP driver waits for the READY marker
+    // below before injecting the events that this test actually validates.
+    let mut input_quiet = false;
+    for _ in 0..2_000 {
+        let snapshot = match input::info() {
+            Ok(snapshot) => snapshot,
+            Err(_) => return 282,
+        };
+        if snapshot.key_down == [0; 2] && snapshot.pointer_buttons == 0 {
+            input_quiet = true;
+            break;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return 282;
+        }
+    }
+    if !input_quiet {
         return 282;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\\n");
+    let mut startup_queue_empty = false;
+    for _ in 0..=256 {
+        match input::read_event(true) {
+            Ok(_) => {}
+            Err(-11) => {
+                startup_queue_empty = true;
+                break;
+            }
+            Err(_) => return 282,
+        }
+    }
+    if !startup_queue_empty {
+        return 282;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_STARTUP_QUEUE_DRAINED\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_READY\n");
 
     let mut shift_pressed = false;
     let mut a_pressed = false;
@@ -4409,23 +4577,33 @@ fn run_input_service_self_test() -> i64 {
         }
     }
 
-    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_EVENTS_OK\n");
     if pointer_expected && !pointer_moved {
         return 287;
     }
 
-    // Leave the focused process asleep while QMP fills the bounded event
-    // queues. The key snapshot must still reflect the final release even if
-    // that release itself is dropped from the queue.
-    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\\n");
-    if shinu_userland::sleep_millis(2_000) < 0 {
-        return 288;
+    // Keep consuming only the authoritative snapshot while QMP fills the
+    // bounded queue. F12 is a final producer-side sentinel: seeing it down
+    // proves the complete overflow burst has reached the input subsystem.
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_READY\n");
+    let f12_mask = 1u64 << (InputKeyCode::F12 as u16 % 64);
+    let mut overflow_info = None;
+    for _ in 0..100 {
+        let current = match input::info() {
+            Ok(info) => info,
+            Err(_) => return 289,
+        };
+        if current.dropped_events != 0
+            && current.key_down[InputKeyCode::F12 as usize / 64] & f12_mask != 0
+        {
+            overflow_info = Some(current);
+            break;
+        }
+        if shinu_userland::sleep_millis(100) < 0 {
+            return 288;
+        }
     }
-    let overflow_info = match input::info() {
-        Ok(info) => info,
-        Err(_) => return 289,
-    };
-    if overflow_info.dropped_events == 0 {
+    if overflow_info.is_none() {
         return 290;
     }
     if input::read_event(true) != Err(-75) {
@@ -4439,6 +4617,7 @@ fn run_input_service_self_test() -> i64 {
     let f1_mask = 1u64 << (InputKeyCode::F1 as u16 % 64);
     if resynchronized.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
         || resynchronized.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
+        || resynchronized.key_down[InputKeyCode::F12 as usize / 64] & f12_mask == 0
         || resynchronized.modifiers & INPUT_MODIFIER_SHIFT != 0
     {
         return 293;
@@ -4466,14 +4645,36 @@ fn run_input_service_self_test() -> i64 {
     if final_info.dropped_events != 0
         || final_info.key_down[InputKeyCode::A as usize / 64] & a_mask != 0
         || final_info.key_down[InputKeyCode::F1 as usize / 64] & f1_mask != 0
+        || final_info.key_down[InputKeyCode::F12 as usize / 64] & f12_mask == 0
     {
         return 298;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_OK\n");
+    // The QEMU producer releases the F12 sentinel after observing the marker.
+    // Wait until that release reaches the input snapshot before transferring
+    // focus, so the new owner cannot inherit a pre-focus key-up event.
+    let mut f12_released = false;
+    for _ in 0..500 {
+        let current = match input::info() {
+            Ok(info) => info,
+            Err(_) => return 299,
+        };
+        if current.key_down[InputKeyCode::F12 as usize / 64] & f12_mask == 0 {
+            f12_released = true;
+            break;
+        }
+        if shinu_userland::sleep_millis(1) < 0 {
+            return 299;
+        }
+    }
+    if !f12_released {
+        return 299;
+    }
+    let _ = write_all(STDOUT, b"SHINU_INPUT_OVERFLOW_RELEASE_DRAINED\n");
     if !run_input_focus_switch_self_test() {
         return 299;
     }
-    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_SWITCH_OK\\n");
+    let _ = write_all(STDOUT, b"SHINU_INPUT_FOCUS_SWITCH_OK\n");
     0
 }
 
@@ -4528,6 +4729,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         if argument_equals(arguments[1], b"tlb-timeout-selftest") {
             return run_tlb_ack_timeout_self_test();
         }
+        if argument_equals(arguments[1], b"pipe-stdin-line") { return pipe_stdin_line(); }
         if argument_equals(arguments[1], b"pipe-producer") { return pipe_producer(); }
         if argument_equals(arguments[1], b"pipe-copy") { return pipe_copy(); }
         if argument_equals(arguments[1], b"pipe-consumer") { return pipe_consumer(); }
@@ -4700,9 +4902,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHILD_INHERITANCE_FAILED\n");
         return 93;
     }
-    // USER_STACK_BASE is 0x0000_7FFF_FFFF_E000; this adjacent page is
-    // inside the user address range but intentionally has no user mapping.
-    let unmapped_user_address = 0x0000_7FFF_FFFF_D000;
+    // Keep this probe below the user ELF load window. It remains unmapped
+    // regardless of the configured user-stack size or stack placement.
+    let unmapped_user_address = UNMAPPED_USER_ADDRESS;
     if raw_syscall(10, unmapped_user_address, 1) != -14 {
         let _ = write_all(STDERR, b"SHINU_CWD_CHDIR_BAD_ADDRESS_FAILED\n");
         return 100;

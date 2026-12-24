@@ -6,10 +6,11 @@ pub struct Canvas {
     height: usize,
     pixels: Vec<u32>,
     damage: Option<(usize, usize, usize, usize)>,
+    clip: Option<(usize, usize, usize, usize)>,
 }
 
 impl Canvas {
-    fn new(width: usize, height: usize, max_bytes: usize) -> Result<Self, i64> {
+    pub fn new(width: usize, height: usize, max_bytes: usize) -> Result<Self, i64> {
         if width == 0 || height == 0 {
             return Err(-22);
         }
@@ -26,20 +27,71 @@ impl Canvas {
             height,
             pixels,
             damage: None,
+            clip: None,
         })
     }
 
-    pub fn width(&self) -> usize {
+    pub const fn width(&self) -> usize {
         self.width
     }
-    pub fn height(&self) -> usize {
+
+    pub const fn height(&self) -> usize {
         self.height
     }
+
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
 
-    fn mark(&mut self, left: usize, top: usize, right: usize, bottom: usize) {
+    pub(crate) const fn damage_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        self.damage
+    }
+
+    pub(crate) fn clear_damage(&mut self) {
+        self.damage = None;
+    }
+
+    pub(crate) fn pixel(&self, x: usize, y: usize) -> Option<u32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.pixels
+            .get(y.checked_mul(self.width)?.checked_add(x)?)
+            .copied()
+    }
+
+    /// Restricts subsequent drawing operations to one canvas-local rectangle.
+    /// The clip is intersected with the canvas and is allocation-free.
+    pub fn set_clip_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        let left = (x as i64).max(0).min(self.width as i64);
+        let top = (y as i64).max(0).min(self.height as i64);
+        let right = (x as i64)
+            .saturating_add(width as i64)
+            .max(0)
+            .min(self.width as i64);
+        let bottom = (y as i64)
+            .saturating_add(height as i64)
+            .max(0)
+            .min(self.height as i64);
+        self.clip = Some((
+            left as usize,
+            top as usize,
+            right.max(left) as usize,
+            bottom.max(top) as usize,
+        ));
+    }
+
+    pub fn reset_clip(&mut self) {
+        self.clip = None;
+    }
+
+    fn mark(&mut self, mut left: usize, mut top: usize, mut right: usize, mut bottom: usize) {
+        if let Some((clip_left, clip_top, clip_right, clip_bottom)) = self.clip {
+            left = left.max(clip_left);
+            top = top.max(clip_top);
+            right = right.min(clip_right);
+            bottom = bottom.min(clip_bottom);
+        }
         if left >= right || top >= bottom {
             return;
         }
@@ -50,8 +102,16 @@ impl Canvas {
     }
 
     pub fn clear(&mut self, color: u32) {
-        self.pixels.fill(color & 0x00FF_FFFF);
-        self.mark(0, 0, self.width, self.height);
+        let color = color & 0x00FF_FFFF;
+        if let Some((left, top, right, bottom)) = self.clip {
+            for row in top..bottom {
+                self.pixels[row * self.width + left..row * self.width + right].fill(color);
+            }
+            self.mark(left, top, right, bottom);
+        } else {
+            self.pixels.fill(color);
+            self.mark(0, 0, self.width, self.height);
+        }
     }
 
     pub fn put_pixel(&mut self, x: i32, y: i32, color: u32) {
@@ -60,6 +120,11 @@ impl Canvas {
         }
         let (x, y) = (x as usize, y as usize);
         if x >= self.width || y >= self.height {
+            return;
+        }
+        if self.clip.is_some_and(|(left, top, right, bottom)| {
+            x < left || x >= right || y < top || y >= bottom
+        }) {
             return;
         }
         self.pixels[y * self.width + x] = color & 0x00FF_FFFF;
@@ -80,6 +145,17 @@ impl Canvas {
             .saturating_add(height as i64)
             .max(0)
             .min(self.height as i64) as usize;
+        let (left, top, right, bottom) =
+            if let Some((clip_left, clip_top, clip_right, clip_bottom)) = self.clip {
+                (
+                    left.max(clip_left),
+                    top.max(clip_top),
+                    right.min(clip_right),
+                    bottom.min(clip_bottom),
+                )
+            } else {
+                (left, top, right, bottom)
+            };
         if left >= right || top >= bottom {
             return;
         }
@@ -187,13 +263,13 @@ impl Canvas {
     /// Draws printable ASCII using a compact built-in 5x7 bitmap font.
     pub fn draw_text(&mut self, mut x: i32, mut y: i32, text: &str, color: u32) {
         let origin_x = x;
-        for byte in text.bytes() {
-            if byte == b'\n' {
+        for character in text.chars() {
+            if character == '\n' {
                 x = origin_x;
                 y = y.saturating_add(8);
                 continue;
             }
-            let rows = glyph(byte.to_ascii_uppercase());
+            let rows = glyph(character);
             for (row, bits) in rows.iter().enumerate() {
                 for column in 0..5 {
                     if bits & (1 << (4 - column)) != 0 {
@@ -295,55 +371,168 @@ impl Drop for Surface {
 // not part of the stable display ABI. Sharing the kernel TTY font would couple
 // application rendering to terminal policy; the small bitmap data is duplicated
 // intentionally until a separately versioned font resource contract is needed.
-fn glyph(character: u8) -> [u8; 7] {
+fn glyph(character: char) -> [u8; 7] {
     match character {
-        b'A' => [14, 17, 17, 31, 17, 17, 17],
-        b'B' => [30, 17, 17, 30, 17, 17, 30],
-        b'C' => [14, 17, 16, 16, 16, 17, 14],
-        b'D' => [30, 17, 17, 17, 17, 17, 30],
-        b'E' => [31, 16, 16, 30, 16, 16, 31],
-        b'F' => [31, 16, 16, 30, 16, 16, 16],
-        b'G' => [14, 17, 16, 23, 17, 17, 15],
-        b'H' => [17, 17, 17, 31, 17, 17, 17],
-        b'I' => [31, 4, 4, 4, 4, 4, 31],
-        b'J' => [7, 2, 2, 2, 18, 18, 12],
-        b'K' => [17, 18, 20, 24, 20, 18, 17],
-        b'L' => [16, 16, 16, 16, 16, 16, 31],
-        b'M' => [17, 27, 21, 21, 17, 17, 17],
-        b'N' => [17, 25, 21, 19, 17, 17, 17],
-        b'O' => [14, 17, 17, 17, 17, 17, 14],
-        b'P' => [30, 17, 17, 30, 16, 16, 16],
-        b'Q' => [14, 17, 17, 17, 21, 18, 13],
-        b'R' => [30, 17, 17, 30, 20, 18, 17],
-        b'S' => [15, 16, 16, 14, 1, 1, 30],
-        b'T' => [31, 4, 4, 4, 4, 4, 4],
-        b'U' => [17, 17, 17, 17, 17, 17, 14],
-        b'V' => [17, 17, 17, 17, 17, 10, 4],
-        b'W' => [17, 17, 17, 21, 21, 21, 10],
-        b'X' => [17, 17, 10, 4, 10, 17, 17],
-        b'Y' => [17, 17, 10, 4, 4, 4, 4],
-        b'Z' => [31, 1, 2, 4, 8, 16, 31],
-        b'0' => [14, 17, 19, 21, 25, 17, 14],
-        b'1' => [4, 12, 4, 4, 4, 4, 14],
-        b'2' => [14, 17, 1, 2, 4, 8, 31],
-        b'3' => [30, 1, 1, 14, 1, 1, 30],
-        b'4' => [2, 6, 10, 18, 31, 2, 2],
-        b'5' => [31, 16, 16, 30, 1, 1, 30],
-        b'6' => [14, 16, 16, 30, 17, 17, 14],
-        b'7' => [31, 1, 2, 4, 8, 8, 8],
-        b'8' => [14, 17, 17, 14, 17, 17, 14],
-        b'9' => [14, 17, 17, 15, 1, 1, 14],
-        b'.' => [0, 0, 0, 0, 0, 12, 12],
-        b':' => [0, 12, 12, 0, 12, 12, 0],
-        b'-' => [0, 0, 0, 31, 0, 0, 0],
-        b' ' => [0; 7],
-        _ => [14, 17, 1, 2, 4, 0, 4],
+        'a' => [0, 0, 14, 1, 15, 17, 15],
+        'b' => [16, 16, 30, 17, 17, 17, 30],
+        'c' => [0, 0, 14, 16, 16, 17, 14],
+        'd' => [1, 1, 15, 17, 17, 17, 15],
+        'e' => [0, 0, 14, 17, 31, 16, 14],
+        'f' => [6, 9, 8, 28, 8, 8, 8],
+        'g' => [0, 0, 15, 17, 15, 1, 14],
+        'h' => [16, 16, 30, 17, 17, 17, 17],
+        'i' => [4, 0, 12, 4, 4, 4, 14],
+        'j' => [2, 0, 6, 2, 2, 18, 12],
+        'k' => [16, 16, 18, 20, 24, 20, 18],
+        'l' => [12, 4, 4, 4, 4, 4, 14],
+        'm' => [0, 0, 26, 21, 21, 21, 21],
+        'n' => [0, 0, 30, 17, 17, 17, 17],
+        'o' => [0, 0, 14, 17, 17, 17, 14],
+        'p' => [0, 0, 30, 17, 30, 16, 16],
+        'q' => [0, 0, 15, 17, 15, 1, 1],
+        'r' => [0, 0, 22, 25, 16, 16, 16],
+        's' => [0, 0, 15, 16, 14, 1, 30],
+        't' => [8, 8, 28, 8, 8, 9, 6],
+        'u' => [0, 0, 17, 17, 17, 19, 13],
+        'v' => [0, 0, 17, 17, 17, 10, 4],
+        'w' => [0, 0, 17, 17, 21, 21, 10],
+        'x' => [0, 0, 17, 10, 4, 10, 17],
+        'y' => [0, 0, 17, 17, 15, 1, 14],
+        'z' => [0, 0, 31, 2, 4, 8, 31],
+        'А' | 'а' => [14, 17, 17, 31, 17, 17, 17],
+        'Б' | 'б' => [31, 16, 16, 30, 17, 17, 30],
+        'В' | 'в' => [30, 17, 17, 30, 17, 17, 30],
+        'Г' | 'г' => [31, 16, 16, 16, 16, 16, 16],
+        'Д' | 'д' => [7, 9, 17, 17, 17, 31, 17],
+        'Е' | 'е' => [31, 16, 16, 30, 16, 16, 31],
+        'Ё' | 'ё' => [10, 0, 31, 16, 30, 16, 31],
+        'Ж' | 'ж' => [21, 21, 14, 4, 14, 21, 21],
+        'З' | 'з' => [30, 1, 1, 14, 1, 1, 30],
+        'И' | 'и' => [17, 25, 21, 19, 17, 17, 17],
+        'Й' | 'й' => [10, 0, 17, 25, 21, 19, 17],
+        'К' | 'к' => [17, 18, 20, 24, 20, 18, 17],
+        'Л' | 'л' => [7, 9, 17, 17, 17, 17, 17],
+        'М' | 'м' => [17, 27, 21, 21, 17, 17, 17],
+        'Н' | 'н' => [17, 17, 17, 31, 17, 17, 17],
+        'О' | 'о' => [14, 17, 17, 17, 17, 17, 14],
+        'П' | 'п' => [31, 17, 17, 17, 17, 17, 17],
+        'Р' | 'р' => [30, 17, 17, 30, 16, 16, 16],
+        'С' | 'с' => [14, 17, 16, 16, 16, 17, 14],
+        'Т' | 'т' => [31, 4, 4, 4, 4, 4, 4],
+        'У' | 'у' => [17, 17, 10, 4, 4, 8, 16],
+        'Ф' | 'ф' => [4, 14, 21, 21, 14, 4, 4],
+        'Х' | 'х' => [17, 17, 10, 4, 10, 17, 17],
+        'Ц' | 'ц' => [17, 17, 17, 17, 17, 31, 1],
+        'Ч' | 'ч' => [17, 17, 17, 15, 1, 1, 1],
+        'Ш' | 'ш' => [21, 21, 21, 21, 21, 21, 31],
+        'Щ' | 'щ' => [21, 21, 21, 21, 21, 31, 1],
+        'Ъ' | 'ъ' => [24, 8, 14, 9, 9, 9, 14],
+        'Ы' | 'ы' => [17, 17, 29, 19, 21, 21, 29],
+        'Ь' | 'ь' => [16, 16, 30, 17, 17, 17, 30],
+        'Э' | 'э' => [14, 17, 1, 7, 1, 17, 14],
+        'Ю' | 'ю' => [19, 21, 21, 29, 21, 21, 19],
+        'Я' | 'я' => [15, 17, 17, 15, 5, 9, 17],
+        'A' => [14, 17, 17, 31, 17, 17, 17],
+        'B' => [30, 17, 17, 30, 17, 17, 30],
+        'C' => [14, 17, 16, 16, 16, 17, 14],
+        'D' => [30, 17, 17, 17, 17, 17, 30],
+        'E' => [31, 16, 16, 30, 16, 16, 31],
+        'F' => [31, 16, 16, 30, 16, 16, 16],
+        'G' => [14, 17, 16, 23, 17, 17, 15],
+        'H' => [17, 17, 17, 31, 17, 17, 17],
+        'I' => [31, 4, 4, 4, 4, 4, 31],
+        'J' => [7, 2, 2, 2, 18, 18, 12],
+        'K' => [17, 18, 20, 24, 20, 18, 17],
+        'L' => [16, 16, 16, 16, 16, 16, 31],
+        'M' => [17, 27, 21, 21, 17, 17, 17],
+        'N' => [17, 25, 21, 19, 17, 17, 17],
+        'O' => [14, 17, 17, 17, 17, 17, 14],
+        'P' => [30, 17, 17, 30, 16, 16, 16],
+        'Q' => [14, 17, 17, 17, 21, 18, 13],
+        'R' => [30, 17, 17, 30, 20, 18, 17],
+        'S' => [15, 16, 16, 14, 1, 1, 30],
+        'T' => [31, 4, 4, 4, 4, 4, 4],
+        'U' => [17, 17, 17, 17, 17, 17, 14],
+        'V' => [17, 17, 17, 17, 17, 10, 4],
+        'W' => [17, 17, 17, 21, 21, 21, 10],
+        'X' => [17, 17, 10, 4, 10, 17, 17],
+        'Y' => [17, 17, 10, 4, 4, 4, 4],
+        'Z' => [31, 1, 2, 4, 8, 16, 31],
+        '0' => [14, 17, 19, 21, 25, 17, 14],
+        '1' => [4, 12, 4, 4, 4, 4, 14],
+        '2' => [14, 17, 1, 2, 4, 8, 31],
+        '3' => [30, 1, 1, 14, 1, 1, 30],
+        '4' => [2, 6, 10, 18, 31, 2, 2],
+        '5' => [31, 16, 16, 30, 1, 1, 30],
+        '6' => [14, 16, 16, 30, 17, 17, 14],
+        '7' => [31, 1, 2, 4, 8, 8, 8],
+        '8' => [14, 17, 17, 14, 17, 17, 14],
+        '9' => [14, 17, 17, 15, 1, 1, 14],
+        '.' => [0, 0, 0, 0, 0, 12, 12],
+        ',' => [0, 0, 0, 0, 0, 12, 8],
+        ':' => [0, 12, 12, 0, 12, 12, 0],
+        ';' => [0, 12, 12, 0, 12, 8, 16],
+        '!' => [4, 4, 4, 4, 4, 0, 4],
+        '?' => [14, 17, 1, 2, 4, 0, 4],
+        '-' => [0, 0, 0, 31, 0, 0, 0],
+        '_' => [0, 0, 0, 0, 0, 0, 31],
+        '=' => [0, 31, 0, 31, 0, 0, 0],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        '*' => [0, 21, 14, 31, 14, 21, 0],
+        '/' => [1, 2, 2, 4, 8, 8, 16],
+        '\\' => [16, 8, 8, 4, 2, 2, 1],
+        '|' => [4, 4, 4, 4, 4, 4, 4],
+        '<' => [2, 4, 8, 16, 8, 4, 2],
+        '>' => [8, 4, 2, 1, 2, 4, 8],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
+        '[' => [14, 8, 8, 8, 8, 8, 14],
+        ']' => [14, 2, 2, 2, 2, 2, 14],
+        '{' => [3, 4, 4, 24, 4, 4, 3],
+        '}' => [24, 4, 4, 3, 4, 4, 24],
+        '\'' => [4, 4, 8, 0, 0, 0, 0],
+        '"' => [10, 10, 10, 0, 0, 0, 0],
+        '#' => [10, 31, 10, 10, 31, 10, 0],
+        '$' => [4, 15, 20, 14, 5, 30, 4],
+        '%' => [24, 25, 2, 4, 8, 19, 3],
+        '&' => [12, 18, 20, 8, 21, 18, 13],
+        '@' => [14, 17, 23, 21, 23, 16, 14],
+        '^' => [4, 10, 17, 0, 0, 0, 0],
+        '~' => [0, 0, 9, 22, 0, 0, 0],
+        '`' => [8, 4, 0, 0, 0, 0, 0],
+        ' ' => [0; 7],
+        _ => [31, 17, 17, 17, 17, 17, 31],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_limits_clear_rect_text_and_damage_without_touching_other_pixels() {
+        let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
+        canvas.clear(0x0000_0011);
+        canvas.damage = None;
+        canvas.set_clip_rect(4, 2, 3, 3);
+        canvas.fill_rect(0, 0, 12, 8, 0x0000_0033);
+        canvas.clear(0x0000_0022);
+        canvas.put_pixel(3, 2, 0x0000_0044);
+        canvas.draw_text(4, 2, "A", 0x0000_FFFF);
+        canvas.reset_clip();
+
+        for y in 0..8 {
+            for x in 0..12 {
+                let pixel = canvas.pixel(x, y).unwrap();
+                if (4..7).contains(&x) && (2..5).contains(&y) {
+                    assert!(pixel == 0x0000_0022 || pixel == 0x0000_FFFF);
+                } else {
+                    assert_eq!(pixel, 0x0000_0011);
+                }
+            }
+        }
+        assert_eq!(canvas.damage, Some((4, 2, 7, 5)));
+    }
 
     #[test]
     fn fill_rect_clips_negative_origin_and_large_extent() {
@@ -366,11 +555,44 @@ mod tests {
     #[test]
     fn text_draws_ascii_and_tracks_damage() {
         let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
-        canvas.draw_text(1, 1, "A\\nB", 0x00FF_FFFF);
+        canvas.draw_text(1, 1, "A\nB", 0x00FF_FFFF);
         assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
         let (left, top, right, bottom) = canvas.damage.unwrap();
         assert_eq!((left, top), (1, 1));
         assert!(right > left && bottom > 8);
+    }
+
+    #[test]
+    fn common_ascii_symbols_have_dedicated_glyphs() {
+        for character in "!?,;_ =+*/\\\\|<>()[ ]{}'\"#$%&@^~`".chars() {
+            if character == ' ' {
+                continue;
+            }
+            assert_ne!(
+                glyph(character),
+                [31, 17, 17, 17, 17, 17, 31],
+                "{character}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_glyph_uses_visible_replacement_box() {
+        assert_eq!(glyph('🛰'), [31, 17, 17, 17, 17, 17, 31]);
+    }
+
+    #[test]
+    fn text_renderer_preserves_case_and_renders_cyrillic_utf8() {
+        let mut lower = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        let mut upper = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        lower.draw_text(0, 0, "a", 0x00FF_FFFF);
+        upper.draw_text(0, 0, "A", 0x00FF_FFFF);
+        assert_ne!(lower.pixels, upper.pixels);
+
+        let mut russian = Canvas::new(48, 8, 48 * 8 * 4).unwrap();
+        russian.draw_text(0, 0, "Привет", 0x00FF_FFFF);
+        assert!(russian.pixels.iter().any(|pixel| *pixel != 0));
+        assert_eq!(russian.damage, Some((0, 0, 35, 7)));
     }
 
     #[test]
