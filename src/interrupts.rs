@@ -98,17 +98,31 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
-    // A corrupted GS base can retain the CpuLocal address with a small
-    // field offset. Recover only the known +4-byte skew, and only when the
-    // aligned candidate self-identifies before changing the MSR.
+    // Recover a stale GS base that points 0x44 bytes into CpuLocal.
+    // This exact skew is observed after the AP TLB-timeout/reaper path; do
+    // not trust it until the candidate's self_pointer validates in memory.
     movq %r8, %r10
     andq $63, %r10
     cmpq $4, %r10
     jne .Lshinu_try_kernel_gs\@
-    subq $4, %r8
-    movq (%r8), %rax
-    cmpq %r8, %rax
+    movq %r8, %r10
+    subq $0x44, %r10
+    movq (%r10), %rax
+    cmpq %r10, %rax
+    jne .Lshinu_try_four_byte_skew\@
+    movq %r10, %r8
+    jmp .Lshinu_install_recovered_gs\@
+
+.Lshinu_try_four_byte_skew\@:
+    // Retain the earlier, independently validated +4-byte recovery.
+    movq %r8, %r10
+    subq $4, %r10
+    movq (%r10), %rax
+    cmpq %r10, %rax
     jne .Lshinu_try_kernel_gs\@
+    movq %r10, %r8
+
+.Lshinu_install_recovered_gs\@:
     movl $0xC0000101, %ecx
     movq %r8, %rax
     movq %r8, %rdx
