@@ -121,6 +121,8 @@ static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
+static TLB_SHOOTDOWN_RELEASE_GENERATION: [AtomicU64; MAX_CPUS] =
+    [const { AtomicU64::new(0) }; MAX_CPUS];
 static NEXT_RESCHEDULE_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 static SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -353,6 +355,14 @@ pub fn handle_ipi() {
                 if !suppress_ack {
                     local.tlb_ack_generation.store(request, Ordering::Release);
                     TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+                }
+                // Keep the target CPU out of user mode until the caller has
+                // finished changing the page tables. This closes the window
+                // between acknowledging the invalidation and removing PTEs.
+                while TLB_SHOOTDOWN_RELEASE_GENERATION[index].load(Ordering::Acquire)
+                    != request
+                {
+                    core::hint::spin_loop();
                 }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
@@ -1172,8 +1182,19 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
+    // A test-injected missing acknowledgement still parks the AP after its
+    // local flush. Always release it on timeout; callers must leave mappings
+    // intact when this function reports failure.
+    TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
     report_tlb_shootdown_failure(b"ACK_TIMEOUT", index, generation, Some(local.lapic_id));
     false
+}
+
+/// Releases a CPU parked by a successful TLB shootdown rendezvous.
+pub fn release_tlb_shootdown(index: usize, generation: u64) {
+    if index < MAX_CPUS {
+        TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
+    }
 }
 
 /// Requests independent AP timer calibration while APs remain outside scheduling.
