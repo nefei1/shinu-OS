@@ -705,31 +705,34 @@ fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
 }
 
 pub(crate) fn cleanup_process(owner: ProcessId) {
-    let _ = with_display(|display| {
-        let mut matched = 0u64;
-        for entry in &display.surfaces {
-            if entry.active && entry.owner == Some(owner) {
-                matched += 1;
-            }
-        }
-        crate::serial_write_raw(b"SHINU_DISPLAY_CLEANUP pid=");
-        crate::serial_write_u64_raw(owner.as_raw());
-        crate::serial_write_raw(b" matched=");
-        crate::serial_write_u64_raw(matched);
-        crate::serial_write_raw(b"\\r\\n");
-        cleanup_process_from(display, owner);
-        let mut remaining = 0u64;
-        for entry in &display.surfaces {
-            if entry.active && entry.owner == Some(owner) {
-                remaining += 1;
-            }
-        }
-        crate::serial_write_raw(b"SHINU_DISPLAY_CLEANUP_DONE pid=");
-        crate::serial_write_u64_raw(owner.as_raw());
-        crate::serial_write_raw(b" remaining=");
-        crate::serial_write_u64_raw(remaining);
-        crate::serial_write_raw(b"\\r\\n");
-    });
+    #[cfg(target_os = "none")]
+    {
+        let _ = with_display(|display| {
+            let matched = display
+                .surfaces
+                .iter()
+                .filter(|entry| entry.active && entry.owner == Some(owner))
+                .count() as u64;
+            crate::serial_write_raw(b"SHINU_DISPLAY_CLEANUP pid=");
+            crate::serial_write_u64_raw(owner.as_raw());
+            crate::serial_write_raw(b" matched=");
+            crate::serial_write_u64_raw(matched);
+            crate::serial_write_raw(b"\\r\\n");
+            cleanup_process_from(display, owner);
+            let remaining = display
+                .surfaces
+                .iter()
+                .filter(|entry| entry.active && entry.owner == Some(owner))
+                .count() as u64;
+            crate::serial_write_raw(b"SHINU_DISPLAY_CLEANUP_DONE pid=");
+            crate::serial_write_u64_raw(owner.as_raw());
+            crate::serial_write_raw(b" remaining=");
+            crate::serial_write_u64_raw(remaining);
+            crate::serial_write_raw(b"\\r\\n");
+        });
+    }
+    #[cfg(not(target_os = "none"))]
+    let _ = with_display(|display| cleanup_process_from(display, owner));
 }
 
 #[cfg(test)]
