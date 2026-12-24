@@ -294,9 +294,7 @@ pub(crate) fn debug_gs_anchor() -> (usize, usize) {
     let start = CPU_LOCALS.0.get() as usize;
     let length = size_of::<CpuLocal>() * MAX_CPUS;
     let end = start.saturating_add(length);
-    let valid = pointer >= start
-        && pointer < end
-        && (pointer - start) % size_of::<CpuLocal>() == 0;
+    let valid = pointer >= start && pointer < end && (pointer - start) % size_of::<CpuLocal>() == 0;
     let first_word = if valid {
         unsafe { (pointer as *const usize).read_volatile() }
     } else {
