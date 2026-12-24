@@ -108,6 +108,7 @@ global_asm!(
     movq %r8, %r10
     subq $0x44, %r10
     movq (%r10), %rax
+    movq %rax, %r14
     cmpq %r10, %rax
     jne .Lshinu_try_four_byte_skew\@
     movq %r10, %r8
@@ -118,6 +119,7 @@ global_asm!(
     movq %r8, %r10
     subq $4, %r10
     movq (%r10), %rax
+    movq %rax, %r12
     cmpq %r10, %rax
     jne .Lshinu_try_kernel_gs\@
     movq %r10, %r8
@@ -164,6 +166,10 @@ global_asm!(
     shinu_write_hex64 %r13
     shinu_write_text .Lshinu_gs_self_msg\@
     shinu_write_hex64 %r15
+    shinu_write_text .Lshinu_gs_candidate44_msg\@
+    shinu_write_hex64 %r14
+    shinu_write_text .Lshinu_gs_candidate04_msg\@
+    shinu_write_hex64 %r12
     shinu_write_text .Lshinu_gs_newline\@
     cli
 .Lshinu_gs_fatal_loop\@:
@@ -175,6 +181,10 @@ global_asm!(
     .asciz " KGS="
 .Lshinu_gs_self_msg\@:
     .asciz " SELF="
+.Lshinu_gs_candidate44_msg\@:
+    .asciz " C44="
+.Lshinu_gs_candidate04_msg\@:
+    .asciz " C04="
 .Lshinu_gs_newline\@:
     .asciz "\r\n"
 
