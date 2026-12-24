@@ -155,7 +155,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod spinlock_tests {
     use super::spinlock::SpinLock;
