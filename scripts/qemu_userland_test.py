@@ -65,6 +65,13 @@ def wait_for_any_log(path: Path, markers: tuple[str, ...], timeout: float) -> st
     raise TimeoutError(f"serial log did not contain any of {markers!r}; last output:\n{last}")
 
 
+def wait_for_new_occurrence(
+    path: Path, marker: str, previous_count: int, timeout: float
+) -> str:
+    """Wait until marker appears at least once after the supplied baseline."""
+    return wait_for_occurrences(path, marker, previous_count + 1, timeout)
+
+
 def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) -> str:
     deadline = time.monotonic() + timeout
     last = ""
@@ -830,9 +837,18 @@ def main() -> int:
         )
         wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
+        tty_reader_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
         type_text(stream, "test pipe-stdin-line | test pipe-copy")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_PIPELINE_STDIN_READY",), args.timeout)
+        # The shell announces the pipeline before the first stage has
+        # necessarily acquired the canonical TTY reader. Input published
+        # before ReaderGuard acquisition is intentionally rejected.
+        wait_for_new_occurrence(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count, args.timeout
+        )
         tty_enter_count = args.log.read_text(errors="replace").count(
             "SHINU_TTY_ENTER_EVENT_RECEIVED"
         )
