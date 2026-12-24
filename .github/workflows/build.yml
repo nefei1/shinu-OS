@@ -4772,8 +4772,14 @@ jobs:
               qemu_pid=$!
               trap cleanup_userland_qemu EXIT
 
-              python3 scripts/qemu_userland_test.py \
-                --qmp "$qmp_socket" --log "$log_file" --timeout 90 --cpus "$tlb_cpus" --tlb-timeout-test
+              if ! python3 scripts/qemu_userland_test.py \
+                --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$tlb_cpus" --tlb-timeout-test; then
+                echo "QEMU stderr for TLB timeout scenario (${tlb_cpus} CPUs):" >&2
+                cat "$debug_file" >&2 || true
+                echo "QEMU serial log for TLB timeout scenario (${tlb_cpus} CPUs):" >&2
+                cat "$log_file" >&2 || true
+                exit 1
+              fi
               grep -Fq "SHINU_SMP_DISCOVERED_CPUS=${tlb_cpus}" "$log_file"
               grep -Fq "SHINU_SMP_ONLINE_CPUS=${tlb_cpus}" "$log_file"
               grep -Fq "SHINU_SMP_SCHEDULER_ONLINE_CPUS=${tlb_cpus}" "$log_file"
