@@ -362,6 +362,11 @@ pub fn handle_ipi() {
                 while TLB_SHOOTDOWN_RELEASE_GENERATION[index].load(Ordering::Acquire) != request {
                     core::hint::spin_loop();
                 }
+                // A failed shootdown makes this CPU permanently unsafe to
+                // schedule: it may still hold translations for live mappings.
+                if local.state() != CpuState::Online {
+                    offline_halt();
+                }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
             #[cfg(feature = "smp-test-hooks")]
@@ -1180,9 +1185,10 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
-    // A test-injected missing acknowledgement still parks the AP after its
-    // local flush. Always release it on timeout; callers must leave mappings
-    // intact when this function reports failure.
+    // A CPU that did not acknowledge a shootdown cannot safely resume:
+    // it may retain stale translations. Mark it failed before releasing the
+    // rendezvous; the IPI handler will halt it instead of returning to user.
+    fail_cpu(index);
     TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
     report_tlb_shootdown_failure(b"ACK_TIMEOUT", index, generation, Some(local.lapic_id));
     false
