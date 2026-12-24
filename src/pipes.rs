@@ -3,7 +3,9 @@ use crate::pipe_abi::{
     EndpointDirection, MAX_PIPES, PIPE_CAPACITY, PipeBuffer, PipeError, PipeIdentity,
     PipeLifecycle, PipeSlotState,
 };
-use core::{arch::asm, cell::UnsafeCell};
+use core::arch::asm;
+
+use crate::spinlock::SpinLock;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PipeIoError {
@@ -30,22 +32,24 @@ impl PipeObject {
         }
     }
 }
-struct PipeTable(UnsafeCell<[PipeObject; MAX_PIPES]>);
-// SAFETY: all access is serialized by local interrupt masking on this single-CPU kernel.
-unsafe impl Sync for PipeTable {}
-static PIPES: PipeTable = PipeTable(UnsafeCell::new([
+// Cross-CPU exclusion protects the non-atomic ring-buffer indices. Local
+// interrupt masking below also prevents same-CPU interrupt re-entry.
+static PIPES: SpinLock<[PipeObject; MAX_PIPES]> = SpinLock::new([
     PipeObject::new(),
     PipeObject::new(),
     PipeObject::new(),
     PipeObject::new(),
-]));
+]);
 
 fn with_interrupts_disabled<R>(operation: impl FnOnce(&mut [PipeObject; MAX_PIPES]) -> R) -> R {
     let restore = !crate::scheduler::interrupts_are_disabled_for_pipe();
     unsafe {
         asm!("cli", options(nostack));
     }
-    let result = operation(unsafe { &mut *PIPES.0.get() });
+    let result = {
+        let mut pipes = PIPES.lock();
+        operation(&mut pipes)
+    };
     if restore {
         unsafe {
             asm!("sti", options(nostack));
