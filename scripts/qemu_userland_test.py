@@ -743,6 +743,17 @@ def main() -> int:
             stream, exit_visible_path, width - 16, height - 16,
             (255, 255, 0), min(args.timeout, 5.0),
         )
+        # The normal-exit child remains alive until the host confirms scanout.
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_RELEASE_SENT",), args.timeout)
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
         exit_restored_path = args.log.parent / "display-exit-restored.ppm"
         wait_for_screen_pixel(
