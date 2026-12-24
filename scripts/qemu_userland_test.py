@@ -747,6 +747,11 @@ def main() -> int:
         wait_for_occurrences(
             args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
         )
+        # Save the baseline before releasing the yellow child; the next read
+        # marker belongs to the post-cleanup console acknowledgement.
+        exit_restore_reader_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
         tty_enter_count = args.log.read_text(errors="replace").count(
             "SHINU_TTY_ENTER_EVENT_RECEIVED"
         )
@@ -754,11 +759,6 @@ def main() -> int:
             stream, args.log, tty_enter_count + 1, args.timeout
         )
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_RELEASE_SENT",), args.timeout)
-        # Capture before the parent starts its restored-scanout acknowledgement
-        # read, so an already-emitted reader-ready marker cannot be missed.
-        tty_reader_ready_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_READER_READY"
-        )
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
         exit_restored_path = args.log.parent / "display-exit-restored.ppm"
         wait_for_screen_pixel(
@@ -768,7 +768,7 @@ def main() -> int:
         # The parent must not spawn the magenta fault surface until this
         # restored-console scanout has been observed by QMP.
         wait_for_occurrences(
-            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+            args.log, "SHINU_TTY_READER_READY", exit_restore_reader_count + 1, args.timeout
         )
         tty_enter_count = args.log.read_text(errors="replace").count(
             "SHINU_TTY_ENTER_EVENT_RECEIVED"
