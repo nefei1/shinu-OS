@@ -1755,7 +1755,12 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
                 let _ = runtime::write_all(STDOUT, b"\n");
             }
         } else if argument_equals(arguments[0], b"exit") {
-            return 0;
+            if count != 1 {
+                write_error(b"Usage: exit\n");
+                command_status = -22;
+            } else {
+                return 0;
+            }
         } else if argument_equals(arguments[0], b"desktop") {
             command_status = execute_desktop(count);
         } else if argument_equals(arguments[0], b"reboot") {
