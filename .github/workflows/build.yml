@@ -2475,6 +2475,10 @@ jobs:
               entries(2); entries(backup); write(disk,1,header(1,N-1,2)); write(disk,N-1,header(N-1,1,backup)); sentinels(disk)
           PY
 
+      - name: Build Ring-3 TLB timeout test image
+        if: ${{ needs.changes.outputs.diagnostic_target == 'full' || needs.changes.outputs.diagnostic_target == 'ring3' }}
+        run: make smp-timeout-test-image
+
       - name: Upload QEMU test fixtures
         uses: actions/upload-artifact@v4
         with:
