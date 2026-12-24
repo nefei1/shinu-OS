@@ -565,8 +565,14 @@ mod tests {
     #[test]
     fn common_ascii_symbols_have_dedicated_glyphs() {
         for character in "!?,;_ =+*/\\\\|<>()[ ]{}'\"#$%&@^~`".chars() {
-            if character == ' ' { continue; }
-            assert_ne!(glyph(character), [31, 17, 17, 17, 17, 17, 31], "{character}");
+            if character == ' ' {
+                continue;
+            }
+            assert_ne!(
+                glyph(character),
+                [31, 17, 17, 17, 17, 17, 31],
+                "{character}"
+            );
         }
     }
 
