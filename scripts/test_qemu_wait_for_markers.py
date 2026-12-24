@@ -11,7 +11,9 @@ from qemu_wait_for_markers import run_until_markers
 from qemu_userland_test import (
     normalize_qmp_key,
     read_qmp_greeting,
+    required_userland_markers,
     wait_for_any_log,
+    wait_for_new_occurrence,
 )
 
 
@@ -35,6 +37,25 @@ class QemuLogWaitTests(unittest.TestCase):
             path.write_text("serial output without either marker")
             with self.assertRaisesRegex(TimeoutError, "did not contain any"):
                 wait_for_any_log(path, ("POSITION=", "POSITION_NOT_FOUND"), 0.01)
+
+    def test_wait_for_new_occurrence_waits_beyond_the_baseline_count(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial.log"
+            path.write_text("TTY_READER_READY\\n")
+            with self.assertRaisesRegex(TimeoutError, "expected 2"):
+                wait_for_new_occurrence(path, "TTY_READER_READY", 1, 0.01)
+
+            path.write_text("TTY_READER_READY\\nTTY_READER_READY\\n")
+            result = wait_for_new_occurrence(path, "TTY_READER_READY", 1, 0.1)
+            self.assertEqual(result.count("TTY_READER_READY"), 2)
+
+    def test_tlb_timeout_markers_do_not_require_interleavable_ipc_marker(self) -> None:
+        normal = required_userland_markers(cpus=2, tlb_timeout_test=False)
+        tlb_timeout = required_userland_markers(cpus=2, tlb_timeout_test=True)
+
+        self.assertIn("SHINU_IPC_SELFTEST_OK", normal)
+        self.assertIn("SHINU_IPC_SELFTEST_OK", tlb_timeout)
+        self.assertIn("SHINU_SHM_SELFTEST_OK", tlb_timeout)
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
