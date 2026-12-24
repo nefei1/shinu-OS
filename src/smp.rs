@@ -288,6 +288,46 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
+/// Repairs a damaged GS anchor using the local APIC identity rather than
+/// trusting the possibly-corrupted GS_BASE or self_pointer field.
+///
+/// This entry is called from the interrupt stub only after its bounded
+/// self-pointer scan failed. It deliberately avoids current_cpu(), which
+/// depends on the GS anchor being valid in the first place.
+#[unsafe(no_mangle)]
+pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
+    let Some(lapic_id) = apic::local_apic_id() else {
+        return 0;
+    };
+    let count = CPU_COUNT.load(Ordering::Acquire).min(MAX_CPUS);
+    let mut matched = None;
+    for index in 0..count {
+        let local = unsafe { &*local_ptr(index) };
+        if local.lapic_id == lapic_id as u32
+            && local.logical_id == index as u32
+            && local.state() != CpuState::Empty
+        {
+            if matched.is_some() {
+                return 0;
+            }
+            matched = Some(index);
+        }
+    }
+    let Some(index) = matched else {
+        return 0;
+    };
+
+    let pointer = local_ptr(index);
+    let address = pointer as usize;
+    // The APIC identity and logical index validate the record independently
+    // of self_pointer; restore that one anchor word before publishing GS_BASE.
+    unsafe {
+        ptr::addr_of_mut!((*pointer).self_pointer).write(address);
+    }
+    write_msr(IA32_GS_BASE, address as u64);
+    address as u64
+}
+
 /// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
 /// The pointer is dereferenced only after proving it identifies an array slot.
 #[cfg(feature = "smp-test-hooks")]
