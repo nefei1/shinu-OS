@@ -1772,6 +1772,12 @@ fn tlb_ack_timeout_child(parent_pid: u64) -> i64 {
     if shinu_userland::ipc_send(parent_pid, &response) != 16 { return 250; }
     loop {
         black_box(unsafe { core::ptr::read_volatile(base as *const u8) });
+        let mut command = [0u8; 8];
+        if shinu_userland::ipc_receive(&mut command, None, 1) == 4
+            && &command[..4] == b"exit"
+        {
+            return -15;
+        }
         core::hint::spin_loop();
     }
 }
@@ -1811,6 +1817,9 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     if child_base == 0 || child_cpu == parent_cpu as u64 { return 257; }
     if raw_syscall(35, 1, 0) != 0 { return 258; }
     if shinu_userland::shm_revoke(handle as u64) != -5 { return 259; }
+    // A failed shootdown leaves the mapping intact and quarantined. Ask the
+    // remote owner to stop touching it before checking allocator isolation.
+    if shinu_userland::ipc_send(child_pid as u64, b"exit") != 4 { return 263; }
     let mut child_status = 0i64;
     if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -125 {
         return 260;
