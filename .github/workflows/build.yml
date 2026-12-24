@@ -6,8 +6,9 @@ on:
     branches:
       - '**'
   pull_request:
-    # Validate completed PR revisions on open and every subsequent update.
-    types: [opened, reopened, ready_for_review, synchronize]
+    # Push events validate every subsequent commit; PR events are only needed
+    # when the PR first becomes eligible for CI.
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       diagnostic_target:
