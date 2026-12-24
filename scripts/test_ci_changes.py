@@ -22,7 +22,7 @@ class CiChangeClassificationTests(unittest.TestCase):
         self.assertFalse(result["ci_image"])
 
     def test_whitespace_only_change_set_fails_safe_to_full_verification(self) -> None:
-        result = classify(["", "  ", "\\n"])
+        result = classify(["", "  ", "\\t"])
         self.assertTrue(
             all(
                 result[name]
