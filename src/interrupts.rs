@@ -98,6 +98,27 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
+    // A corrupted GS base can retain the CpuLocal address with a small
+    // field offset. Recover only the known +4-byte skew, and only when the
+    // aligned candidate self-identifies before changing the MSR.
+    movq %r8, %r10
+    andq $63, %r10
+    cmpq $4, %r10
+    jne .Lshinu_try_kernel_gs\@
+    subq $4, %r8
+    movq (%r8), %rax
+    cmpq %r8, %rax
+    jne .Lshinu_try_kernel_gs\@
+    movl $0xC0000101, %ecx
+    movq %r8, %rax
+    movq %r8, %rdx
+    shrq $32, %rdx
+    wrmsr
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    je .Lshinu_kernel_gs_done\@
+
 .Lshinu_try_kernel_gs\@:
     movl $0xC0000102, %ecx
     rdmsr
