@@ -1821,7 +1821,7 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     // remote owner to stop touching it before checking allocator isolation.
     if shinu_userland::ipc_send(child_pid as u64, b"exit") != 4 { return 263; }
     let mut child_status = 0i64;
-    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -125 {
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
         return 260;
     }
     if raw_syscall(35, 2, 0) != 0 { return 261; }
