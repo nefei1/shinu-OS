@@ -735,25 +735,25 @@ fn commit_mbr<B: BlockDevice>(
     sector[offset + 8..offset + 12].copy_from_slice(&(plan.start_lba as u32).to_le_bytes());
     sector[offset + 12..offset + 16].copy_from_slice(&(plan.sector_count as u32).to_le_bytes());
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write_raw(b"SHINU_PROVISION_MBR_WRITE_BEGIN\\r\\n");
+    crate::serial_write_raw(b"SHINU_PROVISION_MBR_WRITE_BEGIN\r\n");
     device
         .write_sectors(0, &sector)
         .map_err(ProvisionError::Block)?;
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write_raw(b"SHINU_PROVISION_MBR_WRITE_OK\\r\\n");
+    crate::serial_write_raw(b"SHINU_PROVISION_MBR_WRITE_OK\r\n");
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write_raw(b"SHINU_PROVISION_MBR_FLUSH_BEGIN\\r\\n");
+    crate::serial_write_raw(b"SHINU_PROVISION_MBR_FLUSH_BEGIN\r\n");
     flush_if_supported(device)?;
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write_raw(b"SHINU_PROVISION_MBR_FLUSH_OK\\r\\n");
+    crate::serial_write_raw(b"SHINU_PROVISION_MBR_FLUSH_OK\r\n");
     let mut readback = [0u8; SECTOR_SIZE];
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write_raw(b"SHINU_PROVISION_MBR_READ_BEGIN\\r\\n");
+    crate::serial_write_raw(b"SHINU_PROVISION_MBR_READ_BEGIN\r\n");
     device
         .read_sectors(0, &mut readback)
         .map_err(ProvisionError::Block)?;
     #[cfg(feature = "smp-test-hooks")]
-    crate::serial_write_raw(b"SHINU_PROVISION_MBR_READ_OK\\r\\n");
+    crate::serial_write_raw(b"SHINU_PROVISION_MBR_READ_OK\r\n");
     if readback != sector
         || readback[MBR_SIGNATURE_OFFSET] != 0x55
         || readback[MBR_SIGNATURE_OFFSET + 1] != 0xAA
