@@ -137,6 +137,19 @@ global_asm!(
     je .Lshinu_kernel_gs_done\@
 
 .Lshinu_try_kernel_gs\@:
+    // The GS anchor can be damaged independently of the task's user GS.
+    // Recover it from the local APIC identity without dereferencing GS.
+    movq %rsp, %rbx
+    andq $-16, %rsp
+    call shinu_recover_kernel_gs
+    movq %rbx, %rsp
+    testq %rax, %rax
+    jz .Lshinu_try_kernel_gs_msr\@
+    movq %gs:0, %r15
+    cmpq %rax, %r15
+    je .Lshinu_kernel_gs_done\@
+
+.Lshinu_try_kernel_gs_msr\@:
     movl $0xC0000102, %ecx
     rdmsr
     movl %eax, %r8d
@@ -167,8 +180,6 @@ global_asm!(
     shinu_write_hex64 %r13
     shinu_write_text .Lshinu_gs_self_msg\@
     shinu_write_hex64 %r15
-    shinu_write_text .Lshinu_gs_candidate_msg\@
-    shinu_write_hex64 %r14
     shinu_write_text .Lshinu_gs_newline\@
     cli
 .Lshinu_gs_fatal_loop\@:
@@ -180,8 +191,6 @@ global_asm!(
     .asciz " KGS="
 .Lshinu_gs_self_msg\@:
     .asciz " SELF="
-.Lshinu_gs_candidate_msg\@:
-    .asciz " CAND="
 .Lshinu_gs_newline\@:
     .asciz "\r\n"
 
