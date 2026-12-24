@@ -1812,7 +1812,7 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     if raw_syscall(35, 1, 0) != 0 { return 258; }
     if shinu_userland::shm_revoke(handle as u64) != -5 { return 259; }
     let mut child_status = 0i64;
-    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -15 {
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -125 {
         return 260;
     }
     if raw_syscall(35, 2, 0) != 0 { return 261; }
