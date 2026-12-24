@@ -249,7 +249,8 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_SLEEP => {
             interrupts::enable();
-            let result = scheduler::sleep_millis(first_argument).map_or_else(map_sleep_error, |_| 0);
+            let result =
+                scheduler::sleep_millis(first_argument).map_or_else(map_sleep_error, |_| 0);
             unsafe {
                 frame.add(14).write_volatile(result);
             }
@@ -634,16 +635,13 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_PROCESS_TAKE_SIGNAL => {
-            let result = scheduler::take_pending_sigint().map_or_else(
-                map_wait_error,
-                |pending| {
-                    if pending {
-                        crate::process_abi::PROCESS_SIGNAL_SIGINT
-                    } else {
-                        0
-                    }
-                },
-            );
+            let result = scheduler::take_pending_sigint().map_or_else(map_wait_error, |pending| {
+                if pending {
+                    crate::process_abi::PROCESS_SIGNAL_SIGINT
+                } else {
+                    0
+                }
+            });
             unsafe {
                 frame.add(14).write_volatile(result);
             }

@@ -174,11 +174,7 @@ impl ProcessId {
 struct UserPage(NonNull<u8>);
 
 /// Grows page-owner bookkeeping only as backing pages are requested.
-fn ensure_owner_slots<T>(
-    owners: &mut Vec<Option<T>>,
-    required_len: usize,
-    maximum: usize,
-) -> bool {
+fn ensure_owner_slots<T>(owners: &mut Vec<Option<T>>, required_len: usize, maximum: usize) -> bool {
     if required_len > maximum || owners.len() > maximum {
         return false;
     }
@@ -234,7 +230,6 @@ mod page_owner_metadata_tests {
         assert!(owners[1..].iter().all(Option::is_none));
     }
 }
-
 
 struct UserFile {
     file: vfs::File,
@@ -1231,13 +1226,7 @@ fn trace_wait_child_failure(
 }
 
 #[cfg(not(feature = "smp-test-hooks"))]
-fn trace_wait_child_failure(
-    _: &[u8],
-    _: u64,
-    _: usize,
-    _: Option<usize>,
-    _: &SchedulerState,
-) {}
+fn trace_wait_child_failure(_: &[u8], _: u64, _: usize, _: Option<usize>, _: &SchedulerState) {}
 
 fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
     let process_id = state.tasks[slot].process_id;
@@ -1406,7 +1395,7 @@ fn release_user_resources(state: &mut SchedulerState, slot: usize) -> bool {
         task.parent = None;
         task.stdin_at_eof = false;
         task.termination_requested = false;
-    task.pending_sigint = false;
+        task.pending_sigint = false;
         task.completion_consumed = true;
         task.terminated_cleanup_done = true;
         task.exit_code = None;
@@ -1519,17 +1508,18 @@ pub fn reap_terminated_tasks() {
     // in flight.
     let display_owner = state.display_service_owner;
     if display_owner != 0 {
-        let session_quiescent = state
-            .tasks
-            .iter()
-            .take(state.task_count)
-            .enumerate()
-            .all(|(slot, task)| {
-                task.session_id != display_owner
-                    || (task.state == TaskState::Terminated
-                        && !state.current_tasks.contains(&slot)
-                        && !crate::smp::cpu_failed(task.owner_cpu))
-            });
+        let session_quiescent =
+            state
+                .tasks
+                .iter()
+                .take(state.task_count)
+                .enumerate()
+                .all(|(slot, task)| {
+                    task.session_id != display_owner
+                        || (task.state == TaskState::Terminated
+                            && !state.current_tasks.contains(&slot)
+                            && !crate::smp::cpu_failed(task.owner_cpu))
+                });
         if session_quiescent {
             state.display_service_owner = 0;
         }
@@ -1993,7 +1983,10 @@ pub fn sleep_ticks(ticks: u64) -> Result<(), SleepError> {
             let state = unsafe { &*SCHEDULER.0.get() };
             let is_running = state.current_tasks[current_cpu_index()] == current
                 && state.tasks[current].state == TaskState::Running;
-            (is_running, is_running && state.tasks[current].pending_sigint)
+            (
+                is_running,
+                is_running && state.tasks[current].pending_sigint,
+            )
         };
 
         if interrupted {
@@ -2451,9 +2444,8 @@ pub fn wait_for_pipe(
             crate::halt();
         }
         let state = unsafe { &mut *SCHEDULER.0.get() };
-        let current_is_running =
-            state.current_tasks[current_cpu_index()] == current
-                && state.tasks[current].state == TaskState::Running;
+        let current_is_running = state.current_tasks[current_cpu_index()] == current
+            && state.tasks[current].state == TaskState::Running;
         if current_is_running && ready(identity, required) {
             state.tasks[current].state = TaskState::Running;
             if restore_interrupts {
@@ -2580,7 +2572,13 @@ pub fn diagnostic_state_for_test() -> (bool, bool, usize, usize, bool) {
         .iter()
         .take(state.task_count.min(MAX_TASKS))
         .all(task_stack_guard_intact);
-    (state.initialized, state.active, state.task_count, current, guards_intact)
+    (
+        state.initialized,
+        state.active,
+        state.task_count,
+        current,
+        guards_intact,
+    )
 }
 
 /// Returns the kernel page-table root captured before scheduler startup.
@@ -2816,7 +2814,7 @@ fn enqueue_user_task(
                                     task.process_id = process_id.map_or(0, ProcessId::as_raw);
                                     task.stdin_at_eof = stdio.stdin_at_eof;
                                     task.termination_requested = false;
-    task.pending_sigint = false;
+                                    task.pending_sigint = false;
                                     // Even a kernel-launched top-level process may
                                     // terminate before its TaskId waiter is registered.
                                     // Preserve every completion until wait consumes it
@@ -2959,8 +2957,7 @@ pub fn spawn_user(program: &[u8]) -> Result<TaskId, SchedulerError> {
     user_pages[0] = Some(code_page);
     for stack_index in 0..USER_STACK_PAGES {
         let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
-        let stack_virtual = USER_STACK_BASE
-            + (stack_index as u64) * memory::PAGE_SIZE as u64;
+        let stack_virtual = USER_STACK_BASE + (stack_index as u64) * memory::PAGE_SIZE as u64;
         let stack_physical = stack_page
             .physical_address()
             .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
@@ -3483,8 +3480,7 @@ fn spawn_elf_with_parent(
     // page-table path, independent of the maximum ELF load-segment footprint.
     for stack_index in 0..USER_STACK_PAGES {
         let stack_page = UserPage::allocate().ok_or(SchedulerError::OutOfMemory)?;
-        let stack_virtual = USER_STACK_BASE
-            + (stack_index as u64) * memory::PAGE_SIZE as u64;
+        let stack_virtual = USER_STACK_BASE + (stack_index as u64) * memory::PAGE_SIZE as u64;
         let stack_physical = stack_page
             .physical_address()
             .ok_or(SchedulerError::AddressSpaceCreationFailed)?;
@@ -4785,15 +4781,16 @@ pub fn map_user_memory(byte_length: usize, flags: u64) -> Result<u64, UserMappin
         .iter()
         .position(|descriptor| descriptor.state == MappingState::Free)
         .ok_or(UserMappingError::OutOfMemory)?;
-    let owner_start = user_mapping_abi::find_owner_range(
-        &task.user_mapping_page_owners,
-        page_count,
-    )
-    .or_else(|| {
-        let end = task.user_mapping_page_owners.len().checked_add(page_count)?;
-        (end <= MAX_USER_MAPPING_PAGES).then_some(task.user_mapping_page_owners.len())
-    })
-    .ok_or(UserMappingError::OutOfMemory)?;
+    let owner_start =
+        user_mapping_abi::find_owner_range(&task.user_mapping_page_owners, page_count)
+            .or_else(|| {
+                let end = task
+                    .user_mapping_page_owners
+                    .len()
+                    .checked_add(page_count)?;
+                (end <= MAX_USER_MAPPING_PAGES).then_some(task.user_mapping_page_owners.len())
+            })
+            .ok_or(UserMappingError::OutOfMemory)?;
     let owner_end = owner_start
         .checked_add(page_count)
         .ok_or(UserMappingError::OutOfMemory)?;
@@ -6358,7 +6355,11 @@ pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitErro
                         match child.exit_code {
                             None => Err(WaitError::MissingExitCode),
                             Some(exit_code) => {
-                                trace_resource_release(b"wait-child-terminated", process_id.as_raw(), slot);
+                                trace_resource_release(
+                                    b"wait-child-terminated",
+                                    process_id.as_raw(),
+                                    slot,
+                                );
                                 let owner_cpu = child.owner_cpu;
                                 if crate::smp::cpu_failed(owner_cpu)
                                     || state.current_tasks.contains(&slot)
@@ -6366,9 +6367,17 @@ pub fn try_wait_for_child(process_id: ProcessId) -> Result<Option<i64>, WaitErro
                                     state.tasks[slot].completion_consumed = true;
                                     REAP_PENDING.store(true, Ordering::Release);
                                 } else {
-                                    trace_resource_release(b"wait-before-release", process_id.as_raw(), slot);
+                                    trace_resource_release(
+                                        b"wait-before-release",
+                                        process_id.as_raw(),
+                                        slot,
+                                    );
                                     let _ = release_user_resources(state, slot);
-                                    trace_resource_release(b"wait-after-release", process_id.as_raw(), slot);
+                                    trace_resource_release(
+                                        b"wait-after-release",
+                                        process_id.as_raw(),
+                                        slot,
+                                    );
                                 }
                                 Ok(Some(exit_code))
                             }
@@ -6749,7 +6758,10 @@ pub fn take_pending_sigint() -> Result<bool, WaitError> {
     let result = {
         let state = unsafe { &mut *SCHEDULER.0.get() };
         let slot = state.current_tasks[cpu];
-        if slot >= state.task_count || !state.tasks[slot].user_mode || state.tasks[slot].process_id == 0 {
+        if slot >= state.task_count
+            || !state.tasks[slot].user_mode
+            || state.tasks[slot].process_id == 0
+        {
             Err(WaitError::NotUserTask)
         } else {
             let pending = state.tasks[slot].pending_sigint;

@@ -641,7 +641,6 @@ pub fn region_count() -> usize {
     REGION_COUNT.load(Ordering::Acquire)
 }
 
-
 #[cfg(test)]
 mod free_page_list_tests {
     use super::*;
@@ -665,10 +664,9 @@ mod free_page_list_tests {
         let mut recent = null_mut();
 
         for index in 0..COUNT {
-            let fast_path = unsafe {
-                insert_free_page(&mut head, &mut recent, &mut storage[index].node)
-            }
-            .expect("unique frame insertion must succeed");
+            let fast_path =
+                unsafe { insert_free_page(&mut head, &mut recent, &mut storage[index].node) }
+                    .expect("unique frame insertion must succeed");
             assert_eq!(fast_path, index != 0);
         }
 
@@ -687,10 +685,8 @@ mod free_page_list_tests {
         let mut recent = null_mut();
 
         for index in [2usize, 0, 1, 3] {
-            unsafe {
-                insert_free_page(&mut head, &mut recent, &mut storage[index].node)
-            }
-            .expect("unique frame insertion must succeed");
+            unsafe { insert_free_page(&mut head, &mut recent, &mut storage[index].node) }
+                .expect("unique frame insertion must succeed");
         }
 
         let mut current = head;
@@ -700,9 +696,7 @@ mod free_page_list_tests {
         }
         assert!(current.is_null());
 
-        let duplicate = unsafe {
-            insert_free_page(&mut head, &mut recent, &mut storage[1].node)
-        };
+        let duplicate = unsafe { insert_free_page(&mut head, &mut recent, &mut storage[1].node) };
         assert_eq!(duplicate, Err(PageFreeError::AlreadyFree));
     }
 }

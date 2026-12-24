@@ -661,9 +661,7 @@ impl DmaRegion {
         let release_pages = || {
             for index in 0..page_count {
                 let page = unsafe {
-                    NonNull::new_unchecked(
-                        pointer.as_ptr().add(index * memory::PAGE_SIZE as usize),
-                    )
+                    NonNull::new_unchecked(pointer.as_ptr().add(index * memory::PAGE_SIZE as usize))
                 };
                 let _ = unsafe { memory::free_page(page) };
             }
@@ -675,8 +673,7 @@ impl DmaRegion {
             release_pages();
             return Err(VirtioBlockError::DmaUnavailable);
         };
-        let Some(expected_physical_address) =
-            virtual_address.checked_sub(memory::hhdm_offset())
+        let Some(expected_physical_address) = virtual_address.checked_sub(memory::hhdm_offset())
         else {
             release_pages();
             return Err(VirtioBlockError::DmaUnavailable);
@@ -710,7 +707,11 @@ impl DmaRegion {
                 contiguous = false;
                 break;
             };
-            if crate::paging::current_translation(page_virtual).ok().flatten() != Some(expected) {
+            if crate::paging::current_translation(page_virtual)
+                .ok()
+                .flatten()
+                != Some(expected)
+            {
                 contiguous = false;
                 break;
             }
