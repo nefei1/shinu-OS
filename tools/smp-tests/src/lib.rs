@@ -5,6 +5,7 @@ mod smp_validation;
 mod tests {
     use super::smp_validation::{
         CpuIdentity, CpuState, MAX_CPUS, SmpError, is_valid_transition, madt_processor_matches,
+        should_send_reschedule_ipi,
         validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
     };
 
@@ -122,6 +123,17 @@ mod tests {
         assert!(!madt_processor_matches(5, 9, 6, 9, 1));
         assert!(!madt_processor_matches(5, 9, 5, 10, 1));
         assert!(!madt_processor_matches(5, 9, 5, 9, 0));
+    }
+
+    #[test]
+    fn local_reschedule_uses_pending_flag_without_self_ipi() {
+        assert!(!should_send_reschedule_ipi(Some(1), 1));
+    }
+
+    #[test]
+    fn remote_reschedule_requires_ipi_delivery() {
+        assert!(should_send_reschedule_ipi(Some(0), 1));
+        assert!(should_send_reschedule_ipi(None, 1));
     }
 
     #[test]
