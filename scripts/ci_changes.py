@@ -48,6 +48,12 @@ def classify(
     result = {name: False for name in CHECKS}
     result["ci_image"] = False
 
+    # An empty diff is not evidence that a pull request has no code changes:
+    # shallow/missing comparison history or an unavailable base revision can
+    # otherwise silently skip the entire verification matrix.
+    if not any(path.strip() for path in paths):
+        force_all = True
+
     if force_all:
         result.update(all_checks())
     else:
