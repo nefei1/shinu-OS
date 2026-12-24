@@ -1,5 +1,7 @@
 #[path = "../../../src/smp_validation.rs"]
 mod smp_validation;
+#[path = "../../../src/spinlock.rs"]
+mod spinlock;
 
 #[cfg(test)]
 mod tests {
@@ -150,5 +152,37 @@ mod tests {
         assert!(!is_valid_transition(CpuState::Failed, CpuState::Online));
         assert!(!is_valid_transition(CpuState::Online, CpuState::Starting));
         assert!(!is_valid_transition(CpuState::Empty, CpuState::Online));
+    }
+}
+
+
+#[cfg(test)]
+mod spinlock_tests {
+    use super::spinlock::SpinLock;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn serializes_concurrent_mutations() {
+        const THREADS: usize = 8;
+        const ITERATIONS: usize = 20_000;
+
+        let value = Arc::new(SpinLock::new(0usize));
+        let workers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let value = Arc::clone(&value);
+                thread::spawn(move || {
+                    for _ in 0..ITERATIONS {
+                        *value.lock() += 1;
+                    }
+                })
+            })
+            .collect();
+
+        for worker in workers {
+            worker.join().expect("spinlock worker panicked");
+        }
+
+        assert_eq!(*value.lock(), THREADS * ITERATIONS);
     }
 }
