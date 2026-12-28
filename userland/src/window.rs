@@ -542,6 +542,38 @@ impl WindowManager {
         Ok((old, new))
     }
 
+    /// Resizes to the exact client dimensions requested by a ResizeAck.
+    ///
+    /// Unlike resize_clamped(), this rejects dimensions that would be clamped
+    /// to the display instead of silently creating a server/client size mismatch.
+    /// The window position may still be clamped to keep its outer frame visible.
+    pub fn resize_exact(
+        &mut self,
+        id: WindowId,
+        requested_width: u32,
+        requested_height: u32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Result<(WindowRect, WindowRect), i64> {
+        let max_client_height = screen_height
+            .checked_sub(window_abi::WINDOW_TITLEBAR_HEIGHT)
+            .ok_or(-22i64)?;
+        if requested_width < window_abi::MIN_WINDOW_WIDTH
+            || requested_width > screen_width
+            || requested_height < window_abi::MIN_WINDOW_HEIGHT
+            || requested_height > max_client_height
+        {
+            return Err(-22);
+        }
+        self.resize_clamped(
+            id,
+            requested_width,
+            requested_height,
+            screen_width,
+            screen_height,
+        )
+    }
+
     /// Resizes within display bounds and the per-window/session storage caps.
     /// Allocation and accounting remain transactional through resize().
     pub fn resize_clamped(
@@ -629,10 +661,13 @@ impl WindowManager {
         slot.focused = true;
         slot.z_order = z_order;
         self.focused = Some(id);
+        // Raising a window changes which client pixels are visible throughout
+        // both window bounds, not only the title bars. Recompose the complete
+        // affected area in the new z-order to avoid stale overlapping content.
         if let Some(rect) = old_rect {
-            self.invalidate_title(rect);
+            self.invalidate_window(rect);
         }
-        self.invalidate_title(new_rect);
+        self.invalidate_window(new_rect);
         Ok(())
     }
 
@@ -1070,6 +1105,25 @@ mod tests {
     }
 
     #[test]
+    fn resize_exact_rejects_dimensions_that_would_be_clamped() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(500, 400, 200, 120), b"Resize").unwrap();
+        let original_rect = manager.rect(id).unwrap();
+        let original_bytes = manager.committed_bytes();
+
+        assert_eq!(manager.resize_exact(id, 641, 100, 640, 480), Err(-22));
+        assert_eq!(manager.resize_exact(id, 100, 459, 640, 480), Err(-22));
+        assert_eq!(manager.resize_exact(id, 100, 100, 640, 480), Err(-22));
+        assert_eq!(manager.rect(id), Ok(original_rect));
+        assert_eq!(manager.committed_bytes(), original_bytes);
+
+        let (_, resized) = manager.resize_exact(id, 180, 110, 640, 480).unwrap();
+        assert_eq!(resized.width, 180);
+        assert_eq!(resized.height, 110);
+        assert_eq!(manager.rect(id), Ok(resized));
+    }
+
+    #[test]
     fn resize_clamped_enforces_minimum_and_display_bounds_transactionally() {
         let mut manager = WindowManager::new();
         let id = manager.create(rect(500, 400, 100, 80), b"Resize").unwrap();
@@ -1078,6 +1132,26 @@ mod tests {
         assert_eq!(new, rect(0, 0, 640, 458));
         assert_eq!(manager.slot(id).unwrap().rect, new);
         assert_eq!(manager.resize_clamped(id, 0, 10, 640, 480), Err(-22));
+    }
+
+    #[test]
+    fn focus_invalidates_full_overlapping_window_bounds() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 20, 120, 90), b"Lower").unwrap();
+        let upper = manager.create(rect(60, 50, 120, 90), b"Upper").unwrap();
+        manager.focus(upper).unwrap();
+        manager.clear_damage();
+
+        let old_bounds = manager.rect(upper).unwrap().outer_rect().unwrap();
+        let new_bounds = manager.rect(lower).unwrap().outer_rect().unwrap();
+        let expected = union_rect(old_bounds, new_bounds).unwrap();
+
+        manager.focus(lower).unwrap();
+
+        let regions = manager.pending_damage_regions();
+        assert_eq!(regions[0], Some(expected));
+        assert!(regions[1..].iter().all(Option::is_none));
+        assert_eq!(manager.pending_damage(), Some(expected));
     }
 
     #[test]

@@ -882,7 +882,7 @@ fn handle_message(
             return false;
         }
         if manager
-            .resize_clamped(active.id, width, height, screen_width, screen_height)
+            .resize_exact(active.id, width, height, screen_width, screen_height)
             .is_err()
         {
             let _ = shm_unmap(token);
