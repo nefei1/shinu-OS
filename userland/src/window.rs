@@ -1175,4 +1175,29 @@ mod tests {
         assert_eq!(manager.frame_sequence(id), Ok(0));
         assert_eq!(manager.window_count(), 1);
     }
+    #[test]
+    fn disjoint_damage_regions_do_not_expand_into_the_corridor_between_them() {
+        let mut manager = WindowManager::new();
+        manager.invalidate(rect(10, 10, 100, 80));
+        manager.invalidate(rect(700, 500, 100, 80));
+
+        let regions = manager.pending_damage_regions();
+        let collected: alloc::vec::Vec<_> = regions.into_iter().flatten().collect();
+        assert_eq!(collected.len(), 2);
+        assert!(collected.contains(&rect(10, 10, 100, 80)));
+        assert!(collected.contains(&rect(700, 500, 100, 80)));
+        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 790, 570)));
+    }
+
+    #[test]
+    fn overlapping_damage_regions_are_coalesced() {
+        let mut manager = WindowManager::new();
+        manager.invalidate(rect(10, 10, 100, 80));
+        manager.invalidate(rect(90, 50, 100, 80));
+
+        let regions = manager.pending_damage_regions();
+        let collected: alloc::vec::Vec<_> = regions.into_iter().flatten().collect();
+        assert_eq!(collected, alloc::vec![rect(10, 10, 180, 120)]);
+    }
+
 }
