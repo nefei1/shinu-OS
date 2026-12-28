@@ -54,6 +54,9 @@ pub struct CpuLocal {
 }
 
 pub const IRQ_FX_SCRATCH_OFFSET: usize = core::mem::offset_of!(CpuLocal, irq_fx_scratch);
+pub const CPU_LOCAL_SIZE: usize = size_of::<CpuLocal>();
+pub const CPU_LOCAL_LOGICAL_ID_OFFSET: usize = core::mem::offset_of!(CpuLocal, logical_id);
+pub const CPU_LOCAL_STATE_OFFSET: usize = core::mem::offset_of!(CpuLocal, state);
 const _: () = assert!(IRQ_FX_SCRATCH_OFFSET & 0xF == 0);
 
 impl CpuLocal {
@@ -105,6 +108,7 @@ impl CpuLocal {
     }
 }
 
+#[repr(transparent)]
 struct CpuLocalStorage(UnsafeCell<[CpuLocal; MAX_CPUS]>);
 unsafe impl Sync for CpuLocalStorage {}
 
@@ -117,7 +121,8 @@ impl CpuLocalStorage {
 struct FallbackScratch(UnsafeCell<fpu::FxState>);
 unsafe impl Sync for FallbackScratch {}
 
-static CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
+#[unsafe(no_mangle)]
+static SHINU_SHINU_CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
 static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
@@ -176,7 +181,7 @@ pub struct SmpSummary {
 }
 
 fn local_ptr(index: usize) -> *mut CpuLocal {
-    unsafe { CPU_LOCALS.0.get().cast::<CpuLocal>().add(index) }
+    unsafe { SHINU_CPU_LOCALS.0.get().cast::<CpuLocal>().add(index) }
 }
 
 fn local_at(index: usize) -> Option<&'static CpuLocal> {
@@ -276,7 +281,7 @@ pub fn current_cpu() -> Option<&'static CpuLocal> {
         return None;
     }
 
-    let start = CPU_LOCALS.0.get() as usize;
+    let start = SHINU_CPU_LOCALS.0.get() as usize;
     let length = size_of::<CpuLocal>() * MAX_CPUS;
     let end = start.checked_add(length)?;
     if pointer < start || pointer >= end || (pointer - start) % size_of::<CpuLocal>() != 0 {
@@ -291,55 +296,12 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
-/// Repairs the one supported legacy GS skew: a kernel anchor displaced
-/// four bytes into a CpuLocal record. The corrected address is accepted only
-/// when it is exactly an element boundary in the CPU_LOCALS array.
-#[unsafe(no_mangle)]
-pub extern "sysv64" fn shinu_recover_kernel_gs(observed_gs_base: u64) -> u64 {
-    // Use the exact value captured by the assembly entry before calling Rust.
-    // Re-reading the MSR here would make recovery depend on an implicit
-    // register/MSR state transition across the ABI boundary.
-    let current = observed_gs_base as usize;
-    if current & 63 != 4 {
-        return 0;
-    }
-    let Some(candidate) = current.checked_sub(4) else {
-        return 0;
-    };
-    let start = CPU_LOCALS.0.get() as usize;
-    let Some(end) = start.checked_add(size_of::<CpuLocal>() * MAX_CPUS) else {
-        return 0;
-    };
-    if candidate < start || candidate >= end {
-        return 0;
-    }
-
-    let offset = candidate - start;
-    if offset % size_of::<CpuLocal>() != 0 {
-        return 0;
-    }
-    let index = offset / size_of::<CpuLocal>();
-    let pointer = local_ptr(index);
-    if pointer as usize != candidate {
-        return 0;
-    }
-
-    // SAFETY: candidate was proven to be the exact address of one element
-    // in the fixed CPU_LOCALS array. IRQ entry has interrupts disabled, and
-    // this repairs only that element's self-anchor and the current CPU's MSR.
-    unsafe {
-        ptr::addr_of_mut!((*pointer).self_pointer).write(candidate);
-    }
-    write_msr(IA32_GS_BASE, candidate as u64);
-    candidate as u64
-}
-
 /// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
 /// The pointer is dereferenced only after proving it identifies an array slot.
 #[cfg(feature = "smp-test-hooks")]
 pub(crate) fn debug_gs_anchor() -> (usize, usize) {
     let pointer = read_msr(IA32_GS_BASE) as usize;
-    let start = CPU_LOCALS.0.get() as usize;
+    let start = SHINU_CPU_LOCALS.0.get() as usize;
     let length = size_of::<CpuLocal>() * MAX_CPUS;
     let end = start.saturating_add(length);
     let valid = pointer >= start && pointer < end && (pointer - start) % size_of::<CpuLocal>() == 0;
@@ -1690,7 +1652,7 @@ unsafe extern "C" fn ap_entry_dispatch(info: &MpInfo) -> ! {
     }
 
     // Limine supplies the AP handoff context; switch to the BSP's canonical
-    // root before reading CPU_COUNT, MP_INFO_POINTERS, or CPU_LOCALS.
+    // root before reading CPU_COUNT, MP_INFO_POINTERS, or SHINU_CPU_LOCALS.
     unsafe {
         core::arch::asm!(
             "mov cr3, {}",
