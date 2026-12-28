@@ -4697,7 +4697,7 @@ jobs:
             video_args=(-vga none)
             test_args+=(--no-framebuffer)
           fi
-          if [ "$variant" = "modern-4cpu" ]; then
+          if [ "$cpus" -gt 1 ]; then
             test_args+=(--smp-only)
           fi
 
