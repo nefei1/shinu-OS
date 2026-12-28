@@ -299,7 +299,12 @@ pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
     let mut matched = None;
     for index in 0..MAX_CPUS {
         let local = unsafe { &*local_ptr(index) };
-        if local.lapic_id == lapic_id {
+        // Uninitialized slots carry LAPIC ID zero; require a published
+        // record with its expected logical index to avoid false BSP matches.
+        if local.logical_id == index as u32
+            && local.lapic_id == lapic_id
+            && local.state() != CpuState::Empty
+        {
             if matched.is_some() {
                 return 0;
             }
