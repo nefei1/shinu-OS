@@ -320,10 +320,7 @@ pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
         }
     }
     let Some(index) = matched else {
-        return 0xD000_0000_0000_0000
-            | ((lapic_id as u64) << 32)
-            | (same_id << 16)
-            | published;
+        return 0xD000_0000_0000_0000 | ((lapic_id as u64) << 32) | (same_id << 16) | published;
     };
     let address = local_ptr(index) as usize;
     // SAFETY: the unique matching record was validated by its published
