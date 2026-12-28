@@ -295,7 +295,7 @@ pub fn current_cpu_index() -> Option<usize> {
 /// four bytes into a CpuLocal record. The corrected address is accepted only
 /// when it is exactly an element boundary in the CPU_LOCALS array.
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_recover_kernel_gs(observed_gs_base: u64) -> u64 {
+pub extern "sysv64" fn shinu_recover_kernel_gs(observed_gs_base: u64) -> u64 {
     // Use the exact value captured by the assembly entry before calling Rust.
     // Re-reading the MSR here would make recovery depend on an implicit
     // register/MSR state transition across the ABI boundary.
