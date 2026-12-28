@@ -120,6 +120,7 @@ pub struct WindowManager {
     next_z_order: u64,
     focused: Option<WindowId>,
     damage: Option<WindowRect>,
+    damage_regions: [Option<WindowRect>; 16],
 }
 
 impl WindowManager {
@@ -135,6 +136,7 @@ impl WindowManager {
             next_z_order: 1,
             focused: None,
             damage: None,
+            damage_regions: [None; 16],
         }
     }
 
@@ -162,6 +164,10 @@ impl WindowManager {
         self.damage
     }
 
+    pub const fn pending_damage_regions(&self) -> [Option<WindowRect>; 16] {
+        self.damage_regions
+    }
+
     pub fn invalidate(&mut self, rect: WindowRect) {
         if rect.width == 0 || rect.height == 0 {
             return;
@@ -170,10 +176,38 @@ impl WindowManager {
             Some(current) => union_rect(current, rect).or(Some(current)),
             None => Some(rect),
         };
+
+        // Keep disjoint dirty areas separate. A single bounding rectangle makes
+        // a window drag repaint every pixel in the corridor between old/new
+        // window positions, even though neither area changed.
+        let mut merged = rect;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for region in &mut self.damage_regions {
+                let Some(existing) = *region else {
+                    continue;
+                };
+                if intersect_rect(existing, merged).is_some() {
+                    merged = union_rect(existing, merged).unwrap_or(merged);
+                    *region = None;
+                    changed = true;
+                }
+            }
+        }
+        if let Some(slot) = self.damage_regions.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(merged);
+        } else {
+            // Bounded fallback: collapse to the aggregate region rather than
+            // dropping invalidation and leaving stale pixels on screen.
+            self.damage_regions = [None; 16];
+            self.damage_regions[0] = self.damage;
+        }
     }
 
     pub fn clear_damage(&mut self) {
         self.damage = None;
+        self.damage_regions = [None; 16];
     }
 
     fn invalidate_title(&mut self, rect: WindowRect) {
