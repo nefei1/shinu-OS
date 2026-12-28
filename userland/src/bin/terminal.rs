@@ -86,6 +86,7 @@ struct Window {
     width: u32,
     height: u32,
     buffer_generation: u64,
+    force_full_frame: bool,
 }
 
 fn message_bytes(message: &WindowMessage) -> &[u8] {
@@ -404,6 +405,36 @@ fn render(
     }
 }
 
+fn changed_bounds(
+    current: &[u32],
+    previous: &[u32],
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let pixel_count = width.checked_mul(height)?;
+    if current.len() != pixel_count || previous.len() != pixel_count {
+        return None;
+    }
+
+    let mut left = width;
+    let mut top = height;
+    let mut right = 0usize;
+    let mut bottom = 0usize;
+    for y in 0..height {
+        let row_start = y * width;
+        for x in 0..width {
+            let index = row_start + x;
+            if current[index] != previous[index] {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
+        }
+    }
+    (left < right && top < bottom).then_some((left, top, right, bottom))
+}
+
 fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
     let pixel_count = canvas.width() * canvas.height();
     unsafe {
@@ -415,6 +446,34 @@ fn copy_canvas_to_shared(canvas: &Canvas, shared_base: u64) {
     }
 }
 
+fn copy_canvas_changes_to_shared(
+    canvas: &Canvas,
+    shared_base: u64,
+) -> Option<(u32, u32, u32, u32)> {
+    let width = canvas.width();
+    let height = canvas.height();
+    let pixels = canvas.pixels();
+    let previous = unsafe { slice::from_raw_parts(shared_base as *const u32, pixels.len()) };
+    let (left, top, right, bottom) = changed_bounds(pixels, previous, width, height)?;
+    for y in top..bottom {
+        let start = y * width + left;
+        let length = right - left;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                pixels.as_ptr().add(start),
+                (shared_base as *mut u32).add(start),
+                length,
+            );
+        }
+    }
+    Some((
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    ))
+}
+
 fn poll_frame_ack(window: &Window) {
     let mut poll = WindowMessage::empty(WindowMessageKind::FrameAckPoll);
     poll.window_id = window.id;
@@ -423,7 +482,7 @@ fn poll_frame_ack(window: &Window) {
     let _ = ipc_send(window.server_pid, message_bytes(&poll));
 }
 
-fn present(window: &mut Window) -> i64 {
+fn present(window: &mut Window, damage: (u32, u32, u32, u32)) -> i64 {
     let next_sequence = match window.sequence.checked_add(1) {
         Some(sequence) => sequence,
         None => return -75,
@@ -432,10 +491,10 @@ fn present(window: &mut Window) -> i64 {
     message.window_id = window.id;
     message.generation = window.generation;
     message.sequence = next_sequence;
-    message.payload[0..4].copy_from_slice(&0u32.to_le_bytes());
-    message.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
-    message.payload[8..12].copy_from_slice(&window.width.to_le_bytes());
-    message.payload[12..16].copy_from_slice(&window.height.to_le_bytes());
+    message.payload[0..4].copy_from_slice(&damage.0.to_le_bytes());
+    message.payload[4..8].copy_from_slice(&damage.1.to_le_bytes());
+    message.payload[8..12].copy_from_slice(&damage.2.to_le_bytes());
+    message.payload[12..16].copy_from_slice(&damage.3.to_le_bytes());
     message.payload[16..24].copy_from_slice(&window.buffer_generation.to_le_bytes());
     let sent = ipc_send(window.server_pid, message_bytes(&message));
     if sent >= 0 {
@@ -454,12 +513,27 @@ fn try_publish_frame(
         *frame_dirty = true;
         return;
     }
-    copy_canvas_to_shared(canvas, window.shared_base);
-    if present(window) >= 0 {
+
+    let damage = if window.force_full_frame {
+        copy_canvas_to_shared(canvas, window.shared_base);
+        Some((0, 0, window.width, window.height))
+    } else {
+        copy_canvas_changes_to_shared(canvas, window.shared_base)
+    };
+    let Some(damage) = damage else {
+        *frame_dirty = false;
+        return;
+    };
+
+    if present(window, damage) >= 0 {
         *frame_pending = true;
         *frame_dirty = false;
+        window.force_full_frame = false;
     } else {
+        // The shared buffer may already contain the copied pixels even though
+        // IPC submission failed. Force a complete resynchronization next time.
         *frame_dirty = true;
+        window.force_full_frame = true;
     }
 }
 
@@ -1143,6 +1217,7 @@ fn resize_window(
     window.height = height;
     window.buffer_generation = next_generation;
     window.sequence = next_sequence;
+    window.force_full_frame = true;
     *canvas = replacement;
     let _ = shm_revoke(old_handle);
     let _ = shm_unmap(old_handle);
@@ -1361,6 +1436,7 @@ fn run(server_pid: u64) -> i64 {
         width: WIDTH as u32,
         height: HEIGHT as u32,
         buffer_generation: BUFFER_GENERATION,
+        force_full_frame: true,
     };
     let title_result = set_window_title(&mut window, b"Terminal");
     if title_result < 0 {
