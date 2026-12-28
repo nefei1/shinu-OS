@@ -50,19 +50,40 @@ fn write_i32(value: i32) {
     let _ = write_all(STDERR, &digits[cursor..]);
 }
 
-fn write_u64(value: u64) {
-    let mut digits = [0u8; 20];
-    let mut cursor = digits.len();
-    let mut remaining = value;
-    loop {
-        cursor -= 1;
-        digits[cursor] = b'0' + (remaining % 10) as u8;
-        remaining /= 10;
-        if remaining == 0 {
-            break;
+struct PerfLine {
+    bytes: [u8; 256],
+    len: usize,
+}
+
+impl PerfLine {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 256],
+            len: 0,
         }
     }
-    let _ = write_all(STDERR, &digits[cursor..]);
+
+    fn push(&mut self, value: &[u8]) {
+        let available = self.bytes.len().saturating_sub(self.len);
+        let count = value.len().min(available);
+        self.bytes[self.len..self.len + count].copy_from_slice(&value[..count]);
+        self.len += count;
+    }
+
+    fn push_u64(&mut self, value: u64) {
+        let mut digits = [0u8; 20];
+        let mut cursor = digits.len();
+        let mut remaining = value;
+        loop {
+            cursor -= 1;
+            digits[cursor] = b'0' + (remaining % 10) as u8;
+            remaining /= 10;
+            if remaining == 0 {
+                break;
+            }
+        }
+        self.push(&digits[cursor..]);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1652,37 +1673,39 @@ fn run() -> i64 {
             let active_ms = PERF_ACTIVE_MS.swap(0, Ordering::Relaxed);
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
-            let _ = write_all(STDERR, b"SHINU_PERF interval_ms=");
-            write_u64(interval_ms);
-            let _ = write_all(STDERR, b" fps_milli=");
-            write_u64(fps_milli);
-            let _ = write_all(STDERR, b" frames=");
-            write_u64(frames);
-            let _ = write_all(STDERR, b" render_calls=");
-            write_u64(render_calls);
-            let _ = write_all(STDERR, b" no_damage=");
-            write_u64(no_damage);
-            let _ = write_all(STDERR, b" render_ms=");
-            write_u64(render_ms);
-            let _ = write_all(STDERR, b" present_calls=");
-            write_u64(present_calls);
-            let _ = write_all(STDERR, b" present_ms=");
-            write_u64(present_ms);
-            let _ = write_all(STDERR, b" present_errors=");
-            write_u64(present_errors);
-            let _ = write_all(STDERR, b" damage_pixels=");
-            write_u64(damage_pixels);
-            let _ = write_all(STDERR, b" ipc=");
-            write_u64(ipc_messages);
-            let _ = write_all(STDERR, b" input=");
-            write_u64(input_events);
-            let _ = write_all(STDERR, b" wait_ms=");
-            write_u64(wait_ms);
-            let _ = write_all(STDERR, b" active_ms=");
-            write_u64(active_ms);
-            let _ = write_all(STDERR, b" loops=");
-            write_u64(loops);
-            let _ = write_all(STDERR, b"\n");
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF interval_ms=");
+            line.push_u64(interval_ms);
+            line.push(b" fps_milli=");
+            line.push_u64(fps_milli);
+            line.push(b" frames=");
+            line.push_u64(frames);
+            line.push(b" render_calls=");
+            line.push_u64(render_calls);
+            line.push(b" no_damage=");
+            line.push_u64(no_damage);
+            line.push(b" render_ms=");
+            line.push_u64(render_ms);
+            line.push(b" present_calls=");
+            line.push_u64(present_calls);
+            line.push(b" present_ms=");
+            line.push_u64(present_ms);
+            line.push(b" present_errors=");
+            line.push_u64(present_errors);
+            line.push(b" damage_pixels=");
+            line.push_u64(damage_pixels);
+            line.push(b" ipc=");
+            line.push_u64(ipc_messages);
+            line.push(b" input=");
+            line.push_u64(input_events);
+            line.push(b" wait_ms=");
+            line.push_u64(wait_ms);
+            line.push(b" active_ms=");
+            line.push_u64(active_ms);
+            line.push(b" loops=");
+            line.push_u64(loops);
+            line.push(b"\n");
+            let _ = write_all(STDERR, &line.bytes[..line.len]);
             perf_report_started = loop_finished;
         }
     }
