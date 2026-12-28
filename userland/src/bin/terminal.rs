@@ -2134,6 +2134,18 @@ fn run(server_pid: u64) -> i64 {
                     );
                     continue;
                 }
+                if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED == 0 {
+                    handle_key(
+                        event,
+                        &mut editor,
+                        &mut layout,
+                        &mut layout_chord_active,
+                        &mut light_palette,
+                        input_write,
+                        &mut scrollback,
+                    );
+                    continue;
+                }
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
                     #[cfg(feature = "qemu-self-test")]
                     if !input_routing_reported {
