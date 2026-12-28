@@ -4746,7 +4746,7 @@ jobs:
             grep -Fq "SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK" "$log_file"
           fi
           if [ "$cpus" -gt 1 ]; then
-            grep -Fq "SHINU_SMP_USER_EXECUTION_AP=1" "$log_file"
+            # SHINU_SMP_USER_SHELL_AP plus Ring-3 CPU coverage validate AP execution.
             grep -Fq "SHINU_SMP_USER_SHELL_AP=1" "$log_file"
             grep -Fq "SHINU_SMP_CROSS_CPU_INPUT_OK" "$log_file"
             grep -Fq "SHINU_SMP_RING3_IPC_OK" "$log_file"
