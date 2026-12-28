@@ -17,10 +17,83 @@ const PANEL: (u8, u8, u8) = (19, 28, 46);
 const FOREGROUND: (u8, u8, u8) = (230, 237, 247);
 const MUTED: (u8, u8, u8) = (145, 164, 189);
 const ACCENT: (u8, u8, u8) = (77, 208, 225);
+const REPLACEMENT: char = '\u{FFFD}';
+
+#[derive(Clone, Copy, Default)]
+struct Utf8Decoder {
+    value: u32,
+    minimum: u32,
+    remaining: u8,
+}
+
+impl Utf8Decoder {
+    fn reset(&mut self) {
+        self.value = 0;
+        self.minimum = 0;
+        self.remaining = 0;
+    }
+
+    /// Returns up to two scalars so a bad continuation byte is not discarded.
+    fn push(&mut self, byte: u8) -> [Option<char>; 2] {
+        if self.remaining == 0 {
+            match byte {
+                0x00..=0x7F => [Some(byte as char), None],
+                0xC2..=0xDF => {
+                    self.value = u32::from(byte & 0x1F);
+                    self.minimum = 0x80;
+                    self.remaining = 1;
+                    [None, None]
+                }
+                0xE0..=0xEF => {
+                    self.value = u32::from(byte & 0x0F);
+                    self.minimum = 0x800;
+                    self.remaining = 2;
+                    [None, None]
+                }
+                0xF0..=0xF4 => {
+                    self.value = u32::from(byte & 0x07);
+                    self.minimum = 0x10000;
+                    self.remaining = 3;
+                    [None, None]
+                }
+                _ => [Some(REPLACEMENT), None],
+            }
+        } else if byte & 0xC0 != 0x80 {
+            self.reset();
+            [Some(REPLACEMENT), self.push(byte)[0]]
+        } else {
+            self.value = (self.value << 6) | u32::from(byte & 0x3F);
+            self.remaining -= 1;
+            if self.remaining != 0 {
+                [None, None]
+            } else {
+                let value = self.value;
+                let minimum = self.minimum;
+                self.reset();
+                let character = if value < minimum {
+                    REPLACEMENT
+                } else {
+                    char::from_u32(value).unwrap_or(REPLACEMENT)
+                };
+                [Some(character), None]
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Option<char> {
+        if self.remaining == 0 {
+            None
+        } else {
+            self.reset();
+            Some(REPLACEMENT)
+        }
+    }
+}
 
 struct Terminal {
     cursor_x: usize,
     cursor_y: usize,
+    utf8: Utf8Decoder,
 }
 
 struct TerminalSlot(UnsafeCell<Option<Terminal>>);
@@ -36,6 +109,7 @@ impl Terminal {
         Self {
             cursor_x: 16,
             cursor_y: CONTENT_TOP + 8,
+            utf8: Utf8Decoder::default(),
         }
     }
 
@@ -48,13 +122,13 @@ impl Terminal {
         &mut self,
         x: usize,
         y: usize,
-        character: u8,
+        character: char,
         foreground: (u8, u8, u8),
         background: (u8, u8, u8),
     ) {
         self.fill_rect(x, y, CELL_WIDTH, CELL_HEIGHT, background);
 
-        let rows = glyph(character.to_ascii_uppercase());
+        let rows = glyph(character);
         for (row, bits) in rows.iter().enumerate() {
             for column in 0..5 {
                 if *bits & (1 << (4 - column)) != 0 {
@@ -78,7 +152,7 @@ impl Terminal {
         let mut cursor_x = x;
 
         for &character in text {
-            self.draw_glyph(cursor_x, y, character, foreground, background);
+            self.draw_glyph(cursor_x, y, char::from(character), foreground, background);
             cursor_x = cursor_x.saturating_add(CELL_WIDTH);
             if cursor_x >= display::width() {
                 break;
@@ -134,7 +208,7 @@ impl Terminal {
         }
     }
 
-    fn put_character(&mut self, character: u8) {
+    fn put_character(&mut self, character: char) {
         if cursor::needs_wrap(self.cursor_x, display::width(), CELL_WIDTH) {
             self.new_line();
         }
@@ -172,25 +246,31 @@ impl Terminal {
         );
     }
 
+    fn write_character(&mut self, character: char) {
+        match character {
+            '\r' => self.cursor_x = 16,
+            '\n' => self.new_line(),
+            '\u{8}' | '\u{7F}' => self.backspace(),
+            '\u{C}' => self.clear_screen(),
+            '\t' => {
+                for _ in 0..4 {
+                    self.put_character(' ');
+                }
+            }
+            value if !value.is_control() => self.put_character(value),
+            _ => {}
+        }
+    }
+
     fn write_bytes(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            match byte {
-                b'\r' => self.cursor_x = 16,
-                b'\n' => self.new_line(),
-                0x08 => self.backspace(),
-                0x0C => self.clear_screen(),
-                b'\t' => {
-                    for _ in 0..4 {
-                        self.put_character(b' ');
-                    }
-                }
-                0x20..=0x7E => self.put_character(byte),
-                _ => {}
+            for character in self.utf8.push(byte).into_iter().flatten() {
+                self.write_character(character);
             }
         }
 
-        // Echo and serial logging can send one character at a time. Flush once
-        // per public write operation, not once per glyph or pixel.
+        // UTF-8 sequences may span multiple writes; do not flush them at
+        // syscall boundaries. An explicit stream boundary uses finish().
         display::console_present();
     }
 }
@@ -266,7 +346,47 @@ pub(crate) fn clear() -> bool {
     false
 }
 
-fn glyph(character: u8) -> [u8; 7] {
+fn glyph(character: char) -> [u8; 7] {
+    match character {
+        'А' | 'а' => [14, 17, 17, 31, 17, 17, 17],
+        'Б' | 'б' => [31, 16, 16, 30, 17, 17, 30],
+        'В' | 'в' => [30, 17, 17, 30, 17, 17, 30],
+        'Г' | 'г' => [31, 16, 16, 16, 16, 16, 16],
+        'Д' | 'д' => [7, 9, 17, 17, 17, 31, 17],
+        'Е' | 'е' => [31, 16, 16, 30, 16, 16, 31],
+        'Ё' | 'ё' => [10, 0, 31, 16, 30, 16, 31],
+        'Ж' | 'ж' => [21, 21, 14, 4, 14, 21, 21],
+        'З' | 'з' => [30, 1, 1, 14, 1, 1, 30],
+        'И' | 'и' => [17, 25, 21, 19, 17, 17, 17],
+        'Й' | 'й' => [10, 0, 17, 25, 21, 19, 17],
+        'К' | 'к' => [17, 18, 20, 24, 20, 18, 17],
+        'Л' | 'л' => [7, 9, 17, 17, 17, 17, 17],
+        'М' | 'м' => [17, 27, 21, 21, 17, 17, 17],
+        'Н' | 'н' => [17, 17, 17, 31, 17, 17, 17],
+        'О' | 'о' => [14, 17, 17, 17, 17, 17, 14],
+        'П' | 'п' => [31, 17, 17, 17, 17, 17, 17],
+        'Р' | 'р' => [30, 17, 17, 30, 16, 16, 16],
+        'С' | 'с' => [14, 17, 16, 16, 16, 17, 14],
+        'Т' | 'т' => [31, 4, 4, 4, 4, 4, 4],
+        'У' | 'у' => [17, 17, 10, 4, 4, 8, 16],
+        'Ф' | 'ф' => [4, 14, 21, 21, 14, 4, 4],
+        'Х' | 'х' => [17, 17, 10, 4, 10, 17, 17],
+        'Ц' | 'ц' => [17, 17, 17, 17, 17, 31, 1],
+        'Ч' | 'ч' => [17, 17, 17, 15, 1, 1, 1],
+        'Ш' | 'ш' => [21, 21, 21, 21, 21, 21, 31],
+        'Щ' | 'щ' => [21, 21, 21, 21, 21, 31, 1],
+        'Ъ' | 'ъ' => [24, 8, 14, 9, 9, 9, 14],
+        'Ы' | 'ы' => [17, 17, 29, 19, 21, 21, 29],
+        'Ь' | 'ь' => [16, 16, 30, 17, 17, 17, 30],
+        'Э' | 'э' => [14, 17, 1, 7, 1, 17, 14],
+        'Ю' | 'ю' => [19, 21, 21, 29, 21, 21, 19],
+        'Я' | 'я' => [15, 17, 17, 15, 5, 9, 17],
+        value if value.is_ascii() => glyph_ascii(value.to_ascii_uppercase() as u8),
+        _ => glyph_ascii(0xFF),
+    }
+}
+
+fn glyph_ascii(character: u8) -> [u8; 7] {
     match character {
         b'A' => [
             0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
@@ -443,5 +563,38 @@ fn glyph(character: u8) -> [u8; 7] {
         _ => [
             0b11111, 0b10001, 0b00110, 0b00100, 0b00110, 0b10001, 0b11111,
         ],
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_decoder_keeps_cyrillic_across_write_boundaries() {
+        let mut decoder = Utf8Decoder::default();
+        assert_eq!(decoder.push(0xD0), [None, None]);
+        assert_eq!(decoder.push(0x9F), [Some('П'), None]);
+        assert_eq!(decoder.push(0xD1), [None, None]);
+        assert_eq!(decoder.push(0x80), [Some('р'), None]);
+        assert_eq!(decoder.finish(), None);
+    }
+
+    #[test]
+    fn utf8_decoder_replaces_invalid_sequences_and_recovers() {
+        let mut decoder = Utf8Decoder::default();
+        assert_eq!(decoder.push(0xFF), [Some(REPLACEMENT), None]);
+        assert_eq!(decoder.push(0xE2), [None, None]);
+        assert_eq!(decoder.push(b'A'), [Some(REPLACEMENT), Some('A')]);
+        assert_eq!(decoder.push(0xF0), [None, None]);
+        assert_eq!(decoder.finish(), Some(REPLACEMENT));
+    }
+
+    #[test]
+    fn cyrillic_glyphs_are_not_the_missing_glyph_box() {
+        assert_ne!(glyph('Ж'), glyph(REPLACEMENT));
+        assert_ne!(glyph('ё'), glyph(REPLACEMENT));
+        assert_ne!(glyph('Я'), glyph('A'));
     }
 }
