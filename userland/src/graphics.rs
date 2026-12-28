@@ -155,9 +155,8 @@ impl Canvas {
         let Some(dest_bottom) = dest_y.checked_add(height) else {
             return false;
         };
-        let (clip_left, clip_top, clip_right, clip_bottom) = self
-            .clip
-            .unwrap_or((0, 0, self.width, self.height));
+        let (clip_left, clip_top, clip_right, clip_bottom) =
+            self.clip.unwrap_or((0, 0, self.width, self.height));
         let left = dest_x.max(clip_left);
         let top = dest_y.max(clip_top);
         let right = dest_right.min(clip_right).min(self.width);
