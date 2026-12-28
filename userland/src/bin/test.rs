@@ -1820,6 +1820,12 @@ fn run_tlb_ack_timeout_self_test() -> i64 {
     // The failed AP is fail-stopped by the shootdown handler. Its address
     // space and backing frames remain quarantined and cannot be reused.
     if raw_syscall(35, 2, 0) != 0 { return 261; }
+    // Consume the failed AP child's completion before the test process exits.
+    // Otherwise it becomes an orphan and can strand the shell on the BSP.
+    let mut child_status = 0i64;
+    if shinu_userland::wait(child_pid as u64, &mut child_status) != 0 || child_status != -255 {
+        return 262;
+    }
     let _ = write_all(STDOUT, b"SHINU_SMP_TLB_ACK_TIMEOUT_QUARANTINE_OK\n");
     0
 }
