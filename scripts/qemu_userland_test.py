@@ -427,7 +427,7 @@ def main() -> int:
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--tlb-timeout-test", action="store_true")
     parser.add_argument("--no-framebuffer", action="store_true")
-    parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and SMP coverage without the interactive shell suite")
+    parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and focused SMP, cross-CPU input, process-cancellation, and VirtIO checks")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -492,15 +492,15 @@ def main() -> int:
             required_markers += ("SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK",)
         wait_for_log(args.log, required_markers, args.timeout)
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
-        # The four-vCPU modern run exists to validate SMP scaling/coverage.
-        # Its full interactive shell, filesystem, display and input sequence is
-        # already exercised by the single-vCPU and two-vCPU runs. Keep the
-        # startup Ring-3 checks and require every SMP-specific invariant here.
+        # Multi-vCPU variants share the same boot-time Ring-3 and SMP
+        # invariants. Keep those checks in every topology, then run only the
+        # interactive probes that are specific to SMP operation. The broad
+        # shell/filesystem/display/desktop suite runs once in the single-vCPU
+        # variant; it is not repeated in each SMP topology.
         if args.smp_only:
             smp_markers = (
                 "SHINU_SMP_USER_EXECUTION_AP=1",
                 "SHINU_SMP_USER_SHELL_AP=1",
-                "SHINU_SMP_CROSS_CPU_INPUT_OK",
                 "SHINU_SMP_RING3_IPC_OK",
                 "SHINU_SMP_IPC_SENDER_EXIT_OK",
                 "SHINU_SMP_RING3_PIPE_OK",
@@ -514,6 +514,37 @@ def main() -> int:
                 "SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK",
             )
             wait_for_log(args.log, smp_markers, args.timeout)
+
+            # The shell must actually be running on an AP and accept input
+            # there; merely observing its startup marker is insufficient.
+            type_text(stream, "echo shinu_smp_input_probe")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                ("SHINU_SMP_CROSS_CPU_INPUT_OK", "shinu_smp_input_probe"),
+                args.timeout,
+            )
+
+            # Preserve the SMP-sensitive storage and remote process-lifecycle
+            # probes that the full interactive sequence used to repeat.
+            status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            type_text(stream, "test virtio-io-stress")
+            press_key(stream, "ret")
+            wait_for_log(args.log, ("SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK",), args.timeout)
+            wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+
+            status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            type_text(stream, "test cancel-selftest")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                (
+                    "SHINU_PROCESS_REMOTE_CANCELLATION_OK",
+                    "SHINU_PROCESS_CANCELLATION_SELFTEST_OK",
+                ),
+                args.timeout,
+            )
+            wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
             return 0
 
         # Let the shell park in TTY input wait before injecting the first key.
