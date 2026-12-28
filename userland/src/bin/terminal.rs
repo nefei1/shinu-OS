@@ -463,6 +463,42 @@ fn try_publish_frame(
     }
 }
 
+
+fn render_or_defer_frame(
+    canvas: &mut Canvas,
+    scrollback: &Scrollback,
+    screen: &TerminalScreen,
+    editor: &TerminalEditor,
+    selection: Option<TextSelection>,
+    paste_preview: &PastePreview,
+    layout: KeyboardLayout,
+    light_palette: bool,
+    context_menu: Option<(i32, i32)>,
+    window: &mut Window,
+    frame_pending: &mut bool,
+    frame_dirty: &mut bool,
+) {
+    // A submitted shared frame is immutable until FRAME_ACK. Keep processing
+    // input/output state while it is in flight, but rasterize only the newest
+    // state once the server has released the previous frame buffer.
+    if *frame_pending {
+        *frame_dirty = true;
+        return;
+    }
+    render(
+        canvas,
+        scrollback,
+        screen,
+        editor,
+        selection,
+        paste_preview,
+        layout,
+        light_palette,
+        context_menu,
+    );
+    try_publish_frame(window, canvas, frame_pending, frame_dirty);
+}
+
 fn send_resize_failure(window: &Window) {
     let mut message = WindowMessage::empty(WindowMessageKind::ResizeAck);
     message.window_id = window.id;
@@ -1764,6 +1800,18 @@ fn run(server_pid: u64) -> i64 {
                                 frame_ack_reported = true;
                             }
                             if frame_dirty {
+                                frame_dirty = false;
+                                render(
+                                    &mut canvas,
+                                    &scrollback,
+                                    &screen,
+                                    &editor,
+                                    selection,
+                                    &paste_preview,
+                                    layout,
+                                    light_palette,
+                                    context_menu,
+                                );
                                 try_publish_frame(
                                     &mut window,
                                     &canvas,
