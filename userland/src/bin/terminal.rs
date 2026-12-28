@@ -453,6 +453,8 @@ fn copy_canvas_changes_to_shared(
     let width = canvas.width();
     let height = canvas.height();
     let pixels = canvas.pixels();
+    // Safety: the live shm_map mapping covers this checked frame size, and the
+    // caller invokes this only after the previous FRAME_ACK released the buffer.
     let previous = unsafe { slice::from_raw_parts(shared_base as *const u32, pixels.len()) };
     let (left, top, right, bottom) = changed_bounds(pixels, previous, width, height)?;
     for y in top..bottom {
