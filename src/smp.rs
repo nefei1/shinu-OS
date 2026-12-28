@@ -292,11 +292,15 @@ pub fn current_cpu_index() -> Option<usize> {
 }
 
 /// Repairs the one supported legacy GS skew: a kernel anchor displaced
-/// four bytes into a CpuLocal record. The candidate is accepted only when it
-/// is exactly an element boundary in the statically allocated CPU_LOCALS array.
+/// four bytes into a CpuLocal record. The corrected address is accepted only
+/// when it is exactly an element boundary in the CPU_LOCALS array.
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_recover_kernel_gs(candidate: u64) -> u64 {
-    let candidate = candidate as usize;
+pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
+    let current = read_msr(IA32_GS_BASE) as usize;
+    if current & 63 != 4 {
+        return 0;
+    }
+    let candidate = current - 4;
     let start = CPU_LOCALS.0.get() as usize;
     let Some(end) = start.checked_add(size_of::<CpuLocal>() * MAX_CPUS) else {
         return 0;
