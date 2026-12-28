@@ -293,14 +293,13 @@ pub fn current_cpu_index() -> Option<usize> {
 /// GS-relative access is trusted.
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
-    let lapic_id = unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 };
+    let lapic_id = apic::local_apic_id()
+        .map(u32::from)
+        .unwrap_or_else(|| unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 });
     let mut matched = None;
     for index in 0..MAX_CPUS {
         let local = unsafe { &*local_ptr(index) };
-        if local.logical_id == index as u32
-            && local.lapic_id == lapic_id
-            && local.state() != CpuState::Empty
-        {
+        if local.lapic_id == lapic_id {
             if matched.is_some() {
                 return 0;
             }
