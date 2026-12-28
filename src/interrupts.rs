@@ -141,7 +141,7 @@ global_asm!(
     subq $64, %r10
     addq $64, %r12
     loop .Lshinu_scan_cpu_local\@
-    jmp .Lshinu_try_kernel_gs\@
+    jmp .Lshinu_try_rust_gs\@
 
 .Lshinu_cpu_local_found_back\@:
     movq %r10, %r8
@@ -155,6 +155,22 @@ global_asm!(
     movq %r8, %rdx
     shrq $32, %rdx
     wrmsr
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    je .Lshinu_kernel_gs_done\@
+
+.Lshinu_try_rust_gs\@:
+    // The assembly probes cover known layout skews. If they cannot identify
+    // this CPU, use the bounded Rust lookup over CpuLocal records keyed by
+    // CPUID APIC ID; it does not dereference the damaged GS anchor.
+    movq %rsp, %rbx
+    andq $-16, %rsp
+    call shinu_recover_kernel_gs
+    movq %rbx, %rsp
+    testq %rax, %rax
+    jz .Lshinu_try_kernel_gs\@
+    movq %rax, %r8
     movq %gs:0, %rax
     movq %rax, %r15
     cmpq %r8, %rax
