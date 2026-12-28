@@ -114,6 +114,75 @@ impl Canvas {
         }
     }
 
+    /// Copies a clipped rectangle from a tightly packed XRGB8888 source buffer.
+    /// Damage is recorded once for the whole copied area rather than once per pixel.
+    pub(crate) fn copy_rect_from_slice(
+        &mut self,
+        dest_x: usize,
+        dest_y: usize,
+        source: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
+    ) -> bool {
+        if width == 0 || height == 0 || source_width == 0 {
+            return false;
+        }
+        let Some(source_right) = source_x.checked_add(width) else {
+            return false;
+        };
+        let Some(source_bottom) = source_y.checked_add(height) else {
+            return false;
+        };
+        if source_right > source_width {
+            return false;
+        }
+        let Some(source_end) = source_bottom
+            .checked_sub(1)
+            .and_then(|row| row.checked_mul(source_width))
+            .and_then(|offset| offset.checked_add(source_right))
+        else {
+            return false;
+        };
+        if source_end > source.len() {
+            return false;
+        }
+        let Some(dest_right) = dest_x.checked_add(width) else {
+            return false;
+        };
+        let Some(dest_bottom) = dest_y.checked_add(height) else {
+            return false;
+        };
+        let (clip_left, clip_top, clip_right, clip_bottom) = self
+            .clip
+            .unwrap_or((0, 0, self.width, self.height));
+        let left = dest_x.max(clip_left);
+        let top = dest_y.max(clip_top);
+        let right = dest_right.min(clip_right).min(self.width);
+        let bottom = dest_bottom.min(clip_bottom).min(self.height);
+        if left >= right || top >= bottom {
+            return true;
+        }
+
+        let copied_width = right - left;
+        let source_left = source_x + (left - dest_x);
+        for destination_y in top..bottom {
+            let source_row = source_y + (destination_y - dest_y);
+            let source_start = source_row * source_width + source_left;
+            let destination_start = destination_y * self.width + left;
+            let source_pixels = &source[source_start..source_start + copied_width];
+            let destination_pixels =
+                &mut self.pixels[destination_start..destination_start + copied_width];
+            for (destination, source) in destination_pixels.iter_mut().zip(source_pixels) {
+                *destination = *source & 0x00FF_FFFF;
+            }
+        }
+        self.mark(left, top, right, bottom);
+        true
+    }
+
     pub fn put_pixel(&mut self, x: i32, y: i32, color: u32) {
         if x < 0 || y < 0 {
             return;
@@ -532,6 +601,22 @@ mod tests {
             }
         }
         assert_eq!(canvas.damage, Some((4, 2, 7, 5)));
+    }
+
+    #[test]
+    fn copy_rect_from_slice_clips_and_marks_damage_once() {
+        let mut canvas = Canvas::new(6, 5, 6 * 5 * 4).unwrap();
+        let source: alloc::vec::Vec<u32> = (0..20).map(|pixel| pixel | 0xAB00_0000).collect();
+        canvas.set_clip_rect(2, 1, 3, 3);
+        assert!(canvas.copy_rect_from_slice(1, 0, &source, 5, 0, 0, 5, 4));
+        canvas.reset_clip();
+
+        assert_eq!(canvas.damage, Some((2, 1, 5, 4)));
+        assert_eq!(canvas.pixel(2, 1), Some(6));
+        assert_eq!(canvas.pixel(4, 3), Some(18));
+        assert_eq!(canvas.pixel(1, 1), Some(0));
+        assert!(!canvas.copy_rect_from_slice(0, 0, &source, 4, 0, 0, 5, 1));
+        assert!(!canvas.copy_rect_from_slice(0, 0, &source, 5, usize::MAX, 0, 1, 1));
     }
 
     #[test]
