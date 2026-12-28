@@ -323,6 +323,30 @@ def press_enter_until_tty_receives(
         f"TTY did not receive Enter; expected {expected_count} occurrences of {marker}"
     )
 
+def press_enter_until_marker(
+    stream, log_path: Path, expected_marker: str, timeout: float
+) -> None:
+    # A previous foreground reader can still own the canonical TTY gate while
+    # the next display-test process is starting. Release whichever reader is
+    # active, retrying until the target process acknowledges the Enter.
+    deadline = time.monotonic() + timeout + 5.0
+    enter_marker = "SHINU_TTY_ENTER_EVENT_RECEIVED"
+    while time.monotonic() < deadline:
+        log = log_path.read_text(errors="replace")
+        if expected_marker in log:
+            return
+        enter_count = log.count(enter_marker)
+        remaining = deadline - time.monotonic()
+        try:
+            press_enter_until_tty_receives(
+                stream, log_path, enter_count + 1, min(2.0, remaining)
+            )
+        except TimeoutError:
+            continue
+    raise TimeoutError(
+        f"TTY did not advance display test; expected marker {expected_marker}"
+    )
+
 
 def type_text(stream, text: str) -> None:
     # Completion markers can be emitted just before the shell/editor returns
@@ -773,21 +797,9 @@ def main() -> int:
             (255, 255, 0), min(args.timeout, 5.0),
         )
         # The normal-exit child remains alive until the host confirms scanout.
-        wait_for_occurrences(
-            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        press_enter_until_marker(
+            stream, args.log, "SHINU_DISPLAY_EXIT_RELEASE_SENT", args.timeout
         )
-        # Save the baseline before releasing the yellow child; the next read
-        # marker belongs to the post-cleanup console acknowledgement.
-        exit_restore_reader_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_READER_READY"
-        )
-        tty_enter_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_ENTER_EVENT_RECEIVED"
-        )
-        press_enter_until_tty_receives(
-            stream, args.log, tty_enter_count + 1, args.timeout
-        )
-        wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_RELEASE_SENT",), args.timeout)
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_RESTORED",), args.timeout)
         exit_restored_path = args.log.parent / "display-exit-restored.ppm"
         wait_for_screen_pixel(
@@ -796,17 +808,8 @@ def main() -> int:
         )
         # The parent must not spawn the magenta fault surface until this
         # restored-console scanout has been observed by QMP.
-        wait_for_occurrences(
-            args.log, "SHINU_TTY_READER_READY", exit_restore_reader_count + 1, args.timeout
-        )
-        tty_enter_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_ENTER_EVENT_RECEIVED"
-        )
-        press_enter_until_tty_receives(
-            stream, args.log, tty_enter_count + 1, args.timeout
-        )
-        wait_for_log(
-            args.log, ("SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT",), args.timeout
+        press_enter_until_marker(
+            stream, args.log, "SHINU_DISPLAY_EXIT_RESTORE_RELEASE_SENT", args.timeout
         )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_VISIBLE",), args.timeout)
@@ -816,19 +819,10 @@ def main() -> int:
             (255, 0, 255), min(args.timeout, 5.0),
         )
         # The child is held by an IPC barrier until this exact scanout check
-        # succeeds. Wait until the test process owns the canonical TTY reader
-        # before injecting Enter, avoiding a focus-handoff input race.
-        wait_for_occurrences(
-            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
-        )
-        tty_enter_count = args.log.read_text(errors="replace").count(
-            "SHINU_TTY_ENTER_EVENT_RECEIVED"
-        )
-        press_enter_until_tty_receives(
-            stream, args.log, tty_enter_count + 1, args.timeout
-        )
-        wait_for_log(
-            args.log, ("SHINU_DISPLAY_FAULT_RELEASE_SENT",), args.timeout
+        # succeeds. Retry Enter until the child acknowledges the release; the
+        # currently active TTY reader may still be the shell or previous child.
+        press_enter_until_marker(
+            stream, args.log, "SHINU_DISPLAY_FAULT_RELEASE_SENT", args.timeout
         )
         wait_for_log(args.log, ("SHINU_DISPLAY_FAULT_STAGE_RESTORED",), args.timeout)
         fault_restored_path = args.log.parent / "display-fault-restored.ppm"
