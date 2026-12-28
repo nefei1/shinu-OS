@@ -24,6 +24,8 @@ use crate::{
 
 const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+const AP_CR3_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+const AP_BOOT_INDEX_MASK: u64 = 0xFFF;
 const AP_START_TIMEOUT: usize = 20_000_000;
 const IPI_ACK_TIMEOUT: usize = 10_000_000;
 #[cfg(feature = "smp-test-hooks")]
@@ -119,6 +121,7 @@ static CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
 static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
+static BSP_KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
 static TLB_SHOOTDOWN_RELEASE_GENERATION: [AtomicU64; MAX_CPUS] =
@@ -453,6 +456,18 @@ pub fn initialize_bsp(
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack));
     }
+    // AP entry must use the same kernel page-table root as the BSP before
+    // touching shared per-CPU statics. The root is packed into Limine's
+    // per-AP extra argument below; low 12 bits carry the logical CPU index.
+    let active_cr3: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {}, cr3",
+            out(reg) active_cr3,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    BSP_KERNEL_CR3.store(active_cr3 & AP_CR3_ADDRESS_MASK, Ordering::Release);
     let Some(observed) = observed_lapic_id else {
         use_bsp_only(0, 0);
         return Err(SmpError::LocalApicIdentityUnavailable);
@@ -1511,6 +1526,13 @@ pub fn start_aps(
     {
         return summary();
     }
+    let bsp_kernel_cr3 = BSP_KERNEL_CR3.load(Ordering::Acquire);
+    if bsp_kernel_cr3 == 0 || bsp_kernel_cr3 & !AP_CR3_ADDRESS_MASK != 0 {
+        for index in 1..discovered {
+            fail_cpu(index);
+        }
+        return summary();
+    }
 
     let bsp_lapic_id = local_at(0).map(|local| local.lapic_id as u8);
     if bsp_lapic_id != apic::local_apic_id() || !acpi_topology_matches(info) {
@@ -1541,7 +1563,7 @@ pub fn start_aps(
             continue;
         }
         let mp_info = unsafe { &*(pointer as *const MpInfo) };
-        mp_info.bootstrap(ap_entry_dispatch, index as u64);
+        mp_info.bootstrap(ap_entry_dispatch, bsp_kernel_cr3 | index as u64);
     }
 
     for index in 1..discovered {
@@ -1665,18 +1687,37 @@ fn offline_halt() -> ! {
 }
 
 unsafe extern "C" fn ap_entry_dispatch(info: &MpInfo) -> ! {
-    #[cfg(feature = "smp-test-hooks")]
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    let argument = info.extra_argument();
+    let index = (argument & AP_BOOT_INDEX_MASK) as usize;
+    let kernel_cr3 = argument & AP_CR3_ADDRESS_MASK;
+    if index == 0
+        || index >= MAX_CPUS
+        || kernel_cr3 == 0
+        || argument & !(AP_CR3_ADDRESS_MASK | AP_BOOT_INDEX_MASK) != 0
     {
-        unsafe {
-            core::arch::asm!("cli", options(nomem, nostack));
-        }
-        if info.extra_argument() == 1
-            && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
-            && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)
-        {
-            while !AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.load(Ordering::Acquire) {
-                core::hint::spin_loop();
-            }
+        offline_halt();
+    }
+
+    // Limine supplies the AP handoff context; switch to the BSP's canonical
+    // root before reading CPU_COUNT, MP_INFO_POINTERS, or CPU_LOCALS.
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {}",
+            in(reg) kernel_cr3,
+            options(nostack, preserves_flags),
+        );
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    if index == 1
+        && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+        && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)
+    {
+        while !AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.load(Ordering::Acquire) {
+            core::hint::spin_loop();
         }
     }
     unsafe { ap_entry(info) }
@@ -1687,7 +1728,7 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         core::arch::asm!("cli", "cld", options(nomem, nostack));
     }
 
-    let index = info.extra_argument() as usize;
+    let index = (info.extra_argument() & AP_BOOT_INDEX_MASK) as usize;
     if index == 0 || index >= CPU_COUNT.load(Ordering::Acquire) {
         offline_halt();
     }
