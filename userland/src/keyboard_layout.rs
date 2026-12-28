@@ -600,8 +600,14 @@ mod tests {
     #[test]
     fn russian_letters_follow_shift_and_caps_lock_without_forcing_uppercase() {
         assert_eq!(translate(KeyboardLayout::Russian, Key::Q, 0), Some('й'));
-        assert_eq!(translate(KeyboardLayout::Russian, Key::Q, INPUT_MODIFIER_CAPS_LOCK), Some('Й'));
-        assert_eq!(translate(KeyboardLayout::Russian, Key::Q, INPUT_MODIFIER_SHIFT), Some('Й'));
+        assert_eq!(
+            translate(KeyboardLayout::Russian, Key::Q, INPUT_MODIFIER_CAPS_LOCK),
+            Some('Й')
+        );
+        assert_eq!(
+            translate(KeyboardLayout::Russian, Key::Q, INPUT_MODIFIER_SHIFT),
+            Some('Й')
+        );
         assert_eq!(
             translate(
                 KeyboardLayout::Russian,
@@ -610,7 +616,10 @@ mod tests {
             ),
             Some('й')
         );
-        assert_eq!(translate(KeyboardLayout::Russian, Key::Digit3, INPUT_MODIFIER_CAPS_LOCK), Some('3'));
+        assert_eq!(
+            translate(KeyboardLayout::Russian, Key::Digit3, INPUT_MODIFIER_CAPS_LOCK),
+            Some('3')
+        );
         assert_eq!(
             translate(
                 KeyboardLayout::Russian,
@@ -651,28 +660,53 @@ mod tests {
         assert_eq!(translate(KeyboardLayout::Us, Key::Escape, 0), None);
         assert_eq!(translate(KeyboardLayout::Us, Key::F1, 0), None);
     }
+
     #[test]
     fn shift_alt_layout_shortcut_toggles_on_second_modifier_press_only() {
         let mut layout = KeyboardLayout::Us;
         assert!(!handle_layout_shortcut(
-            &mut layout, Key::LeftShift, INPUT_MODIFIER_SHIFT, true, false,
+            &mut layout,
+            Key::LeftShift,
+            INPUT_MODIFIER_SHIFT,
+            true,
+            false,
         ));
         assert!(handle_layout_shortcut(
-            &mut layout, Key::LeftAlt, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            Key::LeftAlt,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert_eq!(layout, KeyboardLayout::Russian);
         assert!(!handle_layout_shortcut(
-            &mut layout, Key::Q, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            Key::Q,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, Key::LeftAlt, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, true,
+            &mut layout,
+            Key::LeftAlt,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            true,
         ));
         assert_eq!(layout, KeyboardLayout::Russian);
         assert!(!handle_layout_shortcut(
-            &mut layout, Key::RightAlt, INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            Key::RightAlt,
+            INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(handle_layout_shortcut(
-            &mut layout, Key::RightShift, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            Key::RightShift,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert_eq!(layout, KeyboardLayout::Us);
     }
