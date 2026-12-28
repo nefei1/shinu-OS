@@ -61,7 +61,10 @@ impl SharedObject {
 }
 
 const WORKER_TASKS: usize = 2;
-const TASK_STACK_SIZE: usize = 128 * 1024;
+// Ring-3 syscall dispatch can nest process teardown, remote-TLB recovery,
+// and child-wait paths on the same per-task kernel stack. Keep enough headroom
+// for that deepest supported path; the stack guard remains enabled in test builds.
+const TASK_STACK_SIZE: usize = 256 * 1024;
 const TASK_STACK_GUARD_SIZE: usize = 32 * 1024;
 const TASK_STACK_GUARD_BYTE: u8 = 0xA5;
 const SAVED_FRAME_WORDS: usize = 22;
