@@ -73,7 +73,9 @@ def wait_for_new_occurrence(
 
 
 def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) -> str:
-    deadline = time.monotonic() + timeout
+    # Serial markers can arrive just after the guest-side deadline under a
+    # contended QEMU runner; allow a small host scheduling/flush grace period.
+    deadline = time.monotonic() + timeout + 5.0
     last = ""
     while time.monotonic() < deadline:
         try:
