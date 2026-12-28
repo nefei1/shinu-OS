@@ -114,16 +114,16 @@ global_asm!(
     movq %rsi, %rax
     subq %rdi, %rax
     xorq %rdx, %rdx
-    movq ${cpu_local_size}, %rcx
+    movq ${1}, %rcx
     divq %rcx
     testq %rdx, %rdx
     jnz .Lshinu_kernel_gs_fatal\@
-    cmpq ${max_cpus}, %rax
+    cmpq ${4}, %rax
     jae .Lshinu_kernel_gs_fatal\@
-    movl {cpu_local_logical_id_offset}(%rsi), %edx
+    movl {2}(%rsi), %edx
     cmpl %eax, %edx
     jne .Lshinu_kernel_gs_fatal\@
-    cmpb $0, {cpu_local_state_offset}(%rsi)
+    cmpb $0, {3}(%rsi)
     je .Lshinu_kernel_gs_fatal\@
 
     // SAFETY: the checks above prove %rsi is an initialized CpuLocal array
@@ -607,7 +607,7 @@ shinu_irq_common:
     // The scratch image belongs to this CPU. Maskable IRQs are disabled
     // here; the terminal NMI path never touches or overwrites this slot.
     shinu_ensure_kernel_gs
-    fxsave64 {irq_fx_offset}(%rax)
+    fxsave64 {0}(%rax)
     movq %rsp, %rdi
     andq $-16, %rsp
     call shinu_irq_dispatch
@@ -638,11 +638,11 @@ shinu_irq_common:
     iretq
 
     "#,
-    irq_fx_offset = const crate::smp::IRQ_FX_SCRATCH_OFFSET,
-    cpu_local_size = const crate::smp::CPU_LOCAL_SIZE,
-    cpu_local_logical_id_offset = const crate::smp::CPU_LOCAL_LOGICAL_ID_OFFSET,
-    cpu_local_state_offset = const crate::smp::CPU_LOCAL_STATE_OFFSET,
-    max_cpus = const crate::smp::MAX_CPUS,
+    const crate::smp::IRQ_FX_SCRATCH_OFFSET,
+    const crate::smp::CPU_LOCAL_SIZE,
+    const crate::smp::CPU_LOCAL_LOGICAL_ID_OFFSET,
+    const crate::smp::CPU_LOCAL_STATE_OFFSET,
+    const crate::smp::MAX_CPUS,
     options(att_syntax)
 );
 
