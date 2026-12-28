@@ -1526,7 +1526,7 @@ fn run(server_pid: u64) -> i64 {
                 if count == 0 {
                     if let Some(TerminalAction::Print(character)) = parser.finish() {
                         screen.print(character, parser.style(), &mut scrollback);
-                        render(
+                        render_or_defer_frame(
                             &mut canvas,
                             &scrollback,
                             &screen,
@@ -1536,13 +1536,11 @@ fn run(server_pid: u64) -> i64 {
                             layout,
                             light_palette,
                             context_menu,
-                        );
-                        try_publish_frame(
-                            &mut window,
-                            &canvas,
-                            &mut frame_pending,
-                            &mut frame_dirty,
-                        );
+                        ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                     }
                     break;
                 }
@@ -1744,7 +1742,7 @@ fn run(server_pid: u64) -> i64 {
                     }
                     clipboard_position_reported = true;
                 }
-                render(
+                render_or_defer_frame(
                     &mut canvas,
                     &scrollback,
                     &screen,
@@ -1754,8 +1752,11 @@ fn run(server_pid: u64) -> i64 {
                     layout,
                     light_palette,
                     context_menu,
+                ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
                 );
-                try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
 
@@ -2027,7 +2028,7 @@ fn run(server_pid: u64) -> i64 {
                             &mut pointer_selecting,
                         );
                     }
-                    render(
+                    render_or_defer_frame(
                         &mut canvas,
                         &scrollback,
                         &screen,
@@ -2037,8 +2038,11 @@ fn run(server_pid: u64) -> i64 {
                         layout,
                         light_palette,
                         context_menu,
-                    );
-                    try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
+                    ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                     continue;
                 }
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
@@ -2082,7 +2086,7 @@ fn run(server_pid: u64) -> i64 {
                                     }
                                 }
                             }
-                            render(
+                            render_or_defer_frame(
                                 &mut canvas,
                                 &scrollback,
                                 &screen,
@@ -2092,18 +2096,16 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            );
-                            try_publish_frame(
-                                &mut window,
-                                &canvas,
-                                &mut frame_pending,
-                                &mut frame_dirty,
-                            );
+                            ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                             continue;
                         }
                         if key == InputKeyCode::Escape && context_menu.is_some() {
                             context_menu = None;
-                            render(
+                            render_or_defer_frame(
                                 &mut canvas,
                                 &scrollback,
                                 &screen,
@@ -2113,13 +2115,11 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            );
-                            try_publish_frame(
-                                &mut window,
-                                &canvas,
-                                &mut frame_pending,
-                                &mut frame_dirty,
-                            );
+                            ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                             continue;
                         }
                         if paste_preview.decision() == PasteDecision::PendingReview {
@@ -2149,7 +2149,7 @@ fn run(server_pid: u64) -> i64 {
                                     let _ = editor.insert_paste_as_one_line(text);
                                 }
                             }
-                            render(
+                            render_or_defer_frame(
                                 &mut canvas,
                                 &scrollback,
                                 &screen,
@@ -2159,13 +2159,11 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            );
-                            try_publish_frame(
-                                &mut window,
-                                &canvas,
-                                &mut frame_pending,
-                                &mut frame_dirty,
-                            );
+                            ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                             continue;
                         }
                         if key == InputKeyCode::Escape {
@@ -2243,7 +2241,7 @@ fn run(server_pid: u64) -> i64 {
                                     );
                                 }
                             }
-                            render(
+                            render_or_defer_frame(
                                 &mut canvas,
                                 &scrollback,
                                 &screen,
@@ -2253,13 +2251,11 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            );
-                            try_publish_frame(
-                                &mut window,
-                                &canvas,
-                                &mut frame_pending,
-                                &mut frame_dirty,
-                            );
+                            ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
@@ -2271,7 +2267,7 @@ fn run(server_pid: u64) -> i64 {
                                 shinu_userland::STDERR,
                                 b"SHINU_DESK03_CTRL_SHIFT_C_IGNORED\n",
                             );
-                            render(
+                            render_or_defer_frame(
                                 &mut canvas,
                                 &scrollback,
                                 &screen,
@@ -2281,13 +2277,11 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            );
-                            try_publish_frame(
-                                &mut window,
-                                &canvas,
-                                &mut frame_pending,
-                                &mut frame_dirty,
-                            );
+                            ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
@@ -2313,7 +2307,7 @@ fn run(server_pid: u64) -> i64 {
                                     );
                                 }
                             }
-                            render(
+                            render_or_defer_frame(
                                 &mut canvas,
                                 &scrollback,
                                 &screen,
@@ -2323,13 +2317,11 @@ fn run(server_pid: u64) -> i64 {
                                 layout,
                                 light_palette,
                                 context_menu,
-                            );
-                            try_publish_frame(
-                                &mut window,
-                                &canvas,
-                                &mut frame_pending,
-                                &mut frame_dirty,
-                            );
+                            ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
+                );
                             continue;
                         }
                     }
@@ -2342,7 +2334,7 @@ fn run(server_pid: u64) -> i64 {
                     input_write,
                     &mut scrollback,
                 );
-                render(
+                render_or_defer_frame(
                     &mut canvas,
                     &scrollback,
                     &screen,
@@ -2352,8 +2344,11 @@ fn run(server_pid: u64) -> i64 {
                     layout,
                     light_palette,
                     context_menu,
+                ,
+                    &mut window,
+                    &mut frame_pending,
+                    &mut frame_dirty,
                 );
-                try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);
             }
         }
 
