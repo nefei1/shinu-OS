@@ -1199,5 +1199,4 @@ mod tests {
         let collected: alloc::vec::Vec<_> = regions.into_iter().flatten().collect();
         assert_eq!(collected, alloc::vec![rect(10, 10, 180, 120)]);
     }
-
 }
