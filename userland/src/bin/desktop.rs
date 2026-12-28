@@ -51,7 +51,7 @@ fn write_i32(value: i32) {
 }
 
 struct PerfLine {
-    bytes: [u8; 256],
+    bytes: [u8; 384],
     len: usize,
 }
 
@@ -1229,6 +1229,20 @@ fn run() -> i64 {
     let mut pointer_capture: Option<WindowId> = None;
     let mut resize_target: Option<(WindowId, u32, u32)> = None;
     let mut exit_status = 0i64;
+    // Exclude startup rendering and client creation from the steady-state sample.
+    PERF_RENDER_CALLS.store(0, Ordering::Relaxed);
+    PERF_RENDERED_FRAMES.store(0, Ordering::Relaxed);
+    PERF_NO_DAMAGE.store(0, Ordering::Relaxed);
+    PERF_RENDER_MS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_CALLS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_MS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_ERRORS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
+    PERF_IPC_MESSAGES.store(0, Ordering::Relaxed);
+    PERF_INPUT_EVENTS.store(0, Ordering::Relaxed);
+    PERF_WAIT_MS.store(0, Ordering::Relaxed);
+    PERF_ACTIVE_MS.store(0, Ordering::Relaxed);
+    PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
     let mut perf_report_started = uptime_millis();
 
     loop {
@@ -1686,6 +1700,8 @@ fn run() -> i64 {
             line.push_u64(no_damage);
             line.push(b" render_ms=");
             line.push_u64(render_ms);
+            line.push(b" compose_ms=");
+            line.push_u64(render_ms.saturating_sub(present_ms));
             line.push(b" present_calls=");
             line.push_u64(present_calls);
             line.push(b" present_ms=");
