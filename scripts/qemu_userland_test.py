@@ -427,6 +427,7 @@ def main() -> int:
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--tlb-timeout-test", action="store_true")
     parser.add_argument("--no-framebuffer", action="store_true")
+    parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and SMP coverage without the interactive shell suite")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -491,6 +492,30 @@ def main() -> int:
             required_markers += ("SHINU_RING3_LOCAL_LIFECYCLE_REPEAT_OK",)
         wait_for_log(args.log, required_markers, args.timeout)
         wait_for_log(args.log, ("shinu$ ",), args.timeout)
+        # The four-vCPU modern run exists to validate SMP scaling/coverage.
+        # Its full interactive shell, filesystem, display and input sequence is
+        # already exercised by the single-vCPU and two-vCPU runs. Keep the
+        # startup Ring-3 checks and require every SMP-specific invariant here.
+        if args.smp_only:
+            smp_markers = (
+                "SHINU_SMP_USER_EXECUTION_AP=1",
+                "SHINU_SMP_USER_SHELL_AP=1",
+                "SHINU_SMP_CROSS_CPU_INPUT_OK",
+                "SHINU_SMP_RING3_IPC_OK",
+                "SHINU_SMP_IPC_SENDER_EXIT_OK",
+                "SHINU_SMP_RING3_PIPE_OK",
+                "SHINU_SMP_RING3_SHARED_MEMORY_OK",
+                "SHINU_SMP_RING3_TLB_SHOOTDOWN_OK",
+                "SHINU_SMP_RING3_TLB_LOCAL_INVALIDATION_OK",
+                "SHINU_SMP_RING3_SYSCALL_IPI_FORWARD_PROGRESS_OK",
+                "SHINU_SMP_RING3_CPU_COVERAGE_OK",
+                "SHINU_SMP_RING3_WORKERS_OK",
+                "SHINU_SMP_RING3_CONCURRENCY_OK",
+                "SHINU_SMP_RING3_CONCURRENCY_REPEAT_OK",
+            )
+            wait_for_log(args.log, smp_markers, args.timeout)
+            return 0
+
         # Let the shell park in TTY input wait before injecting the first key.
         time.sleep(0.1)
 
