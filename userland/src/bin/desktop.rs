@@ -451,8 +451,35 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
 
     match output.last_cursor {
         Some(previous) if previous != cursor => {
-            manager.invalidate(cursor_rect(previous));
-            manager.invalidate(cursor_rect(cursor));
+            let previous_rect = cursor_rect(previous);
+            let current_rect = cursor_rect(cursor);
+            let left = previous_rect.x.min(current_rect.x);
+            let top = previous_rect.y.min(current_rect.y);
+            let right = previous_rect
+                .x
+                .saturating_add(previous_rect.width as i32)
+                .max(current_rect.x.saturating_add(current_rect.width as i32));
+            let bottom = previous_rect
+                .y
+                .saturating_add(previous_rect.height as i32)
+                .max(current_rect.y.saturating_add(current_rect.height as i32));
+            let union = WindowRect {
+                x: left,
+                y: top,
+                width: right.saturating_sub(left) as u32,
+                height: bottom.saturating_sub(top) as u32,
+            };
+            // Nearby cursor positions are cheaper to restore in one present
+            // than as two synchronous presents. Keep distant jumps separate
+            // so a large bounding box does not repaint the corridor.
+            let union_pixels = u64::from(union.width) * u64::from(union.height);
+            let cursor_pixels = u64::from(CURSOR_WIDTH) * u64::from(CURSOR_HEIGHT);
+            if union_pixels <= cursor_pixels * 4 {
+                manager.invalidate(union);
+            } else {
+                manager.invalidate(previous_rect);
+                manager.invalidate(current_rect);
+            }
         }
         None => manager.invalidate(WindowRect {
             x: 0,
