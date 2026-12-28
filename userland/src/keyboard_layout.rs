@@ -745,6 +745,33 @@ mod tests {
             false,
         ));
         assert_eq!(layout, KeyboardLayout::Us);
+
+        // Releasing Shift while Alt remains held must also rearm the chord.
+        assert!(!handle_layout_shortcut(
+            &mut layout,
+            &mut chord_active,
+            Key::RightShift,
+            INPUT_MODIFIER_ALT,
+            false,
+            false,
+        ));
+        assert!(handle_layout_shortcut(
+            &mut layout,
+            &mut chord_active,
+            Key::LeftShift,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
+        ));
+        assert_eq!(layout, KeyboardLayout::Russian);
+        assert!(!handle_layout_shortcut(
+            &mut layout,
+            &mut chord_active,
+            Key::RightAlt,
+            INPUT_MODIFIER_SHIFT,
+            false,
+            false,
+        ));
     }
 
     #[test]
