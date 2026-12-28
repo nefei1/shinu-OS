@@ -11,8 +11,9 @@ use shinu_userland::{
     WindowMessage, WindowMessageKind, close,
     graphics::Canvas,
     input::{
-        INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_MODIFIER_CONTROL,
-        INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT, INPUT_POINTER_BUTTON_RIGHT, InputEvent,
+        INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_REPEAT,
+        INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT,
+        INPUT_POINTER_BUTTON_RIGHT, InputEvent,
         InputKeyCode,
     },
     ipc_receive, ipc_send,
@@ -1286,15 +1287,13 @@ fn handle_key(
     }
     let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
 
-    if event.modifiers & INPUT_MODIFIER_CONTROL != 0
-        && event.modifiers & INPUT_MODIFIER_SHIFT != 0
-        && key == InputKeyCode::Space
-    {
-        *layout = if *layout == KeyboardLayout::Us {
-            KeyboardLayout::Russian
-        } else {
-            KeyboardLayout::Us
-        };
+    if keyboard_layout::handle_layout_shortcut(
+        layout,
+        key,
+        event.modifiers,
+        true,
+        event.flags & INPUT_EVENT_REPEAT != 0,
+    ) {
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_LAYOUT_TOGGLE_OK\n");
         return;
@@ -1358,9 +1357,22 @@ fn handle_key(
         _ => {
             if let Some(character) = keyboard_layout::translate(*layout, key, event.modifiers) {
                 #[cfg(feature = "qemu-self-test")]
-                if *layout == KeyboardLayout::Russian && key == InputKeyCode::Q && character == 'й'
-                {
-                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_RUSSIAN_INPUT_OK\n");
+                if *layout == KeyboardLayout::Russian && key == InputKeyCode::Q {
+                    match character {
+                        'й' => {
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                b"SHINU_DESK03_RUSSIAN_INPUT_OK\nSHINU_DESK03_RUSSIAN_LOWERCASE_OK\n",
+                            );
+                        }
+                        'Й' => {
+                            let _ = write_all(
+                                shinu_userland::STDERR,
+                                b"SHINU_DESK03_RUSSIAN_UPPERCASE_OK\n",
+                            );
+                        }
+                        _ => {}
+                    }
                 }
                 editor.apply(EditKey::Insert(character));
             }

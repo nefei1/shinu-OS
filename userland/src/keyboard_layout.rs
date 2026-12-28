@@ -4,7 +4,8 @@
 //! for letters, Shift and Caps Lock combine using XOR.
 
 use crate::input_abi::{
-    INPUT_MODIFIER_CAPS_LOCK, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, InputKeyCode as Key,
+    INPUT_MODIFIER_ALT, INPUT_MODIFIER_CAPS_LOCK, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT,
+    InputKeyCode as Key,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -542,8 +543,34 @@ pub fn translate(layout: KeyboardLayout, key: Key, modifiers: u8) -> Option<char
     Some(value)
 }
 
-/// Layout controller. Ctrl+Shift+Space switches between US and Russian;
-/// the active value is intended for the terminal's visible status indicator.
+/// Shift+Alt switches between US and Russian. The active value is intended
+/// for the terminal's visible status indicator.
+/// Toggles the layout when the second Shift/Alt modifier is pressed.
+/// Modifier-key repeat events are ignored, and unrelated keys cannot retrigger
+/// the switch while the chord remains held.
+pub fn handle_layout_shortcut(
+    layout: &mut KeyboardLayout,
+    key: Key,
+    modifiers: u8,
+    pressed: bool,
+    repeat: bool,
+) -> bool {
+    let chord = modifiers & (INPUT_MODIFIER_ALT | INPUT_MODIFIER_SHIFT)
+        == (INPUT_MODIFIER_ALT | INPUT_MODIFIER_SHIFT);
+    let modifier_key = matches!(
+        key,
+        Key::LeftShift | Key::RightShift | Key::LeftAlt | Key::RightAlt
+    );
+    if !pressed || repeat || !chord || !modifier_key {
+        return false;
+    }
+    *layout = match *layout {
+        KeyboardLayout::Us => KeyboardLayout::Russian,
+        KeyboardLayout::Russian => KeyboardLayout::Us,
+    };
+    true
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyboardLayoutState {
     active: KeyboardLayout,
@@ -614,6 +641,30 @@ mod tests {
     }
 
     #[test]
+    fn russian_letters_follow_shift_and_caps_lock_without_forcing_uppercase() {
+        assert_eq!(translate(KeyboardLayout::Russian, Key::Q, 0), Some('й'));
+        assert_eq!(translate(KeyboardLayout::Russian, Key::Q, INPUT_MODIFIER_CAPS_LOCK), Some('Й'));
+        assert_eq!(translate(KeyboardLayout::Russian, Key::Q, INPUT_MODIFIER_SHIFT), Some('Й'));
+        assert_eq!(
+            translate(
+                KeyboardLayout::Russian,
+                Key::Q,
+                INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_CAPS_LOCK
+            ),
+            Some('й')
+        );
+        assert_eq!(translate(KeyboardLayout::Russian, Key::Digit3, INPUT_MODIFIER_CAPS_LOCK), Some('3'));
+        assert_eq!(
+            translate(
+                KeyboardLayout::Russian,
+                Key::Digit3,
+                INPUT_MODIFIER_CAPS_LOCK | INPUT_MODIFIER_SHIFT
+            ),
+            Some('№')
+        );
+    }
+
+    #[test]
     fn shift_and_caps_lock_use_xor_for_letters() {
         assert_eq!(translate(KeyboardLayout::Us, Key::A, 0), Some('a'));
         assert_eq!(
@@ -644,27 +695,41 @@ mod tests {
         assert_eq!(translate(KeyboardLayout::Us, Key::F1, 0), None);
     }
     #[test]
-    fn layout_shortcut_toggles_only_on_key_press() {
-        let mut state = KeyboardLayoutState::new();
-        assert_eq!(state.active(), KeyboardLayout::Us);
-        assert!(!state.handle_shortcut(
+    fn shift_alt_layout_shortcut_toggles_on_second_modifier_press_only() {
+        let mut layout = KeyboardLayout::Us;
+        assert!(!handle_layout_shortcut(
+            &mut layout, Key::LeftShift, INPUT_MODIFIER_SHIFT, true, false,
+        ));
+        assert!(handle_layout_shortcut(
+            &mut layout, Key::LeftAlt, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+        ));
+        assert_eq!(layout, KeyboardLayout::Russian);
+        assert!(!handle_layout_shortcut(
+            &mut layout, Key::Q, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+        ));
+        assert!(!handle_layout_shortcut(
+            &mut layout, Key::LeftAlt, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, true,
+        ));
+        assert_eq!(layout, KeyboardLayout::Russian);
+        assert!(!handle_layout_shortcut(
+            &mut layout, Key::RightAlt, INPUT_MODIFIER_ALT, true, false,
+        ));
+        assert!(handle_layout_shortcut(
+            &mut layout, Key::RightShift, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+        ));
+        assert_eq!(layout, KeyboardLayout::Us);
+    }
+
+    #[test]
+    fn old_control_shift_space_chord_does_not_change_layout() {
+        let mut layout = KeyboardLayout::Us;
+        assert!(!handle_layout_shortcut(
+            &mut layout,
             Key::Space,
             INPUT_MODIFIER_CONTROL | INPUT_MODIFIER_SHIFT,
-            false
+            true,
+            false,
         ));
-        assert_eq!(state.active(), KeyboardLayout::Us);
-        assert!(state.handle_shortcut(
-            Key::Space,
-            INPUT_MODIFIER_CONTROL | INPUT_MODIFIER_SHIFT,
-            true
-        ));
-        assert_eq!(state.active(), KeyboardLayout::Russian);
-        assert_eq!(state.translate(Key::Q, 0), Some('й'));
-        assert!(state.handle_shortcut(
-            Key::Space,
-            INPUT_MODIFIER_CONTROL | INPUT_MODIFIER_SHIFT,
-            true
-        ));
-        assert_eq!(state.active(), KeyboardLayout::Us);
+        assert_eq!(layout, KeyboardLayout::Us);
     }
 }

@@ -180,6 +180,13 @@ jobs lists direct children without consuming completed statuses. wait PID collec
 
 This is a bounded Shinu-specific parent/child model, not POSIX signals or complete job control. Background pipelines and background built-ins are not supported. The privileged recovery shell's tasks and kill PID commands can inspect and terminate detached user processes. See [ADR 0008](docs/architecture/decisions/0008-user-process-supervision.md).
 
+## Graphical terminal keyboard layouts
+
+The graphical terminal starts with the English (US) layout. Press **Shift+Alt**
+to switch between US and Russian (ЙЦУКЕН); the current layout is shown in the
+terminal's status area. Shift changes letter case, and Caps Lock affects
+letters only.
+
 ## Interactive console and editor
 
 The shell provides clear and sysinfo. The TTY keeps a bounded 16-command history; Up/Down navigate it and restore the draft line when moving past the newest entry. Backspace works across wrapped terminal rows.
