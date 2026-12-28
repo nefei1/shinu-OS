@@ -99,22 +99,43 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
-    // A four-byte displacement can be repaired only if the resulting
-    // address is an exact CpuLocal array element. Do not scan by cache-line
-    // increments: CpuLocal is larger than one cache line.
-    movq %r8, %rdi
-    andq $63, %rdi
-    cmpq $4, %rdi
+    // Repair only the documented +4-byte skew, and only when the corrected
+    // address is a published CpuLocal slot belonging to the fixed array.
+    // Keep this path in assembly: Rust must not run before GS is trustworthy.
+    movq %r8, %rsi
+    andq $63, %rsi
+    cmpq $4, %rsi
     jne .Lshinu_kernel_gs_fatal\@
-    movq %rbp, %rdi
-    movq %rsp, %rbx
-    andq $-16, %rsp
-    call shinu_recover_kernel_gs
-    movq %rbx, %rsp
-    movq %rax, %r14
-    testq %rax, %rax
-    jz .Lshinu_kernel_gs_fatal\@
-    movq %rax, %r8
+    movq %r8, %rsi
+    subq $4, %rsi
+    leaq SHINU_CPU_LOCALS(%rip), %rdi
+    cmpq %rdi, %rsi
+    jb .Lshinu_kernel_gs_fatal\@
+    movq %rsi, %rax
+    subq %rdi, %rax
+    xorq %rdx, %rdx
+    movq $cpu_local_size, %rcx
+    divq %rcx
+    testq %rdx, %rdx
+    jnz .Lshinu_kernel_gs_fatal\@
+    cmpq $max_cpus, %rax
+    jae .Lshinu_kernel_gs_fatal\@
+    movl cpu_local_logical_id_offset(%rsi), %edx
+    cmpl %eax, %edx
+    jne .Lshinu_kernel_gs_fatal\@
+    cmpb $0, cpu_local_state_offset(%rsi)
+    je .Lshinu_kernel_gs_fatal\@
+
+    // SAFETY: the checks above prove %rsi is an initialized CpuLocal array
+    // element with its expected logical index. IRQ entry has IF cleared.
+    movq %rsi, (%rsi)
+    movq %rsi, %r8
+    movq %rsi, %r14
+    movl $0xC0000101, %ecx
+    movl %esi, %eax
+    movq %rsi, %rdx
+    shrq $32, %rdx
+    wrmsr
     movq %gs:0, %rax
     movq %rax, %r15
     cmpq %r8, %rax
@@ -618,6 +639,10 @@ shinu_irq_common:
 
     "#,
     irq_fx_offset = const crate::smp::IRQ_FX_SCRATCH_OFFSET,
+    cpu_local_size = const crate::smp::CPU_LOCAL_SIZE,
+    cpu_local_logical_id_offset = const crate::smp::CPU_LOCAL_LOGICAL_ID_OFFSET,
+    cpu_local_state_offset = const crate::smp::CPU_LOCAL_STATE_OFFSET,
+    max_cpus = const crate::smp::MAX_CPUS,
     options(att_syntax)
 );
 
