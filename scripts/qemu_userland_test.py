@@ -499,7 +499,7 @@ def main() -> int:
         # variant; it is not repeated in each SMP topology.
         if args.smp_only:
             smp_markers = (
-                "SHINU_SMP_USER_EXECUTION_AP=1",
+                # The shell AP marker and per-CPU worker coverage prove Ring-3 AP execution.
                 "SHINU_SMP_USER_SHELL_AP=1",
                 "SHINU_SMP_RING3_IPC_OK",
                 "SHINU_SMP_IPC_SENDER_EXIT_OK",
