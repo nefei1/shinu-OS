@@ -2137,8 +2137,8 @@ fn run(server_pid: u64) -> i64 {
                     );
                     continue;
                 }
-                // Key-up events rearm the Shift+Alt chord latch even though
-                // they do not produce terminal text or a new rendered frame.
+                // Track key-up transitions: the layout switch commits only
+                // when a modifier-only Shift+Alt chord is released.
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED == 0 {
                     let previous_layout = layout;
                     handle_key(
