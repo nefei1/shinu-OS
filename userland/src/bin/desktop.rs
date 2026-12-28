@@ -1305,6 +1305,7 @@ fn run() -> i64 {
             }
         }
 
+        let mut input_needs_render = false;
         if ready & WAIT_ANY_INPUT != 0 {
             loop {
                 let event = match input::read_event(true) {
@@ -1398,7 +1399,7 @@ fn run() -> i64 {
                                         forward_pointer_event(&manager, &mut clients, id, event);
                                     }
                                 }
-                                let _ = render(&mut manager, &mut surface, cursor);
+                                input_needs_render = true;
                                 send_focus_notifications(&manager, &mut clients, manager.focused());
                             }
                         }
@@ -1443,7 +1444,7 @@ fn run() -> i64 {
                                     #[cfg(feature = "qemu-self-test")]
                                     let _ =
                                         write_all(STDERR, b"SHINU_DESK03_RIGHT_BUTTON_FORWARDED\n");
-                                    let _ = render(&mut manager, &mut surface, cursor);
+                                    input_needs_render = true;
                                     send_focus_notifications(
                                         &manager,
                                         &mut clients,
@@ -1496,7 +1497,7 @@ fn run() -> i64 {
                         } else if let Some(id) = pointer_capture {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
-                        let _ = render(&mut manager, &mut surface, cursor);
+                        input_needs_render = true;
                     } else if drag.is_some() || resize_drag.is_some() {
                         // A server-side move/resize capture remains active until
                         // every button held during the interaction is released.
@@ -1506,7 +1507,7 @@ fn run() -> i64 {
                         if let Some(id) = target {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
-                        let _ = render(&mut manager, &mut surface, cursor);
+                        input_needs_render = true;
                     }
                 } else if event.kind == INPUT_EVENT_KEY {
                     if event.flags & INPUT_EVENT_PRESSED != 0
@@ -1604,7 +1605,7 @@ fn run() -> i64 {
                         && event.key_code == InputKeyCode::Tab as u16
                     {
                         let _ = manager.cycle_focus();
-                        let _ = render(&mut manager, &mut surface, cursor);
+                        input_needs_render = true;
                         send_focus_notifications(&manager, &mut clients, manager.focused());
                         #[cfg(feature = "qemu-self-test")]
                         if manager.focused().and_then(|id| manager.owner(id).ok()) == Some(demo_pid)
@@ -1639,6 +1640,10 @@ fn run() -> i64 {
                     }
                 }
             }
+        }
+
+        if input_needs_render {
+            let _ = render(&mut manager, &mut surface, cursor);
         }
 
         if ready & WAIT_ANY_CHILD != 0 {
