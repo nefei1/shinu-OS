@@ -76,6 +76,15 @@ trait ScanoutBackend {
     fn width(&self) -> usize;
     fn height(&self) -> usize;
     fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32);
+
+    /// Writes one clipped XRGB8888 row. Backends may use a bulk row path;
+    /// the default preserves the pixel-wise fallback for simple test outputs.
+    fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        for (offset, &pixel) in pixels.iter().enumerate() {
+            self.put_xrgb_pixel(x + offset, y, pixel);
+        }
+    }
+
     fn present(&mut self);
     fn shutdown(&mut self) {}
 }
@@ -100,6 +109,11 @@ impl ScanoutBackend for OutputBackend {
     fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
         match self {
             Self::Gop(output) => output.put_xrgb_pixel(x, y, pixel),
+        }
+    }
+    fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        match self {
+            Self::Gop(output) => output.write_xrgb_row(x, y, pixels),
         }
     }
     fn present(&mut self) {
@@ -171,21 +185,37 @@ impl RenderingBackend for SoftwareRenderer {
         }
 
         for y in bounds.top..bounds.bottom {
-            for x in bounds.left..bounds.right {
-                let mut pixel = console.pixel(x, y);
-                for &index in order[..count].iter() {
-                    let entry = &surfaces[index];
-                    let local_x = x as i64 - entry.x as i64;
-                    let local_y = y as i64 - entry.y as i64;
-                    if local_x >= 0
-                        && local_y >= 0
-                        && local_x < entry.width as i64
-                        && local_y < entry.height as i64
-                    {
-                        pixel = entry.pixels[local_y as usize * entry.width + local_x as usize];
-                    }
+            let console_start = y * console.width + bounds.left;
+            let console_end = console_start + (bounds.right - bounds.left);
+            output.write_xrgb_row(
+                bounds.left,
+                y,
+                &console.pixels[console_start..console_end],
+            );
+
+            // Opaque surfaces can be composed as horizontal spans. This
+            // avoids testing every window for every pixel and lets the GOP
+            // backend convert/copy an entire row segment in one operation.
+            for &index in order[..count].iter() {
+                let entry = &surfaces[index];
+                let local_y = y as i64 - entry.y as i64;
+                if local_y < 0 || local_y >= entry.height as i64 {
+                    continue;
                 }
-                output.put_xrgb_pixel(x, y, pixel);
+
+                let entry_left = (entry.x as i64).max(0) as usize;
+                let entry_right = (entry.x as i64 + entry.width as i64)
+                    .clamp(0, output.width() as i64) as usize;
+                let left = bounds.left.max(entry_left);
+                let right = bounds.right.min(entry_right);
+                if left >= right {
+                    continue;
+                }
+
+                let local_x = (left as i64 - entry.x as i64) as usize;
+                let source_start = local_y as usize * entry.width + local_x;
+                let source_end = source_start + (right - left);
+                output.write_xrgb_row(y, left, &entry.pixels[source_start..source_end]);
             }
         }
         output.present();
