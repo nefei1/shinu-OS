@@ -299,6 +299,8 @@ pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
     let mut matched = None;
     let mut same_id = 0u64;
     let mut published = 0u64;
+    let mut id_sum = 0u64;
+    let mut logical_sum = 0u64;
     for index in 0..MAX_CPUS {
         // SAFETY: CPU_LOCALS is a fixed, statically allocated array; every
         // element is initialized by CpuLocal::new before any AP is released.
@@ -306,21 +308,30 @@ pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
         if local.state() != CpuState::Empty {
             published += 1;
         }
+        id_sum = id_sum.wrapping_add(u64::from(local.lapic_id));
+        logical_sum = logical_sum.wrapping_add(u64::from(local.logical_id));
         if local.lapic_id == lapic_id {
             same_id += 1;
             if local.logical_id == index as u32 && local.state() != CpuState::Empty {
                 if matched.is_some() {
                     return 0xD000_0000_0000_0000
                         | ((lapic_id as u64) << 32)
-                        | (same_id << 16)
-                        | published;
+                        | (same_id << 24)
+                        | (published << 16)
+                        | ((id_sum & 0xFF) << 8)
+                        | (logical_sum & 0xFF);
                 }
                 matched = Some(index);
             }
         }
     }
     let Some(index) = matched else {
-        return 0xD000_0000_0000_0000 | ((lapic_id as u64) << 32) | (same_id << 16) | published;
+        return 0xD000_0000_0000_0000
+            | ((lapic_id as u64) << 32)
+            | (same_id << 24)
+            | (published << 16)
+            | ((id_sum & 0xFF) << 8)
+            | (logical_sum & 0xFF);
     };
     let address = local_ptr(index) as usize;
     // SAFETY: the unique matching record was validated by its published
