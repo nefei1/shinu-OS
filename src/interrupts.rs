@@ -98,113 +98,38 @@ global_asm!(
     cmpq %r8, %rax
     je .Lshinu_kernel_gs_done\@
 
-    // Recover the observed four-byte GS skew without trusting self_pointer:
-    // validate the candidate against this CPU's APIC ID and logical index,
-    // then repair the anchor word before installing the corrected base.
-    movq %r8, %r10
-    andq $63, %r10
-    cmpq $4, %r10
-    jne .Lshinu_scan_cpu_local_start\@
-    movq %r8, %r10
-    subq $4, %r10
-    movl 8(%r10), %eax
-    cmpl $16, %eax
-    jae .Lshinu_scan_cpu_local_start\@
-    // CPUID clobbers EDX, so keep the candidate APIC ID in a
-    // preserved register across the instruction.
-    movl 16(%r10), %r14d
-    movl $1, %eax
-    cpuid
-    shrl $24, %ebx
-    cmpl %ebx, %r14d
-    jne .Lshinu_scan_cpu_local_start\@
-    movq %r10, (%r10)
-    movq %r10, %r8
-    jmp .Lshinu_install_recovered_gs\@
-
-.Lshinu_scan_cpu_local_start\@:
-    // Other stale anchors may point before or after CpuLocal. Probe a bounded
-    // window in both directions, accepting only a self-identifying record.
-    movq %r8, %r10
-    andq $-64, %r10
-    movq %r10, %r12
-    movq (%r10), %rax
-    movq %rax, %r14
-    movl $16, %ecx
-.Lshinu_scan_cpu_local\@:
-    movq (%r10), %rax
-    cmpq %r10, %rax
-    je .Lshinu_cpu_local_found_back\@
-    movq (%r12), %rax
-    cmpq %r12, %rax
-    je .Lshinu_cpu_local_found_forward\@
-    subq $64, %r10
-    addq $64, %r12
-    loop .Lshinu_scan_cpu_local\@
-    jmp .Lshinu_try_rust_gs\@
-
-.Lshinu_cpu_local_found_back\@:
-    movq %r10, %r8
-    jmp .Lshinu_install_recovered_gs\@
-.Lshinu_cpu_local_found_forward\@:
-    movq %r12, %r8
-
-.Lshinu_install_recovered_gs\@:
-    movl $0xC0000101, %ecx
-    movq %r8, %rax
-    movq %r8, %rdx
-    shrq $32, %rdx
-    wrmsr
-    movq %gs:0, %rax
-    movq %rax, %r15
-    cmpq %r8, %rax
-    je .Lshinu_kernel_gs_done\@
-
-.Lshinu_try_rust_gs\@:
-    // The assembly probes cover known layout skews. If they cannot identify
-    // this CPU, use the bounded Rust lookup over CpuLocal records keyed by
-    // CPUID APIC ID; it does not dereference the damaged GS anchor.
+    // A four-byte displacement can be repaired only if the resulting
+    // address is an exact CpuLocal array element. Do not scan by cache-line
+    // increments: CpuLocal is larger than one cache line.
+    movq %r8, %rdi
+    andq $63, %rdi
+    cmpq $4, %rdi
+    jne .Lshinu_kernel_gs_fatal\@
+    movq %r8, %rdi
+    subq $4, %rdi
     movq %rsp, %rbx
     andq $-16, %rsp
     call shinu_recover_kernel_gs
     movq %rbx, %rsp
     movq %rax, %r14
     testq %rax, %rax
-    jz .Lshinu_try_kernel_gs\@
-    movabsq $0xffff800000000000, %r10
-    cmpq %r10, %rax
-    jb .Lshinu_try_kernel_gs\@
+    jz .Lshinu_kernel_gs_fatal\@
     movq %rax, %r8
     movq %gs:0, %rax
     movq %rax, %r15
     cmpq %r8, %rax
-    je .Lshinu_kernel_gs_done\@
-
-.Lshinu_try_kernel_gs\@:
-    movl $0xC0000102, %ecx
-    rdmsr
-    movl %eax, %r8d
-    movl %edx, %r9d
-    shlq $32, %r9
-    orq %r9, %r8
-    movq %r8, %r13
-    testq %r8, %r8
-    jz .Lshinu_kernel_gs_fatal\@
-    movabsq $0xffff800000000000, %r10
-    cmpq %r10, %r8
-    jb .Lshinu_kernel_gs_fatal\@
-    swapgs
-    movq %gs:0, %rax
-    movq %rax, %r15
-    cmpq %r8, %rax
     jne .Lshinu_kernel_gs_fatal\@
-
-    shinu_write_text .Lshinu_gs_recovered_msg\@
     jmp .Lshinu_kernel_gs_done\@
-.Lshinu_gs_recovered_msg\@:
-    .asciz "SHINU_IRQ_GS_RECOVERED\r\n"
 
 .Lshinu_kernel_gs_fatal\@:
+    // The IRQ entry has already performed SWAPGS based on the saved CS.
+    // IA32_KERNEL_GS_BASE now contains user GS, so never SWAPGS a second time.
+    movl $0xC0000102, %ecx
+    rdmsr
+    movl %eax, %r13d
+    movl %edx, %r9d
+    shlq $32, %r9
+    orq %r9, %r13
     shinu_write_text .Lshinu_gs_fatal_msg\@
     shinu_write_hex64 %rbp
     shinu_write_text .Lshinu_gs_recovery_msg\@
