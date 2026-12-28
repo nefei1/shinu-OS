@@ -562,11 +562,33 @@ pub fn handle_scancode(byte: u8) -> bool {
     // The focused ring-3 process owns keyboard input exclusively. Keep the
     // canonical TTY queue independent by admitting characters only while its
     // focus generation remains unchanged across event publication.
-    if tty_input && input::tty_reader_accepts_focus(focus.0) && input::focus_snapshot() == focus {
-        let _ = publish_tty_event_after_enqueue(&input::TTY_EVENTS, event, || {
+    let tty_accepted =
+        tty_input && input::tty_reader_accepts_focus(focus.0) && input::focus_snapshot() == focus;
+    let tty_published = if tty_accepted {
+        publish_tty_event_after_enqueue(&input::TTY_EVENTS, event, || {
             #[cfg(target_os = "none")]
             crate::scheduler::notify_input_ready();
-        });
+        })
+    } else {
+        false
+    };
+
+    // Keep a narrow IRQ-safe trace for the QEMU focus-handoff regression. The
+    // raw UART writer avoids scheduler/preemption locks in interrupt context.
+    #[cfg(feature = "smp-test-hooks")]
+    if event.state == KeyState::Pressed
+        && matches!(event.code, KeyCode::Enter | KeyCode::KeypadEnter)
+    {
+        let marker = if !tty_input {
+            b"SHINU_KEYBOARD_ENTER_REJECTED reason=not-tty-input\n" as &[u8]
+        } else if !tty_accepted {
+            b"SHINU_KEYBOARD_ENTER_REJECTED reason=focus-gate\n" as &[u8]
+        } else if tty_published {
+            b"SHINU_KEYBOARD_ENTER_QUEUED\n" as &[u8]
+        } else {
+            b"SHINU_KEYBOARD_ENTER_REJECTED reason=queue-full\n" as &[u8]
+        };
+        crate::serial_write_raw(marker);
     }
     true
 }
