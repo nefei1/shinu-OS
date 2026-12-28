@@ -110,11 +110,13 @@ global_asm!(
     movl 8(%r10), %eax
     cmpl $16, %eax
     jae .Lshinu_scan_cpu_local_start\@
-    movl 16(%r10), %edx
+    // CPUID clobbers EDX, so keep the candidate APIC ID in a
+    // preserved register across the instruction.
+    movl 16(%r10), %r14d
     movl $1, %eax
     cpuid
     shrl $24, %ebx
-    cmpl %ebx, %edx
+    cmpl %ebx, %r14d
     jne .Lshinu_scan_cpu_local_start\@
     movq %r10, (%r10)
     movq %r10, %r8
