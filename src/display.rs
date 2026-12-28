@@ -211,7 +211,7 @@ impl RenderingBackend for SoftwareRenderer {
                 let local_x = (left as i64 - entry.x as i64) as usize;
                 let source_start = local_y as usize * entry.width + local_x;
                 let source_end = source_start + (right - left);
-                output.write_xrgb_row(y, left, &entry.pixels[source_start..source_end]);
+                output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
             }
         }
         output.present();
