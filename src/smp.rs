@@ -295,12 +295,17 @@ pub fn current_cpu_index() -> Option<usize> {
 /// four bytes into a CpuLocal record. The corrected address is accepted only
 /// when it is exactly an element boundary in the CPU_LOCALS array.
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
-    let current = read_msr(IA32_GS_BASE) as usize;
+pub extern "C" fn shinu_recover_kernel_gs(observed_gs_base: u64) -> u64 {
+    // Use the exact value captured by the assembly entry before calling Rust.
+    // Re-reading the MSR here would make recovery depend on an implicit
+    // register/MSR state transition across the ABI boundary.
+    let current = observed_gs_base as usize;
     if current & 63 != 4 {
         return 0;
     }
-    let candidate = current - 4;
+    let Some(candidate) = current.checked_sub(4) else {
+        return 0;
+    };
     let start = CPU_LOCALS.0.get() as usize;
     let Some(end) = start.checked_add(size_of::<CpuLocal>() * MAX_CPUS) else {
         return 0;
