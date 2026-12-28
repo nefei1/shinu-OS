@@ -1733,14 +1733,13 @@ def main() -> int:
         press_key(stream, "ret")
         wait_for_any_log(args.log, ("SHINU_DESK03_INPUT_ROUTING_OK", "SHINU_DESK03_KEYBOARD_PIPE_OK"), interactive_timeout)
         wait_for_occurrences(args.log, "shinu$ ", input_prompt_count + 1, interactive_timeout)
-        stderr_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "missing-desk03-command")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_STDERR_PIPE_OK",), interactive_timeout)
-        # The terminal reports stderr as soon as the error bytes arrive, which
-        # can precede the shell's next prompt. Wait for that prompt before
-        # injecting the clipboard source command.
-        wait_for_occurrences(args.log, "shinu$ ", stderr_prompt_count + 1, interactive_timeout)
+        # The graphical terminal's shell stdout/stderr are pipe-backed and are
+        # not mirrored to the serial log. Queue the next line through the
+        # terminal; CLIPBOARD_SOURCE_READY below confirms that the shell has
+        # returned to its prompt and processed it.
         type_text(stream, "echo desk03_clipboard_ok")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SOURCE_READY",), interactive_timeout)
