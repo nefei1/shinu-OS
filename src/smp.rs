@@ -288,6 +288,36 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
+/// Restore a damaged kernel GS anchor using CPUID's local APIC identity.
+/// This routine is called only from the IRQ entry fallback, before any
+/// GS-relative access is trusted.
+#[unsafe(no_mangle)]
+pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
+    let lapic_id = unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 };
+    let mut matched = None;
+    for index in 0..MAX_CPUS {
+        let local = unsafe { &*local_ptr(index) };
+        if local.logical_id == index as u32
+            && local.lapic_id == lapic_id
+            && local.state() != CpuState::Empty
+        {
+            if matched.is_some() {
+                return 0;
+            }
+            matched = Some(index);
+        }
+    }
+    let Some(index) = matched else {
+        return 0;
+    };
+    let address = local_ptr(index) as usize;
+    unsafe {
+        ptr::addr_of_mut!((*local_ptr(index)).self_pointer).write(address);
+    }
+    write_msr(IA32_GS_BASE, address as u64);
+    address as u64
+}
+
 /// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
 /// The pointer is dereferenced only after proving it identifies an array slot.
 #[cfg(feature = "smp-test-hooks")]
