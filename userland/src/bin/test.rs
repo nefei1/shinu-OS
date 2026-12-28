@@ -3925,6 +3925,14 @@ fn display_self_test() -> i64 {
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_TERMINATION_STAGE_RESTORED\n");
 
+    // Hold the next display stage until the host has observed the restored
+    // console. Without this barrier, the following yellow surface can be
+    // presented before QMP samples the post-termination framebuffer.
+    let mut termination_restore_ack = [0u8; 1];
+    if shinu_userland::read(0, &mut termination_restore_ack) != 1 {
+        return 318;
+    }
+
     let child = process_supervision_spawn(
         b"display-surface-exit-child\0", Some(parent_pid), None, None,
     );
