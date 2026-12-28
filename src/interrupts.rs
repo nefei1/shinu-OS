@@ -106,6 +106,7 @@ global_asm!(
     andq $63, %rdi
     cmpq $4, %rdi
     jne .Lshinu_kernel_gs_fatal\@
+    movq %rbp, %rdi
     movq %rsp, %rbx
     andq $-16, %rsp
     call shinu_recover_kernel_gs
