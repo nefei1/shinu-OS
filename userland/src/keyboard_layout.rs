@@ -620,7 +620,11 @@ mod tests {
             Some('й')
         );
         assert_eq!(
-            translate(KeyboardLayout::Russian, Key::Digit3, INPUT_MODIFIER_CAPS_LOCK),
+            translate(
+                KeyboardLayout::Russian,
+                Key::Digit3,
+                INPUT_MODIFIER_CAPS_LOCK
+            ),
             Some('3')
         );
         assert_eq!(
