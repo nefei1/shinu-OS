@@ -187,11 +187,7 @@ impl RenderingBackend for SoftwareRenderer {
         for y in bounds.top..bounds.bottom {
             let console_start = y * console.width + bounds.left;
             let console_end = console_start + (bounds.right - bounds.left);
-            output.write_xrgb_row(
-                bounds.left,
-                y,
-                &console.pixels[console_start..console_end],
-            );
+            output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
 
             // Opaque surfaces can be composed as horizontal spans. This
             // avoids testing every window for every pixel and lets the GOP
@@ -204,8 +200,8 @@ impl RenderingBackend for SoftwareRenderer {
                 }
 
                 let entry_left = (entry.x as i64).max(0) as usize;
-                let entry_right = (entry.x as i64 + entry.width as i64)
-                    .clamp(0, output.width() as i64) as usize;
+                let entry_right =
+                    (entry.x as i64 + entry.width as i64).clamp(0, output.width() as i64) as usize;
                 let left = bounds.left.max(entry_left);
                 let right = bounds.right.min(entry_right);
                 if left >= right {
