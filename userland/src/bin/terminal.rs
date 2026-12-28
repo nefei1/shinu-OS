@@ -2485,7 +2485,6 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     run(server_pid)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::changed_bounds;
@@ -2503,7 +2502,10 @@ mod tests {
         current[1 * 6 + 2] = 1;
         current[3 * 6 + 4] = 2;
 
-        assert_eq!(changed_bounds(&current, &previous, 6, 4), Some((2, 1, 5, 4)));
+        assert_eq!(
+            changed_bounds(&current, &previous, 6, 4),
+            Some((2, 1, 5, 4))
+        );
     }
 
     #[test]
