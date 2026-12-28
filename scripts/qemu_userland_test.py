@@ -736,6 +736,20 @@ def main() -> int:
             stream, termination_restored_path, width - 16, height - 16,
             (11, 16, 30), min(args.timeout, 5.0),
         )
+        # The test process waits before spawning the next (yellow) surface,
+        # so this pixel assertion cannot race a later stage's presentation.
+        wait_for_occurrences(
+            args.log, "SHINU_TTY_READER_READY", tty_reader_ready_count + 1, args.timeout
+        )
+        tty_enter_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_ENTER_EVENT_RECEIVED"
+        )
+        press_enter_until_tty_receives(
+            stream, args.log, tty_enter_count + 1, args.timeout
+        )
+        tty_reader_ready_count = args.log.read_text(errors="replace").count(
+            "SHINU_TTY_READER_READY"
+        )
 
         wait_for_log(args.log, ("SHINU_DISPLAY_EXIT_STAGE_VISIBLE",), args.timeout)
         exit_visible_path = args.log.parent / "display-exit-visible.ppm"
