@@ -1013,6 +1013,8 @@ fn build_initial_user_stack(
 
 /// Builds an interrupt frame that returns directly to a ring-3 entry point.
 fn prepare_user_task(task: &mut Task, entry_point: u64, user_stack_pointer: u64) -> bool {
+    // Re-arm the guard for every reused task slot, including user tasks.
+    task.stack_guard.0.fill(TASK_STACK_GUARD_BYTE);
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
