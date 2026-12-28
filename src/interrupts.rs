@@ -114,16 +114,16 @@ global_asm!(
     movq %rsi, %rax
     subq %rdi, %rax
     xorq %rdx, %rdx
-    movq $cpu_local_size, %rcx
+    movq ${cpu_local_size}, %rcx
     divq %rcx
     testq %rdx, %rdx
     jnz .Lshinu_kernel_gs_fatal\@
-    cmpq $max_cpus, %rax
+    cmpq ${max_cpus}, %rax
     jae .Lshinu_kernel_gs_fatal\@
-    movl cpu_local_logical_id_offset(%rsi), %edx
+    movl {cpu_local_logical_id_offset}(%rsi), %edx
     cmpl %eax, %edx
     jne .Lshinu_kernel_gs_fatal\@
-    cmpb $0, cpu_local_state_offset(%rsi)
+    cmpb $0, {cpu_local_state_offset}(%rsi)
     je .Lshinu_kernel_gs_fatal\@
 
     // SAFETY: the checks above prove %rsi is an initialized CpuLocal array
