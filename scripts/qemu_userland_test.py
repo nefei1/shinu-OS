@@ -293,24 +293,11 @@ def press_enter_until_tty_receives(
 ) -> None:
     marker = "SHINU_TTY_ENTER_EVENT_RECEIVED"
     deadline = time.monotonic() + timeout
-    attempts = 0
     while time.monotonic() < deadline:
         current = log_path.read_text(errors="replace").count(marker)
         if current >= expected_count:
             return
-        if attempts % 3 == 2:
-            # QMP input-send-event can be acknowledged before a contended
-            # headless guest services the PS/2 IRQ. Use the monitor's sendkey
-            # path periodically as an independent injection route; it still
-            # exercises the guest keyboard controller and IRQ handler.
-            qmp_command(
-                stream,
-                "human-monitor-command",
-                {"command-line": "sendkey ret 500"},
-            )
-        else:
-            press_key(stream, "ret", hold_seconds=0.3)
-        attempts += 1
+        press_key(stream, "ret", hold_seconds=0.3)
         retry_deadline = min(deadline, time.monotonic() + 1.0)
         while time.monotonic() < retry_deadline:
             current = log_path.read_text(errors="replace").count(marker)

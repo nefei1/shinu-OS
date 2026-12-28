@@ -599,7 +599,15 @@ pub fn handle_interrupt() -> bool {
         return false;
     }
     match i8042::read_irq_byte() {
-        i8042::IrqReadResult::Byte(byte) => handle_scancode(byte),
+        i8042::IrqReadResult::Byte(byte) => {
+            #[cfg(feature = "smp-test-hooks")]
+            if byte == 0x1C {
+                crate::serial_write_raw(b"SHINU_KEYBOARD_RAW_ENTER_MAKE\n");
+            } else if byte == 0x9C {
+                crate::serial_write_raw(b"SHINU_KEYBOARD_RAW_ENTER_BREAK\n");
+            }
+            handle_scancode(byte)
+        }
         i8042::IrqReadResult::Corrupt => {
             unsafe {
                 (&mut *PARSER.0.get()).reset_after_transport_error();
@@ -607,7 +615,13 @@ pub fn handle_interrupt() -> bool {
             input::reset_keyboard_state();
             true
         }
-        i8042::IrqReadResult::Empty => false,
+        i8042::IrqReadResult::Empty => {
+            #[cfg(feature = "smp-test-hooks")]
+            if input::tty_reader_accepts_focus(input::focus_snapshot().0) {
+                crate::serial_write_raw(b"SHINU_KEYBOARD_IRQ_EMPTY\n");
+            }
+            false
+        }
     }
 }
 
