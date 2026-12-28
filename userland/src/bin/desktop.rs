@@ -463,40 +463,43 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         _ => {}
     }
 
-    let Some(damage) = manager.pending_damage() else {
+    let damages = manager.pending_damage_regions();
+    if damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
         return true;
-    };
+    }
     for tile in output.tiles.iter_mut().flatten() {
         let origin_x = tile.origin_x as i32;
         let origin_y = tile.origin_y as i32;
-        let Some(clipped) =
-            manager.composite_region_damage(tile.surface.canvas_mut(), origin_x, origin_y, damage)
-        else {
-            continue;
-        };
+        for damage in damages.iter().flatten().copied() {
+            let Some(clipped) =
+                manager.composite_region_damage(tile.surface.canvas_mut(), origin_x, origin_y, damage)
+            else {
+                continue;
+            };
 
-        let local_x = clipped.x.saturating_sub(origin_x);
-        let local_y = clipped.y.saturating_sub(origin_y);
-        tile.surface
-            .canvas_mut()
-            .set_clip_rect(local_x, local_y, clipped.width, clipped.height);
-        draw_cursor(
-            &mut tile.surface,
-            cursor.0.saturating_sub(origin_x),
-            cursor.1.saturating_sub(origin_y),
-        );
-        tile.surface.canvas_mut().reset_clip();
-        let present_started = uptime_millis();
-        let present_result = tile.surface.present();
-        let present_elapsed = uptime_millis().saturating_sub(present_started);
-        PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
-        PERF_PRESENT_MS.fetch_add(present_elapsed, Ordering::Relaxed);
-        let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
-        PERF_DAMAGE_PIXELS.fetch_add(clipped_pixels, Ordering::Relaxed);
-        if present_result.is_err() {
-            PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
-            return false;
+            let local_x = clipped.x.saturating_sub(origin_x);
+            let local_y = clipped.y.saturating_sub(origin_y);
+            tile.surface
+                .canvas_mut()
+                .set_clip_rect(local_x, local_y, clipped.width, clipped.height);
+            draw_cursor(
+                &mut tile.surface,
+                cursor.0.saturating_sub(origin_x),
+                cursor.1.saturating_sub(origin_y),
+            );
+            tile.surface.canvas_mut().reset_clip();
+            let present_started = uptime_millis();
+            let present_result = tile.surface.present();
+            let present_elapsed = uptime_millis().saturating_sub(present_started);
+            PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
+            PERF_PRESENT_MS.fetch_add(present_elapsed, Ordering::Relaxed);
+            let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
+            PERF_DAMAGE_PIXELS.fetch_add(clipped_pixels, Ordering::Relaxed);
+            if present_result.is_err() {
+                PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
         }
     }
     manager.clear_damage();
