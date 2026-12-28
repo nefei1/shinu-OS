@@ -639,6 +639,10 @@ shinu_irq_common:
 
     "#,
     irq_fx_offset = const crate::smp::IRQ_FX_SCRATCH_OFFSET,
+    cpu_local_size = const crate::smp::CPU_LOCAL_SIZE,
+    cpu_local_logical_id_offset = const crate::smp::CPU_LOCAL_LOGICAL_ID_OFFSET,
+    cpu_local_state_offset = const crate::smp::CPU_LOCAL_STATE_OFFSET,
+    max_cpus = const crate::smp::MAX_CPUS,
     options(att_syntax)
 );
 
