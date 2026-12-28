@@ -98,11 +98,26 @@ jobs:
               changed_files="$(git diff --name-only --no-renames "${base_sha}...${head_sha}")" || force_all=true
             fi
           elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
-            before_sha="${{ github.event.before }}"
-            if [[ "${before_sha}" =~ ^0+$ ]] || ! git cat-file -e "${before_sha}^{commit}" 2>/dev/null; then
-              force_all=true
+            default_branch="${{ github.event.repository.default_branch }}"
+            if [[ "${GITHUB_REF_NAME}" != "${default_branch}" ]]; then
+              # A push run must validate the complete feature-branch delta,
+              # not only the newest commit. Otherwise concurrency cancellation
+              # can discard checks for earlier commits and the replacement run
+              # silently skips those paths.
+              base_ref="origin/${default_branch}"
+              if ! git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
+                git fetch --no-tags origin "${default_branch}" || force_all=true
+              fi
+              if [[ "${force_all}" == "false" ]]; then
+                changed_files="$(git diff --name-only --no-renames "${base_ref}...${head_sha}")" || force_all=true
+              fi
             else
-              changed_files="$(git diff --name-only --no-renames "${before_sha}" "${head_sha}")" || force_all=true
+              before_sha="${{ github.event.before }}"
+              if [[ "${before_sha}" =~ ^0+$ ]] || ! git cat-file -e "${before_sha}^{commit}" 2>/dev/null; then
+                force_all=true
+              else
+                changed_files="$(git diff --name-only --no-renames "${before_sha}" "${head_sha}")" || force_all=true
+              fi
             fi
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             diagnostic_target="${{ inputs.diagnostic_target }}"
