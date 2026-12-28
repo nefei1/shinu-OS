@@ -122,7 +122,7 @@ struct FallbackScratch(UnsafeCell<fpu::FxState>);
 unsafe impl Sync for FallbackScratch {}
 
 #[unsafe(no_mangle)]
-static SHINU_SHINU_CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
+static SHINU_CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
 static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
