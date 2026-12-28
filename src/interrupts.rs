@@ -86,7 +86,7 @@ global_asm!(
     movl %edx, %r9d
     shlq $32, %r9
     orq %r9, %r8
-    movq %r8, %r11
+    movq %r8, %rbp
     xorq %r15, %r15
     testq %r8, %r8
     jz .Lshinu_try_kernel_gs\@
@@ -168,8 +168,12 @@ global_asm!(
     andq $-16, %rsp
     call shinu_recover_kernel_gs
     movq %rbx, %rsp
+    movq %rax, %r14
     testq %rax, %rax
     jz .Lshinu_try_kernel_gs\@
+    movabsq $0xffff800000000000, %r10
+    cmpq %r10, %rax
+    jb .Lshinu_try_kernel_gs\@
     movq %rax, %r8
     movq %gs:0, %rax
     movq %rax, %r15
@@ -202,7 +206,9 @@ global_asm!(
 
 .Lshinu_kernel_gs_fatal\@:
     shinu_write_text .Lshinu_gs_fatal_msg\@
-    shinu_write_hex64 %r11
+    shinu_write_hex64 %rbp
+    shinu_write_text .Lshinu_gs_recovery_msg\@
+    shinu_write_hex64 %r14
     shinu_write_text .Lshinu_gs_kgs_msg\@
     shinu_write_hex64 %r13
     shinu_write_text .Lshinu_gs_self_msg\@
@@ -214,6 +220,8 @@ global_asm!(
     jmp .Lshinu_gs_fatal_loop\@
 .Lshinu_gs_fatal_msg\@:
     .asciz "SHINU_IRQ_GS_FATAL GS="
+.Lshinu_gs_recovery_msg\@:
+    .asciz " RECOVERY="
 .Lshinu_gs_kgs_msg\@:
     .asciz " KGS="
 .Lshinu_gs_self_msg\@:
