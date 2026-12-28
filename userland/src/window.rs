@@ -804,22 +804,18 @@ impl WindowManager {
                 if let Some(window_damage) = intersect_rect(client_rect, clipped) {
                     let source_x = (window_damage.x as i64 - client_rect.x as i64) as usize;
                     let source_y = (window_damage.y as i64 - client_rect.y as i64) as usize;
-                    let destination_x = window_damage.x.saturating_sub(origin_x);
-                    let destination_y = window_damage.y.saturating_sub(origin_y);
-                    for row in 0..window_damage.height as usize {
-                        let source_start = (source_y + row) * slot.rect.width as usize + source_x;
-                        let source_end = source_start + window_damage.width as usize;
-                        let Some(pixels) = slot.pixels.get(source_start..source_end) else {
-                            continue;
-                        };
-                        for (column, color) in pixels.iter().enumerate() {
-                            output.put_pixel(
-                                destination_x.saturating_add(column as i32),
-                                destination_y.saturating_add(row as i32),
-                                *color,
-                            );
-                        }
-                    }
+                    let destination_x = window_damage.x.saturating_sub(origin_x) as usize;
+                    let destination_y = window_damage.y.saturating_sub(origin_y) as usize;
+                    let _ = output.copy_rect_from_slice(
+                        destination_x,
+                        destination_y,
+                        &slot.pixels,
+                        slot.rect.width as usize,
+                        source_x,
+                        source_y,
+                        window_damage.width as usize,
+                        window_damage.height as usize,
+                    );
                 }
             }
 
