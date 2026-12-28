@@ -87,12 +87,13 @@ global_asm!(
     shlq $32, %r9
     orq %r9, %r8
     movq %r8, %rbp
+    xorq %r14, %r14
     xorq %r15, %r15
     testq %r8, %r8
-    jz .Lshinu_try_kernel_gs\@
+    jz .Lshinu_kernel_gs_fatal\@
     movabsq $0xffff800000000000, %r10
     cmpq %r10, %r8
-    jb .Lshinu_try_kernel_gs\@
+    jb .Lshinu_kernel_gs_fatal\@
     movq %gs:0, %rax
     movq %rax, %r15
     cmpq %r8, %rax
