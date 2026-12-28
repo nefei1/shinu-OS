@@ -791,7 +791,19 @@ fn task_stack_guard_intact(task: &Task) -> bool {
         .all(|byte| *byte == TASK_STACK_GUARD_BYTE)
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn task_stack_guard_damage_from_stack_edge(task: &Task) -> usize {
+    task.stack_guard
+        .0
+        .iter()
+        .rposition(|byte| *byte != TASK_STACK_GUARD_BYTE)
+        .map_or(0, |index| task.stack_guard.0.len() - index)
+}
+
 fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
+    // Re-arm the guard when a task slot is reused; prior stack damage must
+    // not be attributed to the next task lifetime.
+    task.stack_guard.0.fill(TASK_STACK_GUARD_BYTE);
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -1759,7 +1771,16 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
             if crate::smp::tlb_ack_timeout_test_requested()
                 && !task_stack_guard_intact(&state.tasks[current])
             {
-                crate::serial_write_raw(b"SHINU_KERNEL_TASK_STACK_GUARD_CORRUPTED\\r\\n");
+                let task = &state.tasks[current];
+                crate::serial_write_raw(b"SHINU_KERNEL_TASK_STACK_GUARD_CORRUPTED slot=");
+                crate::serial_write_u64_raw(current as u64);
+                crate::serial_write_raw(b" pid=");
+                crate::serial_write_u64_raw(task.process_id);
+                crate::serial_write_raw(b" owner_cpu=");
+                crate::serial_write_u64_raw(task.owner_cpu as u64);
+                crate::serial_write_raw(b" edge_bytes=");
+                crate::serial_write_u64_raw(task_stack_guard_damage_from_stack_edge(task) as u64);
+                crate::serial_write_raw(b"\\r\\n");
             }
 
             // Wake the exact parent waiter at the point the child becomes
@@ -1917,6 +1938,16 @@ extern "C" fn worker_task(argument: usize) {
         }
         if observed_xmm0 != xmm0_marker {
             WORKER_FX_FAILURES.fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "smp-test-hooks")]
+            if crate::smp::tlb_ack_timeout_test_requested() {
+                crate::serial_write_raw(b"SHINU_WORKER_FX_MISMATCH worker=");
+                crate::serial_write_u64_raw(argument as u64);
+                crate::serial_write_raw(b" expected=");
+                crate::serial_write_u64_raw(xmm0_marker);
+                crate::serial_write_raw(b" observed=");
+                crate::serial_write_u64_raw(observed_xmm0);
+                crate::serial_write_raw(b"\r\n");
+            }
             exit_current();
         }
     }
