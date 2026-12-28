@@ -343,6 +343,13 @@ def press_enter_until_marker(
             )
         except TimeoutError:
             continue
+        # Give the target process time to acknowledge this byte before sending
+        # another Enter to a reader that may have just changed ownership.
+        acknowledgement_deadline = min(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < acknowledgement_deadline:
+            if expected_marker in log_path.read_text(errors="replace"):
+                return
+            time.sleep(0.05)
     raise TimeoutError(
         f"TTY did not advance display test; expected marker {expected_marker}"
     )

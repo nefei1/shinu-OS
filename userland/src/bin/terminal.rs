@@ -2134,6 +2134,8 @@ fn run(server_pid: u64) -> i64 {
                     );
                     continue;
                 }
+                // Key-up events rearm the Shift+Alt chord latch even though
+                // they do not produce terminal text or a new rendered frame.
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED == 0 {
                     handle_key(
                         event,
