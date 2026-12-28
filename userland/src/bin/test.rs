@@ -2728,6 +2728,16 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = process_supervision_cancel_and_wait(sibling as u64);
         return false;
     }
+    // The child authorizes its parent and parks in ipc_receive before the
+    // parent grants the reverse direction. This keeps it live across the
+    // parent-side authorization syscall on SMP instead of racing a short-lived
+    // child that can finish its checks before ipc_allow() observes it.
+    if shinu_userland::ipc_send(authorization_child as u64, b"G") != 1 {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_START_FAILED\n");
+        let _ = process_supervision_cancel_and_wait(authorization_child as u64);
+        let _ = process_supervision_cancel_and_wait(sibling as u64);
+        return false;
+    }
     if !process_supervision_wait_marker(authorization_child as u64, b'A') {
         let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_MARKER_FAILED\n");
         let _ = process_supervision_cancel_and_wait(authorization_child as u64);
@@ -3043,6 +3053,20 @@ fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Optio
     if argc == 4 && argument_equals(arguments[1], b"authorization-child") {
         let Some(parent_pid) = parse_pid_argument(arguments[2]) else { return Some(248); };
         let Some(sibling_pid) = parse_pid_argument(arguments[3]) else { return Some(249); };
+        // Stay alive until the parent has explicitly granted the reverse IPC
+        // permission. Without this rendezvous, a fast remote child can finish
+        // its negative authorization checks before the parent calls ipc_allow.
+        if shinu_userland::ipc_allow(parent_pid) != 0 {
+            return Some(253);
+        }
+        let mut start_message = [0u8; 64];
+        let mut start_sender = 0u64;
+        if shinu_userland::ipc_receive(&mut start_message, Some(&mut start_sender), 0) != 1
+            || start_sender != parent_pid
+            || start_message[0] != b'G'
+        {
+            return Some(254);
+        }
         let mut snapshot = shinu_userland::ProcessSnapshot::empty();
         if shinu_userland::process_snapshot(&mut snapshot) != 0 || snapshot.count != 0 {
             return Some(250);
