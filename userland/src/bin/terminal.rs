@@ -463,7 +463,6 @@ fn try_publish_frame(
     }
 }
 
-
 fn render_or_defer_frame(
     canvas: &mut Canvas,
     scrollback: &Scrollback,
