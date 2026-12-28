@@ -2,6 +2,7 @@
 #![no_main]
 
 use core::slice;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use shinu_userland::graphics::Surface;
 use shinu_userland::input::{
@@ -17,6 +18,20 @@ use shinu_userland::{
     uptime_millis, wait, wait_any, wait_nonblocking, write_all,
 };
 
+static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
+static PERF_RENDERED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static PERF_NO_DAMAGE: AtomicU64 = AtomicU64::new(0);
+static PERF_RENDER_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_CALLS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_ERRORS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_IPC_MESSAGES: AtomicU64 = AtomicU64::new(0);
+static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
+static PERF_WAIT_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_ACTIVE_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_LOOP_COUNT: AtomicU64 = AtomicU64::new(0);
+
 fn write_i32(value: i32) {
     let mut digits = [0u8; 10];
     let mut cursor = digits.len();
@@ -31,6 +46,21 @@ fn write_i32(value: i32) {
     }
     if value < 0 {
         let _ = write_all(STDERR, b"-");
+    }
+    let _ = write_all(STDERR, &digits[cursor..]);
+}
+
+fn write_u64(value: u64) {
+    let mut digits = [0u8; 20];
+    let mut cursor = digits.len();
+    let mut remaining = value;
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            break;
+        }
     }
     let _ = write_all(STDERR, &digits[cursor..]);
 }
@@ -387,6 +417,8 @@ fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
 }
 
 fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
+    PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
+    let render_started = uptime_millis();
     const CURSOR_WIDTH: u32 = 12;
     const CURSOR_HEIGHT: u32 = 14;
     let cursor_rect = |position: (i32, i32)| WindowRect {
@@ -411,6 +443,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     }
 
     let Some(damage) = manager.pending_damage() else {
+        PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
         return true;
     };
     for tile in output.tiles.iter_mut().flatten() {
@@ -433,12 +466,25 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             cursor.1.saturating_sub(origin_y),
         );
         tile.surface.canvas_mut().reset_clip();
-        if tile.surface.present().is_err() {
+        let present_started = uptime_millis();
+        let present_result = tile.surface.present();
+        let present_elapsed = uptime_millis().saturating_sub(present_started);
+        PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
+        PERF_PRESENT_MS.fetch_add(present_elapsed, Ordering::Relaxed);
+        let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
+        PERF_DAMAGE_PIXELS.fetch_add(clipped_pixels, Ordering::Relaxed);
+        if present_result.is_err() {
+            PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
             return false;
         }
     }
     manager.clear_damage();
     output.last_cursor = Some(cursor);
+    PERF_RENDERED_FRAMES.fetch_add(1, Ordering::Relaxed);
+    PERF_RENDER_MS.fetch_add(
+        uptime_millis().saturating_sub(render_started),
+        Ordering::Relaxed,
+    );
     true
 }
 
@@ -1162,9 +1208,15 @@ fn run() -> i64 {
     let mut pointer_capture: Option<WindowId> = None;
     let mut resize_target: Option<(WindowId, u32, u32)> = None;
     let mut exit_status = 0i64;
+    let mut perf_report_started = uptime_millis();
 
     loop {
+        let loop_started = uptime_millis();
+        let wait_started = loop_started;
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
+        let wait_elapsed = uptime_millis().saturating_sub(wait_started);
+        PERF_WAIT_MS.fetch_add(wait_elapsed, Ordering::Relaxed);
+        PERF_LOOP_COUNT.fetch_add(1, Ordering::Relaxed);
         if ready < 0 {
             for child in children {
                 if child != 0 {
@@ -1191,6 +1243,7 @@ fn run() -> i64 {
                     break;
                 }
                 if received as usize == bytes.len() {
+                    PERF_IPC_MESSAGES.fetch_add(1, Ordering::Relaxed);
                     let _ = handle_message(
                         &bytes,
                         sender,
@@ -1227,6 +1280,7 @@ fn run() -> i64 {
                     }
                     Err(error) => return error,
                 };
+                PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
                 if event.kind == INPUT_EVENT_POINTER {
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
@@ -1577,6 +1631,60 @@ fn run() -> i64 {
             }
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
+        let loop_finished = uptime_millis();
+        PERF_ACTIVE_MS.fetch_add(
+            loop_finished.saturating_sub(loop_started).saturating_sub(wait_elapsed),
+            Ordering::Relaxed,
+        );
+        if loop_finished.saturating_sub(perf_report_started) >= 1_000 {
+            let interval_ms = loop_finished.saturating_sub(perf_report_started);
+            let frames = PERF_RENDERED_FRAMES.swap(0, Ordering::Relaxed);
+            let render_calls = PERF_RENDER_CALLS.swap(0, Ordering::Relaxed);
+            let no_damage = PERF_NO_DAMAGE.swap(0, Ordering::Relaxed);
+            let render_ms = PERF_RENDER_MS.swap(0, Ordering::Relaxed);
+            let present_calls = PERF_PRESENT_CALLS.swap(0, Ordering::Relaxed);
+            let present_ms = PERF_PRESENT_MS.swap(0, Ordering::Relaxed);
+            let present_errors = PERF_PRESENT_ERRORS.swap(0, Ordering::Relaxed);
+            let damage_pixels = PERF_DAMAGE_PIXELS.swap(0, Ordering::Relaxed);
+            let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
+            let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
+            let wait_ms = PERF_WAIT_MS.swap(0, Ordering::Relaxed);
+            let active_ms = PERF_ACTIVE_MS.swap(0, Ordering::Relaxed);
+            let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
+            let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
+            let _ = write_all(STDERR, b"SHINU_PERF interval_ms=");
+            write_u64(interval_ms);
+            let _ = write_all(STDERR, b" fps_milli=");
+            write_u64(fps_milli);
+            let _ = write_all(STDERR, b" frames=");
+            write_u64(frames);
+            let _ = write_all(STDERR, b" render_calls=");
+            write_u64(render_calls);
+            let _ = write_all(STDERR, b" no_damage=");
+            write_u64(no_damage);
+            let _ = write_all(STDERR, b" render_ms=");
+            write_u64(render_ms);
+            let _ = write_all(STDERR, b" present_calls=");
+            write_u64(present_calls);
+            let _ = write_all(STDERR, b" present_ms=");
+            write_u64(present_ms);
+            let _ = write_all(STDERR, b" present_errors=");
+            write_u64(present_errors);
+            let _ = write_all(STDERR, b" damage_pixels=");
+            write_u64(damage_pixels);
+            let _ = write_all(STDERR, b" ipc=");
+            write_u64(ipc_messages);
+            let _ = write_all(STDERR, b" input=");
+            write_u64(input_events);
+            let _ = write_all(STDERR, b" wait_ms=");
+            write_u64(wait_ms);
+            let _ = write_all(STDERR, b" active_ms=");
+            write_u64(active_ms);
+            let _ = write_all(STDERR, b" loops=");
+            write_u64(loops);
+            let _ = write_all(STDERR, b"\n");
+            perf_report_started = loop_finished;
+        }
     }
 }
 
