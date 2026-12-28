@@ -2482,3 +2482,31 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     };
     run(server_pid)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::changed_bounds;
+
+    #[test]
+    fn unchanged_frame_has_no_damage() {
+        let pixels = [0x0011_2233; 16];
+        assert_eq!(changed_bounds(&pixels, &pixels, 4, 4), None);
+    }
+
+    #[test]
+    fn changed_pixels_produce_tight_damage_bounds() {
+        let previous = [0u32; 24];
+        let mut current = previous;
+        current[1 * 6 + 2] = 1;
+        current[3 * 6 + 4] = 2;
+
+        assert_eq!(changed_bounds(&current, &previous, 6, 4), Some((2, 1, 5, 4)));
+    }
+
+    #[test]
+    fn invalid_frame_dimensions_are_rejected() {
+        let pixels = [0u32; 4];
+        assert_eq!(changed_bounds(&pixels, &pixels, 3, 2), None);
+    }
+}
