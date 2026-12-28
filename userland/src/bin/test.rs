@@ -2728,10 +2728,17 @@ fn process_supervision_cancellation_selftest() -> bool {
         let _ = process_supervision_cancel_and_wait(sibling as u64);
         return false;
     }
-    // The child authorizes its parent and parks in ipc_receive before the
-    // parent grants the reverse direction. This keeps it live across the
-    // parent-side authorization syscall on SMP instead of racing a short-lived
-    // child that can finish its checks before ipc_allow() observes it.
+    // The child authorizes its parent, then announces that it is about to
+    // receive. The parent must wait for this rendezvous before sending G:
+    // ipc_allow(child) only authorizes child -> parent and does not make the
+    // parent's send legal. Sending before the child runs its ipc_allow(parent)
+    // races (and fails deterministically when the parent is scheduled first).
+    if !process_supervision_wait_marker(authorization_child as u64, b'R') {
+        let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_READY_FAILED\n");
+        let _ = process_supervision_cancel_and_wait(authorization_child as u64);
+        let _ = process_supervision_cancel_and_wait(sibling as u64);
+        return false;
+    }
     if shinu_userland::ipc_send(authorization_child as u64, b"G") != 1 {
         let _ = write_all(STDERR, b"SHINU_PROCESS_AUTH_START_FAILED\n");
         let _ = process_supervision_cancel_and_wait(authorization_child as u64);
@@ -3058,6 +3065,11 @@ fn process_supervision_child_mode(argc: usize, arguments: &[*const u8]) -> Optio
         // its negative authorization checks before the parent calls ipc_allow.
         if shinu_userland::ipc_allow(parent_pid) != 0 {
             return Some(253);
+        }
+        // Tell the parent that the reverse permission is installed and this
+        // process is ready to receive its start message.
+        if !process_supervision_notify_parent(parent_pid, b"R") {
+            return Some(256);
         }
         let mut start_message = [0u8; 64];
         let mut start_sender = 0u64;
