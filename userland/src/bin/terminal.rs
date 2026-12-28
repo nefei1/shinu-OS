@@ -13,8 +13,7 @@ use shinu_userland::{
     input::{
         INPUT_EVENT_KEY, INPUT_EVENT_POINTER, INPUT_EVENT_PRESSED, INPUT_EVENT_REPEAT,
         INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT, INPUT_POINTER_BUTTON_LEFT,
-        INPUT_POINTER_BUTTON_RIGHT, InputEvent,
-        InputKeyCode,
+        INPUT_POINTER_BUTTON_RIGHT, InputEvent, InputKeyCode,
     },
     ipc_receive, ipc_send,
     keyboard_layout::{self, KeyboardLayout},

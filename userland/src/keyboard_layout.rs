@@ -4,8 +4,7 @@
 //! for letters, Shift and Caps Lock combine using XOR.
 
 use crate::input_abi::{
-    INPUT_MODIFIER_ALT, INPUT_MODIFIER_CAPS_LOCK, INPUT_MODIFIER_CONTROL, INPUT_MODIFIER_SHIFT,
-    InputKeyCode as Key,
+    INPUT_MODIFIER_ALT, INPUT_MODIFIER_CAPS_LOCK, INPUT_MODIFIER_SHIFT, InputKeyCode as Key,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -543,9 +542,8 @@ pub fn translate(layout: KeyboardLayout, key: Key, modifiers: u8) -> Option<char
     Some(value)
 }
 
-/// Shift+Alt switches between US and Russian. The active value is intended
-/// for the terminal's visible status indicator.
-/// Toggles the layout when the second Shift/Alt modifier is pressed.
+/// Handles the documented Shift+Alt layout-switch chord. The active layout
+/// is displayed in the terminal status area.
 /// Modifier-key repeat events are ignored, and unrelated keys cannot retrigger
 /// the switch while the chord remains held.
 pub fn handle_layout_shortcut(
@@ -574,6 +572,7 @@ pub fn handle_layout_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_abi::INPUT_MODIFIER_CONTROL;
 
     #[test]
     fn russian_layout_maps_letters_and_punctuation() {
