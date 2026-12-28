@@ -1275,6 +1275,7 @@ fn handle_key(
     editor: &mut TerminalEditor,
     layout: &mut KeyboardLayout,
     layout_chord_active: &mut bool,
+    layout_chord_used: &mut bool,
     light_palette: &mut bool,
     input_write: u64,
     scrollback: &mut Scrollback,
@@ -1288,6 +1289,7 @@ fn handle_key(
     if keyboard_layout::handle_layout_shortcut(
         layout,
         layout_chord_active,
+        layout_chord_used,
         key,
         event.modifiers,
         pressed,
@@ -1482,6 +1484,7 @@ fn run(server_pid: u64) -> i64 {
     };
     let mut layout = KeyboardLayout::Us;
     let mut layout_chord_active = false;
+    let mut layout_chord_used = false;
     let mut light_palette = false;
     let mut context_menu: Option<(i32, i32)> = None;
     let mut selection: Option<TextSelection> = None;
@@ -2137,15 +2140,33 @@ fn run(server_pid: u64) -> i64 {
                 // Key-up events rearm the Shift+Alt chord latch even though
                 // they do not produce terminal text or a new rendered frame.
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED == 0 {
+                    let previous_layout = layout;
                     handle_key(
                         event,
                         &mut editor,
                         &mut layout,
                         &mut layout_chord_active,
+                        &mut layout_chord_used,
                         &mut light_palette,
                         input_write,
                         &mut scrollback,
                     );
+                    if layout != previous_layout {
+                        render_or_defer_frame(
+                            &mut canvas,
+                            &scrollback,
+                            &screen,
+                            &editor,
+                            selection,
+                            &paste_preview,
+                            layout,
+                            light_palette,
+                            context_menu,
+                            &mut window,
+                            &mut frame_pending,
+                            &mut frame_dirty,
+                        );
+                    }
                     continue;
                 }
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
@@ -2428,6 +2449,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut editor,
                     &mut layout,
                     &mut layout_chord_active,
+                    &mut layout_chord_used,
                     &mut light_palette,
                     input_write,
                     &mut scrollback,
