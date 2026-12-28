@@ -293,28 +293,41 @@ pub fn current_cpu_index() -> Option<usize> {
 /// GS-relative access is trusted.
 #[unsafe(no_mangle)]
 pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
-    let lapic_id = apic::local_apic_id()
-        .map(u32::from)
-        .unwrap_or_else(|| unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 });
+    // Use CPUID's xAPIC ID only. This entry runs from an interrupt with the
+    // interrupted address space active, so it must not depend on LAPIC MMIO.
+    let lapic_id = unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 };
     let mut matched = None;
+    let mut same_id = 0u64;
+    let mut published = 0u64;
     for index in 0..MAX_CPUS {
+        // SAFETY: CPU_LOCALS is a fixed, statically allocated array; every
+        // element is initialized by CpuLocal::new before any AP is released.
         let local = unsafe { &*local_ptr(index) };
-        // Uninitialized slots carry LAPIC ID zero; require a published
-        // record with its expected logical index to avoid false BSP matches.
-        if local.logical_id == index as u32
-            && local.lapic_id == lapic_id
-            && local.state() != CpuState::Empty
-        {
-            if matched.is_some() {
-                return 0;
+        if local.state() != CpuState::Empty {
+            published += 1;
+        }
+        if local.lapic_id == lapic_id {
+            same_id += 1;
+            if local.logical_id == index as u32 && local.state() != CpuState::Empty {
+                if matched.is_some() {
+                    return 0xD000_0000_0000_0000
+                        | ((lapic_id as u64) << 32)
+                        | (same_id << 16)
+                        | published;
+                }
+                matched = Some(index);
             }
-            matched = Some(index);
         }
     }
     let Some(index) = matched else {
-        return 0;
+        return 0xD000_0000_0000_0000
+            | ((lapic_id as u64) << 32)
+            | (same_id << 16)
+            | published;
     };
     let address = local_ptr(index) as usize;
+    // SAFETY: the unique matching record was validated by its published
+    // state, logical index, and hardware APIC identity above.
     unsafe {
         ptr::addr_of_mut!((*local_ptr(index)).self_pointer).write(address);
     }
