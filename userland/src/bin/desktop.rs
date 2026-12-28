@@ -472,17 +472,23 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         let origin_x = tile.origin_x as i32;
         let origin_y = tile.origin_y as i32;
         for damage in damages.iter().flatten().copied() {
-            let Some(clipped) =
-                manager.composite_region_damage(tile.surface.canvas_mut(), origin_x, origin_y, damage)
-            else {
+            let Some(clipped) = manager.composite_region_damage(
+                tile.surface.canvas_mut(),
+                origin_x,
+                origin_y,
+                damage,
+            ) else {
                 continue;
             };
 
             let local_x = clipped.x.saturating_sub(origin_x);
             let local_y = clipped.y.saturating_sub(origin_y);
-            tile.surface
-                .canvas_mut()
-                .set_clip_rect(local_x, local_y, clipped.width, clipped.height);
+            tile.surface.canvas_mut().set_clip_rect(
+                local_x,
+                local_y,
+                clipped.width,
+                clipped.height,
+            );
             draw_cursor(
                 &mut tile.surface,
                 cursor.0.saturating_sub(origin_x),
