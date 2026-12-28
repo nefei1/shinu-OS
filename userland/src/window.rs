@@ -1113,7 +1113,7 @@ mod tests {
 
         assert_eq!(manager.resize_exact(id, 641, 100, 640, 480), Err(-22));
         assert_eq!(manager.resize_exact(id, 100, 459, 640, 480), Err(-22));
-        assert_eq!(manager.resize_exact(id, 100, 100, 640, 480), Err(-22));
+        assert_eq!(manager.resize_exact(id, 95, 100, 640, 480), Err(-22));
         assert_eq!(manager.rect(id), Ok(original_rect));
         assert_eq!(manager.committed_bytes(), original_bytes);
 
