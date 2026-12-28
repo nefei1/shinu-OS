@@ -377,6 +377,46 @@ impl Graphics {
             .put_pixel(x, y, self.format.pack((red, green, blue)));
     }
 
+    /// Copies a horizontal XRGB8888 span into the off-screen composition
+    /// surface. The common GOP RGB layout avoids per-channel scaling; unusual
+    /// but valid GOP masks retain the general conversion path.
+    pub(crate) fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        if y >= self.surface.height || x >= self.surface.width || pixels.is_empty() {
+            return;
+        }
+        let count = pixels.len().min(self.surface.width - x);
+        let start = y * self.surface.width + x;
+        let end = start + count;
+        let destination = &mut self.surface.pixels[start..end];
+
+        if self.format.red.maximum == 0xFF
+            && self.format.red.shift == 16
+            && self.format.green.maximum == 0xFF
+            && self.format.green.shift == 8
+            && self.format.blue.maximum == 0xFF
+            && self.format.blue.shift == 0
+        {
+            destination.copy_from_slice(&pixels[..count]);
+            for pixel in destination {
+                *pixel &= 0x00FF_FFFF;
+            }
+        } else {
+            for (destination, &pixel) in destination.iter_mut().zip(&pixels[..count]) {
+                let red = ((pixel >> 16) & 0xFF) as u8;
+                let green = ((pixel >> 8) & 0xFF) as u8;
+                let blue = (pixel & 0xFF) as u8;
+                *destination = self.format.pack((red, green, blue));
+            }
+        }
+
+        self.surface.damage.mark(Rect {
+            left: x,
+            top: y,
+            right: x + count,
+            bottom: y + 1,
+        });
+    }
+
     /// Copies rows within the off-screen surface using memmove semantics.
     pub(crate) fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
         self.surface.copy_rows(destination_y, source_y, row_count);
