@@ -58,7 +58,7 @@ struct PerfLine {
 impl PerfLine {
     fn new() -> Self {
         Self {
-            bytes: [0; 256],
+            bytes: [0; 384],
             len: 0,
         }
     }
@@ -1668,7 +1668,9 @@ fn run() -> i64 {
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
         let loop_finished = uptime_millis();
         PERF_ACTIVE_MS.fetch_add(
-            loop_finished.saturating_sub(loop_started).saturating_sub(wait_elapsed),
+            loop_finished
+                .saturating_sub(loop_started)
+                .saturating_sub(wait_elapsed),
             Ordering::Relaxed,
         );
         if loop_finished.saturating_sub(perf_report_started) >= 1_000 {
