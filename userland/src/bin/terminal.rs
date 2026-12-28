@@ -1539,7 +1539,7 @@ fn run(server_pid: u64) -> i64 {
                             &mut window,
                             &mut frame_pending,
                             &mut frame_dirty,
-                        );;
+                        );
                     }
                     break;
                 }
@@ -1754,7 +1754,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut window,
                     &mut frame_pending,
                     &mut frame_dirty,
-                );;
+                );
             }
         }
 
@@ -2039,7 +2039,7 @@ fn run(server_pid: u64) -> i64 {
                         &mut window,
                         &mut frame_pending,
                         &mut frame_dirty,
-                    );;
+                    );
                     continue;
                 }
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
@@ -2096,7 +2096,7 @@ fn run(server_pid: u64) -> i64 {
                                 &mut window,
                                 &mut frame_pending,
                                 &mut frame_dirty,
-                            );;
+                            );
                             continue;
                         }
                         if key == InputKeyCode::Escape && context_menu.is_some() {
@@ -2114,7 +2114,7 @@ fn run(server_pid: u64) -> i64 {
                                 &mut window,
                                 &mut frame_pending,
                                 &mut frame_dirty,
-                            );;
+                            );
                             continue;
                         }
                         if paste_preview.decision() == PasteDecision::PendingReview {
@@ -2157,7 +2157,7 @@ fn run(server_pid: u64) -> i64 {
                                 &mut window,
                                 &mut frame_pending,
                                 &mut frame_dirty,
-                            );;
+                            );
                             continue;
                         }
                         if key == InputKeyCode::Escape {
@@ -2248,7 +2248,7 @@ fn run(server_pid: u64) -> i64 {
                                 &mut window,
                                 &mut frame_pending,
                                 &mut frame_dirty,
-                            );;
+                            );
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
@@ -2273,7 +2273,7 @@ fn run(server_pid: u64) -> i64 {
                                 &mut window,
                                 &mut frame_pending,
                                 &mut frame_dirty,
-                            );;
+                            );
                             continue;
                         }
                         if event.modifiers & INPUT_MODIFIER_CONTROL != 0
@@ -2312,7 +2312,7 @@ fn run(server_pid: u64) -> i64 {
                                 &mut window,
                                 &mut frame_pending,
                                 &mut frame_dirty,
-                            );;
+                            );
                             continue;
                         }
                     }
@@ -2338,7 +2338,7 @@ fn run(server_pid: u64) -> i64 {
                     &mut window,
                     &mut frame_pending,
                     &mut frame_dirty,
-                );;
+                );
             }
         }
 
