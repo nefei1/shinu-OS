@@ -517,6 +517,7 @@ def main() -> int:
 
             # The shell must actually be running on an AP and accept input
             # there; merely observing its startup marker is insufficient.
+            prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
             type_text(stream, "echo shinu_smp_input_probe")
             press_key(stream, "ret")
             wait_for_log(
@@ -524,16 +525,20 @@ def main() -> int:
                 ("SHINU_SMP_CROSS_CPU_INPUT_OK", "shinu_smp_input_probe"),
                 args.timeout,
             )
+            wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
             # Preserve the SMP-sensitive storage and remote process-lifecycle
             # probes that the full interactive sequence used to repeat.
             status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
             type_text(stream, "test virtio-io-stress")
             press_key(stream, "ret")
             wait_for_log(args.log, ("SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK",), args.timeout)
             wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+            wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
             status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
             type_text(stream, "test cancel-selftest")
             press_key(stream, "ret")
             wait_for_log(
@@ -545,6 +550,7 @@ def main() -> int:
                 args.timeout,
             )
             wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+            wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
             return 0
 
         # Let the shell park in TTY input wait before injecting the first key.
