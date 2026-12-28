@@ -571,48 +571,6 @@ pub fn handle_layout_shortcut(
     true
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KeyboardLayoutState {
-    active: KeyboardLayout,
-}
-
-impl KeyboardLayoutState {
-    pub const fn new() -> Self {
-        Self {
-            active: KeyboardLayout::Us,
-        }
-    }
-    pub const fn active(self) -> KeyboardLayout {
-        self.active
-    }
-
-    pub fn handle_shortcut(&mut self, key: Key, modifiers: u8, pressed: bool) -> bool {
-        if pressed
-            && key == Key::Space
-            && modifiers & (INPUT_MODIFIER_CONTROL | INPUT_MODIFIER_SHIFT)
-                == (INPUT_MODIFIER_CONTROL | INPUT_MODIFIER_SHIFT)
-        {
-            self.active = match self.active {
-                KeyboardLayout::Us => KeyboardLayout::Russian,
-                KeyboardLayout::Russian => KeyboardLayout::Us,
-            };
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn translate(&self, key: Key, modifiers: u8) -> Option<char> {
-        translate(self.active, key, modifiers)
-    }
-}
-
-impl Default for KeyboardLayoutState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
