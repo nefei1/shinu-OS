@@ -4697,6 +4697,9 @@ jobs:
             video_args=(-vga none)
             test_args+=(--no-framebuffer)
           fi
+          if [ "$variant" = "modern-4cpu" ]; then
+            test_args+=(--smp-only)
+          fi
 
           qemu-system-x86_64 \
             -machine q35 \
