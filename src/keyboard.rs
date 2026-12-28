@@ -562,33 +562,11 @@ pub fn handle_scancode(byte: u8) -> bool {
     // The focused ring-3 process owns keyboard input exclusively. Keep the
     // canonical TTY queue independent by admitting characters only while its
     // focus generation remains unchanged across event publication.
-    let tty_accepted =
-        tty_input && input::tty_reader_accepts_focus(focus.0) && input::focus_snapshot() == focus;
-    let tty_published = if tty_accepted {
-        publish_tty_event_after_enqueue(&input::TTY_EVENTS, event, || {
+    if tty_input && input::tty_reader_accepts_focus(focus.0) && input::focus_snapshot() == focus {
+        let _ = publish_tty_event_after_enqueue(&input::TTY_EVENTS, event, || {
             #[cfg(target_os = "none")]
             crate::scheduler::notify_input_ready();
-        })
-    } else {
-        false
-    };
-
-    // Keep a narrow IRQ-safe trace for the QEMU focus-handoff regression. The
-    // raw UART writer avoids scheduler/preemption locks in interrupt context.
-    #[cfg(feature = "smp-test-hooks")]
-    if event.state == KeyState::Pressed
-        && matches!(event.code, KeyCode::Enter | KeyCode::KeypadEnter)
-    {
-        let marker = if !tty_input {
-            b"SHINU_KEYBOARD_ENTER_REJECTED reason=not-tty-input\n" as &[u8]
-        } else if !tty_accepted {
-            b"SHINU_KEYBOARD_ENTER_REJECTED reason=focus-gate\n" as &[u8]
-        } else if tty_published {
-            b"SHINU_KEYBOARD_ENTER_QUEUED\n" as &[u8]
-        } else {
-            b"SHINU_KEYBOARD_ENTER_REJECTED reason=queue-full\n" as &[u8]
-        };
-        crate::serial_write_raw(marker);
+        });
     }
     true
 }
@@ -599,15 +577,7 @@ pub fn handle_interrupt() -> bool {
         return false;
     }
     match i8042::read_irq_byte() {
-        i8042::IrqReadResult::Byte(byte) => {
-            #[cfg(feature = "smp-test-hooks")]
-            if byte == 0x1C {
-                crate::serial_write_raw(b"SHINU_KEYBOARD_RAW_ENTER_MAKE\n");
-            } else if byte == 0x9C {
-                crate::serial_write_raw(b"SHINU_KEYBOARD_RAW_ENTER_BREAK\n");
-            }
-            handle_scancode(byte)
-        }
+        i8042::IrqReadResult::Byte(byte) => handle_scancode(byte),
         i8042::IrqReadResult::Corrupt => {
             unsafe {
                 (&mut *PARSER.0.get()).reset_after_transport_error();
@@ -615,13 +585,7 @@ pub fn handle_interrupt() -> bool {
             input::reset_keyboard_state();
             true
         }
-        i8042::IrqReadResult::Empty => {
-            #[cfg(feature = "smp-test-hooks")]
-            if input::tty_reader_accepts_focus(input::focus_snapshot().0) {
-                crate::serial_write_raw(b"SHINU_KEYBOARD_IRQ_EMPTY\n");
-            }
-            false
-        }
+        i8042::IrqReadResult::Empty => false,
     }
 }
 
