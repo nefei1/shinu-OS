@@ -79,15 +79,6 @@ impl Utf8Decoder {
             }
         }
     }
-
-    fn finish(&mut self) -> Option<char> {
-        if self.remaining == 0 {
-            None
-        } else {
-            self.reset();
-            Some(REPLACEMENT)
-        }
-    }
 }
 
 struct Terminal {
@@ -578,7 +569,6 @@ mod tests {
         assert_eq!(decoder.push(0x9F), [Some('П'), None]);
         assert_eq!(decoder.push(0xD1), [None, None]);
         assert_eq!(decoder.push(0x80), [Some('р'), None]);
-        assert_eq!(decoder.finish(), None);
     }
 
     #[test]
@@ -588,7 +578,10 @@ mod tests {
         assert_eq!(decoder.push(0xE2), [None, None]);
         assert_eq!(decoder.push(b'A'), [Some(REPLACEMENT), Some('A')]);
         assert_eq!(decoder.push(0xF0), [None, None]);
-        assert_eq!(decoder.finish(), Some(REPLACEMENT));
+        assert_eq!(
+            decoder.push(b'Z'),
+            [Some(REPLACEMENT), Some('Z')]
+        );
     }
 
     #[test]
