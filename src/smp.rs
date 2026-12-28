@@ -291,59 +291,38 @@ pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
 }
 
-/// Restore a damaged kernel GS anchor using CPUID's local APIC identity.
-/// This routine is called only from the IRQ entry fallback, before any
-/// GS-relative access is trusted.
+/// Repairs the one supported legacy GS skew: a kernel anchor displaced
+/// four bytes into a CpuLocal record. The candidate is accepted only when it
+/// is exactly an element boundary in the statically allocated CPU_LOCALS array.
 #[unsafe(no_mangle)]
-pub extern "C" fn shinu_recover_kernel_gs() -> u64 {
-    // Use CPUID's xAPIC ID only. This entry runs from an interrupt with the
-    // interrupted address space active, so it must not depend on LAPIC MMIO.
-    let lapic_id = unsafe { core::arch::x86_64::__cpuid(1).ebx >> 24 };
-    let mut matched = None;
-    let mut same_id = 0u64;
-    let mut published = 0u64;
-    let mut id_sum = 0u64;
-    let mut logical_sum = 0u64;
-    for index in 0..MAX_CPUS {
-        // SAFETY: CPU_LOCALS is a fixed, statically allocated array; every
-        // element is initialized by CpuLocal::new before any AP is released.
-        let local = unsafe { &*local_ptr(index) };
-        if local.state() != CpuState::Empty {
-            published += 1;
-        }
-        id_sum = id_sum.wrapping_add(u64::from(local.lapic_id));
-        logical_sum = logical_sum.wrapping_add(u64::from(local.logical_id));
-        if local.lapic_id == lapic_id {
-            same_id += 1;
-            if local.logical_id == index as u32 && local.state() != CpuState::Empty {
-                if matched.is_some() {
-                    return 0xD000_0000_0000_0000
-                        | ((lapic_id as u64) << 32)
-                        | (same_id << 24)
-                        | (published << 16)
-                        | ((id_sum & 0xFF) << 8)
-                        | (logical_sum & 0xFF);
-                }
-                matched = Some(index);
-            }
-        }
-    }
-    let Some(index) = matched else {
-        return 0xD000_0000_0000_0000
-            | ((lapic_id as u64) << 32)
-            | (same_id << 24)
-            | (published << 16)
-            | ((id_sum & 0xFF) << 8)
-            | (logical_sum & 0xFF);
+pub extern "C" fn shinu_recover_kernel_gs(candidate: u64) -> u64 {
+    let candidate = candidate as usize;
+    let start = CPU_LOCALS.0.get() as usize;
+    let Some(end) = start.checked_add(size_of::<CpuLocal>() * MAX_CPUS) else {
+        return 0;
     };
-    let address = local_ptr(index) as usize;
-    // SAFETY: the unique matching record was validated by its published
-    // state, logical index, and hardware APIC identity above.
-    unsafe {
-        ptr::addr_of_mut!((*local_ptr(index)).self_pointer).write(address);
+    if candidate < start || candidate >= end {
+        return 0;
     }
-    write_msr(IA32_GS_BASE, address as u64);
-    address as u64
+
+    let offset = candidate - start;
+    if offset % size_of::<CpuLocal>() != 0 {
+        return 0;
+    }
+    let index = offset / size_of::<CpuLocal>();
+    let pointer = local_ptr(index);
+    if pointer as usize != candidate {
+        return 0;
+    }
+
+    // SAFETY: candidate was proven to be the exact address of one element
+    // in the fixed CPU_LOCALS array. IRQ entry has interrupts disabled, and
+    // this repairs only that element's self-anchor and the current CPU's MSR.
+    unsafe {
+        ptr::addr_of_mut!((*pointer).self_pointer).write(candidate);
+    }
+    write_msr(IA32_GS_BASE, candidate as u64);
+    candidate as u64
 }
 
 /// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
