@@ -1334,6 +1334,10 @@ fn run() -> i64 {
 
         let mut input_needs_render = false;
         if ready & WAIT_ANY_INPUT != 0 {
+            // Input is drained before rendering. Keep only the final drag
+            // position for this batch so intermediate, never-presented window
+            // positions do not accumulate a large damage corridor.
+            let mut pending_drag = None;
             loop {
                 let event = match input::read_event(true) {
                     Ok(event) => event,
@@ -1514,13 +1518,11 @@ fn run() -> i64 {
                             );
                             resize_target = Some((id, width, height));
                         } else if let Some((id, offset_x, offset_y)) = drag {
-                            let _ = manager.move_clamped(
+                            pending_drag = Some((
                                 id,
                                 event.pointer_x.saturating_add(offset_x),
                                 event.pointer_y.saturating_add(offset_y),
-                                info.width,
-                                info.height,
-                            );
+                            ));
                         } else if let Some(id) = pointer_capture {
                             forward_pointer_event(&manager, &mut clients, id, event);
                         }
@@ -1666,6 +1668,9 @@ fn run() -> i64 {
                         }
                     }
                 }
+            }
+            if let Some((id, x, y)) = pending_drag {
+                let _ = manager.move_clamped(id, x, y, info.width, info.height);
             }
         }
 
