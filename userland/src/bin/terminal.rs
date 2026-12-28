@@ -1274,27 +1274,30 @@ fn handle_key(
     event: InputEvent,
     editor: &mut TerminalEditor,
     layout: &mut KeyboardLayout,
+    layout_chord_active: &mut bool,
     light_palette: &mut bool,
     input_write: u64,
     scrollback: &mut Scrollback,
 ) {
-    if event.kind != INPUT_EVENT_KEY || event.flags & INPUT_EVENT_PRESSED == 0 {
-        return;
-    }
-    if event.key_code > 99 {
+    if event.kind != INPUT_EVENT_KEY || event.key_code > 99 {
         return;
     }
     let key: InputKeyCode = unsafe { core::mem::transmute(event.key_code) };
+    let pressed = event.flags & INPUT_EVENT_PRESSED != 0;
 
     if keyboard_layout::handle_layout_shortcut(
         layout,
+        layout_chord_active,
         key,
         event.modifiers,
-        true,
+        pressed,
         event.flags & INPUT_EVENT_REPEAT != 0,
     ) {
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_LAYOUT_TOGGLE_OK\n");
+        return;
+    }
+    if !pressed {
         return;
     }
 
@@ -1478,6 +1481,7 @@ fn run(server_pid: u64) -> i64 {
         Err(error) => return error,
     };
     let mut layout = KeyboardLayout::Us;
+    let mut layout_chord_active = false;
     let mut light_palette = false;
     let mut context_menu: Option<(i32, i32)> = None;
     let mut selection: Option<TextSelection> = None;
@@ -2409,6 +2413,7 @@ fn run(server_pid: u64) -> i64 {
                     event,
                     &mut editor,
                     &mut layout,
+                    &mut layout_chord_active,
                     &mut light_palette,
                     input_write,
                     &mut scrollback,
