@@ -708,69 +708,142 @@ mod tests {
         let mut chord_used = false;
 
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftShift, INPUT_MODIFIER_SHIFT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftShift,
+            INPUT_MODIFIER_SHIFT,
+            true,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftAlt, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftAlt,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert_eq!(layout, KeyboardLayout::Us);
 
         // A standalone chord toggles on key-up, after both modifiers were tapped.
         assert!(handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftAlt, INPUT_MODIFIER_SHIFT, false, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftAlt,
+            INPUT_MODIFIER_SHIFT,
+            false,
+            false,
         ));
         assert_eq!(layout, KeyboardLayout::Russian);
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftShift, 0, false, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftShift,
+            0,
+            false,
+            false,
         ));
 
         // Alt+Shift+letter is a different shortcut and must not switch layouts.
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::RightAlt, INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::RightAlt,
+            INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::RightShift, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::RightShift,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::Q, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::RightAlt,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            true,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::Q, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, false, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::Q,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::RightShift, INPUT_MODIFIER_ALT, false, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::Q,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            false,
+            false,
+        ));
+        assert!(!handle_layout_shortcut(
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::RightShift,
+            INPUT_MODIFIER_ALT,
+            false,
+            false,
         ));
         assert_eq!(layout, KeyboardLayout::Russian);
 
         // Releasing Shift while Alt remains held rearms the next chord.
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::RightAlt, 0, false, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::RightAlt,
+            0,
+            false,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftAlt, INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftAlt,
+            INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(!handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftShift, INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT, true, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftShift,
+            INPUT_MODIFIER_SHIFT | INPUT_MODIFIER_ALT,
+            true,
+            false,
         ));
         assert!(handle_layout_shortcut(
-            &mut layout, &mut chord_active, &mut chord_used,
-            Key::LeftShift, INPUT_MODIFIER_ALT, false, false,
+            &mut layout,
+            &mut chord_active,
+            &mut chord_used,
+            Key::LeftShift,
+            INPUT_MODIFIER_ALT,
+            false,
+            false,
         ));
         assert_eq!(layout, KeyboardLayout::Us);
     }
-
     #[test]
     fn old_control_shift_space_chord_does_not_change_layout() {
         let mut layout = KeyboardLayout::Us;
