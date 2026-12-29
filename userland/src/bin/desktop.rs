@@ -2035,7 +2035,8 @@ fn run() -> i64 {
             line.push_u64(kernel_perf.scanout_write_ns / 1_000);
             report.push_line(line);
             report.flush();
-            perf_report_started = loop_finished;
+            // The diagnostic write is outside the next measurement interval.
+            perf_report_started = uptime_millis();
         }
     }
 }
