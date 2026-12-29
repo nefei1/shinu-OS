@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import socket
+import subprocess
 import sys
 import time
 import tomllib
@@ -419,6 +420,247 @@ def kernel_package_version() -> str:
         return tomllib.load(source)["package"]["version"]
 
 
+def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
+    """Run the bounded eight-workload compositor sample on the 4-vCPU guest."""
+    log_text = log_path.read_text(errors="replace")
+    pointer_x_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", log_text)
+    pointer_y_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\d+)", log_text)
+    if pointer_x_match is None or pointer_y_match is None:
+        raise RuntimeError("desktop did not report its initial pointer snapshot")
+    pointer_x = int(pointer_x_match.group(1))
+    pointer_y = int(pointer_y_match.group(1))
+
+    initial_screen = log_path.with_name("desk03-perf-initial.ppm")
+    screen_width, screen_height = capture_screen(stream, initial_screen)
+    demo_width, demo_height = 360, 200
+    title_height = 22
+    demo_left = 440
+    demo_top = min(560, screen_height - demo_height - title_height)
+    samples: list[dict] = []
+
+    def perf_count() -> int:
+        return log_path.read_text(errors="replace").count("SHINU_PERF ")
+
+    def move_pointer_to(target_x: int, target_y: int) -> None:
+        nonlocal pointer_x, pointer_y
+        target_x = max(0, min(screen_width - 1, target_x))
+        target_y = max(0, min(screen_height - 1, target_y))
+        delta_x = target_x - pointer_x
+        delta_y = target_y - pointer_y
+        while delta_x != 0 or delta_y != 0:
+            step_x = max(-127, min(127, delta_x))
+            step_y = max(-127, min(127, delta_y))
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": step_x}},
+                    {"type": "rel", "data": {"axis": "y", "value": step_y}},
+                ]},
+            )
+            delta_x -= step_x
+            delta_y -= step_y
+            time.sleep(0.02)
+        pointer_x, pointer_y = target_x, target_y
+
+    def button(name: str, down: bool) -> None:
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": down, "button": name}}]},
+        )
+
+    def drag(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
+        move_pointer_to(start_x, start_y)
+        button("left", True)
+        time.sleep(0.05)
+        move_pointer_to(end_x, end_y)
+        time.sleep(0.05)
+        button("left", False)
+        time.sleep(0.1)
+
+    def record_workload(label: str, before_count: int) -> None:
+        wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
+        current_log = log_path.read_text(errors="replace")
+        perf_lines = [line for line in current_log.splitlines() if "SHINU_PERF " in line]
+        new_lines = perf_lines[before_count:]
+        if not new_lines:
+            raise RuntimeError(f"no SHINU_PERF sample was captured for {label}")
+        parsed = [
+            {key: value for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", line)}
+            for line in new_lines
+        ]
+        latest = parsed[-1]
+        if int(latest.get("clock_resolution_us", "999999")) > 1_000:
+            raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
+        if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
+            raise RuntimeError(f"display presentation failed during {label}: {parsed}")
+        aggregate = {}
+        for key in ("frames", "render_calls", "no_damage", "present_calls",
+                    "present_errors", "damage_regions", "damage_pixels",
+                    "present_bytes", "ipc", "input", "wait_us", "active_us",
+                    "loops", "input_to_present_samples"):
+            aggregate[key] = sum(int(item.get(key, "0")) for item in parsed)
+        screenshot = log_path.with_name(f"desk03-perf-{label}.ppm")
+        capture_screen(stream, screenshot)
+        samples.append({
+            "workload": label,
+            "screenshot": str(screenshot),
+            "samples": new_lines,
+            "aggregate": aggregate,
+            "latest_percentiles": {
+                key: value for key, value in latest.items()
+                if "p50_" in key or "p95_" in key
+            },
+        })
+
+    # 1. A true idle desktop: the event loop wakes only on its one-second
+    # reporting timeout and must not compose or present anything.
+    before = perf_count()
+    time.sleep(1.2)
+    record_workload("01-idle", before)
+    idle = samples[-1]["aggregate"]
+    if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
+        raise RuntimeError(f"idle desktop performed visual work: {idle}")
+
+    # 2. Small-area terminal updates.
+    before = perf_count()
+    for index in range(3):
+        type_text(stream, f"echo PERF_SMALL_{index}")
+        press_key(stream, "ret")
+    record_workload("02-terminal-small-updates", before)
+    if samples[-1]["aggregate"]["frames"] == 0:
+        raise RuntimeError("terminal update workload produced no frames")
+
+    # Raise the demo from its exposed client area so its title bar is available.
+    before_focus = log_path.read_text(errors="replace").count("SHINU_DESK03_DEMO_FOCUS_OK")
+    move_pointer_to(min(760, screen_width - 40), screen_height - 20)
+    button("left", True)
+    button("left", False)
+    wait_for_occurrences(log_path, "SHINU_DESK03_DEMO_FOCUS_OK", before_focus + 1, timeout)
+
+    # 3. Continuous movement over both the static desktop and overlapping terminal.
+    before = perf_count()
+    destinations = [
+        (max(0, screen_width - demo_width - 16), max(0, screen_height - demo_height - title_height - 16)),
+        (16, 24),
+        (max(0, screen_width // 2 - demo_width // 2), max(0, screen_height // 3)),
+        (max(0, screen_width - demo_width - 16), max(0, screen_height // 3)),
+    ]
+    for destination_left, destination_top in destinations:
+        grab_x, grab_y = demo_left + 100, demo_top + 6
+        drag(
+            grab_x, grab_y,
+            destination_left + 100, destination_top + 6,
+        )
+        demo_left, demo_top = destination_left, destination_top
+    record_workload("03-continuous-overlap-movement", before)
+    if samples[-1]["aggregate"]["frames"] == 0:
+        raise RuntimeError("continuous movement workload produced no frames")
+
+    # 4. A single long-distance movement across the output.
+    before = perf_count()
+    long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
+    long_top = max(0, screen_height - demo_height - title_height - 16)
+    drag(demo_left + 100, demo_top + 6, long_left + 100, long_top + 6)
+    demo_left, demo_top = long_left, long_top
+    record_workload("04-long-distance-movement", before)
+
+    # 5. Resize the client while its content is changing.
+    before = perf_count()
+    resize_start_x = min(screen_width - 4, demo_left + demo_width - 10)
+    resize_start_y = min(screen_height - 4, demo_top + title_height + demo_height - 10)
+    resize_end_x = min(screen_width - 4, resize_start_x + 48)
+    resize_end_y = min(screen_height - 4, resize_start_y + 32)
+    before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
+    drag(resize_start_x, resize_start_y, resize_end_x, resize_end_y)
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
+    )
+    press_key(stream, "a")
+    record_workload("05-resize-changing-content", before)
+
+    # 8. Interleave updates from both clients while both remain alive.
+    before = perf_count()
+    press_keys(stream, ["alt", "tab"])
+    type_text(stream, "echo PERF_CONCURRENT_TERMINAL_A")
+    press_key(stream, "ret")
+    press_keys(stream, ["alt", "tab"])
+    press_key(stream, "a")
+    press_key(stream, "b")
+    press_keys(stream, ["alt", "tab"])
+    type_text(stream, "echo PERF_CONCURRENT_TERMINAL_B")
+    press_key(stream, "ret")
+    press_keys(stream, ["alt", "tab"])
+    record_workload("08-concurrent-client-updates", before)
+
+    # 6. Close the upper demo and compare an overlapping pixel with the
+    # terminal-only framebuffer captured immediately before raising the demo.
+    press_keys(stream, ["alt", "tab"])
+    underlay_screen = log_path.with_name("desk03-perf-terminal-underlay.ppm")
+    capture_screen(stream, underlay_screen)
+    sample_x = max(100, min(850, demo_left + demo_width // 2))
+    sample_y = max(100, min(520, demo_top + title_height + demo_height // 2))
+    underlay_pixel = screen_pixel(underlay_screen, sample_x, sample_y)
+    press_keys(stream, ["alt", "tab"])
+    before = perf_count()
+    before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
+    press_keys(stream, ["alt", "f4"])
+    wait_for_occurrences(log_path, "SHINU_DESK03_CLIENT_EXITED", before_exit + 1, timeout)
+    closed_screen = log_path.with_name("desk03-perf-upper-closed.ppm")
+    capture_screen(stream, closed_screen)
+    restored_pixel = screen_pixel(closed_screen, sample_x, sample_y)
+    if restored_pixel != underlay_pixel:
+        raise RuntimeError(
+            "closing upper client did not restore terminal underlay: "
+            f"{underlay_pixel} -> {restored_pixel} at ({sample_x}, {sample_y})"
+        )
+    record_workload("06-close-and-underlay-restoration", before)
+
+    # 7. Rapid cursor traversal across window and desktop boundaries.
+    before = perf_count()
+    for target_x, target_y in [
+        (8, 8), (screen_width - 8, 8), (screen_width - 8, screen_height - 8),
+        (8, screen_height - 8), (screen_width // 2, screen_height // 2),
+        (100, 120), (screen_width - 24, screen_height // 2),
+        (screen_width // 3, screen_height - 24), (8, 8),
+    ]:
+        move_pointer_to(target_x, target_y)
+    record_workload("07-rapid-pointer-and-cursor-overlap", before)
+
+    qemu_version = subprocess.check_output(
+        ["qemu-system-x86_64", "--version"], text=True
+    ).splitlines()[0]
+    repository = Path(__file__).resolve().parents[1]
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+    ).strip()
+    result = {
+        "commit": commit,
+        "qemu_version": qemu_version,
+        "qemu_configuration": {
+            "machine": "q35",
+            "cpus": 4,
+            "guest_ram_mb": 512,
+            "firmware": "OVMF",
+            "display": "headless GOP framebuffer; QMP screendump",
+            "block_device": "VirtIO PCI modern transport",
+            "network_device": "e1000e",
+            "window_count": 2,
+            "initial_windows": [
+                {"client": "terminal", "width": 800, "height": 480},
+                {"client": "demo", "width": 360, "height": 200},
+            ],
+            "input_cadence": "QMP relative pointer steps with 20 ms inter-step delay; QMP keyboard events",
+        },
+        "resolution": {"width": screen_width, "height": screen_height},
+        "workloads": samples,
+    }
+    result_path = log_path.with_name("desk03-perf-results.json")
+    result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(f"DESK-03-PERF results: {result_path}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qmp", required=True, type=Path)
@@ -428,6 +670,7 @@ def main() -> int:
     parser.add_argument("--tlb-timeout-test", action="store_true")
     parser.add_argument("--no-framebuffer", action="store_true")
     parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and focused SMP, cross-CPU input, process-cancellation, and VirtIO checks")
+    parser.add_argument("--desktop-perf", action="store_true", help="run the eight-workload desktop compositor performance suite (requires four CPUs)")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -576,6 +819,10 @@ def main() -> int:
                 ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",),
                 args.timeout,
             )
+            if args.desktop_perf:
+                if args.cpus != 4:
+                    raise RuntimeError("--desktop-perf requires --cpus 4")
+                run_desktop_perf_suite(stream, args.log, args.timeout)
             return 0
 
         # Let the shell park in TTY input wait before injecting the first key.
