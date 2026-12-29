@@ -887,6 +887,27 @@ mod tests {
     }
 
     #[test]
+    fn presentation_unrolled_scanout_writes_preserve_odd_width_tail_and_pitch() {
+        let mut scanout = [SENTINEL; 18];
+        let info = rgb_info(&mut scanout, 7, 2, 9 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(1, 0, 5, 2, (0x12, 0x34, 0x56));
+        graphics.present();
+
+        for row in 0..2 {
+            let base = row * 9;
+            assert_eq!(scanout[base], SENTINEL);
+            for column in 1..6 {
+                assert_eq!(scanout[base + column], 0x0012_3456);
+            }
+            for column in 6..9 {
+                assert_eq!(scanout[base + column], SENTINEL);
+            }
+        }
+    }
+
+    #[test]
     fn damage_region_capacity_overflow_falls_back_to_full_surface() {
         let mut scanout = [SENTINEL; 128 * 128];
         let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
