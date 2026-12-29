@@ -488,6 +488,8 @@ def run_desktop_perf_suite(
     def drag_path(
         start_x: int, start_y: int, waypoints: list[tuple[int, int]]
     ) -> None:
+        drag_started = time.monotonic()
+        steps_sent = 0
         move_pointer_to(start_x, start_y, step_delay_s=0)
         button("left", True)
         time.sleep(0.05)
@@ -498,15 +500,20 @@ def run_desktop_perf_suite(
             distance = max(abs(delta_x), abs(delta_y))
             if distance == 0:
                 continue
-            steps = max(12, min(48, (distance + 15) // 16))
+            steps = max(6, min(24, (distance + 31) // 32))
             for step in range(1, steps + 1):
                 target_x = current_x + delta_x * step // steps
                 target_y = current_y + delta_y * step // steps
                 move_pointer_to(target_x, target_y, step_delay_s=0)
-                time.sleep(1 / 60)
+                steps_sent += 1
+                time.sleep(1 / 30)
             current_x, current_y = end_x, end_y
         button("left", False)
         time.sleep(0.05)
+        print(
+            f"DESK03_HOST_DRAG waypoints={len(waypoints)} steps={steps_sent} "
+            f"host_elapsed_ms={(time.monotonic() - drag_started) * 1000:.1f}"
+        )
 
     def drag(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
         drag_path(start_x, start_y, [(end_x, end_y)])
