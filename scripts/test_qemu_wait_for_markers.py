@@ -13,7 +13,6 @@ from qemu_wait_for_markers import run_until_markers
 from qemu_userland_test import (
     normalize_qmp_key,
     normalize_serial_diagnostics,
-    arm_event_loop_wake,
     read_qmp_greeting,
     wait_for_any_log,
     wait_for_new_occurrence,
@@ -131,23 +130,22 @@ class QemuQmpWakeTests(unittest.TestCase):
         def readline(self) -> bytes:
             return next(self.responses)
 
-    def test_arms_event_loop_wake_with_shift_key_down(self) -> None:
-        stream = self.FakeQmpStream()
-        arm_event_loop_wake(stream)
-        request = json.loads(stream.writes[0])
-        event = request["arguments"]["events"][0]
-        self.assertEqual(event["type"], "key")
-        self.assertEqual(event["data"]["key"]["data"], "shift")
-        self.assertTrue(event["data"]["down"])
-
-    def test_wakes_event_loop_with_shift_key_up_only(self) -> None:
+    def test_wakes_event_loop_with_no_render_insert_transition(self) -> None:
         stream = self.FakeQmpStream()
         wake_event_loop(stream)
-        request = json.loads(stream.writes[0])
-        event = request["arguments"]["events"][0]
-        self.assertEqual(event["type"], "key")
-        self.assertEqual(event["data"]["key"]["data"], "shift")
-        self.assertFalse(event["data"]["down"])
+        self.assertEqual(len(stream.writes), 2)
+        events = [
+            json.loads(payload)["arguments"]["events"][0]
+            for payload in stream.writes
+        ]
+        self.assertEqual(
+            [event["data"]["key"]["data"] for event in events],
+            ["insert", "insert"],
+        )
+        self.assertEqual(
+            [event["data"]["down"] for event in events],
+            [True, False],
+        )
 
     def test_waits_until_perf_report_deadline_before_waking_guest(self) -> None:
         with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
