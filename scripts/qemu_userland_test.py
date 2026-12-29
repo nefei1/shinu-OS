@@ -574,7 +574,12 @@ def run_desktop_perf_suite(
     ) -> None:
         drag_started = time.monotonic()
         steps_sent = 0
-        move_pointer_to(start_x, start_y, step_delay_s=0)
+        if not move_pointer_to(start_x, start_y, step_delay_s=0):
+            # A no-op move sends no pointer-position event. Nudge one pixel and
+            # return so the guest sees a fresh position before the button press.
+            refresh_x = start_x + 1 if start_x + 1 < screen_width else start_x - 1
+            move_pointer_to(refresh_x, start_y, step_delay_s=0)
+            move_pointer_to(start_x, start_y, step_delay_s=0)
         button("left", True)
         time.sleep(0.05)
         current_x, current_y = start_x, start_y
