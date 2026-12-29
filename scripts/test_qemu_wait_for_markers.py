@@ -19,6 +19,7 @@ from qemu_userland_test import (
     wait_for_serial_occurrences,
     wake_event_loop,
     wait_for_perf_interval,
+    wait_for_perf_report,
 )
 
 
@@ -146,6 +147,33 @@ class QemuQmpWakeTests(unittest.TestCase):
             [event["data"]["down"] for event in events],
             [True, False],
         )
+
+    def test_retries_no_render_wake_until_perf_report_arrives(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "serial.log"
+            log.write_text("")
+            wake_calls = []
+
+            def wake(_stream) -> None:
+                wake_calls.append(None)
+                if len(wake_calls) == 2:
+                    log.write_text("SHINU_PERF interval_ms=1000\\n")
+
+            with patch("qemu_userland_test.wake_event_loop", side_effect=wake), patch(
+                "qemu_userland_test.wait_for_perf_interval"
+            ) as wait_interval:
+                report_time = wait_for_perf_report(
+                    log,
+                    1,
+                    "test workload",
+                    time.monotonic() - 2.0,
+                    object(),
+                    2.0,
+                )
+
+            wait_interval.assert_called_once()
+            self.assertEqual(len(wake_calls), 2)
+            self.assertGreater(report_time, 0)
 
     def test_waits_until_perf_report_deadline_before_waking_guest(self) -> None:
         with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
