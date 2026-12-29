@@ -806,6 +806,17 @@ pub fn uptime_millis() -> u64 {
     syscall4(54, 0, 0, 0, 0).max(0) as u64
 }
 
+/// Returns monotonic uptime in nanoseconds using the kernel's calibrated clocksource.
+pub fn uptime_nanos() -> u64 {
+    syscall4(57, 0, 0, 0, 0).max(0) as u64
+}
+
+/// Returns monotonic uptime in microseconds.
+#[inline]
+pub fn uptime_micros() -> u64 {
+    uptime_nanos() / 1_000
+}
+
 pub fn sleep_millis(milliseconds: u64) -> i64 {
     syscall4(39, milliseconds, 0, 0, 0)
 }
