@@ -208,9 +208,9 @@ impl Canvas {
             let source_pixels = &source[source_start..source_start + copied_width];
             let destination_pixels =
                 &mut self.pixels[destination_start..destination_start + copied_width];
-            for (destination, source) in destination_pixels.iter_mut().zip(source_pixels) {
-                *destination = *source & 0x00FF_FFFF;
-            }
+            // WindowManager sanitizes client XRGB pixels at ingestion, so this
+            // hot composition path can use the optimized contiguous row copy.
+            destination_pixels.copy_from_slice(source_pixels);
         }
         self.mark(left, top, right, bottom);
         true

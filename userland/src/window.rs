@@ -814,7 +814,15 @@ impl WindowManager {
         let height = height as usize;
         for row in y..y + height {
             let start = row * stride + x;
-            slot.pixels[start..start + width].copy_from_slice(&pixels[start..start + width]);
+            for (destination, source) in slot.pixels[start..start + width]
+                .iter_mut()
+                .zip(&pixels[start..start + width])
+            {
+                // Shared client memory is untrusted. Normalize XRGB8888 once
+                // when accepting the frame instead of masking on every output
+                // recomposition of the same pixels.
+                *destination = *source & 0x00FF_FFFF;
+            }
         }
         slot.frame_sequence = sequence;
         let damage_rect = WindowRect {
@@ -1112,6 +1120,20 @@ mod tests {
         assert_eq!(manager.title(first), Err(-9));
         assert_eq!(manager.owner(other), Ok(101));
         assert_eq!(manager.window_count(), 1);
+    }
+
+    #[test]
+    fn present_damage_normalizes_unused_xrgb_channel_at_ingestion() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(0, 0, 100, 80), b"XRGB").unwrap();
+        let mut frame = alloc::vec![0xAB12_3456; 100 * 80];
+        manager.present(id, 1, &frame).unwrap();
+        assert!(manager.slots[id.slot()].pixels.iter().all(|pixel| *pixel == 0x0012_3456));
+
+        frame.fill(0xCD65_4321);
+        manager.present_damage(id, 2, &frame, (4, 5, 2, 2)).unwrap();
+        assert_eq!(manager.slots[id.slot()].pixels[5 * 100 + 4], 0x0065_4321);
+        assert_eq!(manager.slots[id.slot()].pixels[4 * 100 + 4], 0x0012_3456);
     }
 
     #[test]
