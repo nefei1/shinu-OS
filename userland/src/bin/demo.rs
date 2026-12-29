@@ -530,6 +530,11 @@ fn run(server_pid: u64) -> i64 {
             } else if received as usize == core::mem::size_of::<InputEvent>() {
                 let event = unsafe { (bytes.as_ptr() as *const InputEvent).read_unaligned() };
                 if event.kind == INPUT_EVENT_KEY && event.flags & INPUT_EVENT_PRESSED != 0 {
+                    #[cfg(feature = "qemu-self-test")]
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_DEMO_KEY_RECEIVED\n",
+                    );
                     input_count = input_count.saturating_add(1);
                     render(&mut canvas, focused, input_count);
                     try_publish_frame(&mut window, &canvas, &mut frame_pending, &mut frame_dirty);

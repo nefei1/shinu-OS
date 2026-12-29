@@ -1013,7 +1013,12 @@ def run_desktop_perf_suite(
     wait_for_occurrences(
         log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
     )
+    demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
+    demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
     press_key(stream, "a")
+    wait_for_occurrences(
+        log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
+    )
     record_workload("05-resize-changing-content", before)
 
     resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
