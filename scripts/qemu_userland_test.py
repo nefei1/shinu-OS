@@ -316,9 +316,10 @@ def send_key_event(stream, key: str, down: bool) -> None:
 
 
 def arm_event_loop_wake(stream) -> None:
-    # Press Shift before the measured idle interval. The terminal may redraw
-    # its input caret on key-down, so that frame must be consumed as warmup.
+    # Press Shift before the measured idle interval. The terminal redraws its
+    # input caret on key-down; allow the guest to consume it before sampling.
     send_key_event(stream, "shift", True)
+    time.sleep(0.1)
 
 
 def wake_event_loop(stream) -> None:
