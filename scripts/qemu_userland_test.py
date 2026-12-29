@@ -485,21 +485,31 @@ def run_desktop_perf_suite(
             {"events": [{"type": "btn", "data": {"down": down, "button": name}}]},
         )
 
-    def drag(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
+    def drag_path(
+        start_x: int, start_y: int, waypoints: list[tuple[int, int]]
+    ) -> None:
         move_pointer_to(start_x, start_y, step_delay_s=0)
         button("left", True)
         time.sleep(0.05)
-        delta_x = end_x - start_x
-        delta_y = end_y - start_y
-        distance = max(abs(delta_x), abs(delta_y))
-        steps = max(12, min(48, (distance + 15) // 16))
-        for step in range(1, steps + 1):
-            target_x = start_x + delta_x * step // steps
-            target_y = start_y + delta_y * step // steps
-            move_pointer_to(target_x, target_y, step_delay_s=0)
-            time.sleep(1 / 60)
+        current_x, current_y = start_x, start_y
+        for end_x, end_y in waypoints:
+            delta_x = end_x - current_x
+            delta_y = end_y - current_y
+            distance = max(abs(delta_x), abs(delta_y))
+            if distance == 0:
+                continue
+            steps = max(12, min(48, (distance + 15) // 16))
+            for step in range(1, steps + 1):
+                target_x = current_x + delta_x * step // steps
+                target_y = current_y + delta_y * step // steps
+                move_pointer_to(target_x, target_y, step_delay_s=0)
+                time.sleep(1 / 60)
+            current_x, current_y = end_x, end_y
         button("left", False)
         time.sleep(0.05)
+
+    def drag(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
+        drag_path(start_x, start_y, [(end_x, end_y)])
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
@@ -679,13 +689,16 @@ def run_desktop_perf_suite(
         (max(0, screen_width // 2 - demo_width // 2), max(0, screen_height // 3)),
         (max(0, screen_width - demo_width - 16), max(0, screen_height // 3)),
     ]
-    for destination_left, destination_top in destinations:
-        grab_x, grab_y = demo_left + 100, demo_top + 6
-        drag(
-            grab_x, grab_y,
-            destination_left + 100, destination_top + 6,
-        )
-        demo_left, demo_top = destination_left, destination_top
+    grab_x, grab_y = demo_left + 100, demo_top + 6
+    drag_path(
+        grab_x,
+        grab_y,
+        [
+            (destination_left + 100, destination_top + 6)
+            for destination_left, destination_top in destinations
+        ],
+    )
+    demo_left, demo_top = destinations[-1]
     record_workload("03-continuous-overlap-movement", before)
     if samples[-1]["aggregate"]["frames"] == 0:
         raise RuntimeError("continuous movement workload produced no frames")
