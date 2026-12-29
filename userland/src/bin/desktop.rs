@@ -53,7 +53,7 @@ const PERF_HISTOGRAM_LIMITS_US: [u64; 16] = [
     250_000,
     500_000,
     1_000_000,
-    u64::MAX,
+    1_000_000,
 ];
 
 struct PerfHistogram {
@@ -75,7 +75,9 @@ impl PerfHistogram {
         self.buckets[index].fetch_add(1, Ordering::Relaxed);
     }
 
-    fn take_percentiles(&self) -> (u64, u64, u64) {
+    // The final bucket is open-ended (>1 s); report its finite lower bound
+    // and a separate overflow bit instead of leaking u64::MAX into logs.
+    fn take_percentiles(&self) -> (u64, u64, bool, u64, bool) {
         let mut counts = [0u64; 16];
         let mut total = 0u64;
         for (index, bucket) in self.buckets.iter().enumerate() {
@@ -83,7 +85,7 @@ impl PerfHistogram {
             total = total.saturating_add(counts[index]);
         }
         if total == 0 {
-            return (0, 0, 0);
+            return (0, 0, false, 0, false);
         }
         let percentile = |percent: u64| {
             let rank = total.saturating_mul(percent).saturating_add(99) / 100;
@@ -91,12 +93,14 @@ impl PerfHistogram {
             for (index, count) in counts.iter().enumerate() {
                 cumulative = cumulative.saturating_add(*count);
                 if cumulative >= rank.max(1) {
-                    return PERF_HISTOGRAM_LIMITS_US[index];
+                    return (PERF_HISTOGRAM_LIMITS_US[index], index == PERF_HISTOGRAM_LIMITS_US.len() - 1);
                 }
             }
-            u64::MAX
+            (1_000_000, true)
         };
-        (total, percentile(50), percentile(95))
+        let (p50, p50_overflow) = percentile(50);
+        let (p95, p95_overflow) = percentile(95);
+        (total, p50, p50_overflow, p95, p95_overflow)
     }
 }
 
@@ -1883,11 +1887,11 @@ fn run() -> i64 {
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
-            let (frame_samples, frame_p50_bucket_us, frame_p95_bucket_us) =
+            let (frame_samples, frame_p50_bucket_us, frame_p50_over_1s, frame_p95_bucket_us, frame_p95_over_1s) =
                 PERF_FRAME_INTERVALS.take_percentiles();
-            let (render_samples, render_p50_bucket_us, render_p95_bucket_us) =
+            let (render_samples, render_p50_bucket_us, render_p50_over_1s, render_p95_bucket_us, render_p95_over_1s) =
                 PERF_FRAME_LATENCIES.take_percentiles();
-            let (input_samples, input_p50_bucket_us, input_p95_bucket_us) =
+            let (input_samples, input_p50_bucket_us, input_p50_over_1s, input_p95_bucket_us, input_p95_over_1s) =
                 PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
@@ -1949,14 +1953,22 @@ fn run() -> i64 {
             line.push_u64(frame_samples);
             line.push(b" frame_interval_p50_bucket_us=");
             line.push_u64(frame_p50_bucket_us);
+            line.push(b" frame_interval_p50_over_1s=");
+            line.push_u64(frame_p50_over_1s as u64);
             line.push(b" frame_interval_p95_bucket_us=");
             line.push_u64(frame_p95_bucket_us);
+            line.push(b" frame_interval_p95_over_1s=");
+            line.push_u64(frame_p95_over_1s as u64);
             line.push(b" render_samples=");
             line.push_u64(render_samples);
             line.push(b" render_p50_bucket_us=");
             line.push_u64(render_p50_bucket_us);
+            line.push(b" render_p50_over_1s=");
+            line.push_u64(render_p50_over_1s as u64);
             line.push(b" render_p95_bucket_us=");
             line.push_u64(render_p95_bucket_us);
+            line.push(b" render_p95_over_1s=");
+            line.push_u64(render_p95_over_1s as u64);
             write_perf_line(line);
 
             let mut line = PerfLine::new();
@@ -1964,8 +1976,12 @@ fn run() -> i64 {
             line.push_u64(input_samples);
             line.push(b" p50_bucket_us=");
             line.push_u64(input_p50_bucket_us);
+            line.push(b" p50_over_1s=");
+            line.push_u64(input_p50_over_1s as u64);
             line.push(b" p95_bucket_us=");
             line.push_u64(input_p95_bucket_us);
+            line.push(b" p95_over_1s=");
+            line.push_u64(input_p95_over_1s as u64);
             write_perf_line(line);
 
             let mut line = PerfLine::new();
