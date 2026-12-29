@@ -4,6 +4,7 @@ mod graphics {
     use alloc::vec::Vec;
 
     pub(crate) const FRAMEBUFFER_RGB: u8 = 1;
+    pub(crate) const MAX_DAMAGE_REGIONS: usize = 16;
 
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Rect {
