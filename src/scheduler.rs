@@ -67,6 +67,8 @@ const WORKER_TASKS: usize = 2;
 const TASK_STACK_SIZE: usize = 256 * 1024;
 const TASK_STACK_GUARD_SIZE: usize = 32 * 1024;
 const TASK_STACK_GUARD_BYTE: u8 = 0xA5;
+#[cfg(feature = "smp-test-hooks")]
+const TASK_STACK_PATTERN_BYTE: u8 = 0xCD;
 const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
@@ -803,10 +805,21 @@ fn task_stack_guard_damage_from_stack_edge(task: &Task) -> usize {
         .map_or(0, |index| task.stack_guard.0.len() - index)
 }
 
+#[cfg(feature = "smp-test-hooks")]
+fn task_stack_high_watermark(task: &Task) -> usize {
+    task.stack
+        .0
+        .iter()
+        .position(|byte| *byte != TASK_STACK_PATTERN_BYTE)
+        .map_or(0, |index| TASK_STACK_SIZE - index)
+}
+
 fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     // Re-arm the guard when a task slot is reused; prior stack damage must
     // not be attributed to the next task lifetime.
     task.stack_guard.0.fill(TASK_STACK_GUARD_BYTE);
+    #[cfg(feature = "smp-test-hooks")]
+    task.stack.0.fill(TASK_STACK_PATTERN_BYTE);
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -1018,6 +1031,8 @@ fn build_initial_user_stack(
 fn prepare_user_task(task: &mut Task, entry_point: u64, user_stack_pointer: u64) -> bool {
     // Re-arm the guard for every reused task slot, including user tasks.
     task.stack_guard.0.fill(TASK_STACK_GUARD_BYTE);
+    #[cfg(feature = "smp-test-hooks")]
+    task.stack.0.fill(TASK_STACK_PATTERN_BYTE);
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -1783,8 +1798,24 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 crate::serial_write_u64_raw(task.process_id);
                 crate::serial_write_raw(b" owner_cpu=");
                 crate::serial_write_u64_raw(task.owner_cpu as u64);
+                let stack_start = task.stack.0.as_ptr() as usize;
+                let stack_end = stack_start.saturating_add(TASK_STACK_SIZE);
+                let current_rsp: usize;
+                unsafe {
+                    asm!(
+                        "mov {}, rsp",
+                        out(reg) current_rsp,
+                        options(nomem, nostack, preserves_flags),
+                    );
+                }
                 crate::serial_write_raw(b" edge_bytes=");
                 crate::serial_write_u64_raw(task_stack_guard_damage_from_stack_edge(task) as u64);
+                crate::serial_write_raw(b" rsp_below_bytes=");
+                crate::serial_write_u64_raw(stack_start.saturating_sub(current_rsp) as u64);
+                crate::serial_write_raw(b" rsp_used_bytes=");
+                crate::serial_write_u64_raw(stack_end.saturating_sub(current_rsp) as u64);
+                crate::serial_write_raw(b" high_watermark_bytes=");
+                crate::serial_write_u64_raw(task_stack_high_watermark(task) as u64);
                 crate::serial_write_raw(b"\\r\\n");
             }
 

@@ -1563,6 +1563,14 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let mut shell_output_history_len = 0usize;
     #[cfg(feature = "qemu-self-test")]
+    let mut input_output_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut input_prompt_reported = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut stderr_spawn_failure_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut stderr_spawn_failure_prompt_reported = false;
+    #[cfg(feature = "qemu-self-test")]
     let mut clipboard_output_occurrences = 0u8;
     #[cfg(feature = "qemu-self-test")]
     let mut clipboard_source_reported = false;
@@ -1699,7 +1707,19 @@ fn run(server_pid: u64) -> i64 {
                     shell_output_history_len,
                     b"desk03_input_ok",
                 ) {
+                    input_output_seen = true;
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_KEYBOARD_PIPE_OK\n");
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if input_output_seen
+                    && !input_prompt_reported
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_INPUT_PROMPT_READY\n",
+                    );
+                    input_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(
@@ -1707,7 +1727,19 @@ fn run(server_pid: u64) -> i64 {
                     shell_output_history_len,
                     b"sh: spawn failed",
                 ) {
+                    stderr_spawn_failure_seen = true;
                     let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_STDERR_PIPE_OK\n");
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if stderr_spawn_failure_seen
+                    && !stderr_spawn_failure_prompt_reported
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_STDERR_PIPE_PROMPT_READY\n",
+                    );
+                    stderr_spawn_failure_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(
