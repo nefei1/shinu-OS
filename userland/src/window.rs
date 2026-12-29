@@ -1264,10 +1264,13 @@ mod tests {
     fn moving_and_closing_window_restores_exact_underlying_framebuffer_pixels() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(20, 20, 80, 60), b"Lower").unwrap();
+        let middle = manager.create(rect(30, 30, 60, 50), b"Middle").unwrap();
         let upper = manager.create(rect(40, 40, 80, 60), b"Upper").unwrap();
         let lower_pixels = alloc::vec![0x0011_2233; 80 * 60];
+        let middle_pixels = alloc::vec![0x0022_3344; 60 * 50];
         let upper_pixels = alloc::vec![0x0044_5566; 80 * 60];
         manager.present(lower, 1, &lower_pixels).unwrap();
+        manager.present(middle, 1, &middle_pixels).unwrap();
         manager.present(upper, 1, &upper_pixels).unwrap();
 
         let mut framebuffer = Canvas::new(220, 180, 220 * 180 * 4).unwrap();
@@ -1282,7 +1285,7 @@ mod tests {
 
         // The old upper-window footprint reveals the lower window where it
         // overlaps, and the newly moved window is drawn at its final position.
-        assert_eq!(framebuffer.pixel(50, 80), Some(0x0011_2233));
+        assert_eq!(framebuffer.pixel(50, 80), Some(0x0022_3344));
         assert_eq!(framebuffer.pixel(145, 110), Some(0x0044_5566));
         assert_eq!(framebuffer.pixel(110, 110), Some(BACKGROUND));
 
@@ -1293,6 +1296,14 @@ mod tests {
             manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
         }
         assert_eq!(framebuffer.pixel(145, 110), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(50, 80), Some(0x0022_3344));
+
+        manager.clear_damage();
+        framebuffer.clear_damage();
+        manager.close(middle).unwrap();
+        for damage in manager.pending_damage_regions().into_iter().flatten() {
+            manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
+        }
         assert_eq!(framebuffer.pixel(50, 80), Some(0x0011_2233));
     }
 
