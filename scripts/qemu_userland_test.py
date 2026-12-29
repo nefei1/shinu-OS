@@ -289,6 +289,12 @@ def send_key_event(stream, key: str, down: bool) -> None:
         },
     )
 
+def wake_event_loop(stream) -> None:
+    # A release-only event is ignored when the modifier is already up. Send a
+    # real transition so an event-driven desktop waiting without damage wakes.
+    send_key_event(stream, "shift", True)
+    send_key_event(stream, "shift", False)
+
 
 def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
     # QMP acknowledging input-send-event only confirms that QEMU accepted the
@@ -601,8 +607,7 @@ def run_desktop_perf_suite(
                 # The guest reports on event-loop wake, not on a periodic timer.
                 # Force a real modifier transition: a release alone is ignored
                 # when Shift was already up. This wakes the loop without scene damage.
-                send_key_event(stream, "shift", True)
-                send_key_event(stream, "shift", False)
+                wake_event_loop(stream)
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
@@ -751,7 +756,7 @@ def run_desktop_perf_suite(
     warmup_before = perf_count()
     time.sleep(1.2)
     if perf_count() < warmup_before + 1:
-        send_key_event(stream, "shift", False)
+        wake_event_loop(stream)
     wait_for_occurrences(
         log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
     )
