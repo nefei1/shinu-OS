@@ -124,7 +124,7 @@ fn write_i32(value: i32) {
 }
 
 struct PerfLine {
-    bytes: [u8; 1024],
+    bytes: [u8; 256],
     len: usize,
 }
 
@@ -157,6 +157,11 @@ impl PerfLine {
         }
         self.push(&digits[cursor..]);
     }
+}
+
+fn write_perf_line(line: &PerfLine) {
+    let _ = write_all(STDERR, &line.bytes[..line.len]);
+    let _ = write_all(STDERR, b"\n");
 }
 
 #[derive(Clone, Copy)]
@@ -1889,9 +1894,7 @@ fn run() -> i64 {
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
             let mut line = PerfLine::new();
-            line.push(b"SHINU_PERF clock_resolution_us=");
-            line.push_u64(clock_resolution_us);
-            line.push(b" interval_ms=");
+            line.push(b"SHINU_PERF interval_ms=");
             line.push_u64(interval_ms);
             line.push(b" fps_milli=");
             line.push_u64(fps_milli);
@@ -1909,18 +1912,37 @@ fn run() -> i64 {
             line.push_u64(render_us.saturating_sub(present_us).saturating_sub(damage_us));
             line.push(b" present_calls=");
             line.push_u64(present_calls);
-            line.push(b" present_scope=sync_syscall_kernel_copy_output");
-            line.push(b" scanout_completion=not_separately_observable");
             line.push(b" present_us=");
             line.push_u64(present_us);
             line.push(b" present_errors=");
             line.push_u64(present_errors);
-            line.push(b" damage_regions=");
+            write_perf_line(&line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_DAMAGE regions=");
             line.push_u64(damage_regions);
-            line.push(b" damage_pixels=");
+            line.push(b" pixels=");
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
             line.push_u64(present_bytes);
+            write_perf_line(&line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_LOOP ipc=");
+            line.push_u64(ipc_messages);
+            line.push(b" input=");
+            line.push_u64(input_events);
+            line.push(b" wait_us=");
+            line.push_u64(wait_us);
+            line.push(b" active_us=");
+            line.push_u64(active_us);
+            line.push(b" loops=");
+            line.push_u64(loops);
+            write_perf_line(&line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_LATENCY clock_resolution_us=");
+            line.push_u64(clock_resolution_us);
             line.push(b" frame_interval_samples=");
             line.push_u64(frame_samples);
             line.push(b" frame_interval_p50_bucket_us=");
@@ -1933,24 +1955,21 @@ fn run() -> i64 {
             line.push_u64(render_p50_bucket_us);
             line.push(b" render_p95_bucket_us=");
             line.push_u64(render_p95_bucket_us);
-            line.push(b" input_to_present_samples=");
+            write_perf_line(&line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_INPUT_LATENCY samples=");
             line.push_u64(input_samples);
-            line.push(b" input_to_present_p50_bucket_us=");
+            line.push(b" p50_bucket_us=");
             line.push_u64(input_p50_bucket_us);
-            line.push(b" input_to_present_p95_bucket_us=");
+            line.push(b" p95_bucket_us=");
             line.push_u64(input_p95_bucket_us);
-            line.push(b" ipc=");
-            line.push_u64(ipc_messages);
-            line.push(b" input=");
-            line.push_u64(input_events);
-            line.push(b" wait_us=");
-            line.push_u64(wait_us);
-            line.push(b" active_us=");
-            line.push_u64(active_us);
-            line.push(b" loops=");
-            line.push_u64(loops);
-            line.push(b"\n");
-            let _ = write_all(STDERR, &line.bytes[..line.len]);
+            write_perf_line(&line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_PRESENTATION scope=sync_syscall_kernel_copy_output");
+            line.push(b" scanout_completion=not_separately_observable");
+            write_perf_line(&line);
             perf_report_started = loop_finished;
         }
     }
