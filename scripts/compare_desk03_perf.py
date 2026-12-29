@@ -33,7 +33,7 @@ def main() -> int:
         raise SystemExit("baseline/current QEMU versions differ")
     if baseline["resolution"] != current["resolution"]:
         raise SystemExit("baseline/current framebuffer resolutions differ")
-    for field in ("machine", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode"):
+    for field in ("machine", "cpu_model", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode"):
         if baseline["qemu_configuration"].get(field) != current["qemu_configuration"].get(field):
             raise SystemExit(f"baseline/current QEMU configuration differs: {field}")
 
@@ -54,7 +54,7 @@ def main() -> int:
         f"- Current guest commit: `{current['commit']}`",
         f"- Harness commit: `{current['harness_commit']}`",
         f"- QEMU: {current['qemu_version']}",
-        f"- Configuration: q35, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
+        f"- Configuration: q35, CPU qemu64,+invtsc, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
         f"- Close/underlay visual check: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
