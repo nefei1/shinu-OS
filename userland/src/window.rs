@@ -1358,10 +1358,7 @@ mod tests {
         manager.invalidate(rect(-2_000_000_000, 0, 3_000_000_000, 10));
         manager.invalidate(rect(1_000_000_000, 0, 3_000_000_000, 10));
         assert!(manager.pending_damage_overflowed());
-        assert_eq!(
-            manager.pending_damage_regions().iter().flatten().count(),
-            2
-        );
+        assert_eq!(manager.pending_damage_regions().iter().flatten().count(), 2);
         manager.clear_damage();
         assert!(!manager.pending_damage_overflowed());
     }
