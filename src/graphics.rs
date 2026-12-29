@@ -282,7 +282,7 @@ impl Surface {
         }
 
         let index = y * self.width + x;
-        self.pixels[index] = pixel;
+        self.pixels[index] = pixel & 0x00FF_FFFF;
         self.damage.mark(
             Rect {
                 left: x,
@@ -311,6 +311,7 @@ impl Surface {
             return;
         };
 
+        let pixel = pixel & 0x00FF_FFFF;
         for row in rect.top..rect.bottom {
             let start = row * self.width + rect.left;
             let end = row * self.width + rect.right;
@@ -794,6 +795,15 @@ mod tests {
                 bottom: 3,
             })
         );
+    }
+
+    #[test]
+    fn surface_writes_normalize_unused_xrgb_channel() {
+        let mut surface = Surface::new(2, 2).unwrap();
+        surface.put_pixel(0, 0, 0xAB12_3456);
+        surface.fill_rect(1, 0, 1, 1, 0xCD65_4321);
+        assert_eq!(surface.pixels[0], 0x0012_3456);
+        assert_eq!(surface.pixels[1], 0x0065_4321);
     }
 
     #[test]
