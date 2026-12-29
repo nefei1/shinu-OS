@@ -1417,7 +1417,7 @@ fn run() -> i64 {
     loop {
         let loop_started = uptime_micros();
         let wait_started = loop_started;
-        let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
+        let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, Some(1_000));
         let wait_elapsed = uptime_micros().saturating_sub(wait_started);
         PERF_WAIT_US.fetch_add(wait_elapsed, Ordering::Relaxed);
         PERF_LOOP_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -1905,6 +1905,8 @@ fn run() -> i64 {
             line.push_u64(render_us.saturating_sub(present_us).saturating_sub(damage_us));
             line.push(b" present_calls=");
             line.push_u64(present_calls);
+            line.push(b" present_scope=sync_syscall_kernel_copy_output");
+            line.push(b" scanout_completion=not_separately_observable");
             line.push(b" present_us=");
             line.push_u64(present_us);
             line.push(b" present_errors=");
