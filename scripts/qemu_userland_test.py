@@ -790,8 +790,15 @@ def run_desktop_perf_suite(
     before = perf_count()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
-    if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
-        raise RuntimeError(f"idle desktop performed visual work: {idle}")
+    if (
+        idle["frames"]
+        or idle["present_calls"]
+        or idle["render_calls"] != idle["no_damage"]
+        or idle["damage_regions"]
+        or idle["damage_pixels"]
+        or idle["present_bytes"]
+    ):
+        raise RuntimeError(f"idle desktop performed damage or presentation work: {idle}")
     # Do not let the no-present background click contaminate the next input latency.
     time.sleep(1.1)
 
