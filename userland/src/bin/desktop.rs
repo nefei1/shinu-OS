@@ -15,21 +15,76 @@ use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
     ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
-    uptime_millis, wait, wait_any, wait_nonblocking, write_all,
+    uptime_micros, uptime_millis, wait, wait_any, wait_nonblocking, write_all,
 };
 
 static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
 static PERF_RENDERED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static PERF_NO_DAMAGE: AtomicU64 = AtomicU64::new(0);
-static PERF_RENDER_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_RENDER_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_CALLS: AtomicU64 = AtomicU64::new(0);
-static PERF_PRESENT_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_ERRORS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_IPC_MESSAGES: AtomicU64 = AtomicU64::new(0);
 static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
-static PERF_WAIT_MS: AtomicU64 = AtomicU64::new(0);
-static PERF_ACTIVE_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
+static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
+
+const PERF_HISTOGRAM_LIMITS_US: [u64; 16] = [
+    50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 33_000, 66_000, 100_000,
+    250_000, 500_000, 1_000_000, u64::MAX,
+];
+
+struct PerfHistogram {
+    buckets: [AtomicU64; 16],
+}
+
+impl PerfHistogram {
+    const fn new() -> Self {
+        Self {
+            buckets: [const { AtomicU64::new(0) }; 16],
+        }
+    }
+
+    fn record(&self, value_us: u64) {
+        let index = PERF_HISTOGRAM_LIMITS_US
+            .iter()
+            .position(|limit| value_us <= *limit)
+            .unwrap_or(PERF_HISTOGRAM_LIMITS_US.len() - 1);
+        self.buckets[index].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn take_percentiles(&self) -> (u64, u64, u64) {
+        let mut counts = [0u64; 16];
+        let mut total = 0u64;
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            counts[index] = bucket.swap(0, Ordering::Relaxed);
+            total = total.saturating_add(counts[index]);
+        }
+        if total == 0 {
+            return (0, 0, 0);
+        }
+        let percentile = |percent: u64| {
+            let rank = total.saturating_mul(percent).saturating_add(99) / 100;
+            let mut cumulative = 0u64;
+            for (index, count) in counts.iter().enumerate() {
+                cumulative = cumulative.saturating_add(*count);
+                if cumulative >= rank.max(1) {
+                    return PERF_HISTOGRAM_LIMITS_US[index];
+                }
+            }
+            u64::MAX
+        };
+        (total, percentile(50), percentile(95))
+    }
+}
+
+static PERF_FRAME_INTERVALS: PerfHistogram = PerfHistogram::new();
+static PERF_INPUT_LATENCIES: PerfHistogram = PerfHistogram::new();
 static PERF_LOOP_COUNT: AtomicU64 = AtomicU64::new(0);
 
 fn write_i32(value: i32) {
@@ -439,7 +494,7 @@ fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
 
 fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
     PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
-    let render_started = uptime_millis();
+    let render_started = uptime_micros();
     const CURSOR_WIDTH: u32 = 12;
     const CURSOR_HEIGHT: u32 = 14;
     let cursor_rect = |position: (i32, i32)| WindowRect {
@@ -540,6 +595,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             tile.surface.canvas_mut().reset_clip();
             let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
             PERF_DAMAGE_PIXELS.fetch_add(clipped_pixels, Ordering::Relaxed);
+            PERF_DAMAGE_REGIONS.fetch_add(1, Ordering::Relaxed);
         }
 
         // Finish composing every damaged region into the off-screen tile before
@@ -547,11 +603,11 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         // frames (old window position updated, new position still stale) and
         // caused multiple scanout writes for one desktop frame.
         if tile_has_damage {
-            let present_started = uptime_millis();
+            let present_started = uptime_micros();
             let present_result = tile.surface.present();
-            let present_elapsed = uptime_millis().saturating_sub(present_started);
+            let present_elapsed = uptime_micros().saturating_sub(present_started);
             PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
-            PERF_PRESENT_MS.fetch_add(present_elapsed, Ordering::Relaxed);
+            PERF_PRESENT_US.fetch_add(present_elapsed, Ordering::Relaxed);
             if present_result.is_err() {
                 PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
                 return false;
@@ -561,10 +617,19 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     manager.clear_damage();
     output.last_cursor = Some(cursor);
     PERF_RENDERED_FRAMES.fetch_add(1, Ordering::Relaxed);
-    PERF_RENDER_MS.fetch_add(
-        uptime_millis().saturating_sub(render_started),
+    let frame_completed_us = uptime_micros();
+    PERF_RENDER_US.fetch_add(
+        frame_completed_us.saturating_sub(render_started),
         Ordering::Relaxed,
     );
+    let previous_frame_us = PERF_LAST_FRAME_US.swap(frame_completed_us, Ordering::Relaxed);
+    if previous_frame_us != 0 {
+        PERF_FRAME_INTERVALS.record(frame_completed_us.saturating_sub(previous_frame_us));
+    }
+    let input_started_us = PERF_LAST_INPUT_US.swap(0, Ordering::Relaxed);
+    if input_started_us != 0 {
+        PERF_INPUT_LATENCIES.record(frame_completed_us.saturating_sub(input_started_us));
+    }
     true
 }
 
@@ -1292,26 +1357,29 @@ fn run() -> i64 {
     PERF_RENDER_CALLS.store(0, Ordering::Relaxed);
     PERF_RENDERED_FRAMES.store(0, Ordering::Relaxed);
     PERF_NO_DAMAGE.store(0, Ordering::Relaxed);
-    PERF_RENDER_MS.store(0, Ordering::Relaxed);
+    PERF_RENDER_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_CALLS.store(0, Ordering::Relaxed);
-    PERF_PRESENT_MS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_ERRORS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
     PERF_IPC_MESSAGES.store(0, Ordering::Relaxed);
     PERF_INPUT_EVENTS.store(0, Ordering::Relaxed);
-    PERF_WAIT_MS.store(0, Ordering::Relaxed);
-    PERF_ACTIVE_MS.store(0, Ordering::Relaxed);
+    PERF_WAIT_US.store(0, Ordering::Relaxed);
+    PERF_ACTIVE_US.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_REGIONS.store(0, Ordering::Relaxed);
+    PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
+    PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
     PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
     let mut perf_report_started = uptime_millis();
     #[cfg(feature = "qemu-self-test")]
     let mut wait_any_reported = false;
 
     loop {
-        let loop_started = uptime_millis();
+        let loop_started = uptime_micros();
         let wait_started = loop_started;
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
-        let wait_elapsed = uptime_millis().saturating_sub(wait_started);
-        PERF_WAIT_MS.fetch_add(wait_elapsed, Ordering::Relaxed);
+        let wait_elapsed = uptime_micros().saturating_sub(wait_started);
+        PERF_WAIT_US.fetch_add(wait_elapsed, Ordering::Relaxed);
         PERF_LOOP_COUNT.fetch_add(1, Ordering::Relaxed);
         if ready < 0 {
             for child in children {
@@ -1387,6 +1455,7 @@ fn run() -> i64 {
                     Err(error) => return error,
                 };
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
+                PERF_LAST_INPUT_US.store(uptime_micros(), Ordering::Relaxed);
                 if event.kind == INPUT_EVENT_POINTER {
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
@@ -1742,27 +1811,32 @@ fn run() -> i64 {
             }
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
-        let loop_finished = uptime_millis();
-        PERF_ACTIVE_MS.fetch_add(
-            loop_finished
+        let loop_finished_us = uptime_micros();
+        PERF_ACTIVE_US.fetch_add(
+            loop_finished_us
                 .saturating_sub(loop_started)
                 .saturating_sub(wait_elapsed),
             Ordering::Relaxed,
         );
+        let loop_finished = uptime_millis();
         if loop_finished.saturating_sub(perf_report_started) >= 1_000 {
             let interval_ms = loop_finished.saturating_sub(perf_report_started);
             let frames = PERF_RENDERED_FRAMES.swap(0, Ordering::Relaxed);
             let render_calls = PERF_RENDER_CALLS.swap(0, Ordering::Relaxed);
             let no_damage = PERF_NO_DAMAGE.swap(0, Ordering::Relaxed);
-            let render_ms = PERF_RENDER_MS.swap(0, Ordering::Relaxed);
+            let render_us = PERF_RENDER_US.swap(0, Ordering::Relaxed);
             let present_calls = PERF_PRESENT_CALLS.swap(0, Ordering::Relaxed);
-            let present_ms = PERF_PRESENT_MS.swap(0, Ordering::Relaxed);
+            let present_us = PERF_PRESENT_US.swap(0, Ordering::Relaxed);
             let present_errors = PERF_PRESENT_ERRORS.swap(0, Ordering::Relaxed);
             let damage_pixels = PERF_DAMAGE_PIXELS.swap(0, Ordering::Relaxed);
             let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
             let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
-            let wait_ms = PERF_WAIT_MS.swap(0, Ordering::Relaxed);
-            let active_ms = PERF_ACTIVE_MS.swap(0, Ordering::Relaxed);
+            let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
+            let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
+            let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_bytes_est = damage_pixels.saturating_mul(4);
+            let (_, frame_p50_us, frame_p95_us) = PERF_FRAME_INTERVALS.take_percentiles();
+            let (_, input_p50_us, input_p95_us) = PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
             let mut line = PerfLine::new();
@@ -1776,26 +1850,38 @@ fn run() -> i64 {
             line.push_u64(render_calls);
             line.push(b" no_damage=");
             line.push_u64(no_damage);
-            line.push(b" render_ms=");
-            line.push_u64(render_ms);
-            line.push(b" compose_ms=");
-            line.push_u64(render_ms.saturating_sub(present_ms));
+            line.push(b" render_us=");
+            line.push_u64(render_us);
+            line.push(b" compose_us=");
+            line.push_u64(render_us.saturating_sub(present_us));
             line.push(b" present_calls=");
             line.push_u64(present_calls);
-            line.push(b" present_ms=");
-            line.push_u64(present_ms);
+            line.push(b" present_us=");
+            line.push_u64(present_us);
             line.push(b" present_errors=");
             line.push_u64(present_errors);
+            line.push(b" damage_regions=");
+            line.push_u64(damage_regions);
             line.push(b" damage_pixels=");
             line.push_u64(damage_pixels);
+            line.push(b" damage_bytes_est=");
+            line.push_u64(damage_bytes_est);
+            line.push(b" frame_p50_us=");
+            line.push_u64(frame_p50_us);
+            line.push(b" frame_p95_us=");
+            line.push_u64(frame_p95_us);
+            line.push(b" input_p50_us=");
+            line.push_u64(input_p50_us);
+            line.push(b" input_p95_us=");
+            line.push_u64(input_p95_us);
             line.push(b" ipc=");
             line.push_u64(ipc_messages);
             line.push(b" input=");
             line.push_u64(input_events);
-            line.push(b" wait_ms=");
-            line.push_u64(wait_ms);
-            line.push(b" active_ms=");
-            line.push_u64(active_ms);
+            line.push(b" wait_us=");
+            line.push_u64(wait_us);
+            line.push(b" active_us=");
+            line.push_u64(active_us);
             line.push(b" loops=");
             line.push_u64(loops);
             line.push(b"\n");
