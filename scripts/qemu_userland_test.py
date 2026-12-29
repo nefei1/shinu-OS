@@ -526,7 +526,9 @@ def run_desktop_perf_suite(
                 time.sleep(remaining)
             if perf_count() < before_count + 1:
                 # The guest reports on event-loop wake, not on a periodic timer.
-                # A modifier-only event flushes the interval without scene damage.
+                # Force a real modifier transition: a release alone is ignored
+                # when Shift was already up. This wakes the loop without scene damage.
+                send_key_event(stream, "shift", True)
                 send_key_event(stream, "shift", False)
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
