@@ -1878,6 +1878,22 @@ def main() -> int:
         )
         press_key(stream, "esc")
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), interactive_timeout)
+
+        # Re-open the same two-line clipboard payload and explicitly approve it.
+        # Both commands must execute in order and return to the shell prompt.
+        press_keys(stream, ["ctrl", "shift", "m"])
+        wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_PREVIEW_OK",), interactive_timeout)
+        press_keys(stream, ["ctrl", "ret"])
+        wait_for_log(
+            args.log,
+            (
+                "SHINU_DESK03_MULTILINE_LINE_ONE_OK",
+                "SHINU_DESK03_MULTILINE_LINE_TWO_OK",
+                "SHINU_DESK03_MULTILINE_SUBMIT_PROMPT_READY",
+            ),
+            interactive_timeout,
+        )
+
         # The terminal is the foreground window, so it initially covers the
         # demo title bar. Raise the demo through its exposed client area before
         # grabbing the now-visible title bar. The exposed strip remains available
