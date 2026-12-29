@@ -60,6 +60,7 @@ const SYSCALL_WAIT_NONBLOCK: u64 = 52;
 const SYSCALL_UPTIME_MILLIS: u64 = 54;
 const SYSCALL_PROCESS_SIGNAL: u64 = 55;
 const SYSCALL_PROCESS_TAKE_SIGNAL: u64 = 56;
+const SYSCALL_UPTIME_NANOS: u64 = 57;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -617,6 +618,12 @@ pub extern "C" fn dispatch(frame: *const u64) {
         }
         SYSCALL_UPTIME_MILLIS => {
             let result = crate::clock::uptime_millis();
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_UPTIME_NANOS => {
+            let result = crate::clock::now_nanos();
             unsafe {
                 frame.add(14).write_volatile(result);
             }
