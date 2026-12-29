@@ -726,10 +726,7 @@ def run_desktop_perf_suite(
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
-        try:
-            wait_for_perf_report(before_count + 1, label)
-        except RuntimeError as error:
-            raise RuntimeError(f"{label}: {error}") from error
+        wait_for_perf_report(before_count + 1, label)
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
         new_report_chunks = report_chunks[before_count:]
@@ -1177,10 +1174,11 @@ def run_desktop_perf_suite(
 
     # 6. Close the upper demo and compare its titlebar, borders, and client
     # area against the terminal-only framebuffer captured before closing it.
+    before_pointer_move = perf_count()
     pointer_moved = move_pointer_to(8, 8)
     if pointer_moved:
-        wait_for_occurrences(
-            log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0)
+        wait_for_perf_report(
+            before_pointer_move + 1, "cursor reposition before close"
         )
     # Focus changes are input-state transitions, not guaranteed scene damage.
     # Wait for the terminal's focus acknowledgement rather than requiring an
