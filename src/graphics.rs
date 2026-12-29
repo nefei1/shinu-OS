@@ -549,10 +549,9 @@ impl Graphics {
             let destination =
                 &mut self.surface.pixels[destination_start..destination_start + width];
             if direct_rgb {
+                // Kernel-owned surface pixels are normalized when the user
+                // frame is accepted, so composition needs only the bulk copy.
                 destination.copy_from_slice(source);
-                for pixel in destination {
-                    *pixel &= 0x00FF_FFFF;
-                }
             } else {
                 for (destination, &pixel) in destination.iter_mut().zip(source) {
                     let red = ((pixel >> 16) & 0xFF) as u8;

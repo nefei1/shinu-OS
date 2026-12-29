@@ -22,6 +22,12 @@ pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> b
         && request.size as usize == core::mem::size_of::<SurfacePresentRequest>()
 }
 
+fn normalize_xrgb_pixels(pixels: &mut [u32]) {
+    for pixel in pixels {
+        *pixel &= 0x00FF_FFFF;
+    }
+}
+
 const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -814,6 +820,11 @@ pub(crate) fn present(
                             bytes,
                         );
                     }
+                    let pixel_start = offset / core::mem::size_of::<u32>();
+                    let pixel_count = bytes / core::mem::size_of::<u32>();
+                    normalize_xrgb_pixels(
+                        &mut entry.pixels[pixel_start..pixel_start + pixel_count],
+                    );
                 } else {
                     for row in dy..dy + dh {
                         let offset = row
@@ -829,6 +840,10 @@ pub(crate) fn present(
                                 bytes,
                             );
                         }
+                        let pixel_start = offset / core::mem::size_of::<u32>();
+                        normalize_xrgb_pixels(
+                            &mut entry.pixels[pixel_start..pixel_start + dw],
+                        );
                     }
                 }
             }
@@ -1221,6 +1236,13 @@ mod tests {
         .unwrap();
         assert_eq!(successful.len(), 16);
         assert!(successful.iter().all(|pixel| *pixel == 0));
+    }
+
+    #[test]
+    fn normalizes_unused_xrgb_channel_when_accepting_surface_pixels() {
+        let mut pixels = [0xAB12_3456, 0xCD65_4321, 0xEF00_FF80];
+        normalize_xrgb_pixels(&mut pixels);
+        assert_eq!(pixels, [0x0012_3456, 0x0065_4321, 0x0000_FF80]);
     }
 
     #[test]
