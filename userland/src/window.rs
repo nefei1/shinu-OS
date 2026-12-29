@@ -40,6 +40,20 @@ fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
+fn shares_full_edge(left: WindowRect, right: WindowRect) -> bool {
+    let left_right = left.x as i64 + left.width as i64;
+    let right_right = right.x as i64 + right.width as i64;
+    let left_bottom = left.y as i64 + left.height as i64;
+    let right_bottom = right.y as i64 + right.height as i64;
+
+    (left.y == right.y
+        && left.height == right.height
+        && (left_right == right.x as i64 || right_right == left.x as i64))
+        || (left.x == right.x
+            && left.width == right.width
+            && (left_bottom == right.y as i64 || right_bottom == left.y as i64))
+}
+
 fn decoration_damage(outer: WindowRect, damage: WindowRect) -> (bool, bool) {
     let titlebar = WindowRect {
         x: outer.x,
@@ -252,7 +266,7 @@ impl WindowManager {
                 let Some(existing) = *region else {
                     continue;
                 };
-                if intersect_rect(existing, merged).is_some() {
+                if intersect_rect(existing, merged).is_some() || shares_full_edge(existing, merged) {
                     // If the exact union cannot be represented by WindowRect,
                     // retain both regions. Dropping either one would leave stale
                     // pixels; the bounded-list fallback below is conservative.
@@ -1196,6 +1210,27 @@ mod tests {
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
         assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
+    }
+
+    #[test]
+    fn damage_merges_edge_adjacent_rectangles_without_adding_pixels() {
+        let mut manager = WindowManager::new();
+        manager.invalidate(rect(10, 10, 20, 8));
+        manager.invalidate(rect(30, 10, 12, 8));
+        assert_eq!(manager.pending_damage_regions()[0], Some(rect(10, 10, 32, 8)));
+        assert_eq!(manager.pending_damage_regions()[1], None);
+
+        manager.clear_damage();
+        manager.invalidate(rect(10, 10, 8, 20));
+        manager.invalidate(rect(10, 30, 8, 12));
+        assert_eq!(manager.pending_damage_regions()[0], Some(rect(10, 10, 8, 32)));
+        assert_eq!(manager.pending_damage_regions()[1], None);
+
+        manager.clear_damage();
+        manager.invalidate(rect(10, 10, 8, 8));
+        manager.invalidate(rect(18, 18, 8, 8));
+        assert_eq!(manager.pending_damage_regions()[0], Some(rect(10, 10, 8, 8)));
+        assert_eq!(manager.pending_damage_regions()[1], Some(rect(18, 18, 8, 8)));
     }
 
     #[test]
