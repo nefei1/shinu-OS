@@ -890,9 +890,11 @@ def run_desktop_perf_suite(
 
     # 3. Continuous movement over both the static desktop and overlapping terminal.
     initial_demo_left, initial_demo_top = demo_left, demo_top
-    movement_underlay = log_path.with_name(f"{artifact_prefix}-movement-underlay.ppm")
+    # The initial desktop capture has the terminal in front of the demo.
+    # After the demo is raised and moved away, its old bounds must reveal that
+    # terminal scene. Capturing here would instead include the demo itself
+    # (now focused above the terminal) and make the expected pixels wrong.
     switch_to_terminal()
-    capture_screen(stream, movement_underlay)
     press_keys(stream, ["alt", "tab"])
     before = perf_count()
     destinations = [
@@ -942,7 +944,7 @@ def run_desktop_perf_suite(
             continue
         if final_bounds[0] <= x < final_bounds[2] and final_bounds[1] <= y < final_bounds[3]:
             continue
-        expected = screen_pixel(movement_underlay, x, y)
+        expected = screen_pixel(initial_screen, x, y)
         actual = screen_pixel(movement_screen, x, y)
         movement_checks.append({
             "label": label,
