@@ -4700,6 +4700,9 @@ jobs:
           if [ "$cpus" -gt 1 ]; then
             test_args+=(--smp-only)
           fi
+          if [ "$variant" = "modern-4cpu" ]; then
+            test_args+=(--desktop-perf)
+          fi
 
           qemu-system-x86_64 \
             -machine q35 \
@@ -4730,6 +4733,8 @@ jobs:
             wait "$qemu_pid" 2>/dev/null || true
             cp "$log_file" "$artifact_log" 2>/dev/null || true
             cp "$debug_file" "$artifact_debug" 2>/dev/null || true
+            cp /tmp/desk03-perf-*.ppm build/ 2>/dev/null || true
+            cp /tmp/desk03-perf-results.json build/ 2>/dev/null || true
           }
           trap cleanup_userland_qemu EXIT
 
@@ -4835,6 +4840,8 @@ jobs:
             build/qemu-userland-${{ matrix.variant }}.log
             build/qemu-userland-${{ matrix.variant }}-debug.log
             build/qemu-smp-tlb-timeout-*.log
+            build/desk03-perf-*.ppm
+            build/desk03-perf-results.json
           if-no-files-found: ignore
 
 
