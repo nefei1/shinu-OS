@@ -788,6 +788,8 @@ fn display_perf_counters(output: u64, size: u64) -> u64 {
         return ERROR_PERMISSION_DENIED;
     }
     let counters = crate::display::take_perf_counters();
+    // SAFETY: the complete output range was validated as writable in the
+    // current user address space immediately above.
     unsafe {
         core::ptr::write_unaligned(
             output as *mut crate::display::DisplayPerfCounters,
