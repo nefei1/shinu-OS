@@ -309,6 +309,7 @@ impl RenderingBackend for SoftwareRenderer {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damages: &[Rect],
+        measure_scanout: bool,
     ) {
         if damages.is_empty() {
             return;
@@ -477,6 +478,7 @@ impl RenderingBackend for RendererBackendKind {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damage: Rect,
+        measure_scanout: bool,
     ) {
         match self {
             Self::Software(renderer) => renderer.compose(console, surfaces, output, damage, measure_scanout),
@@ -488,6 +490,7 @@ impl RenderingBackend for RendererBackendKind {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damages: &[Rect],
+        measure_scanout: bool,
     ) {
         match self {
             Self::Software(renderer) => {
