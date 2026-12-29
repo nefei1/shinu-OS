@@ -630,7 +630,7 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_CLOCK_HIGH_RES => {
-            let result = u64::from(crate::clock::uses_invariant_tsc());
+            let result = if crate::clock::uses_invariant_tsc() { 1 } else { 0 };
             unsafe {
                 frame.add(14).write_volatile(result);
             }
