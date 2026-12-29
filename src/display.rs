@@ -592,7 +592,24 @@ pub(crate) fn present(
         {
             return Err(DisplayError::InvalidArgument);
         }
-        if !crate::paging::current_user_range_accessible(request.buffer_ptr, expected) {
+        let row_stride = width
+            .checked_mul(4)
+            .ok_or(DisplayError::InvalidArgument)?;
+        let row_offset = dy
+            .checked_mul(row_stride)
+            .and_then(|offset| {
+                dx.checked_mul(4)
+                    .and_then(|damage_offset| offset.checked_add(damage_offset))
+            })
+            .ok_or(DisplayError::InvalidArgument)?;
+        let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+        if !crate::paging::current_user_strided_range_accessible(
+            request.buffer_ptr,
+            row_stride,
+            row_offset,
+            row_bytes,
+            dh,
+        ) {
             return Err(DisplayError::BadAddress);
         }
         let entry = &mut display.surfaces[slot];
