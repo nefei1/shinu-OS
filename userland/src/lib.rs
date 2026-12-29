@@ -817,6 +817,11 @@ pub fn uptime_micros() -> u64 {
     uptime_nanos() / 1_000
 }
 
+/// True when nanosecond timing is backed by the calibrated invariant TSC.
+pub fn high_resolution_clock_available() -> bool {
+    syscall4(58, 0, 0, 0, 0) > 0
+}
+
 pub fn sleep_millis(milliseconds: u64) -> i64 {
     syscall4(39, milliseconds, 0, 0, 0)
 }
