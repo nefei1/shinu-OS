@@ -289,6 +289,7 @@ def send_key_event(stream, key: str, down: bool) -> None:
         },
     )
 
+
 def wake_event_loop(stream) -> None:
     # A release-only event is ignored when the modifier is already up. Send a
     # real transition so an event-driven desktop waiting without damage wakes.
