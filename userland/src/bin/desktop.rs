@@ -1513,6 +1513,15 @@ fn run() -> i64 {
                     }
                     Err(error) => return error,
                 };
+                #[cfg(feature = "qemu-self-test")]
+                if event.kind == INPUT_EVENT_KEY
+                    && event.key_code == InputKeyCode::Insert as u16
+                {
+                    // The QEMU performance harness uses Insert as a no-render
+                    // wake so event-driven one-second reports can complete
+                    // without changing the scene or counting test input.
+                    continue;
+                }
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
                 PERF_LAST_INPUT_US.store(performance_counter_micros(), Ordering::Relaxed);
                 if event.kind == INPUT_EVENT_POINTER {
