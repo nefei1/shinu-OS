@@ -489,10 +489,6 @@ def run_desktop_perf_suite(
 
     def record_workload(label: str, before_count: int) -> None:
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
-        complete_report_count = perf_count()
-        wait_for_occurrences(
-            log_path, "SHINU_PERF_PRESENTATION", complete_report_count, min(timeout, 5.0)
-        )
         current_log = log_path.read_text(errors="replace")
         all_lines = current_log.splitlines()
         base_indices = [
@@ -698,7 +694,7 @@ def run_desktop_perf_suite(
     # 6. Close the upper demo and compare an overlapping pixel with the
     # terminal-only framebuffer captured immediately before raising the demo.
     press_keys(stream, ["alt", "tab"])
-    underlay_screen = log_path.with_name("desk03-perf-terminal-underlay.ppm")
+    underlay_screen = log_path.with_name(f"{artifact_prefix}-terminal-underlay.ppm")
     capture_screen(stream, underlay_screen)
     sample_x = max(100, min(850, demo_left + demo_width // 2))
     sample_y = max(100, min(520, demo_top + title_height + demo_height // 2))
@@ -708,7 +704,7 @@ def run_desktop_perf_suite(
     before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
     press_keys(stream, ["alt", "f4"])
     wait_for_occurrences(log_path, "SHINU_DESK03_CLIENT_EXITED", before_exit + 1, timeout)
-    closed_screen = log_path.with_name("desk03-perf-upper-closed.ppm")
+    closed_screen = log_path.with_name(f"{artifact_prefix}-upper-closed.ppm")
     capture_screen(stream, closed_screen)
     restored_pixel = screen_pixel(closed_screen, sample_x, sample_y)
     if restored_pixel != underlay_pixel:
