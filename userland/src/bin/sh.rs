@@ -154,7 +154,7 @@ fn consume_buffered_line(
     }
 
     let available = &read_ahead[*read_ahead_start..*read_ahead_end];
-    let newline = available.iter().position(|byte| *byte == b'\\n');
+    let newline = available.iter().position(|byte| *byte == b'\n');
     let copied = newline.unwrap_or(available.len());
     let consumed = newline.map_or(copied, |index| index + 1);
     let Some(next_length) = length.checked_add(copied) else {
@@ -220,7 +220,7 @@ mod shell_input_tests {
     fn read_ahead_preserves_multiple_submitted_lines() {
         let mut line = [0u8; INPUT_CAPACITY];
         let mut pending = [0u8; INPUT_CAPACITY];
-        let payload = b"echo desk03_paste_one\\necho desk03_paste_two\\n";
+        let payload = b"echo desk03_paste_one\necho desk03_paste_two\n";
         pending[..payload.len()].copy_from_slice(payload);
         let mut start = 0;
         let mut end = payload.len();
