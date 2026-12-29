@@ -84,7 +84,7 @@ jobs:
       diagnostic_target: ${{ steps.detect.outputs.diagnostic_target }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -166,7 +166,7 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -201,7 +201,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Regenerate Cargo lockfiles and verify committed metadata
         run: |
@@ -336,13 +336,13 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Build and validate freestanding userland
         run: make userland-test
 
       - name: Upload freestanding userland binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-userland-binaries
           path: |
@@ -368,10 +368,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Restore incremental Rust and Limine build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             target/x86_64-unknown-none
@@ -469,7 +469,7 @@ jobs:
 
 
       - name: Download freestanding userland binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-userland-binaries
           path: target/userland/test/x86_64-unknown-none/release
@@ -2452,7 +2452,7 @@ jobs:
 
       - name: Upload kernel ELF for fault diagnostics
         if: ${{ needs.changes.outputs.qemu_boot == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-kernel-debug
           path: target/x86_64-unknown-none/release/shinu-kernel
@@ -2507,7 +2507,7 @@ jobs:
           make smp-timeout-test-image
 
       - name: Upload QEMU test fixtures
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-qemu-fixtures
           path: |
@@ -2518,7 +2518,7 @@ jobs:
 
       - name: Upload bootable normal ISO
         if: ${{ needs.changes.outputs.qemu_boot == 'true' || needs.changes.outputs.qemu_interactive_first_boot == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-os-image
           path: build/shinu-normal.iso
@@ -2536,10 +2536,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -2725,7 +2725,7 @@ jobs:
 
       - name: Upload AP scheduler timer failure diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-smp-ap-timer-failure-diagnostics
           path: build/qemu-smp-ap-timer-failure.log
@@ -2733,7 +2733,7 @@ jobs:
 
       - name: Upload AP startup-timeout diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-smp-timeout-diagnostics
           path: build/qemu-smp-timeout.log
@@ -2826,7 +2826,7 @@ jobs:
 
       - name: Upload normal UEFI boot diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-normal-boot-diagnostics
           path: |
@@ -2884,7 +2884,7 @@ jobs:
 
       - name: Upload boot-tests diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-boot-tests-diagnostics
           path: build/qemu-*.log
@@ -2902,10 +2902,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -2950,7 +2950,7 @@ jobs:
 
       - name: Upload exception-tests diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-exception-tests-diagnostics
           path: build/qemu-*.log
@@ -2968,10 +2968,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -3320,7 +3320,7 @@ jobs:
 
       - name: Upload input-tests diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-input-tests-diagnostics
           path: build/qemu-*.log
@@ -3338,10 +3338,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4090,7 +4090,7 @@ jobs:
 
       - name: Upload filesystem-tests diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-filesystem-tests-diagnostics
           path: build/qemu-*.log
@@ -4108,10 +4108,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4378,7 +4378,7 @@ jobs:
 
       - name: Upload virtio-tests diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-virtio-tests-diagnostics
           path: build/qemu-*.log
@@ -4396,10 +4396,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4471,7 +4471,7 @@ jobs:
 
       - name: Upload gpt-tests diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-gpt-tests-diagnostics
           path: build/qemu-*.log
@@ -4488,8 +4488,8 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4609,7 +4609,7 @@ jobs:
 
       - name: Upload JFS provisioning diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-jfs-provisioning-diagnostics
           path: build/provision-*.log
@@ -4657,10 +4657,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4828,7 +4828,7 @@ jobs:
 
       - name: Upload Ring-3 integration diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-userland-${{ matrix.variant }}-integration-diagnostics
           path: |
@@ -4861,10 +4861,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download QEMU test fixtures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4912,7 +4912,7 @@ jobs:
 
       - name: Upload fallback diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-userland-fallback-${{ matrix.variant }}-diagnostics
           path: build/qemu-userland-${{ matrix.variant }}.log
@@ -4931,10 +4931,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download normal boot ISO
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-qemu-fixtures
           path: .
@@ -4968,7 +4968,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Test ESP installer and OVMF configuration
         run: |
@@ -4980,7 +4980,7 @@ jobs:
         run: make power-test-image
 
       - name: Upload reusable UEFI power-test inputs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-uefi-power-test-inputs
           path: |
@@ -5006,10 +5006,10 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download reusable UEFI power-test inputs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: shinu-uefi-power-test-inputs
           path: .
@@ -5049,7 +5049,7 @@ jobs:
 
       - name: Upload UEFI reliability diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shinu-uefi-diagnostics-${{ matrix.cpus }}-vcpu
           path: build/uefi-power-diagnostics/*.log
