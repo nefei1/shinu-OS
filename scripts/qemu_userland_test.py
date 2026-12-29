@@ -769,6 +769,7 @@ def run_desktop_perf_suite(
         "qemu_version": qemu_version,
         "qemu_configuration": {
             "machine": "q35",
+            "cpu_model": "qemu64,+invtsc",
             "cpus": 4,
             "guest_ram_mb": 512,
             "firmware": "OVMF",
@@ -779,6 +780,7 @@ def run_desktop_perf_suite(
             "boot": "CD-ROM, OVMF UEFI, no reboot/no shutdown",
             "qemu_arguments": [
                 "-machine q35",
+                "-cpu qemu64,+invtsc",
                 "-smp 4",
                 "-drive id=blockdisk,file=<DISK_IMAGE>,if=none,format=raw",
                 "-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
