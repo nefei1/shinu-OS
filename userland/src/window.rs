@@ -180,10 +180,19 @@ impl WindowManager {
         if rect.width == 0 || rect.height == 0 {
             return;
         }
-        self.damage = match self.damage {
-            Some(current) => union_rect(current, rect).or(Some(current)),
-            None => Some(rect),
-        };
+        match self.damage {
+            Some(current) => {
+                if let Some(union) = union_rect(current, rect) {
+                    self.damage = Some(union);
+                } else {
+                    // The diagnostic aggregate cannot represent this union.
+                    // Preserve the region list, but force a full output repaint
+                    // so no caller can mistake a partial aggregate for safety.
+                    self.damage_overflowed = true;
+                }
+            }
+            None => self.damage = Some(rect),
+        }
 
         // Keep disjoint dirty areas separate. A single bounding rectangle makes
         // a window drag repaint every pixel in the corridor between old/new
@@ -1339,6 +1348,20 @@ mod tests {
         manager.invalidate(rect(400, 0, 5, 5));
         assert!(manager.pending_damage_overflowed());
         assert!(manager.pending_damage_regions().iter().all(Option::is_none));
+        manager.clear_damage();
+        assert!(!manager.pending_damage_overflowed());
+    }
+
+    #[test]
+    fn unrepresentable_damage_union_forces_full_repaint() {
+        let mut manager = WindowManager::new();
+        manager.invalidate(rect(-2_000_000_000, 0, 3_000_000_000, 10));
+        manager.invalidate(rect(1_000_000_000, 0, 3_000_000_000, 10));
+        assert!(manager.pending_damage_overflowed());
+        assert_eq!(
+            manager.pending_damage_regions().iter().flatten().count(),
+            2
+        );
         manager.clear_damage();
         assert!(!manager.pending_damage_overflowed());
     }
