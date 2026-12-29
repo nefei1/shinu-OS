@@ -202,8 +202,12 @@ impl ScanoutBackend for OutputBackend {
         }
     }
     fn present(&mut self) {
+        let started = crate::clock::performance_counter_nanos();
         match self {
             Self::Gop(output) => output.present(),
+        }
+        if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
+            record_scanout_elapsed_ns(end.saturating_sub(start));
         }
     }
 }
