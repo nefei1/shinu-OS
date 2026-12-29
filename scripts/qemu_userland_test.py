@@ -931,16 +931,52 @@ def run_desktop_perf_suite(
         )
     record_workload("06-close-and-underlay-restoration", before)
 
-    # 7. Rapid cursor traversal across window and desktop boundaries.
-    before = perf_count()
-    for target_x, target_y in [
+    # 7. Rapid cursor traversal across window and desktop boundaries. The
+    # final cursor returns to its starting point; every prior cursor footprint
+    # must match the same scene without a stale cursor image.
+    cursor_underlay = log_path.with_name(f"{artifact_prefix}-cursor-underlay.ppm")
+    capture_screen(stream, cursor_underlay)
+    cursor_targets = [
         (8, 8), (screen_width - 8, 8), (screen_width - 8, screen_height - 8),
         (8, screen_height - 8), (screen_width // 2, screen_height // 2),
         (100, 120), (screen_width - 24, screen_height // 2),
         (screen_width // 3, screen_height - 24), (8, 8),
-    ]:
+    ]
+    before = perf_count()
+    for target_x, target_y in cursor_targets:
         move_pointer_to(target_x, target_y)
     record_workload("07-rapid-pointer-and-cursor-overlap", before)
+    cursor_screen = log_path.with_name(f"{artifact_prefix}-cursor-restored.ppm")
+    capture_screen(stream, cursor_screen)
+    cursor_checks = []
+    for index, (target_x, target_y) in enumerate(cursor_targets[:-1]):
+        sample_x = target_x + 1
+        sample_y = target_y + 2
+        if not (0 <= sample_x < screen_width and 0 <= sample_y < screen_height):
+            continue
+        expected = screen_pixel(cursor_underlay, sample_x, sample_y)
+        actual = screen_pixel(cursor_screen, sample_x, sample_y)
+        cursor_checks.append({
+            "position_index": index,
+            "x": sample_x,
+            "y": sample_y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    cursor_passed = bool(cursor_checks) and all(
+        item["passed"] for item in cursor_checks
+    )
+    visual_checks.append({
+        "workload": "cursor-old-bounds-restoration",
+        "samples": cursor_checks,
+        "passed": cursor_passed,
+    })
+    if not cursor_passed and not allow_visual_mismatch:
+        raise RuntimeError(
+            "cursor movement left stale pixels: "
+            f"{cursor_checks}"
+        )
 
     samples.sort(key=lambda item: int(item["workload"].split("-", 1)[0]))
     qemu_version = subprocess.check_output(
