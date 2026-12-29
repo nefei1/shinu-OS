@@ -139,7 +139,7 @@ trait RenderingBackend {
         output: &mut dyn ScanoutBackend,
         damage: Rect,
     );
-    /// Composes all supplied regions before one synchronous output commit.
+    /// Composes all supplied regions before one synchronous output submission.
     fn compose_regions(
         &mut self,
         console: &Surface,
@@ -197,7 +197,7 @@ impl RenderingBackend for SoftwareRenderer {
             count += 1;
         }
 
-        // Compose all regions before one synchronous scanout commit.
+        // Compose all regions before one synchronous scanout pass.
         for &damage in damages {
             let bounds = ScreenRect {
                 left: damage.left,

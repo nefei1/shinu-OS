@@ -160,7 +160,7 @@ pub fn display_surface_create(width: u32, height: u32, x: i32, y: i32) -> Result
     if result < 0 { Err(result) } else if result == 0 { Err(-5) } else { Ok(result as u64) }
 }
 
-/// Commits a bounded set of damage rectangles atomically at one frame boundary.
+/// Submits a bounded set of damage rectangles in one synchronous present request.
 pub fn display_surface_present(
     handle: u64,
     pixels: &[u32],

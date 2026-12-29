@@ -10,7 +10,7 @@
 
 The window manager retained a bounded set of disjoint damage rectangles, but the client Canvas collapsed every mutation into one bounding rectangle. The display ABI accepted only one rectangle per present request. The kernel consequently composed and copied the bounding box, including unchanged corridors between distant cursor/window damage. The performance samples showed large damage-pixel and present-byte totals despite spatially separate damage.
 
-Calling the old present syscall once per rectangle would expose intermediate frames and repeat scene/scanout work. Exposing scanout or making presentation asynchronous is not acceptable.
+Calling the old present syscall once per rectangle would expose syscall-level partial updates and repeat scene/scanout work. The GOP backend does not provide a vblank/page-flip primitive, so this decision does not claim hardware-atomic presentation or scanout completion. Exposing scanout or making presentation asynchronous is not acceptable.
 
 ## Decision
 
@@ -22,7 +22,7 @@ The kernel must:
 3. Update renderer surface-damage state for each rectangle.
 4. Clip all rectangles to output bounds.
 5. Compose every visible rectangle into the existing kernel-owned output buffer.
-6. Commit scanout once after all regions have been composed.
+6. Submit one synchronous scanout pass after all regions have been composed.
 
 The userland and kernel damage trackers retain fixed-capacity region arrays. Overlapping rectangles are merged only when the bounding rectangle covers no more pixels than the sum of the input rectangle areas. If capacity is exhausted, the tracker falls back to a full-surface repaint. No damage may be silently dropped.
 
@@ -31,8 +31,8 @@ The physical scanout remains kernel-owned and synchronous. No new framebuffer ma
 ## Alternatives considered
 
 - **Keep one bounding rectangle:** simplest and backward-compatible, but repeatedly transfers unchanged pixels between disjoint damage areas. This is the measured inefficiency being addressed.
-- **Issue one present syscall per rectangle:** avoids the large bounding rectangle but exposes intermediate partially updated frames and repeats validation/composition/presentation overhead.
-- **Add begin/update/commit syscalls:** offers explicit staging semantics but adds more lifecycle state and failure transitions than needed; one bounded batch request provides the same atomic frame boundary.
+- **Issue one present syscall per rectangle:** avoids the large bounding rectangle but exposes syscall-level partial updates and repeats validation/composition/presentation overhead.
+- **Add begin/update/commit syscalls:** offers explicit staging semantics but adds more lifecycle state and failure transitions than needed; one bounded batch request provides one syscall-level composition and scanout pass; it does not make GOP writes hardware-atomic.
 - **Asynchronous/page-flip presentation:** unavailable in the current GOP path and would imply completion semantics the backend cannot provide.
 
 ## Compatibility and failure behavior
@@ -44,7 +44,8 @@ The request preserves the existing process-owned surface handle, user-buffer lif
 ## Consequences
 
 - Disjoint damage can be copied and scanned out without transferring the bounding-box corridor.
-- Scene composition is performed for all regions before one synchronous output commit.
+- All regions are composed before one synchronous scanout pass, but GOP does not expose a hardware-atomic page flip.
+- Scene composition is performed for all regions before one synchronous output submission.
 - ABI layout and version change together; kernel and bundled userland must be updated atomically.
 - Fixed region capacity may conservatively fall back to a full-surface update.
 
