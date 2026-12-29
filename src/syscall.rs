@@ -63,6 +63,7 @@ const SYSCALL_PROCESS_TAKE_SIGNAL: u64 = 56;
 const SYSCALL_UPTIME_NANOS: u64 = 57;
 const SYSCALL_CLOCK_HIGH_RES: u64 = 58;
 const SYSCALL_PERF_COUNTER_NANOS: u64 = 59;
+const SYSCALL_DISPLAY_PERF_COUNTERS: u64 = 60;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -642,6 +643,12 @@ pub extern "C" fn dispatch(frame: *const u64) {
                 frame.add(14).write_volatile(result);
             }
         }
+        SYSCALL_DISPLAY_PERF_COUNTERS => {
+            let result = display_perf_counters(first_argument, second_argument);
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
         SYSCALL_PROCESS_SIGNAL => {
             let result = if second_argument != crate::process_abi::PROCESS_SIGNAL_SIGINT {
                 ERROR_INVALID_ARGUMENT
@@ -767,6 +774,27 @@ fn input_set_focus(target_process_id: u64) -> u64 {
         Err(scheduler::InputFocusError::NoSuchProcess) => ERROR_NO_SUCH_PROCESS,
         Err(scheduler::InputFocusError::PermissionDenied) => ERROR_PERMISSION_DENIED,
     }
+}
+
+fn display_perf_counters(output: u64, size: u64) -> u64 {
+    let expected = core::mem::size_of::<crate::display::DisplayPerfCounters>();
+    if size as usize != expected {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if !paging::current_user_range_writable(output, expected) {
+        return ERROR_BAD_ADDRESS;
+    }
+    if !scheduler::display_syscall_allowed() {
+        return ERROR_PERMISSION_DENIED;
+    }
+    let counters = crate::display::take_perf_counters();
+    unsafe {
+        core::ptr::write_unaligned(
+            output as *mut crate::display::DisplayPerfCounters,
+            counters,
+        );
+    }
+    0
 }
 
 fn display_info(output: u64, size: u64) -> u64 {

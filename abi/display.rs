@@ -9,6 +9,7 @@ pub const MAX_PROCESS_BYTES: u32 = 1024 * 1024 * 1024;
 pub const MAX_SURFACES_PER_PROCESS: u32 = 16;
 pub const MAX_SURFACES_SYSTEM: u32 = 128;
 pub const MAX_COMMITTED_BYTES_SYSTEM: u32 = 3 * 1024 * 1024 * 1024;
+pub const DISPLAY_PERF_COUNTERS_CLOCK_VALID: u64 = 1;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(C)]
@@ -23,6 +24,16 @@ pub struct DisplayInfo {
     pub max_surfaces_per_process: u32,
     pub max_surfaces_system: u32,
     pub max_committed_bytes_system: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct DisplayPerfCounters {
+    pub flags: u64,
+    pub validation_ns: u64,
+    pub surface_copy_ns: u64,
+    pub composition_ns: u64,
+    pub scanout_write_ns: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -54,6 +65,10 @@ mod tests {
     #[test]
     fn abi_layout_is_fixed() {
         assert_eq!(core::mem::size_of::<DisplayInfo>(), 40);
+        assert_eq!(core::mem::size_of::<DisplayPerfCounters>(), 40);
+        assert_eq!(core::mem::align_of::<DisplayPerfCounters>(), 8);
+        assert_eq!(core::mem::offset_of!(DisplayPerfCounters, validation_ns), 8);
+        assert_eq!(core::mem::offset_of!(DisplayPerfCounters, scanout_write_ns), 32);
         assert_eq!(core::mem::size_of::<SurfaceDamageRect>(), 16);
         assert_eq!(core::mem::size_of::<SurfacePresentRequest>(), 296);
         assert_eq!(core::mem::align_of::<SurfacePresentRequest>(), 8);

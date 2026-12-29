@@ -14,6 +14,7 @@ use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
+    display_perf_counters,
     high_resolution_clock_available, ipc_receive, ipc_send, performance_counter_micros, shm_close,
     shm_create, shm_grant, shm_map, shm_revoke, shm_unmap, uptime_millis, wait, wait_any,
     wait_nonblocking, write_all,
@@ -1899,6 +1900,10 @@ fn run() -> i64 {
             ) = PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
+            let kernel_perf = display_perf_counters().unwrap_or_default();
+            let kernel_perf_available = (kernel_perf.flags
+                & shinu_userland::display_abi::DISPLAY_PERF_COUNTERS_CLOCK_VALID)
+                != 0;
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF interval_ms=");
             line.push_u64(interval_ms);
@@ -1990,7 +1995,21 @@ fn run() -> i64 {
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_PRESENTATION scope=sync_syscall_kernel_copy_output");
+            line.push(b" kernel_components=validation,copy,composition,scanout_write");
             line.push(b" scanout_completion=not_separately_observable");
+            write_perf_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_KERNEL available=");
+            line.push_u64(kernel_perf_available as u64);
+            line.push(b" validation_us=");
+            line.push_u64(kernel_perf.validation_ns / 1_000);
+            line.push(b" surface_copy_us=");
+            line.push_u64(kernel_perf.surface_copy_ns / 1_000);
+            line.push(b" composition_us=");
+            line.push_u64(kernel_perf.composition_ns / 1_000);
+            line.push(b" scanout_write_us=");
+            line.push_u64(kernel_perf.scanout_write_ns / 1_000);
             write_perf_line(line);
             perf_report_started = loop_finished;
         }

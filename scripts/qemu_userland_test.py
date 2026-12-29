@@ -568,6 +568,9 @@ def run_desktop_perf_suite(
             raise RuntimeError(f"kernel did not expose a high-resolution performance counter during {label}")
         if not legacy_metrics and clock_resolution_us > 1_000:
             raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
+        kernel_perf_available = int(latest.get("available", "0"))
+        if not legacy_metrics and kernel_perf_available != 1:
+            raise RuntimeError(f"kernel display-path counters unavailable during {label}: {latest}")
         if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
             raise RuntimeError(f"display presentation failed during {label}: {parsed}")
 
@@ -597,6 +600,10 @@ def run_desktop_perf_suite(
             "compose_us": total("compose_us", "compose_ms", 1_000),
             "present_us": total("present_us", "present_ms", 1_000),
             "damage_us": total("damage_us"),
+            "kernel_validation_us": total("validation_us"),
+            "kernel_surface_copy_us": total("surface_copy_us"),
+            "kernel_composition_us": total("composition_us"),
+            "kernel_scanout_write_us": total("scanout_write_us"),
         }
         accounted_elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
         wall_elapsed_us = aggregate["interval_ms"] * 1_000

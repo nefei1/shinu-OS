@@ -1,5 +1,9 @@
 use alloc::vec::Vec;
-use core::{cell::UnsafeCell, ptr};
+use core::{
+    cell::UnsafeCell,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     graphics::{FramebufferInfo, Graphics, MAX_DAMAGE_REGIONS, Rect, Surface, VideoError},
@@ -15,7 +19,37 @@ use abi::{
 };
 
 const _: () = assert!(abi::MAX_DAMAGE_RECTS == crate::graphics::MAX_DAMAGE_REGIONS);
-pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
+pub(crate) use abi::{DisplayInfo, DisplayPerfCounters, SurfacePresentRequest};
+
+static PERF_VALIDATION_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_SURFACE_COPY_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITION_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_SCANOUT_WRITE_NS: AtomicU64 = AtomicU64::new(0);
+
+fn record_elapsed_ns(target: &AtomicU64, start: Option<u64>, end: Option<u64>) {
+    if let (Some(start), Some(end)) = (start, end) {
+        target.fetch_add(end.saturating_sub(start), Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn record_scanout_elapsed_ns(elapsed_ns: u64) {
+    PERF_SCANOUT_WRITE_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
+}
+
+pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
+    let flags = if crate::clock::performance_counter_available() {
+        abi::DISPLAY_PERF_COUNTERS_CLOCK_VALID
+    } else {
+        0
+    };
+    DisplayPerfCounters {
+        flags,
+        validation_ns: PERF_VALIDATION_NS.swap(0, Ordering::Relaxed),
+        surface_copy_ns: PERF_SURFACE_COPY_NS.swap(0, Ordering::Relaxed),
+        composition_ns: PERF_COMPOSITION_NS.swap(0, Ordering::Relaxed),
+        scanout_write_ns: PERF_SCANOUT_WRITE_NS.swap(0, Ordering::Relaxed),
+    }
+}
 
 pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> bool {
     request.version == DISPLAY_ABI_VERSION
@@ -569,7 +603,9 @@ fn clipped_screen_rect(
     })
 }
 
-fn compose(display: &mut DisplayCoordinator, damage: Rect) {
+fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
+    let scanout_before = PERF_SCANOUT_WRITE_NS.load(Ordering::Relaxed);
+    let started = crate::clock::performance_counter_nanos();
     let DisplayCoordinator {
         renderer,
         console,
@@ -577,7 +613,18 @@ fn compose(display: &mut DisplayCoordinator, damage: Rect) {
         output,
         ..
     } = display;
-    renderer.compose(console, surfaces, output, damage);
+    renderer.compose_regions(console, surfaces, output, damages);
+    if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
+        let elapsed = end.saturating_sub(start);
+        let scanout = PERF_SCANOUT_WRITE_NS
+            .load(Ordering::Relaxed)
+            .saturating_sub(scanout_before);
+        PERF_COMPOSITION_NS.fetch_add(elapsed.saturating_sub(scanout), Ordering::Relaxed);
+    }
+}
+
+fn compose(display: &mut DisplayCoordinator, damage: Rect) {
+    compose_regions(display, core::slice::from_ref(&damage));
 }
 
 fn check_surface_quotas(
@@ -724,6 +771,7 @@ pub(crate) fn present(
     request: SurfacePresentRequest,
 ) -> Result<(), DisplayError> {
     with_display(|display| {
+        let validation_started = crate::clock::performance_counter_nanos();
         if request.version != DISPLAY_ABI_VERSION
             || request.size as usize != core::mem::size_of::<SurfacePresentRequest>()
         {
@@ -790,6 +838,9 @@ pub(crate) fn present(
             }
         }
 
+        let copy_started = crate::clock::performance_counter_nanos();
+        record_elapsed_ns(&PERF_VALIDATION_NS, validation_started, copy_started);
+
         let mut output_damages = [Rect::default(); abi::MAX_DAMAGE_RECTS];
         let mut output_damage_count = 0usize;
         {
@@ -842,6 +893,8 @@ pub(crate) fn present(
                 }
             }
         }
+        let composition_started = crate::clock::performance_counter_nanos();
+        record_elapsed_ns(&PERF_SURFACE_COPY_NS, copy_started, composition_started);
         for damage in &request.damages[..damage_count] {
             let dx = damage.x as usize;
             let dy = damage.y as usize;
@@ -874,20 +927,10 @@ pub(crate) fn present(
                 output_damage_count += 1;
             }
         }
+        let composition_finished = crate::clock::performance_counter_nanos();
+        record_elapsed_ns(&PERF_COMPOSITION_NS, composition_started, composition_finished);
         if output_damage_count != 0 {
-            let DisplayCoordinator {
-                renderer,
-                console,
-                surfaces,
-                output,
-                ..
-            } = display;
-            renderer.compose_regions(
-                console,
-                surfaces,
-                output,
-                &output_damages[..output_damage_count],
-            );
+            compose_regions(display, &output_damages[..output_damage_count]);
         }
         Ok(())
     })

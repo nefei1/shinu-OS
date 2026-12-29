@@ -588,8 +588,14 @@ impl Graphics {
     /// provide VSync or tear-free guarantees.
     pub(crate) fn present(&mut self) {
         if self.surface.damage.bounds.is_some() {
+            let started = crate::clock::performance_counter_nanos();
             for &damage in self.surface.damage.regions() {
                 self.scanout.present(&self.surface, damage);
+            }
+            if let (Some(start), Some(end)) =
+                (started, crate::clock::performance_counter_nanos())
+            {
+                crate::display::record_scanout_elapsed_ns(end.saturating_sub(start));
             }
             self.surface.damage.clear();
         }

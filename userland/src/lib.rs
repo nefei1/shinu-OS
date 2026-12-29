@@ -154,6 +154,23 @@ pub fn display_info() -> Result<DisplayInfo, i64> {
     if result < 0 { Err(result) } else { Ok(info) }
 }
 
+/// Reads and resets kernel display-path performance counters.
+pub fn display_perf_counters() -> Result<display_abi::DisplayPerfCounters, i64> {
+    let mut counters = display_abi::DisplayPerfCounters::default();
+    let result = syscall4(
+        60,
+        &mut counters as *mut display_abi::DisplayPerfCounters as u64,
+        core::mem::size_of::<display_abi::DisplayPerfCounters>() as u64,
+        0,
+        0,
+    );
+    if result < 0 {
+        Err(result)
+    } else {
+        Ok(counters)
+    }
+}
+
 /// Creates an opaque process-owned XRGB8888 surface.
 pub fn display_surface_create(width: u32, height: u32, x: i32, y: i32) -> Result<u64, i64> {
     let result = syscall4(45, width as u64, height as u64, x as i64 as u64, y as i64 as u64);
