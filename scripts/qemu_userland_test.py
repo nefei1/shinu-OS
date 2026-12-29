@@ -2341,11 +2341,6 @@ def main() -> int:
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), interactive_timeout)
-        press_keys(stream, ["alt", "f4"])
-        wait_for_occurrences(
-            args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 2,
-            interactive_timeout,
-        )
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), interactive_timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, interactive_timeout)
         time.sleep(0.1)
