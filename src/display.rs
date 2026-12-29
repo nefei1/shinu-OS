@@ -179,7 +179,7 @@ trait ScanoutBackend {
         }
     }
 
-    fn present(&mut self);
+    fn present(&mut self, measure_scanout: bool);
     fn shutdown(&mut self) {}
 }
 
@@ -234,9 +234,15 @@ impl ScanoutBackend for OutputBackend {
             ),
         }
     }
-    fn present(&mut self) {
+    fn present(&mut self, measure_scanout: bool) {
         #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
-        let started = crate::clock::performance_counter_nanos();
+        let started = if measure_scanout {
+            crate::clock::performance_counter_nanos()
+        } else {
+            None
+        };
+        #[cfg(not(all(target_os = "none", feature = "qemu-perf-counter")))]
+        let _ = measure_scanout;
         match self {
             Self::Gop(output) => output.present(),
         }
@@ -260,6 +266,7 @@ trait RenderingBackend {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damage: Rect,
+        measure_scanout: bool,
     );
     /// Composes all supplied regions before one synchronous output submission.
     fn compose_regions(
@@ -268,6 +275,7 @@ trait RenderingBackend {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damages: &[Rect],
+        measure_scanout: bool,
     );
     fn shutdown(&mut self) {}
 }
@@ -290,8 +298,9 @@ impl RenderingBackend for SoftwareRenderer {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damage: Rect,
+        measure_scanout: bool,
     ) {
-        self.compose_regions(console, surfaces, output, &[damage]);
+        self.compose_regions(console, surfaces, output, &[damage], measure_scanout);
     }
 
     fn compose_regions(
@@ -430,7 +439,7 @@ impl RenderingBackend for SoftwareRenderer {
                 );
             }
         }
-        output.present();
+        output.present(measure_scanout);
     }
 }
 
@@ -470,7 +479,7 @@ impl RenderingBackend for RendererBackendKind {
         damage: Rect,
     ) {
         match self {
-            Self::Software(renderer) => renderer.compose(console, surfaces, output, damage),
+            Self::Software(renderer) => renderer.compose(console, surfaces, output, damage, measure_scanout),
         }
     }
     fn compose_regions(
@@ -482,7 +491,7 @@ impl RenderingBackend for RendererBackendKind {
     ) {
         match self {
             Self::Software(renderer) => {
-                renderer.compose_regions(console, surfaces, output, damages)
+                renderer.compose_regions(console, surfaces, output, damages, measure_scanout)
             }
         }
     }
@@ -592,7 +601,9 @@ pub(crate) fn console_present() {
                 output,
                 ..
             } = display;
-            renderer.compose_regions(console, surfaces, output, &damages[..damage_count]);
+            // Console mirroring and diagnostic output are not part of the
+            // userland display-service timing interval.
+            renderer.compose_regions(console, surfaces, output, &damages[..damage_count], false);
         }
         display.console.damage.clear();
     });
@@ -656,7 +667,7 @@ fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
         output,
         ..
     } = display;
-    renderer.compose_regions(console, surfaces, output, damages);
+    renderer.compose_regions(console, surfaces, output, damages, true);
     #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
     if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
         let elapsed = end.saturating_sub(start);
@@ -1381,6 +1392,7 @@ mod tests {
         pixels: Vec<u32>,
         region_writes: usize,
         presents: usize,
+        last_measure_scanout: Option<bool>,
     }
 
     impl TestScanout {
@@ -1391,6 +1403,7 @@ mod tests {
                 pixels: alloc::vec![fill; width * height],
                 region_writes: 0,
                 presents: 0,
+                last_measure_scanout: None,
             }
         }
     }
@@ -1428,8 +1441,9 @@ mod tests {
                     .copy_from_slice(&pixels[source_start..source_start + width]);
             }
         }
-        fn present(&mut self) {
+        fn present(&mut self, measure_scanout: bool) {
             self.presents += 1;
+            self.last_measure_scanout = Some(measure_scanout);
         }
     }
 
@@ -1510,6 +1524,7 @@ mod tests {
                 right: 8,
                 bottom: 8,
             },
+            false,
         );
 
         assert_eq!(output.pixels[1 * 8 + 1], 0x00FF_0000);
@@ -1532,6 +1547,7 @@ mod tests {
                 right: 6,
                 bottom: 6,
             },
+            false,
         );
         assert_eq!(output.pixels[3 * 8 + 3], 0x00FF_0000);
         assert_eq!(output.pixels[4 * 8 + 4], 0x00FF_0000);
@@ -1559,6 +1575,7 @@ mod tests {
                 right: 7,
                 bottom: 6,
             },
+            false,
         );
 
         for y in 2..6 {
@@ -1589,6 +1606,7 @@ mod tests {
                 right: 3,
                 bottom: 3,
             },
+            false,
         );
 
         assert_eq!(output.pixels[0], 0x00AA_AAAA);
@@ -1685,12 +1703,31 @@ mod tests {
             },
         ];
 
-        renderer.compose_regions(&console, &[], &mut output, &damages);
+        renderer.compose_regions(&console, &[], &mut output, &damages, false);
 
         assert_eq!(output.pixels[0], 0x0000_0011);
         assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
         assert_eq!(output.pixels[3 * 8 + 3], 0x00AA_AAAA);
         assert_eq!(output.presents, 1);
+    }
+
+    #[test]
+    fn renderer_forwards_scanout_measurement_scope() {
+        let console = Surface::new(4, 4).unwrap();
+        let damage = Rect {
+            left: 0,
+            top: 0,
+            right: 4,
+            bottom: 4,
+        };
+        let mut output = TestScanout::new(4, 4, 0);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(&console, &[], &mut output, damage, false);
+        assert_eq!(output.last_measure_scanout, Some(false));
+
+        renderer.compose_regions(&console, &[], &mut output, &[damage], true);
+        assert_eq!(output.last_measure_scanout, Some(true));
     }
 
     #[test]
