@@ -388,6 +388,20 @@ impl Surface {
         &mut self.canvas
     }
 
+    /// Returns the exact byte count represented by the pending damage bounding
+    /// rectangle submitted by the next synchronous present call.
+    pub fn pending_damage_bytes(&self) -> u64 {
+        self.canvas
+            .damage
+            .map(|(left, top, right, bottom)| {
+                right
+                    .saturating_sub(left)
+                    .saturating_mul(bottom.saturating_sub(top))
+                    .saturating_mul(core::mem::size_of::<u32>()) as u64
+            })
+            .unwrap_or(0)
+    }
+
     pub fn present(&mut self) -> Result<(), i64> {
         let Some(handle) = self.handle else {
             return Err(-9);
