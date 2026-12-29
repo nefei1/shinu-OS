@@ -19,6 +19,7 @@ RUN apt-get update \
         mtools \
         nasm \
         ovmf \
+        unzip \
         python3 \
         qemu-system-x86 \
         xorriso \
