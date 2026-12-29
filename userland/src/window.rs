@@ -266,7 +266,8 @@ impl WindowManager {
                 let Some(existing) = *region else {
                     continue;
                 };
-                if intersect_rect(existing, merged).is_some() || shares_full_edge(existing, merged) {
+                if intersect_rect(existing, merged).is_some() || shares_full_edge(existing, merged)
+                {
                     // If the exact union cannot be represented by WindowRect,
                     // retain both regions. Dropping either one would leave stale
                     // pixels; the bounded-list fallback below is conservative.
@@ -1217,20 +1218,32 @@ mod tests {
         let mut manager = WindowManager::new();
         manager.invalidate(rect(10, 10, 20, 8));
         manager.invalidate(rect(30, 10, 12, 8));
-        assert_eq!(manager.pending_damage_regions()[0], Some(rect(10, 10, 32, 8)));
+        assert_eq!(
+            manager.pending_damage_regions()[0],
+            Some(rect(10, 10, 32, 8))
+        );
         assert_eq!(manager.pending_damage_regions()[1], None);
 
         manager.clear_damage();
         manager.invalidate(rect(10, 10, 8, 20));
         manager.invalidate(rect(10, 30, 8, 12));
-        assert_eq!(manager.pending_damage_regions()[0], Some(rect(10, 10, 8, 32)));
+        assert_eq!(
+            manager.pending_damage_regions()[0],
+            Some(rect(10, 10, 8, 32))
+        );
         assert_eq!(manager.pending_damage_regions()[1], None);
 
         manager.clear_damage();
         manager.invalidate(rect(10, 10, 8, 8));
         manager.invalidate(rect(18, 18, 8, 8));
-        assert_eq!(manager.pending_damage_regions()[0], Some(rect(10, 10, 8, 8)));
-        assert_eq!(manager.pending_damage_regions()[1], Some(rect(18, 18, 8, 8)));
+        assert_eq!(
+            manager.pending_damage_regions()[0],
+            Some(rect(10, 10, 8, 8))
+        );
+        assert_eq!(
+            manager.pending_damage_regions()[1],
+            Some(rect(18, 18, 8, 8))
+        );
     }
 
     #[test]
