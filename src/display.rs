@@ -606,13 +606,7 @@ pub(crate) fn console_present() {
                 output,
                 ..
             } = display;
-            compose_console_regions(
-                renderer,
-                console,
-                surfaces,
-                output,
-                &damages[..damage_count],
-            );
+            compose_console_regions(renderer, console, surfaces, output, &damages[..damage_count]);
         }
         display.console.damage.clear();
     });
@@ -1744,13 +1738,7 @@ mod tests {
         let mut output = TestScanout::new(4, 4, 0);
         let mut renderer = SoftwareRenderer;
 
-        compose_console_regions(
-            &mut renderer,
-            &console,
-            &[],
-            &mut output,
-            &[damage],
-        );
+        compose_console_regions(&mut renderer, &console, &[], &mut output, &[damage]);
         assert_eq!(output.last_measure_scanout, Some(false));
 
         renderer.compose_regions(&console, &[], &mut output, &[damage], true);
