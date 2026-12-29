@@ -756,16 +756,19 @@ def run_desktop_perf_suite(
             "restored_pixel": actual,
             "passed": actual == expected,
         })
-    if not movement_checks or not all(item["passed"] for item in movement_checks):
+    movement_passed = bool(movement_checks) and all(
+        item["passed"] for item in movement_checks
+    )
+    visual_checks.append({
+        "workload": "movement-old-bounds-restoration",
+        "samples": movement_checks,
+        "passed": movement_passed,
+    })
+    if not movement_passed and not allow_visual_mismatch:
         raise RuntimeError(
             "window movement did not restore its previous bounds: "
             f"{movement_checks}"
         )
-    visual_checks.append({
-        "workload": "movement-old-bounds-restoration",
-        "samples": movement_checks,
-        "passed": True,
-    })
 
     # 4. A single long-distance movement across the output.
     before = perf_count()
