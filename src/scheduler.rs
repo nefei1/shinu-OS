@@ -5547,7 +5547,7 @@ pub fn tlb_ack_timeout_quarantine_valid() -> bool {
         (owned_frames == object.page_count
             && state.shared_pages >= owned_frames
             && state.dynamic_user_pages >= owned_frames)
-            .then_some((object.page_count, object.frames))
+            .then_some((object.page_count, &object.frames))
     }) else {
         return false;
     };

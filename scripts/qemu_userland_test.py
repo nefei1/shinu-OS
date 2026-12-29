@@ -1728,13 +1728,20 @@ def main() -> int:
             resize_y + 8,
             (230, 181, 102),
         )
-        type_text(stream, "echo desk03_input_ok")
+        # Re-run the command-parser probe after resizing and require a new
+        # marker occurrence; the earlier marker belongs to the pre-resize input
+        # check and cannot prove that this command was delivered.
+        input_routing_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK"
+        )
+        type_text(stream, "test 'hello world' 42")
         press_key(stream, "ret")
-        # INPUT_ROUTING_OK is emitted during initial setup and is therefore
-        # stale by this point. Wait for this command's own pipe output before
-        # advancing to the next shell command.
-        wait_for_log(args.log, ("SHINU_DESK03_KEYBOARD_PIPE_OK",), interactive_timeout)
-        wait_for_log(args.log, ("SHINU_DESK03_INPUT_PROMPT_READY",), interactive_timeout)
+        wait_for_occurrences(
+            args.log,
+            "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
+            input_routing_count + 1,
+            interactive_timeout,
+        )
         type_text(stream, "missing-desk03-command")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_STDERR_PIPE_OK",), interactive_timeout)
