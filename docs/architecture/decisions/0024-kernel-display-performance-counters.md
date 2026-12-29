@@ -25,7 +25,7 @@ The versioned repr(C) DisplayPerfCounters result has version 1 and an exact size
 - cumulative nanoseconds in damage transformation and software composition, excluding the separately measured output-present interval;
 - cumulative nanoseconds in the synchronous output backend's scanout-write path.
 
-Counters use monotonic atomic totals. A successful read returns the delta since the previous read; it does not reset the underlying totals. This keeps composition's scanout subtraction valid if a report read races with a display operation. The userland desktop reads once per reporting interval, not once per frame.
+Counters use monotonic atomic totals. A successful read returns the delta since the previous read; it does not reset the underlying totals. This keeps composition's scanout subtraction valid if a report read races with a display operation. The userland desktop reads once per reporting interval, not once per frame. Timing hooks are compiled only for the freestanding kernel target when the qemu-perf-counter feature is enabled; other builds keep the versioned syscall available but return a clock-invalid zero snapshot.
 
 The syscall validates the exact output-structure size, validates the complete user output range as writable, and checks the existing display-service capability before copying the result. It does not expose a framebuffer pointer or grant additional display ownership.
 
