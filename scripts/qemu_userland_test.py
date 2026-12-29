@@ -576,7 +576,9 @@ def run_desktop_perf_suite(
                 target_y = current_y + delta_y * step // steps
                 move_pointer_to_async(target_x, target_y, pending_ids)
                 steps_sent += 1
-                time.sleep(1 / 30)
+                # Drive at the 60 FPS target; QMP responses are drained after
+                # the path so round-trip latency does not throttle this cadence.
+                time.sleep(1 / 60)
             current_x, current_y = end_x, end_y
         qmp_wait_for_responses(stream, pending_ids)
         button("left", False)
