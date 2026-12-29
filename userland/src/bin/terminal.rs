@@ -1715,10 +1715,7 @@ fn run(server_pid: u64) -> i64 {
                     && !input_prompt_reported
                     && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
                 {
-                    let _ = write_all(
-                        shinu_userland::STDERR,
-                        b"SHINU_DESK03_INPUT_PROMPT_READY\n",
-                    );
+                    let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_INPUT_PROMPT_READY\n");
                     input_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
