@@ -531,6 +531,9 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
             "screenshot": screenshot.name,
             "samples": new_lines,
             "aggregate": aggregate,
+            "guest_interval_seconds": round(
+                (aggregate["wait_us"] + aggregate["active_us"]) / 1_000_000, 3
+            ),
             "latest_percentiles": {
                 key: value for key, value in latest.items()
                 if "p50_" in key or "p95_" in key
@@ -677,7 +680,31 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
             "firmware": "OVMF",
             "display": "headless GOP framebuffer; QMP screendump",
             "block_device": "VirtIO PCI modern transport",
-            "network_device": "e1000e",
+            "network_device": "e1000e on PCIe root port rp1",
+            "virtio_mode": "modern (disable-legacy=on)",
+            "boot": "CD-ROM, OVMF UEFI, no reboot/no shutdown",
+            "qemu_arguments": [
+                "-machine q35",
+                "-smp 4",
+                "-drive id=blockdisk,file=<DISK_IMAGE>,if=none,format=raw",
+                "-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
+                "-device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3",
+                "-device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1",
+                "-device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on",
+                "-netdev user,id=net-rp1",
+                "-device e1000e,netdev=net-rp1,bus=rp1,addr=0x0",
+                "-m 512M",
+                "-drive if=pflash,format=raw,readonly=on,file=<OVMF_CODE>",
+                "-drive if=pflash,format=raw,file=<OVMF_VARS>",
+                "-cdrom build/shinu-virtio-blk-test.iso",
+                "-boot order=d",
+                "-serial file:<SERIAL_LOG>",
+                "-qmp unix:<QMP_SOCKET>,server=on,wait=off",
+                "-monitor none",
+                "-display none",
+                "-no-reboot",
+                "-no-shutdown",
+            ],
             "window_count": 2,
             "initial_windows": [
                 {"client": "terminal", "width": 800, "height": 480},
