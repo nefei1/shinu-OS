@@ -771,12 +771,71 @@ def run_desktop_perf_suite(
         )
 
     # 4. A single long-distance movement across the output.
-    before = perf_count()
+    long_old_left, long_old_top = demo_left, demo_top
+    long_underlay = log_path.with_name(f"{artifact_prefix}-long-move-underlay.ppm")
+    press_keys(stream, ["alt", "tab"])
+    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    capture_screen(stream, long_underlay)
+    press_keys(stream, ["alt", "tab"])
     long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
     long_top = 24
+    before = perf_count()
     drag(demo_left + 100, demo_top + 6, long_left + 100, long_top + 6)
     demo_left, demo_top = long_left, long_top
     record_workload("04-long-distance-movement", before)
+    long_screen = log_path.with_name(f"{artifact_prefix}-long-move-restored.ppm")
+    capture_screen(stream, long_screen)
+    long_final_bounds = (
+        demo_left,
+        demo_top,
+        demo_left + demo_width,
+        demo_top + title_height + demo_height,
+    )
+    long_points = [
+        ("titlebar", long_old_left + 8, long_old_top + 8),
+        (
+            "client-center",
+            long_old_left + demo_width // 2,
+            long_old_top + title_height + demo_height // 2,
+        ),
+        (
+            "client-lower-right",
+            long_old_left + demo_width - 8,
+            long_old_top + title_height + demo_height - 8,
+        ),
+    ]
+    long_checks = []
+    for label, x, y in long_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        if (
+            long_final_bounds[0] <= x < long_final_bounds[2]
+            and long_final_bounds[1] <= y < long_final_bounds[3]
+        ):
+            continue
+        expected = screen_pixel(long_underlay, x, y)
+        actual = screen_pixel(long_screen, x, y)
+        long_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    long_passed = bool(long_checks) and all(
+        item["passed"] for item in long_checks
+    )
+    visual_checks.append({
+        "workload": "long-distance-movement-old-bounds-restoration",
+        "samples": long_checks,
+        "passed": long_passed,
+    })
+    if not long_passed and not allow_visual_mismatch:
+        raise RuntimeError(
+            "long-distance movement did not restore its previous bounds: "
+            f"{long_checks}"
+        )
 
     # 5. Shrink the window while its content changes, then verify the
     # newly exposed right/bottom strips match the scene underneath it.
