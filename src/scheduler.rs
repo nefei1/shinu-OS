@@ -67,8 +67,6 @@ const WORKER_TASKS: usize = 2;
 const TASK_STACK_SIZE: usize = 256 * 1024;
 const TASK_STACK_GUARD_SIZE: usize = 32 * 1024;
 const TASK_STACK_GUARD_BYTE: u8 = 0xA5;
-#[cfg(feature = "smp-test-hooks")]
-const TASK_STACK_PATTERN_BYTE: u8 = 0xCD;
 const SAVED_FRAME_WORDS: usize = 22;
 const KERNEL_CODE_SELECTOR: u64 = 0x08;
 const KERNEL_DATA_SELECTOR: u64 = 0x10;
@@ -805,21 +803,10 @@ fn task_stack_guard_damage_from_stack_edge(task: &Task) -> usize {
         .map_or(0, |index| task.stack_guard.0.len() - index)
 }
 
-#[cfg(feature = "smp-test-hooks")]
-fn task_stack_high_watermark(task: &Task) -> usize {
-    task.stack
-        .0
-        .iter()
-        .position(|byte| *byte != TASK_STACK_PATTERN_BYTE)
-        .map_or(0, |index| TASK_STACK_SIZE - index)
-}
-
 fn prepare_task(task: &mut Task, entry: ThreadEntry, argument: usize) -> bool {
     // Re-arm the guard when a task slot is reused; prior stack damage must
     // not be attributed to the next task lifetime.
     task.stack_guard.0.fill(TASK_STACK_GUARD_BYTE);
-    #[cfg(feature = "smp-test-hooks")]
-    task.stack.0.fill(TASK_STACK_PATTERN_BYTE);
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -1031,8 +1018,6 @@ fn build_initial_user_stack(
 fn prepare_user_task(task: &mut Task, entry_point: u64, user_stack_pointer: u64) -> bool {
     // Re-arm the guard for every reused task slot, including user tasks.
     task.stack_guard.0.fill(TASK_STACK_GUARD_BYTE);
-    #[cfg(feature = "smp-test-hooks")]
-    task.stack.0.fill(TASK_STACK_PATTERN_BYTE);
     let stack_start = task.stack.0.as_mut_ptr() as usize;
     let Some(stack_end) = stack_start.checked_add(TASK_STACK_SIZE) else {
         return false;
@@ -1798,24 +1783,8 @@ pub fn exit_current_with_code(exit_code: i64) -> ! {
                 crate::serial_write_u64_raw(task.process_id);
                 crate::serial_write_raw(b" owner_cpu=");
                 crate::serial_write_u64_raw(task.owner_cpu as u64);
-                let stack_start = task.stack.0.as_ptr() as usize;
-                let stack_end = stack_start.saturating_add(TASK_STACK_SIZE);
-                let current_rsp: usize;
-                unsafe {
-                    asm!(
-                        "mov {}, rsp",
-                        out(reg) current_rsp,
-                        options(nomem, nostack, preserves_flags),
-                    );
-                }
                 crate::serial_write_raw(b" edge_bytes=");
                 crate::serial_write_u64_raw(task_stack_guard_damage_from_stack_edge(task) as u64);
-                crate::serial_write_raw(b" rsp_below_bytes=");
-                crate::serial_write_u64_raw(stack_start.saturating_sub(current_rsp) as u64);
-                crate::serial_write_raw(b" rsp_used_bytes=");
-                crate::serial_write_u64_raw(stack_end.saturating_sub(current_rsp) as u64);
-                crate::serial_write_raw(b" high_watermark_bytes=");
-                crate::serial_write_u64_raw(task_stack_high_watermark(task) as u64);
                 crate::serial_write_raw(b"\\r\\n");
             }
 
@@ -5594,10 +5563,17 @@ pub fn tlb_ack_timeout_quarantine_valid() -> bool {
     // Attempt fresh allocations while the object is quarantined. None may
     // resolve to a frame that the still-live object continues to own.
     let baseline = memory::allocated_page_count();
-    let mut replacements = [None; SHM_MAX_OBJECT_PAGES];
+    // The ABI permits large shared objects, so a fixed MAX_OBJECT_PAGES array
+    // here would reserve up to 1 MiB on the current task's kernel stack even
+    // when the quarantined object contains only one page. Keep the temporary
+    // ownership list proportional to the actual object and off the stack.
+    let mut replacements = Vec::new();
+    if replacements.try_reserve_exact(page_count).is_err() {
+        return false;
+    }
     let mut allocated = 0usize;
     let mut no_reuse = true;
-    for index in 0..page_count {
+    for _ in 0..page_count {
         let Some(page) = memory::allocate_zeroed_page() else {
             no_reuse = false;
             break;
@@ -5607,12 +5583,12 @@ pub fn tlb_ack_timeout_quarantine_valid() -> bool {
             no_reuse = false;
             break;
         }
-        replacements[index] = Some(page);
+        replacements.push(page);
         allocated += 1;
     }
 
     let mut replacements_released = true;
-    for page in replacements.into_iter().flatten() {
+    for page in replacements {
         if unsafe { memory::free_page(page) }.is_err() {
             replacements_released = false;
         }
