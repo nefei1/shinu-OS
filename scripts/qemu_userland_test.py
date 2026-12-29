@@ -1724,6 +1724,12 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_REQUEST_SENT",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_OK",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_INPUT_READY",), interactive_timeout)
+        # Alt+Shift+Right is also the keyboard-layout toggle chord. The resize
+        # shortcut therefore leaves the terminal in Russian layout; switch
+        # back to US explicitly before sending the ASCII shell input probe.
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 3, interactive_timeout)
+        press_keys(stream, ["shift", "alt"])
+        wait_for_occurrences(args.log, "SHINU_DESK03_LAYOUT_TOGGLE_OK", 4, interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_RESIZE_RECT=",), interactive_timeout)
         # Geometry is reported before composition; wait for the server's
         # post-render marker before inspecting the newly exposed framebuffer area.
