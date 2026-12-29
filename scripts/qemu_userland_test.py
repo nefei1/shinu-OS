@@ -93,7 +93,7 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
 
 def normalize_serial_diagnostics(output: str) -> str:
     """Remove asynchronous TTY readiness diagnostics interleaved into shell output."""
-    return re.sub(r"SHINU_TTY_READER_READY pid=\\d+ focus=\\d+\\r?\\n?", "", output)
+    return re.sub(r"SHINU_TTY_READER_READY pid=\d+ focus=\d+\r?\n?", "", output)
 
 
 def wait_for_serial_occurrences(

@@ -54,9 +54,9 @@ class QemuLogWaitTests(unittest.TestCase):
 
     def test_normalizes_tty_readiness_marker_interleaved_into_shell_error(self) -> None:
         output = (
-            "sh: pipeline spawn failed (errno -2)\\n"
+            "sh: pipeline spawn failed (errno -2)\n"
             "sh: pipeline spawn failed (errno SHINU_TTY_READER_READY "
-            "pid=127 focus=127\\n-2)\\n"
+            "pid=127 focus=127\n-2)\n"
         )
         normalized = normalize_serial_diagnostics(output)
         self.assertEqual(normalized.count("sh: pipeline spawn failed (errno -2)"), 2)
@@ -66,7 +66,7 @@ class QemuLogWaitTests(unittest.TestCase):
             path = Path(directory) / "serial.log"
             path.write_text(
                 "sh: pipeline spawn failed (errno SHINU_TTY_READER_READY "
-                "pid=127 focus=127\\n-2)\\n"
+                "pid=127 focus=127\n-2)\n"
             )
             result = wait_for_serial_occurrences(
                 path, "sh: pipeline spawn failed (errno -2)", 1, 0.1
