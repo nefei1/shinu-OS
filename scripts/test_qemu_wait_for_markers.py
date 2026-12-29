@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import tempfile
 import time
@@ -13,6 +14,7 @@ from qemu_userland_test import (
     read_qmp_greeting,
     wait_for_any_log,
     wait_for_new_occurrence,
+    wake_event_loop,
 )
 
 
@@ -88,6 +90,30 @@ class QemuWaitForMarkersTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 5)
 
 
+
+
+class QemuQmpWakeTests(unittest.TestCase):
+    def test_wakes_event_loop_with_a_real_modifier_transition(self) -> None:
+        class FakeQmpStream:
+            def __init__(self) -> None:
+                self.responses = iter((b'{"return":{}}\\n', b'{"return":{}}\\n'))
+                self.writes: list[bytes] = []
+
+            def write(self, payload: bytes) -> int:
+                self.writes.append(payload)
+                return len(payload)
+
+            def readline(self) -> bytes:
+                return next(self.responses)
+
+        stream = FakeQmpStream()
+        wake_event_loop(stream)
+        requests = [json.loads(payload) for payload in stream.writes]
+        transitions = [
+            request["arguments"]["events"][0]["data"]["down"]
+            for request in requests
+        ]
+        self.assertEqual(transitions, [True, False])
 
 
 class QemuQmpGreetingTests(unittest.TestCase):
