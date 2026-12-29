@@ -121,6 +121,7 @@ pub struct WindowManager {
     focused: Option<WindowId>,
     damage: Option<WindowRect>,
     damage_regions: [Option<WindowRect>; 16],
+    damage_overflowed: bool,
 }
 
 impl WindowManager {
@@ -137,6 +138,7 @@ impl WindowManager {
             focused: None,
             damage: None,
             damage_regions: [None; 16],
+            damage_overflowed: false,
         }
     }
 
@@ -168,6 +170,12 @@ impl WindowManager {
         self.damage_regions
     }
 
+    /// True when the bounded region list overflowed and the compositor must
+    /// conservatively repaint the complete output before acknowledging damage.
+    pub const fn pending_damage_overflowed(&self) -> bool {
+        self.damage_overflowed
+    }
+
     pub fn invalidate(&mut self, rect: WindowRect) {
         if rect.width == 0 || rect.height == 0 {
             return;
@@ -189,25 +197,32 @@ impl WindowManager {
                     continue;
                 };
                 if intersect_rect(existing, merged).is_some() {
-                    merged = union_rect(existing, merged).unwrap_or(merged);
-                    *region = None;
-                    changed = true;
+                    // If the exact union cannot be represented by WindowRect,
+                    // retain both regions. Dropping either one would leave stale
+                    // pixels; the bounded-list fallback below is conservative.
+                    if let Some(union) = union_rect(existing, merged) {
+                        merged = union;
+                        *region = None;
+                        changed = true;
+                    }
                 }
             }
         }
         if let Some(slot) = self.damage_regions.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(merged);
         } else {
-            // Bounded fallback: collapse to the aggregate region rather than
-            // dropping invalidation and leaving stale pixels on screen.
+            // Do not collapse to the aggregate rectangle: its union may itself
+            // be unrepresentable. Signal the compositor to repaint each output
+            // tile in full, which is bounded and cannot lose invalidation.
             self.damage_regions = [None; 16];
-            self.damage_regions[0] = self.damage;
+            self.damage_overflowed = true;
         }
     }
 
     pub fn clear_damage(&mut self) {
         self.damage = None;
         self.damage_regions = [None; 16];
+        self.damage_overflowed = false;
     }
 
     fn invalidate_title(&mut self, rect: WindowRect) {
@@ -1245,6 +1260,56 @@ mod tests {
         assert_eq!(manager.frame_sequence(id), Ok(0));
         assert_eq!(manager.window_count(), 1);
     }
+    #[test]
+    fn moving_and_closing_window_restores_exact_underlying_framebuffer_pixels() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(20, 20, 100, 80), b"Lower").unwrap();
+        let upper = manager.create(rect(40, 40, 80, 60), b"Upper").unwrap();
+        let lower_pixels = alloc::vec![0x0011_2233; 100 * 80];
+        let upper_pixels = alloc::vec![0x0044_5566; 80 * 60];
+        manager.present(lower, 1, &lower_pixels).unwrap();
+        manager.present(upper, 1, &upper_pixels).unwrap();
+
+        let mut framebuffer = Canvas::new(220, 180, 220 * 180 * 4).unwrap();
+        manager.composite(&mut framebuffer);
+        manager.clear_damage();
+        framebuffer.clear_damage();
+
+        manager.move_to(upper, 130, 70).unwrap();
+        for damage in manager.pending_damage_regions().into_iter().flatten() {
+            manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
+        }
+
+        // The old upper-window footprint reveals the lower window where it
+        // overlaps, and the newly moved window is drawn at its final position.
+        assert_eq!(framebuffer.pixel(50, 80), Some(0x0011_2233));
+        assert_eq!(framebuffer.pixel(145, 110), Some(0x0044_5566));
+        assert_eq!(framebuffer.pixel(110, 110), Some(BACKGROUND));
+
+        manager.clear_damage();
+        framebuffer.clear_damage();
+        manager.close(upper).unwrap();
+        for damage in manager.pending_damage_regions().into_iter().flatten() {
+            manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
+        }
+        assert_eq!(framebuffer.pixel(145, 110), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(50, 80), Some(0x0011_2233));
+    }
+
+    #[test]
+    fn damage_region_capacity_overflow_requests_full_repaint() {
+        let mut manager = WindowManager::new();
+        for index in 0..16 {
+            manager.invalidate(rect(index * 20, 0, 5, 5));
+        }
+        assert!(!manager.pending_damage_overflowed());
+        manager.invalidate(rect(400, 0, 5, 5));
+        assert!(manager.pending_damage_overflowed());
+        assert!(manager.pending_damage_regions().iter().all(Option::is_none));
+        manager.clear_damage();
+        assert!(!manager.pending_damage_overflowed());
+    }
+
     #[test]
     fn disjoint_damage_regions_do_not_expand_into_the_corridor_between_them() {
         let mut manager = WindowManager::new();
