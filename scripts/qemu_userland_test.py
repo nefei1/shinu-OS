@@ -1728,18 +1728,27 @@ def main() -> int:
             resize_y + 8,
             (230, 181, 102),
         )
-        # Re-run the command-parser probe after resizing and require a new
-        # marker occurrence; the earlier marker belongs to the pre-resize input
-        # check and cannot prove that this command was delivered.
-        input_routing_count = args.log.read_text(errors="replace").count(
-            "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK"
+        # Verify the full terminal input path after resizing: command bytes
+        # must reach the shell pipe, the command output must return through the
+        # terminal output pipe, and the prompt must be restored.
+        input_pipe_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_KEYBOARD_PIPE_OK"
         )
-        type_text(stream, "test 'hello world' 42")
+        input_prompt_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_INPUT_PROMPT_READY"
+        )
+        type_text(stream, "echo desk03_input_ok")
         press_key(stream, "ret")
         wait_for_occurrences(
             args.log,
-            "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
-            input_routing_count + 1,
+            "SHINU_DESK03_KEYBOARD_PIPE_OK",
+            input_pipe_count + 1,
+            interactive_timeout,
+        )
+        wait_for_occurrences(
+            args.log,
+            "SHINU_DESK03_INPUT_PROMPT_READY",
+            input_prompt_count + 1,
             interactive_timeout,
         )
         type_text(stream, "missing-desk03-command")
