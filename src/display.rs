@@ -606,7 +606,13 @@ pub(crate) fn console_present() {
                 output,
                 ..
             } = display;
-            compose_console_regions(renderer, console, surfaces, output, &damages[..damage_count]);
+            compose_console_regions(
+                renderer,
+                console,
+                surfaces,
+                output,
+                &damages[..damage_count],
+            );
         }
         display.console.damage.clear();
     });
