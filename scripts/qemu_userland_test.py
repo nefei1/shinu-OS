@@ -455,7 +455,7 @@ def run_desktop_perf_suite(
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
 
-    def move_pointer_to(target_x: int, target_y: int) -> None:
+    def move_pointer_to(target_x: int, target_y: int, step_delay_s: float = 0.02) -> None:
         nonlocal pointer_x, pointer_y
         target_x = max(0, min(screen_width - 1, target_x))
         target_y = max(0, min(screen_height - 1, target_y))
@@ -474,7 +474,8 @@ def run_desktop_perf_suite(
             )
             delta_x -= step_x
             delta_y -= step_y
-            time.sleep(0.02)
+            if step_delay_s > 0:
+                time.sleep(step_delay_s)
         pointer_x, pointer_y = target_x, target_y
 
     def button(name: str, down: bool) -> None:
@@ -485,13 +486,20 @@ def run_desktop_perf_suite(
         )
 
     def drag(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
-        move_pointer_to(start_x, start_y)
+        move_pointer_to(start_x, start_y, step_delay_s=0)
         button("left", True)
         time.sleep(0.05)
-        move_pointer_to(end_x, end_y)
-        time.sleep(0.05)
+        delta_x = end_x - start_x
+        delta_y = end_y - start_y
+        distance = max(abs(delta_x), abs(delta_y))
+        steps = max(12, min(48, (distance + 15) // 16))
+        for step in range(1, steps + 1):
+            target_x = start_x + delta_x * step // steps
+            target_y = start_y + delta_y * step // steps
+            move_pointer_to(target_x, target_y, step_delay_s=0)
+            time.sleep(1 / 60)
         button("left", False)
-        time.sleep(0.1)
+        time.sleep(0.05)
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
