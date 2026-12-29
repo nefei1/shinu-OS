@@ -456,12 +456,13 @@ def run_desktop_perf_suite(
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
 
-    def move_pointer_to(target_x: int, target_y: int, step_delay_s: float = 0.02) -> None:
+    def move_pointer_to(target_x: int, target_y: int, step_delay_s: float = 0.02) -> bool:
         nonlocal pointer_x, pointer_y
         target_x = max(0, min(screen_width - 1, target_x))
         target_y = max(0, min(screen_height - 1, target_y))
         delta_x = target_x - pointer_x
         delta_y = target_y - pointer_y
+        moved = delta_x != 0 or delta_y != 0
         while delta_x != 0 or delta_y != 0:
             step_x = max(-127, min(127, delta_x))
             step_y = max(-127, min(127, delta_y))
@@ -478,6 +479,13 @@ def run_desktop_perf_suite(
             if step_delay_s > 0:
                 time.sleep(step_delay_s)
         pointer_x, pointer_y = target_x, target_y
+        return moved
+
+    def switch_to_terminal() -> None:
+        marker = "SHINU_DESK03_TERMINAL_FOCUS_OK"
+        previous = log_path.read_text(errors="replace").count(marker)
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(log_path, marker, previous + 1, timeout)
 
     def button(name: str, down: bool) -> None:
         qmp_command(
@@ -719,8 +727,7 @@ def run_desktop_perf_suite(
     # 3. Continuous movement over both the static desktop and overlapping terminal.
     initial_demo_left, initial_demo_top = demo_left, demo_top
     movement_underlay = log_path.with_name(f"{artifact_prefix}-movement-underlay.ppm")
-    press_keys(stream, ["alt", "tab"])
-    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    switch_to_terminal()
     capture_screen(stream, movement_underlay)
     press_keys(stream, ["alt", "tab"])
     before = perf_count()
@@ -798,8 +805,7 @@ def run_desktop_perf_suite(
     # 4. A single long-distance movement across the output.
     long_old_left, long_old_top = demo_left, demo_top
     long_underlay = log_path.with_name(f"{artifact_prefix}-long-move-underlay.ppm")
-    press_keys(stream, ["alt", "tab"])
-    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    switch_to_terminal()
     capture_screen(stream, long_underlay)
     press_keys(stream, ["alt", "tab"])
     long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
@@ -865,8 +871,7 @@ def run_desktop_perf_suite(
     # 5. Shrink the window while its content changes, then verify the
     # newly exposed right/bottom strips match the scene underneath it.
     resize_underlay = log_path.with_name(f"{artifact_prefix}-resize-underlay.ppm")
-    press_keys(stream, ["alt", "tab"])
-    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    switch_to_terminal()
     capture_screen(stream, resize_underlay)
     press_keys(stream, ["alt", "tab"])
     resize_start_x = min(screen_width - 4, demo_left + demo_width - 10)
@@ -957,22 +962,14 @@ def run_desktop_perf_suite(
 
     # 6. Close the upper demo and compare its titlebar, borders, and client
     # area against the terminal-only framebuffer captured before closing it.
-    move_pointer_to(8, 8)
-    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    pointer_moved = move_pointer_to(8, 8)
+    if pointer_moved:
+        wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
     # Focus changes are input-state transitions, not guaranteed scene damage.
     # Wait for the terminal's focus acknowledgement rather than requiring an
     # unrelated compositor performance report when the focus decoration is
     # visually unchanged.
-    terminal_focus_before = log_path.read_text(errors="replace").count(
-        "SHINU_DESK03_TERMINAL_FOCUS_OK"
-    )
-    press_keys(stream, ["alt", "tab"])
-    wait_for_occurrences(
-        log_path,
-        "SHINU_DESK03_TERMINAL_FOCUS_OK",
-        terminal_focus_before + 1,
-        timeout,
-    )
+    switch_to_terminal()
     underlay_screen = log_path.with_name(f"{artifact_prefix}-terminal-underlay.ppm")
     capture_screen(stream, underlay_screen)
     close_points = [
