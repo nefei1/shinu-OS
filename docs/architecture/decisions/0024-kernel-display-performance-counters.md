@@ -23,7 +23,9 @@ The versioned repr(C) DisplayPerfCounters result has version 1 and an exact size
 - cumulative nanoseconds spent validating successful surface-present requests;
 - cumulative nanoseconds copying and normalizing submitted pixels into the kernel-owned surface;
 - cumulative nanoseconds in damage transformation and software composition, excluding the separately measured output-present interval;
-- cumulative nanoseconds in the synchronous output backend's scanout-write path.
+- cumulative nanoseconds in the synchronous output backend's scanout-write path for userland display-service composition/presentation only. Kernel console mirroring and diagnostic text output are deliberately excluded; otherwise serial diagnostics would be counted as compositor scanout work.
+
+The renderer carries an explicit measurement-scope flag to the output backend. Userland display-service composition enables scanout timing; kernel console composition disables it. This keeps the kernel component interval aligned with the userland compositor's own present calls and prevents the terminal mirror of performance logs from contaminating the next sample.
 
 Counters use monotonic atomic totals. A successful read returns the delta since the previous read; it does not reset the underlying totals. This keeps composition's scanout subtraction valid if a report read races with a display operation. The userland desktop reads once per reporting interval, not once per frame. Timing hooks are compiled only for the freestanding kernel target when the qemu-perf-counter feature is enabled; other builds keep the versioned syscall available but return a clock-invalid zero snapshot.
 
@@ -34,7 +36,7 @@ scanout_write_ns measures the synchronous backend write call, including the GOP 
 ## Alternatives considered
 
 - Keep only userland present_us: preserves the ABI but cannot distinguish kernel validation/copy/composition/scanout costs.
-- Emit a serial timing line for every present: perturbs the measured path, creates high-volume logs, and makes interval correlation with the desktop workloads unreliable.
+- Emit a serial timing line for every present: perturbs the measured path, creates high-volume logs, and makes interval correlation with the desktop workloads unreliable. Even interval-level diagnostic output is mirrored to the kernel console, so console scanout must be excluded from the compositor-specific counter rather than treated as userland presentation.
 - Extend SurfacePresentRequest: mixes diagnostic output with the established request ABI and changes every client request for data that is naturally interval-scoped.
 - Infer kernel component times by subtracting userland measurements: cannot reliably isolate nested synchronous work and would report estimates as measurements.
 
