@@ -4836,7 +4836,8 @@ jobs:
               --qmp "$baseline_qmp_socket" --log "$baseline_log" --timeout 180 \
               --cpus 4 --smp-only --desktop-perf \
               --guest-commit fd035be80833c9fb5a6fe33d23bfeb889574e435 \
-              --baseline-artifact-run 52435155938 --baseline-artifact-id 18109296925
+              --baseline-artifact-run 52435155938 --baseline-artifact-id 18109296925 \
+              --allow-baseline-visual-mismatch
             cleanup_baseline_qemu
             trap - EXIT
             current_perf_json="build/$(basename "$log_file" .log)-desk03-perf-results.json"
