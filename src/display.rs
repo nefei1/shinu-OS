@@ -595,16 +595,17 @@ pub(crate) fn present(
         let row_stride = width
             .checked_mul(4)
             .ok_or(DisplayError::InvalidArgument)?;
-        let row_offset = dy
+        let row_base_offset = dy
             .checked_mul(row_stride)
-            .and_then(|offset| {
-                dx.checked_mul(4)
-                    .and_then(|damage_offset| offset.checked_add(damage_offset))
-            })
             .ok_or(DisplayError::InvalidArgument)?;
+        let row_start = request
+            .buffer_ptr
+            .checked_add(row_base_offset as u64)
+            .ok_or(DisplayError::InvalidArgument)?;
+        let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
         let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
         if !crate::paging::current_user_strided_range_accessible(
-            request.buffer_ptr,
+            row_start,
             row_stride,
             row_offset,
             row_bytes,
