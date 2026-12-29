@@ -5562,7 +5562,6 @@ pub fn tlb_ack_timeout_quarantine_valid() -> bool {
 
     // Attempt fresh allocations while the object is quarantined. None may
     // resolve to a frame that the still-live object continues to own.
-    let baseline = memory::allocated_page_count();
     // The ABI permits large shared objects, so a fixed MAX_OBJECT_PAGES array
     // here would reserve up to 1 MiB on the current task's kernel stack even
     // when the quarantined object contains only one page. Keep the temporary
@@ -5571,6 +5570,9 @@ pub fn tlb_ack_timeout_quarantine_valid() -> bool {
     if replacements.try_reserve_exact(page_count).is_err() {
         return false;
     }
+    // Reserve may commit a kernel-heap page. Take the baseline afterward so
+    // this diagnostic measures only the temporary replacement frames below.
+    let baseline = memory::allocated_page_count();
     let mut allocated = 0usize;
     let mut no_reuse = true;
     for _ in 0..page_count {
