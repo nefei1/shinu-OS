@@ -1272,31 +1272,31 @@ mod tests {
     #[test]
     fn moving_and_closing_window_restores_exact_underlying_framebuffer_pixels() {
         let mut manager = WindowManager::new();
-        let lower = manager.create(rect(20, 20, 80, 60), b"Lower").unwrap();
-        let middle = manager.create(rect(30, 30, 60, 50), b"Middle").unwrap();
-        let upper = manager.create(rect(40, 40, 80, 60), b"Upper").unwrap();
-        let lower_pixels = alloc::vec![0x0011_2233; 80 * 60];
-        let middle_pixels = alloc::vec![0x0022_3344; 60 * 50];
-        let upper_pixels = alloc::vec![0x0044_5566; 80 * 60];
+        let lower = manager.create(rect(20, 20, 160, 120), b"Lower").unwrap();
+        let middle = manager.create(rect(40, 40, 130, 100), b"Middle").unwrap();
+        let upper = manager.create(rect(60, 60, 150, 110), b"Upper").unwrap();
+        let lower_pixels = alloc::vec![0x0011_2233; 160 * 120];
+        let middle_pixels = alloc::vec![0x0022_3344; 130 * 100];
+        let upper_pixels = alloc::vec![0x0044_5566; 150 * 110];
         manager.present(lower, 1, &lower_pixels).unwrap();
         manager.present(middle, 1, &middle_pixels).unwrap();
         manager.present(upper, 1, &upper_pixels).unwrap();
 
-        let mut framebuffer = Canvas::new(220, 180, 220 * 180 * 4).unwrap();
+        let mut framebuffer = Canvas::new(500, 400, 500 * 400 * 4).unwrap();
         manager.composite(&mut framebuffer);
         manager.clear_damage();
         framebuffer.clear_damage();
 
-        manager.move_to(upper, 130, 70).unwrap();
+        manager.move_to(upper, 250, 80).unwrap();
         for damage in manager.pending_damage_regions().into_iter().flatten() {
             manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
         }
 
         // The old upper-window footprint reveals the lower window where it
         // overlaps, and the newly moved window is drawn at its final position.
-        assert_eq!(framebuffer.pixel(50, 80), Some(0x0022_3344));
-        assert_eq!(framebuffer.pixel(145, 110), Some(0x0044_5566));
-        assert_eq!(framebuffer.pixel(110, 110), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(100, 120), Some(0x0022_3344));
+        assert_eq!(framebuffer.pixel(300, 160), Some(0x0044_5566));
+        assert_eq!(framebuffer.pixel(190, 180), Some(BACKGROUND));
 
         manager.clear_damage();
         framebuffer.clear_damage();
@@ -1304,8 +1304,8 @@ mod tests {
         for damage in manager.pending_damage_regions().into_iter().flatten() {
             manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
         }
-        assert_eq!(framebuffer.pixel(145, 110), Some(BACKGROUND));
-        assert_eq!(framebuffer.pixel(50, 80), Some(0x0022_3344));
+        assert_eq!(framebuffer.pixel(300, 160), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(100, 120), Some(0x0022_3344));
 
         manager.clear_damage();
         framebuffer.clear_damage();
@@ -1313,29 +1313,29 @@ mod tests {
         for damage in manager.pending_damage_regions().into_iter().flatten() {
             manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
         }
-        assert_eq!(framebuffer.pixel(50, 80), Some(0x0011_2233));
+        assert_eq!(framebuffer.pixel(100, 120), Some(0x0011_2233));
     }
 
     #[test]
     fn shrinking_window_restores_exposed_framebuffer_to_background() {
         let mut manager = WindowManager::new();
         let id = manager.create(rect(30, 30, 120, 90), b"Resize").unwrap();
-        let pixels = alloc::vec![0x0033_5577; 120 * 90];
+        let pixels = alloc::vec![0x0033_5577; 160 * 120];
         manager.present(id, 1, &pixels).unwrap();
 
-        let mut framebuffer = Canvas::new(220, 180, 220 * 180 * 4).unwrap();
+        let mut framebuffer = Canvas::new(300, 240, 300 * 240 * 4).unwrap();
         manager.composite(&mut framebuffer);
         manager.clear_damage();
         framebuffer.clear_damage();
 
-        manager.resize_exact(id, 70, 50, 220, 180).unwrap();
+        manager.resize_exact(id, 120, 80, 300, 240).unwrap();
         for damage in manager.pending_damage_regions().into_iter().flatten() {
             manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
         }
 
         assert_eq!(framebuffer.pixel(50, 70), Some(0x0033_5577));
-        assert_eq!(framebuffer.pixel(150, 100), Some(BACKGROUND));
-        assert_eq!(framebuffer.pixel(100, 100), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(170, 150), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(150, 120), Some(BACKGROUND));
     }
 
     #[test]
