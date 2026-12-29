@@ -612,9 +612,9 @@ def run_desktop_perf_suite(
             remaining = 1.05 - (time.monotonic() - last_report_host_time)
             if remaining > 0:
                 time.sleep(remaining)
-            if perf_count() < before_count + 1:
-                # A no-damage click is safe only while the pointer is over the
-                # empty desktop corner. Other workloads must produce their own report.
+            if perf_count() < before_count + 1 and label == "01-idle":
+                # Only the idle sample needs a synthetic wake. Every other
+                # workload must produce its own report from real activity.
                 wake_event_loop(
                     stream, pointer_x, pointer_y, idle_wake_x, idle_wake_y
                 )
