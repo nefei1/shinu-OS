@@ -58,6 +58,7 @@ def main() -> int:
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
+    percentile_notes = []
     for name in names:
         b = base_workloads[name]["aggregate"]
         c = current_workloads[name]["aggregate"]
@@ -76,8 +77,8 @@ def main() -> int:
             f"{c['average_present_bytes']:.1f} |"
         )
         if current_percentiles:
-            lines.append(
-                f"  - {name}: current frame interval p50/p95 buckets "
+            percentile_notes.append(
+                f"- {name}: frame interval p50/p95 buckets "
                 f"{current_percentiles.get('frame_interval_p50_bucket_us', 'n/a')}/"
                 f"{current_percentiles.get('frame_interval_p95_bucket_us', 'n/a')} µs; "
                 f"render p50/p95 "
@@ -89,6 +90,10 @@ def main() -> int:
             )
 
     lines.extend([
+        "",
+        "## Current-only latency percentiles",
+        "",
+        *percentile_notes,
         "",
         "## Interpretation notes",
         "",
