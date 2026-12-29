@@ -959,8 +959,20 @@ def run_desktop_perf_suite(
     # area against the terminal-only framebuffer captured before closing it.
     move_pointer_to(8, 8)
     wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    # Focus changes are input-state transitions, not guaranteed scene damage.
+    # Wait for the terminal's focus acknowledgement rather than requiring an
+    # unrelated compositor performance report when the focus decoration is
+    # visually unchanged.
+    terminal_focus_before = log_path.read_text(errors="replace").count(
+        "SHINU_DESK03_TERMINAL_FOCUS_OK"
+    )
     press_keys(stream, ["alt", "tab"])
-    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    wait_for_occurrences(
+        log_path,
+        "SHINU_DESK03_TERMINAL_FOCUS_OK",
+        terminal_focus_before + 1,
+        timeout,
+    )
     underlay_screen = log_path.with_name(f"{artifact_prefix}-terminal-underlay.ppm")
     capture_screen(stream, underlay_screen)
     close_points = [
