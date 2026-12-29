@@ -469,10 +469,9 @@ impl Graphics {
             && self.format.blue.maximum == 0xFF
             && self.format.blue.shift == 0
         {
+            // Kernel surface pixels are normalized when the user frame is
+            // accepted, so the common RGB layout needs only a bulk row copy.
             destination.copy_from_slice(&pixels[..count]);
-            for pixel in destination {
-                *pixel &= 0x00FF_FFFF;
-            }
         } else {
             for (destination, &pixel) in destination.iter_mut().zip(&pixels[..count]) {
                 let red = ((pixel >> 16) & 0xFF) as u8;
