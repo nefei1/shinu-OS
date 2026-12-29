@@ -6,7 +6,7 @@ mod graphics {
     pub(crate) const FRAMEBUFFER_RGB: u8 = 1;
     pub(crate) const MAX_DAMAGE_REGIONS: usize = 16;
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, Default)]
     pub(crate) struct Rect {
         pub(crate) left: usize,
         pub(crate) top: usize,
@@ -62,6 +62,33 @@ mod graphics {
 
     pub(crate) struct Damage {
         pub(crate) bounds: Option<Rect>,
+        regions: [Rect; MAX_DAMAGE_REGIONS],
+        count: usize,
+    }
+
+    impl Damage {
+        fn mark(&mut self, rect: Rect) {
+            self.bounds = Some(match self.bounds {
+                Some(old) => Rect {
+                    left: old.left.min(rect.left),
+                    top: old.top.min(rect.top),
+                    right: old.right.max(rect.right),
+                    bottom: old.bottom.max(rect.bottom),
+                },
+                None => rect,
+            });
+            self.regions[0] = self.bounds.unwrap();
+            self.count = 1;
+        }
+
+        pub(crate) fn regions(&self) -> &[Rect] {
+            &self.regions[..self.count]
+        }
+
+        pub(crate) fn clear(&mut self) {
+            self.bounds = None;
+            self.count = 0;
+        }
     }
 
     pub(crate) struct Surface {
@@ -88,7 +115,7 @@ mod graphics {
                 width,
                 height,
                 pixels,
-                damage: Damage { bounds: None },
+                damage: Damage { bounds: None, regions: [Rect::default(); MAX_DAMAGE_REGIONS], count: 0 },
             })
         }
 
@@ -96,20 +123,7 @@ mod graphics {
             if left >= right || top >= bottom {
                 return;
             }
-            self.damage.bounds = Some(match self.damage.bounds {
-                Some(old) => Rect {
-                    left: old.left.min(left),
-                    top: old.top.min(top),
-                    right: old.right.max(right),
-                    bottom: old.bottom.max(bottom),
-                },
-                None => Rect {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                },
-            });
+            self.damage.mark(Rect { left, top, right, bottom });
         }
 
         pub(crate) fn put_pixel(&mut self, x: usize, y: usize, pixel: u32) {
