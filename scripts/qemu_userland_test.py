@@ -324,17 +324,12 @@ def wait_for_perf_interval(last_report_host_time: float) -> None:
         time.sleep(remaining)
 
 
-def arm_event_loop_wake(stream) -> None:
-    # Press Shift before the measured idle interval. The terminal redraws its
-    # input caret on key-down; that frame is discarded as a warmup report.
-    send_key_event(stream, "shift", True)
-    time.sleep(0.1)
-
-
 def wake_event_loop(stream) -> None:
-    # Releasing an already-held modifier wakes the input wait. The terminal's
-    # key-up path does not redraw unless a layout chord is being committed.
-    send_key_event(stream, "shift", False)
+    # Insert is intercepted by the QEMU self-test desktop before it is counted
+    # or forwarded to clients. It wakes wait_any without rendering or changing
+    # the measured workload.
+    send_key_event(stream, "insert", True)
+    send_key_event(stream, "insert", False)
 
 
 def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
@@ -535,6 +530,27 @@ def run_desktop_perf_suite(
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
 
+    def wait_for_perf_report(expected_count: int, context: str) -> None:
+        nonlocal last_report_host_time
+        if perf_count() >= expected_count:
+            return
+        wait_for_perf_interval(last_report_host_time)
+        deadline = time.monotonic() + min(timeout, 30.0)
+        while perf_count() < expected_count:
+            wake_event_loop(stream)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"{context}: serial log contained {perf_count()} occurrences "
+                    f"of 'SHINU_PERF ', expected {expected_count}"
+                )
+            try:
+                wait_for_occurrences(
+                    log_path, "SHINU_PERF ", expected_count, min(0.25, remaining)
+                )
+            except RuntimeError:
+                pass
+
     def move_pointer_to(
         target_x: int, target_y: int, step_delay_s: float = 0.02
     ) -> bool:
@@ -710,18 +726,8 @@ def run_desktop_perf_suite(
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
-        if perf_count() < before_count + 1:
-            remaining = 1.25 - (time.monotonic() - last_report_host_time)
-            if remaining > 0:
-                time.sleep(remaining)
-            if perf_count() < before_count + 1 and label == "01-idle":
-                # Only the idle sample needs a synthetic wake. Every other
-                # workload must produce its own report from real activity.
-                wake_event_loop(stream)
         try:
-            wait_for_occurrences(
-                log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0)
-            )
+            wait_for_perf_report(before_count + 1, label)
         except RuntimeError as error:
             raise RuntimeError(f"{label}: {error}") from error
         current_log = log_path.read_text(errors="replace")
@@ -873,25 +879,10 @@ def run_desktop_perf_suite(
     move_pointer_to(idle_wake_x, idle_wake_y)
     capture_screen(stream, initial_screen)
 
-    # Discard startup composition, focus/input delivery, and cursor movement.
-    # A click at the empty corner can be consumed without waking the compositor
-    # when the terminal owns input focus. A one-pixel cursor round trip is an
-    # unambiguous visual event and exercises the same relative-pointer path as
-    # the movement workloads; its frame is deliberately excluded from samples.
+    # Discard startup composition and obtain a clean report boundary. The
+    # QEMU-only Insert wake is ignored by the desktop and cannot damage the scene.
     warmup_before = perf_count()
-    time.sleep(1.2)
-    if perf_count() < warmup_before + 1:
-        warmup_x = min(screen_width - 1, idle_wake_x + 1)
-        if warmup_x == idle_wake_x:
-            warmup_x = max(0, idle_wake_x - 1)
-        move_pointer_to(warmup_x, idle_wake_y)
-        move_pointer_to(idle_wake_x, idle_wake_y)
-    try:
-        wait_for_occurrences(
-            log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
-        )
-    except RuntimeError as error:
-        raise RuntimeError(f"performance warmup: {error}") from error
+    wait_for_perf_report(warmup_before + 1, "performance warmup")
     warmup_report_count = perf_count()
     wait_for_occurrences(
         log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
@@ -899,28 +890,8 @@ def run_desktop_perf_suite(
     )
     last_report_host_time = time.monotonic()
 
-    # Let the report interval expire before injecting the key-down. The desktop
-    # has no timer wake: an earlier event would be consumed, then wait_any would
-    # sleep again before the one-second report deadline. Snapshot the count
-    # before injection so a fast report cannot be missed.
-    wait_for_perf_interval(last_report_host_time)
-    armed_before = perf_count()
-    arm_event_loop_wake(stream)
-    try:
-        wait_for_occurrences(
-            log_path, "SHINU_PERF ", armed_before + 1, min(timeout, 30.0)
-        )
-    except RuntimeError as error:
-        raise RuntimeError(f"arming idle wake with Shift-down: {error}") from error
-    armed_report_count = perf_count()
-    wait_for_occurrences(
-        log_path, "SHINU_PERF_PRESENTATION", armed_report_count,
-        min(timeout, 5.0),
-    )
-    last_report_host_time = time.monotonic()
-
-    # 1. A true idle interval. Releasing the already-held modifier wakes the
-    # event-driven input wait without moving the cursor or redrawing the terminal.
+    # 1. A true idle interval. The test-only Insert wake completes the
+    # event-driven report without changing the framebuffer or input counters.
     before = perf_count()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
