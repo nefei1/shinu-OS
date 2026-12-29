@@ -319,7 +319,7 @@ def wait_for_perf_interval(last_report_host_time: float) -> None:
     # The desktop checks its one-second report deadline only after wait_any
     # returns. wait_any has no timer deadline, so an early input event can be
     # consumed before the report is due and leave the guest asleep indefinitely.
-    remaining = 1.05 - (time.monotonic() - last_report_host_time)
+    remaining = 1.25 - (time.monotonic() - last_report_host_time)
     if remaining > 0:
         time.sleep(remaining)
 
@@ -711,14 +711,19 @@ def run_desktop_perf_suite(
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
         if perf_count() < before_count + 1:
-            remaining = 1.05 - (time.monotonic() - last_report_host_time)
+            remaining = 1.25 - (time.monotonic() - last_report_host_time)
             if remaining > 0:
                 time.sleep(remaining)
             if perf_count() < before_count + 1 and label == "01-idle":
                 # Only the idle sample needs a synthetic wake. Every other
                 # workload must produce its own report from real activity.
                 wake_event_loop(stream)
-        wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
+        try:
+            wait_for_occurrences(
+                log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0)
+            )
+        except RuntimeError as error:
+            raise RuntimeError(f"{label}: {error}") from error
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
         new_report_chunks = report_chunks[before_count:]
@@ -881,9 +886,12 @@ def run_desktop_perf_suite(
             warmup_x = max(0, idle_wake_x - 1)
         move_pointer_to(warmup_x, idle_wake_y)
         move_pointer_to(idle_wake_x, idle_wake_y)
-    wait_for_occurrences(
-        log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
-    )
+    try:
+        wait_for_occurrences(
+            log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
+        )
+    except RuntimeError as error:
+        raise RuntimeError(f"performance warmup: {error}") from error
     warmup_report_count = perf_count()
     wait_for_occurrences(
         log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
@@ -898,9 +906,12 @@ def run_desktop_perf_suite(
     wait_for_perf_interval(last_report_host_time)
     armed_before = perf_count()
     arm_event_loop_wake(stream)
-    wait_for_occurrences(
-        log_path, "SHINU_PERF ", armed_before + 1, min(timeout, 30.0)
-    )
+    try:
+        wait_for_occurrences(
+            log_path, "SHINU_PERF ", armed_before + 1, min(timeout, 30.0)
+        )
+    except RuntimeError as error:
+        raise RuntimeError(f"arming idle wake with Shift-down: {error}") from error
     armed_report_count = perf_count()
     wait_for_occurrences(
         log_path, "SHINU_PERF_PRESENTATION", armed_report_count,
