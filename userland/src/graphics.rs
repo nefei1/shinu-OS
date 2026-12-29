@@ -6,6 +6,8 @@ pub struct Canvas {
     height: usize,
     pixels: Vec<u32>,
     damage: Option<(usize, usize, usize, usize)>,
+    damage_regions: [(usize, usize, usize, usize); crate::display_abi::MAX_DAMAGE_RECTS],
+    damage_count: usize,
     clip: Option<(usize, usize, usize, usize)>,
 }
 
@@ -27,6 +29,8 @@ impl Canvas {
             height,
             pixels,
             damage: None,
+            damage_regions: [(0, 0, 0, 0); crate::display_abi::MAX_DAMAGE_RECTS],
+            damage_count: 0,
             clip: None,
         })
     }
@@ -49,6 +53,7 @@ impl Canvas {
 
     pub(crate) fn clear_damage(&mut self) {
         self.damage = None;
+        self.damage_count = 0;
     }
 
     pub(crate) fn pixel(&self, x: usize, y: usize) -> Option<u32> {
@@ -99,6 +104,35 @@ impl Canvas {
             Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
             None => (left, top, right, bottom),
         });
+
+        let mut merged = (left, top, right, bottom);
+        let mut index = 0;
+        while index < self.damage_count {
+            let existing = self.damage_regions[index];
+            let union = (
+                existing.0.min(merged.0),
+                existing.1.min(merged.1),
+                existing.2.max(merged.2),
+                existing.3.max(merged.3),
+            );
+            let area = |rect: (usize, usize, usize, usize)| {
+                (rect.2 - rect.0).saturating_mul(rect.3 - rect.1)
+            };
+            if area(union) <= area(existing).saturating_add(area(merged)) {
+                merged = union;
+                self.damage_count -= 1;
+                self.damage_regions[index] = self.damage_regions[self.damage_count];
+            } else {
+                index += 1;
+            }
+        }
+        if self.damage_count == crate::display_abi::MAX_DAMAGE_RECTS {
+            self.damage_regions[0] = (0, 0, self.width, self.height);
+            self.damage_count = 1;
+        } else {
+            self.damage_regions[self.damage_count] = merged;
+            self.damage_count += 1;
+        }
     }
 
     pub fn clear(&mut self, color: u32) {
@@ -388,36 +422,49 @@ impl Surface {
         &mut self.canvas
     }
 
-    /// Returns the exact byte count represented by the pending damage bounding
-    /// rectangle submitted by the next synchronous present call.
+    /// Returns the bytes covered by the disjoint regions in the next present.
     pub fn pending_damage_bytes(&self) -> u64 {
-        self.canvas
-            .damage
-            .map(|(left, top, right, bottom)| {
+        self.canvas.damage_regions[..self.canvas.damage_count]
+            .iter()
+            .map(|&(left, top, right, bottom)| {
                 right
                     .saturating_sub(left)
                     .saturating_mul(bottom.saturating_sub(top))
                     .saturating_mul(core::mem::size_of::<u32>()) as u64
             })
-            .unwrap_or(0)
+            .fold(0u64, u64::saturating_add)
     }
 
     pub fn present(&mut self) -> Result<(), i64> {
         let Some(handle) = self.handle else {
             return Err(-9);
         };
-        let Some(damage) = self.canvas.damage else {
+        if self.canvas.damage_count == 0 {
             return Ok(());
-        };
+        }
+        let mut damages = [
+            crate::display_abi::SurfaceDamageRect::default();
+            crate::display_abi::MAX_DAMAGE_RECTS
+        ];
+        for (index, &(left, top, right, bottom)) in self.canvas.damage_regions
+            [..self.canvas.damage_count]
+            .iter()
+            .enumerate()
+        {
+            let (Ok(x), Ok(y), Ok(width), Ok(height)) = (
+                u32::try_from(left),
+                u32::try_from(top),
+                u32::try_from(right - left),
+                u32::try_from(bottom - top),
+            ) else {
+                return Err(-22);
+            };
+            damages[index] = crate::display_abi::SurfaceDamageRect { x, y, width, height };
+        }
         let result = crate::display_surface_present(
             handle,
             &self.canvas.pixels,
-            (
-                damage.0 as u32,
-                damage.1 as u32,
-                (damage.2 - damage.0) as u32,
-                (damage.3 - damage.1) as u32,
-            ),
+            &damages[..self.canvas.damage_count],
         );
         if result < 0 {
             Err(result)

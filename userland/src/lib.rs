@@ -160,26 +160,28 @@ pub fn display_surface_create(width: u32, height: u32, x: i32, y: i32) -> Result
     if result < 0 { Err(result) } else if result == 0 { Err(-5) } else { Ok(result as u64) }
 }
 
-/// Commits only the declared damage rectangle; the kernel copies the data before returning.
+/// Commits a bounded set of damage rectangles atomically at one frame boundary.
 pub fn display_surface_present(
     handle: u64,
     pixels: &[u32],
-    damage: (u32, u32, u32, u32),
+    damages: &[display_abi::SurfaceDamageRect],
 ) -> i64 {
+    if damages.is_empty() || damages.len() > display_abi::MAX_DAMAGE_RECTS {
+        return -22;
+    }
     let Some(byte_length) = pixels.len().checked_mul(core::mem::size_of::<u32>()) else {
         return -22;
     };
-    let request = display_abi::SurfacePresentRequest {
+    let mut request = display_abi::SurfacePresentRequest {
         version: display_abi::DISPLAY_ABI_VERSION,
         size: core::mem::size_of::<display_abi::SurfacePresentRequest>() as u32,
         handle,
         buffer_ptr: pixels.as_ptr() as u64,
         buffer_length: byte_length as u64,
-        damage_x: damage.0,
-        damage_y: damage.1,
-        damage_width: damage.2,
-        damage_height: damage.3,
+        damage_count: damages.len() as u32,
+        ..display_abi::SurfacePresentRequest::default()
     };
+    request.damages[..damages.len()].copy_from_slice(damages);
     syscall4(46, &request as *const _ as u64, 0, 0, 0)
 }
 

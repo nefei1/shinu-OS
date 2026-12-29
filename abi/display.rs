@@ -1,6 +1,7 @@
 //! Stable, fixed-width userland display ABI shared by the kernel and applications.
 
-pub const DISPLAY_ABI_VERSION: u32 = 1;
+pub const DISPLAY_ABI_VERSION: u32 = 2;
+pub const MAX_DAMAGE_RECTS: usize = 16;
 pub const DISPLAY_PIXEL_FORMAT_XRGB8888: u32 = 1;
 
 pub const MAX_SURFACE_BYTES: u32 = 256 * 1024 * 1024;
@@ -26,16 +27,24 @@ pub struct DisplayInfo {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(C)]
+pub struct SurfaceDamageRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
 pub struct SurfacePresentRequest {
     pub version: u32,
     pub size: u32,
     pub handle: u64,
     pub buffer_ptr: u64,
     pub buffer_length: u64,
-    pub damage_x: u32,
-    pub damage_y: u32,
-    pub damage_width: u32,
-    pub damage_height: u32,
+    pub damage_count: u32,
+    pub reserved: u32,
+    pub damages: [SurfaceDamageRect; MAX_DAMAGE_RECTS],
 }
 
 #[cfg(test)]
@@ -45,7 +54,8 @@ mod tests {
     #[test]
     fn abi_layout_is_fixed() {
         assert_eq!(core::mem::size_of::<DisplayInfo>(), 40);
-        assert_eq!(core::mem::size_of::<SurfacePresentRequest>(), 48);
+        assert_eq!(core::mem::size_of::<SurfaceDamageRect>(), 16);
+        assert_eq!(core::mem::size_of::<SurfacePresentRequest>(), 296);
         assert_eq!(core::mem::align_of::<SurfacePresentRequest>(), 8);
         assert_eq!(core::mem::offset_of!(DisplayInfo, width), 8);
         assert_eq!(
@@ -54,11 +64,9 @@ mod tests {
         );
         assert_eq!(core::mem::offset_of!(SurfacePresentRequest, handle), 8);
         assert_eq!(core::mem::offset_of!(SurfacePresentRequest, buffer_ptr), 16);
-        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damage_x), 32);
-        assert_eq!(
-            core::mem::offset_of!(SurfacePresentRequest, damage_height),
-            44
-        );
+        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damage_count), 32);
+        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damages), 40);
+        assert_eq!(core::mem::offset_of!(SurfaceDamageRect, width), 8);
     }
 
     #[test]
