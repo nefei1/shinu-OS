@@ -1958,7 +1958,7 @@ fn run() -> i64 {
             write_perf_line(&line);
 
             let mut line = PerfLine::new();
-            line.push(b"SHINU_PERF_INPUT_LATENCY samples=");
+            line.push(b"SHINU_PERF_INPUT_LATENCY input_to_present_samples=");
             line.push_u64(input_samples);
             line.push(b" p50_bucket_us=");
             line.push_u64(input_p50_bucket_us);
