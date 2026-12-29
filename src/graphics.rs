@@ -609,17 +609,27 @@ impl Scanout {
         for row in damage.top..damage.bottom {
             let source_start = row * surface.width + damage.left;
             let destination_start = row * self.stride + damage.left;
+            let source = &surface.pixels[source_start..source_start + row_width];
 
-            for column in 0..row_width {
-                let pixel = surface.pixels[source_start + column];
-                // The framebuffer range, stride, and all offsets were checked
-                // when FramebufferInfo was captured. This is the only module
-                // that performs volatile writes to the physical scanout.
+            // Keep each physical framebuffer access volatile, but unroll the
+            // common four-pixel group to amortize loop-control instructions.
+            // The final loop preserves exact behavior for odd row widths.
+            let destination = unsafe { self.address.add(destination_start) };
+            let mut column = 0usize;
+            while column + 4 <= row_width {
                 unsafe {
-                    self.address
-                        .add(destination_start + column)
-                        .write_volatile(pixel);
+                    destination.add(column).write_volatile(source[column]);
+                    destination.add(column + 1).write_volatile(source[column + 1]);
+                    destination.add(column + 2).write_volatile(source[column + 2]);
+                    destination.add(column + 3).write_volatile(source[column + 3]);
                 }
+                column += 4;
+            }
+            while column < row_width {
+                unsafe {
+                    destination.add(column).write_volatile(source[column]);
+                }
+                column += 1;
             }
         }
     }
