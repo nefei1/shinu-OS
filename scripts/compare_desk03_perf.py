@@ -68,8 +68,8 @@ def main() -> int:
         f"- Framebuffer restoration checks: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
         "",
-        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Desktop active time baseline/current |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Effective present MB/s current | Desktop active time baseline/current |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     percentile_notes = []
@@ -82,6 +82,9 @@ def main() -> int:
         c_ppf = ratio(c["present_calls"], c["frames"])
         b_damage = ratio(b["damage_pixels"], b["frames"])
         c_damage = ratio(c["damage_pixels"], c["frames"])
+        effective_present_mbps = ratio(
+            c["average_present_bytes"], c["average_present_us"]
+        )
         current_percentiles = current_workloads[name]["latest_percentiles"]
         lines.append(
             f"| {name} | {b_fps:.2f} | {c_fps:.2f} | {delta_percent(c_fps, b_fps)} | "
@@ -89,6 +92,7 @@ def main() -> int:
             f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
             f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
             f"{c['average_present_bytes']:.1f} | "
+            f"{effective_present_mbps:.1f} | "
             f"{b.get('active_time_percent', 0.0):.1f}% / {c.get('active_time_percent', 0.0):.1f}% |"
         )
         if current_percentiles:
@@ -122,6 +126,7 @@ def main() -> int:
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
         "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
         "- `Present bytes/call` is available only in the current high-resolution instrumentation and measures the sum of submitted damage-region bytes before the kernel copy/scanout path.",
+        "- Effective present MB/s is submitted damage bytes divided by synchronous present time; it is an end-to-end throughput indicator, not a standalone scanout bandwidth measurement.",
         "- Screenshots and raw SHINU_PERF samples are stored beside these reports in the CI artifact.",
         "",
     ])
