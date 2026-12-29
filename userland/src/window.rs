@@ -83,6 +83,10 @@ fn decoration_damage(outer: WindowRect, damage: WindowRect) -> (bool, bool) {
     (titlebar_damaged, frame_damaged)
 }
 
+fn contains_rect(outer: WindowRect, inner: WindowRect) -> bool {
+    intersect_rect(outer, inner) == Some(inner)
+}
+
 fn union_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     if left.width == 0 || left.height == 0 {
         return Some(right);
@@ -875,10 +879,22 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
+        let occlusion_floor = self
+            .slots
+            .iter()
+            .filter(|slot| slot.active && slot.visible)
+            .filter_map(|slot| {
+                let bounds = slot.rect.outer_rect()?;
+                contains_rect(bounds, clipped).then_some(slot.z_order)
+            })
+            .max();
+
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
         output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
-        output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
+        if occlusion_floor.is_none() {
+            output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
+        }
 
         let mut drawn = [false; window_abi::MAX_WINDOWS_PER_SESSION];
         for _ in 0..self.window_count() {
@@ -896,6 +912,9 @@ impl WindowManager {
             };
             drawn[index] = true;
             let slot = &self.slots[index];
+            if occlusion_floor.is_some_and(|floor| slot.z_order < floor) {
+                continue;
+            }
             let Some(outer_rect) = slot.rect.outer_rect() else {
                 continue;
             };
@@ -1132,6 +1151,15 @@ mod tests {
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
         assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
+    }
+
+    #[test]
+    fn damage_containment_requires_the_complete_region_to_be_opaque() {
+        let cover = rect(20, 20, 100, 100);
+        assert!(contains_rect(cover, rect(30, 30, 10, 10)));
+        assert!(contains_rect(cover, cover));
+        assert!(!contains_rect(cover, rect(10, 30, 10, 10)));
+        assert!(!contains_rect(cover, rect(30, 30, 100, 100)));
     }
 
     #[test]
