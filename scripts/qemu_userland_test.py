@@ -420,7 +420,14 @@ def kernel_package_version() -> str:
         return tomllib.load(source)["package"]["version"]
 
 
-def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
+def run_desktop_perf_suite(
+    stream,
+    log_path: Path,
+    timeout: float,
+    guest_commit: str | None = None,
+    baseline_artifact_run: int | None = None,
+    baseline_artifact_id: int | None = None,
+) -> None:
     """Run the bounded eight-workload compositor sample on the 4-vCPU guest."""
     log_text = log_path.read_text(errors="replace")
     pointer_x_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", log_text)
@@ -430,7 +437,8 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
     pointer_x = int(pointer_x_match.group(1))
     pointer_y = int(pointer_y_match.group(1))
 
-    initial_screen = log_path.with_name("desk03-perf-initial.ppm")
+    artifact_prefix = f"{log_path.stem}-desk03-perf"
+    initial_screen = log_path.with_name(f"{artifact_prefix}-initial.ppm")
     screen_width, screen_height = capture_screen(stream, initial_screen)
     demo_width, demo_height = 360, 200
     title_height = 22
@@ -494,6 +502,20 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
         new_base_indices = base_indices[before_count:]
         if not new_base_indices:
             raise RuntimeError(f"no SHINU_PERF sample was captured for {label}")
+        legacy_metrics = "render_ms=" in all_lines[new_base_indices[-1]]
+        if not legacy_metrics:
+            complete_report_count = perf_count()
+            wait_for_occurrences(
+                log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
+                min(timeout, 5.0),
+            )
+            current_log = log_path.read_text(errors="replace")
+            all_lines = current_log.splitlines()
+            base_indices = [
+                index for index, line in enumerate(all_lines)
+                if line.startswith("SHINU_PERF ")
+            ]
+            new_base_indices = base_indices[before_count:]
         new_lines = [
             line for line in all_lines[new_base_indices[0]:]
             if line.startswith("SHINU_PERF")
@@ -514,48 +536,93 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
                 key: value
                 for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", line)
             })
-        if int(latest.get("clock_resolution_us", "999999")) > 1_000:
+        clock_resolution_us = int(latest.get(
+            "clock_resolution_us", "1000" if legacy_metrics else "999999"
+        ))
+        if not legacy_metrics and clock_resolution_us > 1_000:
             raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
         if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
             raise RuntimeError(f"display presentation failed during {label}: {parsed}")
-        aggregate = {}
-        for key in ("frames", "render_calls", "no_damage", "present_calls",
-                    "present_errors", "damage_regions", "damage_pixels",
-                    "present_bytes", "ipc", "input", "wait_us", "active_us",
-                    "loops", "input_to_present_samples"):
-            aggregate[key] = sum(int(item.get(key, "0")) for item in parsed)
-        screenshot = log_path.with_name(f"desk03-perf-{label}.ppm")
+
+        def total(key: str, legacy_key: str | None = None, multiplier: int = 1) -> int:
+            value = sum(int(item.get(key, "0")) for item in parsed)
+            if value == 0 and legacy_key is not None:
+                value = sum(int(item.get(legacy_key, "0")) for item in parsed) * multiplier
+            return value
+
+        aggregate = {
+            "frames": total("frames"),
+            "render_calls": total("render_calls"),
+            "no_damage": total("no_damage"),
+            "present_calls": total("present_calls"),
+            "present_errors": total("present_errors"),
+            "damage_regions": total("regions"),
+            "damage_pixels": total("pixels", "damage_pixels"),
+            "present_bytes": total("present_bytes"),
+            "ipc": total("ipc"),
+            "input": total("input"),
+            "wait_us": total("wait_us", "wait_ms", 1_000),
+            "active_us": total("active_us", "active_ms", 1_000),
+            "loops": total("loops"),
+            "input_to_present_samples": total("input_to_present_samples"),
+            "render_us": total("render_us", "render_ms", 1_000),
+            "compose_us": total("compose_us", "compose_ms", 1_000),
+            "present_us": total("present_us", "present_ms", 1_000),
+            "damage_us": total("damage_us"),
+        }
+        elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
+        aggregate["effective_fps"] = (
+            round(aggregate["frames"] * 1_000_000 / elapsed_us, 3)
+            if elapsed_us else 0.0
+        )
+        aggregate["active_cpu_percent"] = (
+            round(aggregate["active_us"] * 100 / elapsed_us, 2)
+            if elapsed_us else 0.0
+        )
+        aggregate["average_render_us"] = (
+            round(aggregate["render_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_present_us"] = (
+            round(aggregate["present_us"] / aggregate["present_calls"], 2)
+            if aggregate["present_calls"] else 0.0
+        )
+        aggregate["average_present_bytes"] = (
+            round(aggregate["present_bytes"] / aggregate["present_calls"], 2)
+            if aggregate["present_calls"] else 0.0
+        )
+        screenshot = log_path.with_name(f"{artifact_prefix}-{label}.ppm")
         capture_screen(stream, screenshot)
         samples.append({
             "workload": label,
             "screenshot": screenshot.name,
+            "instrumentation_version": "legacy-ms" if legacy_metrics else "high-resolution",
+            "clock_resolution_us": clock_resolution_us,
+            "presentation_scope": (
+                "legacy synchronous present counters" if legacy_metrics
+                else latest.get("scope", "sync_syscall_kernel_copy_output")
+            ),
+            "scanout_completion": "not_separately_observable",
             "samples": new_lines,
             "aggregate": aggregate,
-            "guest_interval_seconds": round(
-                (aggregate["wait_us"] + aggregate["active_us"]) / 1_000_000, 3
-            ),
+            "guest_interval_seconds": round(elapsed_us / 1_000_000, 3),
             "latest_percentiles": {
                 key: value for key, value in latest.items()
                 if "p50_" in key or "p95_" in key
             },
         })
 
-    # 1. A true idle interval. Park the cursor on the background, allow the
-    # event-driven loop to block, then click without moving it. The resulting
-    # render must take the no-damage fast path and perform no presentation.
-    before_initial_cursor = perf_count()
-    move_pointer_to(8, 8)
-    wait_for_occurrences(
-        log_path, "SHINU_PERF ", before_initial_cursor + 1, min(timeout, 30.0)
-    )
+    # 1. A true idle interval. A Shift key transition wakes the event-driven
+    # loop without changing the scene; the report must show no render/present.
     before = perf_count()
     time.sleep(1.2)
-    button("left", True)
-    button("left", False)
+    press_key(stream, "shift")
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
-    if idle["frames"] or idle["present_calls"] or idle["no_damage"] < 1:
-        raise RuntimeError(f"idle desktop did not skip composition/presentation: {idle}")
+    if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
+        raise RuntimeError(f"idle desktop performed visual work: {idle}")
+    # Do not let the no-present Shift input contaminate the next input latency.
+    time.sleep(1.1)
 
     # 2. Small-area terminal updates.
     before = perf_count()
@@ -667,11 +734,21 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
         ["qemu-system-x86_64", "--version"], text=True
     ).splitlines()[0]
     repository = Path(__file__).resolve().parents[1]
-    commit = subprocess.check_output(
+    harness_commit = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=repository, text=True
     ).strip()
     result = {
-        "commit": commit,
+        "commit": guest_commit or harness_commit,
+        "harness_commit": harness_commit,
+        "baseline_artifact": (
+            {
+                "run_id": baseline_artifact_run,
+                "artifact_id": baseline_artifact_id,
+                "sha256": "fbe611f599c485b707cf81ea60cf5ce5a2d24e5635620d7039aefba0b9aa97d2",
+            }
+            if baseline_artifact_run is not None and baseline_artifact_id is not None
+            else None
+        ),
         "qemu_version": qemu_version,
         "qemu_configuration": {
             "machine": "q35",
@@ -715,7 +792,7 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
         "resolution": {"width": screen_width, "height": screen_height},
         "workloads": samples,
     }
-    result_path = log_path.with_name("desk03-perf-results.json")
+    result_path = log_path.with_name(f"{artifact_prefix}-results.json")
     result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(f"DESK-03-PERF results: {result_path}")
 
@@ -730,6 +807,9 @@ def main() -> int:
     parser.add_argument("--no-framebuffer", action="store_true")
     parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and focused SMP, cross-CPU input, process-cancellation, and VirtIO checks")
     parser.add_argument("--desktop-perf", action="store_true", help="run the eight-workload desktop compositor performance suite (requires four CPUs)")
+    parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
+    parser.add_argument("--baseline-artifact-run", type=int)
+    parser.add_argument("--baseline-artifact-id", type=int)
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -881,7 +961,10 @@ def main() -> int:
             if args.desktop_perf:
                 if args.cpus != 4:
                     raise RuntimeError("--desktop-perf requires --cpus 4")
-                run_desktop_perf_suite(stream, args.log, args.timeout)
+                run_desktop_perf_suite(
+                    stream, args.log, args.timeout, args.guest_commit,
+                    args.baseline_artifact_run, args.baseline_artifact_id,
+                )
             return 0
 
         # Let the shell park in TTY input wait before injecting the first key.
