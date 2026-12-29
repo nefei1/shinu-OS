@@ -1573,7 +1573,10 @@ fn run() -> i64 {
                                     {
                                         resize_drag = Some((id, rect.x, rect.y));
                                         #[cfg(feature = "qemu-self-test")]
-                                        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_DRAG_STARTED\n");
+                                        let _ = write_all(
+                                            STDERR,
+                                            b"SHINU_DESK03_WINDOW_DRAG_STARTED\n",
+                                        );
                                         drag = None;
                                         pointer_capture = None;
                                     } else if event.pointer_y < title_bottom {
@@ -1583,7 +1586,10 @@ fn run() -> i64 {
                                             rect.y.saturating_sub(event.pointer_y),
                                         ));
                                         #[cfg(feature = "qemu-self-test")]
-                                        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_DRAG_STARTED\n");
+                                        let _ = write_all(
+                                            STDERR,
+                                            b"SHINU_DESK03_WINDOW_DRAG_STARTED\n",
+                                        );
                                         resize_drag = None;
                                         pointer_capture = None;
                                     } else {
