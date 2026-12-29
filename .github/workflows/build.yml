@@ -4705,9 +4705,16 @@ jobs:
           if [ "$variant" = "modern-4cpu" ]; then
             test_args+=(--desktop-perf)
           fi
+          cpu_args=()
+          if [ "$variant" = "modern-4cpu" ]; then
+            # The generic qemu64 model hides invariant TSC; DESK-03-PERF
+            # requires a sub-millisecond monotonic source for valid timings.
+            cpu_args=(-cpu qemu64,+invtsc)
+          fi
 
           qemu-system-x86_64 \
             -machine q35 \
+            "${cpu_args[@]}" \
             -smp "$cpus" \
             "${video_args[@]}" \
             -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
@@ -4808,6 +4815,7 @@ jobs:
             }
             qemu-system-x86_64 \
               -machine q35 \
+              -cpu qemu64,+invtsc \
               -smp "$cpus" \
               -drive "id=blockdisk,file=$baseline_disk,if=none,format=raw" \
               -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
