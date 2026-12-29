@@ -371,6 +371,9 @@ def type_text(stream, text: str) -> None:
         if shifted_key is not None:
             press_keys(stream, ["shift", shifted_key], hold_seconds=0.2)
             continue
+        if character.isalpha() and character.isupper():
+            press_keys(stream, ["shift", character.lower()], hold_seconds=hold_seconds)
+            continue
         key = mapping.get(character, character)
         press_key(stream, key, hold_seconds=hold_seconds)
 
