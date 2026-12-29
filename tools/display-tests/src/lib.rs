@@ -229,6 +229,50 @@ mod graphics {
             }
         }
 
+        pub(crate) fn write_xrgb_region(
+            &mut self,
+            x: usize,
+            y: usize,
+            pixels: &[u32],
+            source_width: usize,
+            source_x: usize,
+            source_y: usize,
+            width: usize,
+            height: usize,
+        ) {
+            if width == 0 || height == 0 || source_width == 0 {
+                return;
+            }
+            let Some(source_right) = source_x.checked_add(width) else {
+                return;
+            };
+            let Some(source_bottom) = source_y.checked_add(height) else {
+                return;
+            };
+            let Some(destination_right) = x.checked_add(width) else {
+                return;
+            };
+            let Some(destination_bottom) = y.checked_add(height) else {
+                return;
+            };
+            let Some(source_end) = source_bottom.checked_mul(source_width) else {
+                return;
+            };
+            if source_right > source_width
+                || source_end > pixels.len()
+                || destination_right > self.width
+                || destination_bottom > self.height
+            {
+                return;
+            }
+            for row in 0..height {
+                let source_start = (source_y + row) * source_width + source_x;
+                let destination_start = (y + row) * self.width + x;
+                self.pixels[destination_start..destination_start + width]
+                    .copy_from_slice(&pixels[source_start..source_start + width]);
+            }
+        }
+
         pub(crate) fn present(&mut self) {
             unsafe {
                 core::ptr::copy_nonoverlapping(
