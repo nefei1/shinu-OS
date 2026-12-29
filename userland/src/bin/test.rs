@@ -3727,48 +3727,68 @@ fn display_self_test() -> i64 {
             return error;
         }
     };
-    if info.width < 200 || info.height < 180
+    if info.width < 200
+        || info.height < 180
         || info.pixel_format != 1
-        || info.version != 1 {
+        || info.version != shinu_userland::display_abi::DISPLAY_ABI_VERSION
+    {
         let _ = write_all(STDERR, b"SHINU_DISPLAY_INFO_INVALID\n");
         return 260;
     }
     let mut info_buffer = info;
     if raw_syscall(44, &mut info_buffer as *mut _ as u64, 39) != -22
-        || raw_syscall(44, &mut info_buffer as *mut _ as u64, 41) != -22 {
+        || raw_syscall(44, &mut info_buffer as *mut _ as u64, 41) != -22
+    {
         return 277;
     }
-    #[repr(C)]
-    struct MalformedPresentRequest {
-        version: u32,
-        size: u32,
+    fn make_present_request(
         handle: u64,
         buffer_ptr: u64,
         buffer_length: u64,
-        damage_x: u32,
-        damage_y: u32,
-        damage_width: u32,
-        damage_height: u32,
+        damage: shinu_userland::display_abi::SurfaceDamageRect,
+    ) -> shinu_userland::display_abi::SurfacePresentRequest {
+        let mut damages = [
+            shinu_userland::display_abi::SurfaceDamageRect::default();
+            shinu_userland::display_abi::MAX_DAMAGE_RECTS
+        ];
+        damages[0] = damage;
+        shinu_userland::display_abi::SurfacePresentRequest {
+            version: shinu_userland::display_abi::DISPLAY_ABI_VERSION,
+            size: core::mem::size_of::<shinu_userland::display_abi::SurfacePresentRequest>() as u32,
+            handle,
+            buffer_ptr,
+            buffer_length,
+            damage_count: 1,
+            damages,
+            ..shinu_userland::display_abi::SurfacePresentRequest::default()
+        }
     }
     let client_pixels = [0u32; 4];
-    let malformed_version = MalformedPresentRequest {
-        version: 2,
-        size: 48,
-        handle: 1,
-        buffer_ptr: client_pixels.as_ptr() as u64,
-        buffer_length: 16,
-        damage_x: 0,
-        damage_y: 0,
-        damage_width: 1,
-        damage_height: 1,
+    let unit_damage = shinu_userland::display_abi::SurfaceDamageRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    let valid_request = make_present_request(1, client_pixels.as_ptr() as u64, 16, unit_damage);
+    let malformed_version = shinu_userland::display_abi::SurfacePresentRequest {
+        version: 1,
+        ..valid_request
     };
     if raw_syscall4(46, &malformed_version as *const _ as u64, 0, 0, 0) != -22 {
         return 278;
     }
-    let malformed_size = MalformedPresentRequest { size: 47, version: 1, ..malformed_version };
-    let oversized_size = MalformedPresentRequest { size: 49, ..malformed_size };
+    let malformed_size = shinu_userland::display_abi::SurfacePresentRequest {
+        size: (core::mem::size_of::<shinu_userland::display_abi::SurfacePresentRequest>() - 1) as u32,
+        ..valid_request
+    };
+    let oversized_size = shinu_userland::display_abi::SurfacePresentRequest {
+        size: (core::mem::size_of::<shinu_userland::display_abi::SurfacePresentRequest>() + 1) as u32,
+        ..valid_request
+    };
     if raw_syscall4(46, &malformed_size as *const _ as u64, 0, 0, 0) != -22
-        || raw_syscall4(46, &oversized_size as *const _ as u64, 0, 0, 0) != -22 {
+        || raw_syscall4(46, &oversized_size as *const _ as u64, 0, 0, 0) != -22
+    {
         return 279;
     }
     if !matches!(shinu_userland::display_surface_create(0, 1, 0, 0), Err(-22))
@@ -3820,37 +3840,37 @@ fn display_self_test() -> i64 {
         Ok(handle) => handle, Err(error) => return error,
     };
     let committed_pixels = [0x0000_00FFu32; 4];
-    let valid_initial_commit = MalformedPresentRequest {
-        version: 1,
-        size: 48,
-        handle: foreign_handle,
-        buffer_ptr: committed_pixels.as_ptr() as u64,
-        buffer_length: 16,
-        damage_x: 0,
-        damage_y: 0,
-        damage_width: 2,
-        damage_height: 2,
-    };
+    let valid_initial_commit = make_present_request(
+        foreign_handle,
+        committed_pixels.as_ptr() as u64,
+        16,
+        shinu_userland::display_abi::SurfaceDamageRect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+        },
+    );
     if raw_syscall4(46, &valid_initial_commit as *const _ as u64, 0, 0, 0) != 0 {
         return 300;
     }
-    let invalid_damage = MalformedPresentRequest {
-        version: 1,
-        size: 48,
-        handle: foreign_handle,
-        buffer_ptr: client_pixels.as_ptr() as u64,
-        buffer_length: 16,
-        damage_x: 0,
-        damage_y: 0,
-        damage_width: 0,
-        damage_height: 1,
-    };
+    let invalid_damage = make_present_request(
+        foreign_handle,
+        client_pixels.as_ptr() as u64,
+        16,
+        shinu_userland::display_abi::SurfaceDamageRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 1,
+        },
+    );
     if raw_syscall4(46, &invalid_damage as *const _ as u64, 0, 0, 0) != -22 {
         return 281;
     }
-    let inaccessible_buffer = MalformedPresentRequest {
+    let inaccessible_buffer = shinu_userland::display_abi::SurfacePresentRequest {
         buffer_ptr: 0x0000_7FFF_FFFF_F000,
-        damage_width: 1,
+        damages: [unit_damage; shinu_userland::display_abi::MAX_DAMAGE_RECTS],
         ..invalid_damage
     };
     if raw_syscall4(46, &inaccessible_buffer as *const _ as u64, 0, 0, 0) != -14 {
@@ -3867,11 +3887,17 @@ fn display_self_test() -> i64 {
         Ok(page) => page,
         Err(error) => return error,
     };
-    let crossing_page = MalformedPresentRequest {
-        buffer_ptr: page.as_ptr() as u64 + 4090,
-        damage_width: 1,
-        ..valid_initial_commit
-    };
+    let crossing_page = make_present_request(
+        foreign_handle,
+        page.as_ptr() as u64 + 4090,
+        16,
+        shinu_userland::display_abi::SurfaceDamageRect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 2,
+        },
+    );
     let crossing_result = raw_syscall4(46, &crossing_page as *const _ as u64, 0, 0, 0);
     if shinu_userland::vm_unmap(page, 4096).is_err() || crossing_result != -14 {
         return 302;
