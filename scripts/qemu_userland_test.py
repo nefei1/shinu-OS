@@ -695,6 +695,7 @@ def run_desktop_perf_suite(
     initial_demo_left, initial_demo_top = demo_left, demo_top
     movement_underlay = log_path.with_name(f"{artifact_prefix}-movement-underlay.ppm")
     press_keys(stream, ["alt", "tab"])
+    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
     capture_screen(stream, movement_underlay)
     press_keys(stream, ["alt", "tab"])
     before = perf_count()
@@ -807,6 +808,7 @@ def run_desktop_perf_suite(
     move_pointer_to(8, 8)
     wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
     press_keys(stream, ["alt", "tab"])
+    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
     underlay_screen = log_path.with_name(f"{artifact_prefix}-terminal-underlay.ppm")
     capture_screen(stream, underlay_screen)
     close_points = [
