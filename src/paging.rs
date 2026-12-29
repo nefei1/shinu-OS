@@ -2158,12 +2158,9 @@ impl Drop for MappedRange {
     }
 }
 
-
 #[cfg(test)]
 mod strided_user_range_tests {
-    use super::{
-        strided_range_end_offset, strided_range_pages_accessible, PAGE_SIZE,
-    };
+    use super::{strided_range_end_offset, strided_range_pages_accessible, PAGE_SIZE};
 
     #[test]
     fn strided_range_end_is_bounded_to_each_row() {
