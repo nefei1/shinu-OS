@@ -456,7 +456,9 @@ def run_desktop_perf_suite(
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
 
-    def move_pointer_to(target_x: int, target_y: int, step_delay_s: float = 0.02) -> bool:
+    def move_pointer_to(
+        target_x: int, target_y: int, step_delay_s: float = 0.02
+    ) -> bool:
         nonlocal pointer_x, pointer_y
         target_x = max(0, min(screen_width - 1, target_x))
         target_y = max(0, min(screen_height - 1, target_y))
@@ -485,7 +487,9 @@ def run_desktop_perf_suite(
         marker = "SHINU_DESK03_TERMINAL_FOCUS_OK"
         previous = log_path.read_text(errors="replace").count(marker)
         press_keys(stream, ["alt", "tab"])
-        wait_for_occurrences(log_path, marker, previous + 1, timeout)
+        wait_for_occurrences(
+            log_path, marker, previous + 1, timeout
+        )
 
     def button(name: str, down: bool) -> None:
         qmp_command(
@@ -964,7 +968,9 @@ def run_desktop_perf_suite(
     # area against the terminal-only framebuffer captured before closing it.
     pointer_moved = move_pointer_to(8, 8)
     if pointer_moved:
-        wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+        wait_for_occurrences(
+            log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0)
+        )
     # Focus changes are input-state transitions, not guaranteed scene damage.
     # Wait for the terminal's focus acknowledgement rather than requiring an
     # unrelated compositor performance report when the focus decoration is
