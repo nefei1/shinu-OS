@@ -904,7 +904,7 @@ def run_desktop_perf_suite(
         or idle["present_bytes"]
     ):
         raise RuntimeError(f"idle desktop performed damage or presentation work: {idle}")
-    # The measured modifier release is complete; leave the next interval clean.
+    # Keep a quiet gap between the idle sample and the terminal-update workload.
     time.sleep(1.1)
 
     # 2. Small-area terminal updates.
