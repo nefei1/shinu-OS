@@ -592,9 +592,7 @@ impl Graphics {
             for &damage in self.surface.damage.regions() {
                 self.scanout.present(&self.surface, damage);
             }
-            if let (Some(start), Some(end)) =
-                (started, crate::clock::performance_counter_nanos())
-            {
+            if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
                 crate::display::record_scanout_elapsed_ns(end.saturating_sub(start));
             }
             self.surface.damage.clear();

@@ -14,10 +14,9 @@ use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
-    display_perf_counters,
-    high_resolution_clock_available, ipc_receive, ipc_send, performance_counter_micros, shm_close,
-    shm_create, shm_grant, shm_map, shm_revoke, shm_unmap, uptime_millis, wait, wait_any,
-    wait_nonblocking, write_all,
+    display_perf_counters, high_resolution_clock_available, ipc_receive, ipc_send,
+    performance_counter_micros, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
+    uptime_millis, wait, wait_any, wait_nonblocking, write_all,
 };
 
 static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);

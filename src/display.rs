@@ -928,7 +928,11 @@ pub(crate) fn present(
             }
         }
         let composition_finished = crate::clock::performance_counter_nanos();
-        record_elapsed_ns(&PERF_COMPOSITION_NS, composition_started, composition_finished);
+        record_elapsed_ns(
+            &PERF_COMPOSITION_NS,
+            composition_started,
+            composition_finished,
+        );
         if output_damage_count != 0 {
             compose_regions(display, &output_damages[..output_damage_count]);
         }
