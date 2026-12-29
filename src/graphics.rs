@@ -614,9 +614,13 @@ impl Scanout {
             // Keep each physical framebuffer access volatile, but unroll the
             // common four-pixel group to amortize loop-control instructions.
             // The final loop preserves exact behavior for odd row widths.
+            // SAFETY: damage is clipped to the framebuffer dimensions, and
+            // FramebufferInfo validated the mapped range and row stride.
             let destination = unsafe { self.address.add(destination_start) };
             let mut column = 0usize;
             while column + 4 <= row_width {
+                // SAFETY: all four offsets are below row_width, which is
+                // contained in the validated destination row.
                 unsafe {
                     destination.add(column).write_volatile(source[column]);
                     destination.add(column + 1).write_volatile(source[column + 1]);
@@ -626,6 +630,7 @@ impl Scanout {
                 column += 4;
             }
             while column < row_width {
+                // SAFETY: column is below row_width in the validated row.
                 unsafe {
                     destination.add(column).write_volatile(source[column]);
                 }
