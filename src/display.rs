@@ -70,7 +70,10 @@ pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
             validation_ns: take_elapsed_ns(&PERF_VALIDATION_NS, &PERF_VALIDATION_REPORTED_NS),
             surface_copy_ns: take_elapsed_ns(&PERF_SURFACE_COPY_NS, &PERF_SURFACE_COPY_REPORTED_NS),
             composition_ns: take_elapsed_ns(&PERF_COMPOSITION_NS, &PERF_COMPOSITION_REPORTED_NS),
-            scanout_write_ns: take_elapsed_ns(&PERF_SCANOUT_WRITE_NS, &PERF_SCANOUT_WRITE_REPORTED_NS),
+            scanout_write_ns: take_elapsed_ns(
+                &PERF_SCANOUT_WRITE_NS,
+                &PERF_SCANOUT_WRITE_REPORTED_NS,
+            ),
         };
     }
     #[cfg(not(all(target_os = "none", feature = "qemu-perf-counter")))]
