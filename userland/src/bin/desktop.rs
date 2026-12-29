@@ -16,8 +16,7 @@ use shinu_userland::{
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
     high_resolution_clock_available, ipc_receive, ipc_send, performance_counter_micros, shm_close,
     shm_create, shm_grant, shm_map, shm_revoke, shm_unmap, uptime_millis, wait, wait_any,
-    wait_nonblocking,
-    write_all,
+    wait_nonblocking, write_all,
 };
 
 static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
