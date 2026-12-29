@@ -156,7 +156,7 @@ class QemuQmpWakeTests(unittest.TestCase):
             wait_for_perf_interval(9.0)
 
         sleep.assert_called_once()
-        self.assertAlmostEqual(sleep.call_args.args[0], 0.05)
+        self.assertAlmostEqual(sleep.call_args.args[0], 0.25)
 
     def test_does_not_sleep_when_perf_report_deadline_has_passed(self) -> None:
         with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
