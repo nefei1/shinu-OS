@@ -481,8 +481,9 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
 
     def record_workload(label: str, before_count: int) -> None:
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
+        complete_report_count = perf_count()
         wait_for_occurrences(
-            log_path, "SHINU_PERF_PRESENTATION", before_count + 1, min(timeout, 5.0)
+            log_path, "SHINU_PERF_PRESENTATION", complete_report_count, min(timeout, 5.0)
         )
         current_log = log_path.read_text(errors="replace")
         all_lines = current_log.splitlines()
