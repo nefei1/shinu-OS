@@ -1006,7 +1006,11 @@ impl WindowManager {
                 );
             }
             if frame_damaged {
-                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                let border_color = if slot.focused {
+                    ACTIVE_BORDER
+                } else {
+                    INACTIVE_BORDER
+                };
                 output.fill_rect(x, y, 2, height, border_color);
                 output.fill_rect(
                     x.saturating_add(width as i32).saturating_sub(2),
@@ -1015,7 +1019,13 @@ impl WindowManager {
                     height,
                     border_color,
                 );
-                output.fill_rect(x, y.saturating_add(height as i32).saturating_sub(2), width, 2, border_color);
+                output.fill_rect(
+                    x,
+                    y.saturating_add(height as i32).saturating_sub(2),
+                    width,
+                    2,
+                    border_color,
+                );
             }
         }
         output.reset_clip();
@@ -1136,7 +1146,12 @@ mod tests {
         let id = manager.create(rect(0, 0, 100, 80), b"XRGB").unwrap();
         let mut frame = alloc::vec![0xAB12_3456; 100 * 80];
         manager.present(id, 1, &frame).unwrap();
-        assert!(manager.slots[id.slot()].pixels.iter().all(|pixel| *pixel == 0x0012_3456));
+        assert!(
+            manager.slots[id.slot()]
+                .pixels
+                .iter()
+                .all(|pixel| *pixel == 0x0012_3456)
+        );
 
         frame.fill(0xCD65_4321);
         manager.present_damage(id, 2, &frame, (4, 5, 2, 2)).unwrap();

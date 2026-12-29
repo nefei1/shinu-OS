@@ -106,11 +106,7 @@ trait ScanoutBackend {
     ) {
         for row in 0..height {
             let source_start = (source_y + row) * source_width + source_x;
-            self.write_xrgb_row(
-                x,
-                y + row,
-                &pixels[source_start..source_start + width],
-            );
+            self.write_xrgb_row(x, y + row, &pixels[source_start..source_start + width]);
         }
     }
 
@@ -841,9 +837,7 @@ pub(crate) fn present(
                             );
                         }
                         let pixel_start = offset / core::mem::size_of::<u32>();
-                        normalize_xrgb_pixels(
-                            &mut entry.pixels[pixel_start..pixel_start + dw],
-                        );
+                        normalize_xrgb_pixels(&mut entry.pixels[pixel_start..pixel_start + dw]);
                     }
                 }
             }
