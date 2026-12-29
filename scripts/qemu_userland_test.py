@@ -523,14 +523,14 @@ def run_desktop_perf_suite(
         parsed = [
             {
                 key: value
-                for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\\s]+)", chunk)
+                for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", chunk)
             }
             for chunk in new_report_chunks
         ]
         latest = {
             key: value
             for key, value in re.findall(
-                r"([A-Za-z0-9_]+)=([^\\s]+)", new_report_chunks[-1]
+                r"([A-Za-z0-9_]+)=([^\s]+)", new_report_chunks[-1]
             )
         }
         clock_resolution_us = int(latest.get(
