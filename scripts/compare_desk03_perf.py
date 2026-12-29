@@ -121,7 +121,7 @@ def main() -> int:
         "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
         "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
-        "- `Present bytes/call` is available only in the current high-resolution instrumentation and measures the submitted damage rectangle bytes.",
+        "- `Present bytes/call` is available only in the current high-resolution instrumentation and measures the sum of submitted damage-region bytes before the kernel copy/scanout path.",
         "- Screenshots and raw SHINU_PERF samples are stored beside these reports in the CI artifact.",
         "",
     ])
