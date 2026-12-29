@@ -863,11 +863,15 @@ def run_desktop_perf_suite(
     capture_screen(stream, resize_screen)
     resize_points = []
     if resize_dx > 0:
-        resize_points.append((
-            "right-exposed-strip",
-            demo_left + demo_width - resize_dx // 2,
-            demo_top + title_height + demo_height // 2,
-        ))
+        exposed_x = demo_left + demo_width - resize_dx // 2
+        resize_points.extend([
+            ("right-titlebar-exposed-strip", exposed_x, demo_top + 8),
+            (
+                "right-client-exposed-strip",
+                exposed_x,
+                demo_top + title_height + demo_height // 2,
+            ),
+        ])
     if resize_dy > 0:
         resize_points.append((
             "bottom-exposed-strip",
