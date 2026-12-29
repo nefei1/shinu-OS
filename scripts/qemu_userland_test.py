@@ -574,6 +574,7 @@ def run_desktop_perf_suite(
             "present_bytes": total("present_bytes"),
             "ipc": total("ipc"),
             "input": total("input"),
+            "interval_ms": total("interval_ms"),
             "wait_us": total("wait_us", "wait_ms", 1_000),
             "active_us": total("active_us", "active_ms", 1_000),
             "loops": total("loops"),
@@ -583,13 +584,21 @@ def run_desktop_perf_suite(
             "present_us": total("present_us", "present_ms", 1_000),
             "damage_us": total("damage_us"),
         }
-        elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
+        accounted_elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
+        wall_elapsed_us = aggregate["interval_ms"] * 1_000
+        elapsed_us = wall_elapsed_us or accounted_elapsed_us
+        aggregate["accounted_elapsed_us"] = accounted_elapsed_us
+        aggregate["unaccounted_elapsed_us"] = max(0, elapsed_us - accounted_elapsed_us)
         aggregate["effective_fps"] = (
             round(aggregate["frames"] * 1_000_000 / elapsed_us, 3)
             if elapsed_us else 0.0
         )
-        aggregate["active_cpu_percent"] = (
+        aggregate["active_time_percent"] = (
             round(aggregate["active_us"] * 100 / elapsed_us, 2)
+            if elapsed_us else 0.0
+        )
+        aggregate["accounted_time_percent"] = (
+            round(accounted_elapsed_us * 100 / elapsed_us, 2)
             if elapsed_us else 0.0
         )
         aggregate["average_render_us"] = (

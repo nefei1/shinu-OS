@@ -68,8 +68,8 @@ def main() -> int:
         f"- Close/underlay visual check: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
         "",
-        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Desktop active time baseline/current |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     percentile_notes = []
@@ -88,7 +88,8 @@ def main() -> int:
             f"{b['average_render_us']:.1f} / {c['average_render_us']:.1f} | "
             f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
             f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
-            f"{c['average_present_bytes']:.1f} |"
+            f"{c['average_present_bytes']:.1f} | "
+            f"{b.get('active_time_percent', 0.0):.1f}% / {c.get('active_time_percent', 0.0):.1f}% |"
         )
         if current_percentiles:
             def bucket(value_key: str, overflow_key: str) -> str:
@@ -116,7 +117,8 @@ def main() -> int:
         "",
         "## Interpretation notes",
         "",
-        "- `FPS` is frames divided by the measured guest interval, not a VSync rate.",
+        "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), not a VSync rate; operation timings use the high-resolution per-CPU performance counter.",
+        "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
         "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
         "- `Present bytes/call` is available only in the current high-resolution instrumentation and measures the submitted damage rectangle bytes.",
