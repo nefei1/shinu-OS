@@ -3899,7 +3899,23 @@ fn display_self_test() -> i64 {
         },
     );
     let crossing_result = raw_syscall4(46, &crossing_page as *const _ as u64, 0, 0, 0);
-    if shinu_userland::vm_unmap(page, 4096).is_err() || crossing_result != -14 {
+    let crossing_full_width = make_present_request(
+        foreign_handle,
+        page.as_ptr() as u64 + 4088,
+        16,
+        shinu_userland::display_abi::SurfaceDamageRect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+        },
+    );
+    let crossing_full_width_result =
+        raw_syscall4(46, &crossing_full_width as *const _ as u64, 0, 0, 0);
+    if shinu_userland::vm_unmap(page, 4096).is_err()
+        || crossing_result != -14
+        || crossing_full_width_result != -14
+    {
         return 302;
     }
     let _ = write_all(STDOUT, b"SHINU_DISPLAY_INVALID_UPDATE_REJECTED\n");
