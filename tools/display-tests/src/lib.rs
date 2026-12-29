@@ -232,6 +232,16 @@ mod paging {
     pub(crate) fn current_user_range_accessible(_address: u64, _length: usize) -> bool {
         true
     }
+
+    pub(crate) fn current_user_strided_range_accessible(
+        _row_start: u64,
+        _row_stride: usize,
+        _row_offset: usize,
+        _row_bytes: usize,
+        _rows: usize,
+    ) -> bool {
+        true
+    }
 }
 
 #[path = "../../../src/display.rs"]
