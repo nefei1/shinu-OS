@@ -802,14 +802,32 @@ def run_desktop_perf_suite(
     press_keys(stream, ["alt", "tab"])
     record_workload("08-concurrent-client-updates", before)
 
-    # 6. Close the upper demo and compare an overlapping pixel with the
-    # terminal-only framebuffer captured immediately before raising the demo.
+    # 6. Close the upper demo and compare its titlebar, borders, and client
+    # area against the terminal-only framebuffer captured before closing it.
+    move_pointer_to(8, 8)
+    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
     press_keys(stream, ["alt", "tab"])
     underlay_screen = log_path.with_name(f"{artifact_prefix}-terminal-underlay.ppm")
     capture_screen(stream, underlay_screen)
-    sample_x = max(100, min(850, demo_left + demo_width // 2))
-    sample_y = max(100, min(520, demo_top + title_height + demo_height // 2))
-    underlay_pixel = screen_pixel(underlay_screen, sample_x, sample_y)
+    close_points = [
+        ("titlebar", demo_left + 8, demo_top + 8),
+        ("left-border", demo_left + 1, demo_top + title_height + demo_height // 2),
+        (
+            "client-center",
+            demo_left + demo_width // 2,
+            demo_top + title_height + demo_height // 2,
+        ),
+        (
+            "right-border",
+            demo_left + demo_width - 1,
+            demo_top + title_height + demo_height // 2,
+        ),
+        (
+            "client-lower-right",
+            demo_left + demo_width - 8,
+            demo_top + title_height + demo_height - 8,
+        ),
+    ]
     press_keys(stream, ["alt", "tab"])
     before = perf_count()
     before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
@@ -817,19 +835,30 @@ def run_desktop_perf_suite(
     wait_for_occurrences(log_path, "SHINU_DESK03_CLIENT_EXITED", before_exit + 1, timeout)
     closed_screen = log_path.with_name(f"{artifact_prefix}-upper-closed.ppm")
     capture_screen(stream, closed_screen)
-    restored_pixel = screen_pixel(closed_screen, sample_x, sample_y)
+    close_checks = []
+    for label, x, y in close_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        expected = screen_pixel(underlay_screen, x, y)
+        actual = screen_pixel(closed_screen, x, y)
+        close_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
     visual_check = {
         "workload": "close-and-underlay-restoration",
-        "sample": {"x": sample_x, "y": sample_y},
-        "underlay_pixel": underlay_pixel,
-        "restored_pixel": restored_pixel,
-        "passed": restored_pixel == underlay_pixel,
+        "samples": close_checks,
+        "passed": bool(close_checks) and all(item["passed"] for item in close_checks),
     }
     visual_checks.append(visual_check)
     if not visual_check["passed"] and not allow_visual_mismatch:
         raise RuntimeError(
             "closing upper client did not restore terminal underlay: "
-            f"{underlay_pixel} -> {restored_pixel} at ({sample_x}, {sample_y})"
+            f"{close_checks}"
         )
     record_workload("06-close-and-underlay-restoration", before)
 
