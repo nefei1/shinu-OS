@@ -481,6 +481,9 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
 
     def record_workload(label: str, before_count: int) -> None:
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
+        wait_for_occurrences(
+            log_path, "SHINU_PERF_PRESENTATION", before_count + 1, min(timeout, 5.0)
+        )
         current_log = log_path.read_text(errors="replace")
         all_lines = current_log.splitlines()
         base_indices = [
@@ -655,6 +658,7 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
         move_pointer_to(target_x, target_y)
     record_workload("07-rapid-pointer-and-cursor-overlap", before)
 
+    samples.sort(key=lambda item: int(item["workload"].split("-", 1)[0]))
     qemu_version = subprocess.check_output(
         ["qemu-system-x86_64", "--version"], text=True
     ).splitlines()[0]
