@@ -42,6 +42,10 @@ def main() -> int:
     names = sorted(set(base_workloads) & set(current_workloads))
     if len(names) != 8:
         raise SystemExit(f"expected 8 matching workloads, found {len(names)}")
+    baseline_visual_ok = all(item["passed"] for item in baseline.get("visual_checks", []))
+    current_visual_ok = all(item["passed"] for item in current.get("visual_checks", []))
+    if not current_visual_ok:
+        raise SystemExit("current compositor failed the close/underlay pixel restoration check")
 
     lines = [
         "# DESK-03-PERF baseline comparison",
@@ -52,6 +56,7 @@ def main() -> int:
         f"- QEMU: {current['qemu_version']}",
         f"- Configuration: q35, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
+        f"- Close/underlay visual check: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
         "",
         "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current |",
