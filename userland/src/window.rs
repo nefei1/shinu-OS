@@ -812,16 +812,24 @@ impl WindowManager {
         let y = y as usize;
         let width = width as usize;
         let height = height as usize;
-        for row in y..y + height {
-            let start = row * stride + x;
-            for (destination, source) in slot.pixels[start..start + width]
-                .iter_mut()
-                .zip(&pixels[start..start + width])
-            {
-                // Shared client memory is untrusted. Normalize XRGB8888 once
-                // when accepting the frame instead of masking on every output
-                // recomposition of the same pixels.
-                *destination = *source & 0x00FF_FFFF;
+        if x == 0 && width == stride {
+            let start = y * stride;
+            let count = height * stride;
+            let end = start + count;
+            slot.pixels[start..end].copy_from_slice(&pixels[start..end]);
+            // Shared client memory is untrusted. Normalize XRGB8888 once when
+            // accepting the frame instead of masking on every recomposition.
+            for pixel in &mut slot.pixels[start..end] {
+                *pixel &= 0x00FF_FFFF;
+            }
+        } else {
+            for row in y..y + height {
+                let start = row * stride + x;
+                let end = start + width;
+                slot.pixels[start..end].copy_from_slice(&pixels[start..end]);
+                for pixel in &mut slot.pixels[start..end] {
+                    *pixel &= 0x00FF_FFFF;
+                }
             }
         }
         slot.frame_sequence = sequence;
