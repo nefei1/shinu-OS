@@ -2209,7 +2209,7 @@ mod strided_user_range_tests {
             0x1FF0,
             24,
             0,
-            16,
+            24,
             2,
             |page| {
                 checked.push(page);
