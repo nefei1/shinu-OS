@@ -606,9 +606,13 @@ pub(crate) fn console_present() {
                 output,
                 ..
             } = display;
-            // Console mirroring and diagnostic output are not part of the
-            // userland display-service timing interval.
-            renderer.compose_regions(console, surfaces, output, &damages[..damage_count], false);
+            compose_console_regions(
+                renderer,
+                console,
+                surfaces,
+                output,
+                &damages[..damage_count],
+            );
         }
         display.console.damage.clear();
     });
@@ -658,6 +662,18 @@ fn clipped_screen_rect(
         right: right as usize,
         bottom: bottom as usize,
     })
+}
+
+fn compose_console_regions(
+    renderer: &mut dyn RenderingBackend,
+    console: &Surface,
+    surfaces: &[SurfaceEntry],
+    output: &mut dyn ScanoutBackend,
+    damages: &[Rect],
+) {
+    // Console mirroring and diagnostic output are outside the userland
+    // display-service timing interval.
+    renderer.compose_regions(console, surfaces, output, damages, false);
 }
 
 fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
@@ -1728,7 +1744,13 @@ mod tests {
         let mut output = TestScanout::new(4, 4, 0);
         let mut renderer = SoftwareRenderer;
 
-        renderer.compose(&console, &[], &mut output, damage, false);
+        compose_console_regions(
+            &mut renderer,
+            &console,
+            &[],
+            &mut output,
+            &[damage],
+        );
         assert_eq!(output.last_measure_scanout, Some(false));
 
         renderer.compose_regions(&console, &[], &mut output, &[damage], true);
