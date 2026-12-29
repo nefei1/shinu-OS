@@ -1305,6 +1305,25 @@ mod tests {
     }
 
     #[test]
+    fn software_renderer_batches_disjoint_regions_into_one_present() {
+        let mut console = Surface::new(8, 8).unwrap();
+        console.fill_rect(0, 0, 8, 8, 0x0000_0011);
+        let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+        let damages = [
+            Rect { left: 0, top: 0, right: 2, bottom: 2 },
+            Rect { left: 6, top: 6, right: 8, bottom: 8 },
+        ];
+
+        renderer.compose_regions(&console, &[], &mut output, &damages);
+
+        assert_eq!(output.pixels[0], 0x0000_0011);
+        assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
+        assert_eq!(output.pixels[3 * 8 + 3], 0x00AA_AAAA);
+        assert_eq!(output.presents, 1);
+    }
+
+    #[test]
     fn software_renderer_advertises_only_implemented_capabilities() {
         let renderer = SoftwareRenderer;
         assert_eq!(renderer.capabilities(), SOFTWARE_RENDERER_REQUIRED);

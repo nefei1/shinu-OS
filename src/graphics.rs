@@ -730,6 +730,24 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_damage_regions_present_without_copying_the_corridor() {
+        let mut scanout = [SENTINEL; 32];
+        let info = rgb_info(&mut scanout, 8, 4, 32);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 0, 1, 1, (255, 0, 0));
+        graphics.fill_rect(6, 2, 1, 1, (0, 0, 255));
+        assert_eq!(graphics.surface.damage.regions().len(), 2);
+
+        graphics.present();
+
+        assert_eq!(scanout[0], 0x00FF_0000);
+        assert_eq!(scanout[2 * 8 + 6], 0x0000_00FF);
+        assert_eq!(scanout[2 * 8 + 2], SENTINEL);
+        assert_eq!(scanout[3 * 8 + 7], SENTINEL);
+    }
+
+    #[test]
     fn row_copy_uses_surface_stride_and_marks_destination_damage() {
         let mut scanout = [SENTINEL; 9];
         let info = rgb_info(&mut scanout, 3, 3, 12);
