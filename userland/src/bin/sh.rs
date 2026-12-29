@@ -17,6 +17,12 @@ const PATH_CAPACITY: usize = 256;
 
 struct ShellBuffers {
     input: [u8; INPUT_CAPACITY],
+    // A pipe read may return several submitted terminal lines at once. Keep
+    // bytes after the first newline for the next shell prompt instead of
+    // silently consuming and dropping the remaining commands.
+    read_ahead: [u8; INPUT_CAPACITY],
+    read_ahead_start: usize,
+    read_ahead_end: usize,
     command_buffers: [[u8; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS],
     pipeline_arguments: [[*const u8; MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
     argument_counts: [usize; runtime::MAX_PIPE_COMMANDS],
@@ -29,6 +35,9 @@ impl ShellBuffers {
     const fn new() -> Self {
         Self {
             input: [0; INPUT_CAPACITY],
+            read_ahead: [0; INPUT_CAPACITY],
+            read_ahead_start: 0,
+            read_ahead_end: 0,
             command_buffers: [[0; INPUT_CAPACITY]; runtime::MAX_PIPE_COMMANDS],
             pipeline_arguments: [[core::ptr::null(); MAX_ARGUMENTS]; runtime::MAX_PIPE_COMMANDS],
             argument_counts: [0; runtime::MAX_PIPE_COMMANDS],
@@ -133,13 +142,61 @@ fn write_signed(value: i64) {
     write_signed_to(STDOUT, value);
 }
 
-fn read_line(buffer: &mut [u8; INPUT_CAPACITY]) -> Result<usize, i64> {
+fn consume_buffered_line(
+    buffer: &mut [u8; INPUT_CAPACITY],
+    length: &mut usize,
+    read_ahead: &[u8; INPUT_CAPACITY],
+    read_ahead_start: &mut usize,
+    read_ahead_end: &mut usize,
+) -> Result<Option<usize>, i64> {
+    if *read_ahead_start >= *read_ahead_end {
+        return Ok(None);
+    }
+
+    let available = &read_ahead[*read_ahead_start..*read_ahead_end];
+    let newline = available.iter().position(|byte| *byte == b'\\n');
+    let copied = newline.unwrap_or(available.len());
+    let consumed = newline.map_or(copied, |index| index + 1);
+    let Some(next_length) = length.checked_add(copied) else {
+        return Err(-7);
+    };
+    if next_length > buffer.len() {
+        return Err(-7);
+    }
+
+    buffer[*length..next_length].copy_from_slice(&available[..copied]);
+    *length = next_length;
+    *read_ahead_start += consumed;
+    if *read_ahead_start == *read_ahead_end {
+        *read_ahead_start = 0;
+        *read_ahead_end = 0;
+    }
+
+    Ok(newline.map(|_| *length))
+}
+
+fn read_line(
+    buffer: &mut [u8; INPUT_CAPACITY],
+    read_ahead: &mut [u8; INPUT_CAPACITY],
+    read_ahead_start: &mut usize,
+    read_ahead_end: &mut usize,
+) -> Result<usize, i64> {
     let mut length = 0usize;
     loop {
+        if let Some(line_length) = consume_buffered_line(
+            buffer,
+            &mut length,
+            read_ahead,
+            read_ahead_start,
+            read_ahead_end,
+        )? {
+            return Ok(line_length);
+        }
         if length == buffer.len() {
             return Err(-7);
         }
-        let result = runtime::read(STDIN, &mut buffer[length..]);
+
+        let result = runtime::read(STDIN, read_ahead);
         if result < 0 {
             return Err(result);
         }
@@ -147,16 +204,52 @@ fn read_line(buffer: &mut [u8; INPUT_CAPACITY]) -> Result<usize, i64> {
             return Ok(0);
         }
         let count = result as usize;
-        if count > buffer.len() - length {
+        if count > read_ahead.len() {
             return Err(-5);
         }
-        if let Some(newline) = buffer[length..length + count]
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            return Ok(length + newline);
-        }
-        length += count;
+        *read_ahead_start = 0;
+        *read_ahead_end = count;
+    }
+}
+
+#[cfg(test)]
+mod shell_input_tests {
+    use super::*;
+
+    #[test]
+    fn read_ahead_preserves_multiple_submitted_lines() {
+        let mut line = [0u8; INPUT_CAPACITY];
+        let mut pending = [0u8; INPUT_CAPACITY];
+        let payload = b"echo desk03_paste_one\\necho desk03_paste_two\\n";
+        pending[..payload.len()].copy_from_slice(payload);
+        let mut start = 0;
+        let mut end = payload.len();
+
+        let first = consume_buffered_line(&mut line, &mut 0, &pending, &mut start, &mut end);
+        assert!(first.is_ok());
+        let mut first_length = 0;
+        let first = consume_buffered_line(
+            &mut line,
+            &mut first_length,
+            &pending,
+            &mut start,
+            &mut end,
+        );
+        assert_eq!(first, Ok(Some(b"echo desk03_paste_one".len())));
+        assert_eq!(&line[..first_length], b"echo desk03_paste_one");
+
+        let mut second_length = 0;
+        let second = consume_buffered_line(
+            &mut line,
+            &mut second_length,
+            &pending,
+            &mut start,
+            &mut end,
+        );
+        assert_eq!(second, Ok(Some(b"echo desk03_paste_two".len())));
+        assert_eq!(&line[..second_length], b"echo desk03_paste_two");
+        assert_eq!(start, 0);
+        assert_eq!(end, 0);
     }
 }
 
@@ -1637,6 +1730,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
     let mut last_status = 0i64;
     let buffers = unsafe { &mut *SHELL_BUFFERS.0.get() };
     let input = &mut buffers.input;
+    let read_ahead = &mut buffers.read_ahead;
+    let read_ahead_start = &mut buffers.read_ahead_start;
+    let read_ahead_end = &mut buffers.read_ahead_end;
     let command_buffers = &mut buffers.command_buffers;
     let pipeline_arguments = &mut buffers.pipeline_arguments;
     let argument_counts = &mut buffers.argument_counts;
@@ -1644,7 +1740,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
     loop {
         let _ = runtime::write_all(STDOUT, b"shinu$ ");
-        let length = match read_line(input) {
+        let length = match read_line(input, read_ahead, read_ahead_start, read_ahead_end) {
             Ok(length) => length,
             Err(error) if error == -4 => {
                 let signal = runtime::take_signal();
