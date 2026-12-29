@@ -622,9 +622,15 @@ impl Scanout {
                 // contained in the validated destination row.
                 unsafe {
                     destination.add(column).write_volatile(source[column]);
-                    destination.add(column + 1).write_volatile(source[column + 1]);
-                    destination.add(column + 2).write_volatile(source[column + 2]);
-                    destination.add(column + 3).write_volatile(source[column + 3]);
+                    destination
+                        .add(column + 1)
+                        .write_volatile(source[column + 1]);
+                    destination
+                        .add(column + 2)
+                        .write_volatile(source[column + 2]);
+                    destination
+                        .add(column + 3)
+                        .write_volatile(source[column + 3]);
                 }
                 column += 4;
             }
