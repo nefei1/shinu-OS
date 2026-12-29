@@ -47,3 +47,9 @@ The request preserves the existing process-owned surface handle, user-buffer lif
 - Scene composition is performed for all regions before one synchronous output commit.
 - ABI layout and version change together; kernel and bundled userland must be updated atomically.
 - Fixed region capacity may conservatively fall back to a full-surface update.
+
+## Reference adaptation
+
+- **Smithay** revision `907cdaa774f9d7d62a2767a4de98bd4c6780df12`, `src/backend/renderer/damage/mod.rs`: retained the separation between scene state and output damage, and the requirement to invalidate prior/current geometry. Its dynamic collection model was not copied.
+- **tiny-skia** revision `3f723f61b2553fef01a515086a013369c5e2661b`, `benches/src/fill.rs`, `benches/src/clip.rs`, and pixmap integration tests: informed primitive-level performance measurement and output-oriented regression tests. No rasterizer code or pixel format was adopted.
+- **Linux DRM/KMS** revision `ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7`, `Documentation/gpu/drm-kms.rst` (Atomic Mode Setting and Plane Damage Tracking) and `drivers/gpu/drm/drm_damage_helper.c`: informed whole-batch validation before commit, bounded damage clipping/fallback, and the distinction between submission and scanout completion. No KMS API or asynchronous presentation semantics were adopted.
