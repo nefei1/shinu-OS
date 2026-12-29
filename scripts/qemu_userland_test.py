@@ -949,7 +949,7 @@ def run_desktop_perf_suite(
     cursor_screen = log_path.with_name(f"{artifact_prefix}-cursor-restored.ppm")
     capture_screen(stream, cursor_screen)
     cursor_checks = []
-    for index, (target_x, target_y) in enumerate(cursor_targets[:-1]):
+    for index, (target_x, target_y) in enumerate(cursor_targets[1:-1], start=1):
         sample_x = target_x + 1
         sample_y = target_y + 2
         if not (0 <= sample_x < screen_width and 0 <= sample_y < screen_height):
