@@ -128,20 +128,16 @@ class QemuQmpWakeTests(unittest.TestCase):
         def readline(self) -> bytes:
             return next(self.responses)
 
-    def test_wakes_event_loop_with_background_button_transition(self) -> None:
+    def test_wakes_event_loop_with_balanced_shift_transition(self) -> None:
         stream = self.FakeQmpStream()
-        wake_event_loop(stream, 16, 16, 16, 16)
+        wake_event_loop(stream)
         requests = [json.loads(payload) for payload in stream.writes]
         events = [request["arguments"]["events"][0] for request in requests]
-        self.assertEqual([event["type"] for event in events], ["btn", "btn"])
-        self.assertEqual([event["data"]["button"] for event in events], ["left", "left"])
+        self.assertEqual([event["type"] for event in events], ["key", "key"])
+        self.assertEqual(
+            [event["data"]["key"]["data"] for event in events], ["shift", "shift"]
+        )
         self.assertEqual([event["data"]["down"] for event in events], [True, False])
-
-    def test_refuses_to_click_when_pointer_is_not_on_background(self) -> None:
-        stream = self.FakeQmpStream()
-        with self.assertRaisesRegex(ValueError, "empty desktop corner"):
-            wake_event_loop(stream, 640, 400, 16, 16)
-        self.assertEqual(stream.writes, [])
 
 
 class QemuQmpGreetingTests(unittest.TestCase):

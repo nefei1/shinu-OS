@@ -315,19 +315,13 @@ def send_key_event(stream, key: str, down: bool) -> None:
     )
 
 
-def wake_event_loop(
-    stream, pointer_x: int, pointer_y: int, background_x: int, background_y: int
-) -> None:
-    # Only click the known empty desktop corner. The window manager receives
-    # pointer transitions there without changing focus, selection, or the scene.
-    if (pointer_x, pointer_y) != (background_x, background_y):
-        raise ValueError("no-damage wake requires the pointer at the empty desktop corner")
-    for down in (True, False):
-        qmp_command(
-            stream,
-            "input-send-event",
-            {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]},
-        )
+def wake_event_loop(stream) -> None:
+    # A balanced modifier transition wakes the input wait without changing
+    # pointer coordinates, cursor damage, focus, or terminal text. A release
+    # alone is insufficient when the modifier is already up.
+    send_key_event(stream, "shift", True)
+    time.sleep(0.1)
+    send_key_event(stream, "shift", False)
 
 
 def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
@@ -710,9 +704,7 @@ def run_desktop_perf_suite(
             if perf_count() < before_count + 1 and label == "01-idle":
                 # Only the idle sample needs a synthetic wake. Every other
                 # workload must produce its own report from real activity.
-                wake_event_loop(
-                    stream, pointer_x, pointer_y, idle_wake_x, idle_wake_y
-                )
+                wake_event_loop(stream)
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
@@ -886,8 +878,8 @@ def run_desktop_perf_suite(
     )
     last_report_host_time = time.monotonic()
 
-    # 1. A true idle interval. A background button transition wakes the
-    # event-driven window server without changing the scene.
+    # 1. A true idle interval. A balanced Shift transition wakes the
+    # event-driven input wait without moving the cursor or damaging the scene.
     before = perf_count()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
@@ -900,7 +892,7 @@ def run_desktop_perf_suite(
         or idle["present_bytes"]
     ):
         raise RuntimeError(f"idle desktop performed damage or presentation work: {idle}")
-    # Do not let the no-present background click contaminate the next input latency.
+    # Keep the wake-only modifier transition outside the next workload interval.
     time.sleep(1.1)
 
     # 2. Small-area terminal updates.
