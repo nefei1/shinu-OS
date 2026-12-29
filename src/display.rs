@@ -87,6 +87,10 @@ trait ScanoutBackend {
             self.put_xrgb_pixel(x + offset, y, pixel);
         }
     }
+    fn write_xrgb_region(
+        &mut self, x: usize, y: usize, pixels: &[u32], source_width: usize,
+        source_x: usize, source_y: usize, width: usize, height: usize,
+    );
 
     fn present(&mut self);
     fn shutdown(&mut self) {}
@@ -117,6 +121,16 @@ impl ScanoutBackend for OutputBackend {
     fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
         match self {
             Self::Gop(output) => output.write_xrgb_row(x, y, pixels),
+        }
+    }
+    fn write_xrgb_region(
+        &mut self, x: usize, y: usize, pixels: &[u32], source_width: usize,
+        source_x: usize, source_y: usize, width: usize, height: usize,
+    ) {
+        match self {
+            Self::Gop(output) => output.write_xrgb_region(
+                x, y, pixels, source_width, source_x, source_y, width, height,
+            ),
         }
     }
     fn present(&mut self) {
@@ -259,42 +273,36 @@ impl RenderingBackend for SoftwareRenderer {
                     && visible.right >= bounds.right
                     && visible.bottom >= bounds.bottom
                 {
-                    for y in bounds.top..bounds.bottom {
-                        let local_y = (y as i64 - entry.y as i64) as usize;
-                        let local_x = (bounds.left as i64 - entry.x as i64) as usize;
-                        let source_start = local_y * entry.width + local_x;
-                        let source_end = source_start + (bounds.right - bounds.left);
-                        output.write_xrgb_row(
-                            bounds.left,
-                            y,
-                            &entry.pixels[source_start..source_end],
-                        );
-                    }
+                    let local_x = (bounds.left as i64 - entry.x as i64) as usize;
+                    let local_y = (bounds.top as i64 - entry.y as i64) as usize;
+                    output.write_xrgb_region(
+                        bounds.left, bounds.top, &entry.pixels, entry.width, local_x, local_y,
+                        bounds.right - bounds.left, bounds.bottom - bounds.top,
+                    );
                     continue;
                 }
             }
 
-            for y in bounds.top..bounds.bottom {
-                let console_start = y * console.width + bounds.left;
-                let console_end = console_start + (bounds.right - bounds.left);
-                output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
-                for &index in intersecting[..intersecting_count].iter() {
-                    let visible = screen_bounds[index].unwrap();
-                    if y < visible.top || y >= visible.bottom {
-                        continue;
-                    }
-                    let entry = &surfaces[index];
-                    let left = bounds.left.max(visible.left);
-                    let right = bounds.right.min(visible.right);
-                    if left >= right {
-                        continue;
-                    }
-                    let local_x = (left as i64 - entry.x as i64) as usize;
-                    let local_y = (y as i64 - entry.y as i64) as usize;
-                    let source_start = local_y * entry.width + local_x;
-                    let source_end = source_start + (right - left);
-                    output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
+            output.write_xrgb_region(
+                bounds.left, bounds.top, &console.pixels, console.width,
+                bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+            );
+            for &index in intersecting[..intersecting_count].iter() {
+                let visible = screen_bounds[index].unwrap();
+                let left = bounds.left.max(visible.left);
+                let top = bounds.top.max(visible.top);
+                let right = bounds.right.min(visible.right);
+                let bottom = bounds.bottom.min(visible.bottom);
+                if left >= right || top >= bottom {
+                    continue;
                 }
+                let entry = &surfaces[index];
+                let local_x = (left as i64 - entry.x as i64) as usize;
+                let local_y = (top as i64 - entry.y as i64) as usize;
+                output.write_xrgb_region(
+                    left, top, &entry.pixels, entry.width, local_x, local_y,
+                    right - left, bottom - top,
+                );
             }
         }
         output.present();
@@ -1209,7 +1217,7 @@ mod tests {
         width: usize,
         height: usize,
         pixels: Vec<u32>,
-        row_writes: usize,
+        region_writes: usize,
         presents: usize,
     }
 
@@ -1219,7 +1227,7 @@ mod tests {
                 width,
                 height,
                 pixels: alloc::vec![fill; width * height],
-                row_writes: 0,
+                region_writes: 0,
                 presents: 0,
             }
         }
@@ -1236,9 +1244,20 @@ mod tests {
             self.pixels[y * self.width + x] = pixel;
         }
         fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
-            self.row_writes += 1;
             let start = y * self.width + x;
             self.pixels[start..start + pixels.len()].copy_from_slice(pixels);
+        }
+        fn write_xrgb_region(
+            &mut self, x: usize, y: usize, pixels: &[u32], source_width: usize,
+            source_x: usize, source_y: usize, width: usize, height: usize,
+        ) {
+            self.region_writes += 1;
+            for row in 0..height {
+                let source_start = (source_y + row) * source_width + source_x;
+                let destination_start = (y + row) * self.width + x;
+                self.pixels[destination_start..destination_start + width]
+                    .copy_from_slice(&pixels[source_start..source_start + width]);
+            }
         }
         fn present(&mut self) {
             self.presents += 1;
@@ -1379,7 +1398,7 @@ mod tests {
             }
         }
         assert_eq!(output.pixels[0], 0x00AA_AAAA);
-        assert_eq!(output.row_writes, 4);
+        assert_eq!(output.region_writes, 1);
         assert_eq!(output.presents, 1);
     }
 

@@ -497,6 +497,62 @@ impl Graphics {
         );
     }
 
+    /// Copies an XRGB8888 rectangle and records its damage once.
+    /// Source and destination coordinates must already be clipped by the caller.
+    pub(crate) fn write_xrgb_region(
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
+    ) {
+        if width == 0 || height == 0 || source_width == 0 {
+            return;
+        }
+        let Some(source_right) = source_x.checked_add(width) else { return; };
+        let Some(source_bottom) = source_y.checked_add(height) else { return; };
+        let Some(destination_right) = x.checked_add(width) else { return; };
+        let Some(destination_bottom) = y.checked_add(height) else { return; };
+        let Some(source_end) = source_bottom.checked_mul(source_width) else { return; };
+        if source_right > source_width || source_end > pixels.len()
+            || destination_right > self.surface.width
+            || destination_bottom > self.surface.height
+        {
+            return;
+        }
+
+        let direct_rgb = self.format.red.maximum == 0xFF && self.format.red.shift == 16
+            && self.format.green.maximum == 0xFF && self.format.green.shift == 8
+            && self.format.blue.maximum == 0xFF && self.format.blue.shift == 0;
+        for row in 0..height {
+            let source_start = (source_y + row) * source_width + source_x;
+            let destination_start = (y + row) * self.surface.width + x;
+            let source = &pixels[source_start..source_start + width];
+            let destination = &mut self.surface.pixels[destination_start..destination_start + width];
+            if direct_rgb {
+                destination.copy_from_slice(source);
+                for pixel in destination {
+                    *pixel &= 0x00FF_FFFF;
+                }
+            } else {
+                for (destination, &pixel) in destination.iter_mut().zip(source) {
+                    let red = ((pixel >> 16) & 0xFF) as u8;
+                    let green = ((pixel >> 8) & 0xFF) as u8;
+                    let blue = (pixel & 0xFF) as u8;
+                    *destination = self.format.pack((red, green, blue));
+                }
+            }
+        }
+        self.surface.damage.mark(
+            Rect { left: x, top: y, right: destination_right, bottom: destination_bottom },
+            Rect { left: 0, top: 0, right: self.surface.width, bottom: self.surface.height },
+        );
+    }
+
     /// Copies rows within the off-screen surface using memmove semantics.
     pub(crate) fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
         self.surface.copy_rows(destination_y, source_y, row_count);
