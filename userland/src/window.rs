@@ -927,21 +927,17 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        let mut drawn = [false; window_abi::MAX_WINDOWS_PER_SESSION];
-        for _ in 0..self.window_count() {
-            let mut next: Option<(usize, u64)> = None;
-            for (index, slot) in self.slots.iter().enumerate() {
-                if !slot.active || !slot.visible || drawn[index] {
-                    continue;
-                }
-                if next.map_or(true, |(_, z)| slot.z_order < z) {
-                    next = Some((index, slot.z_order));
-                }
+        let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut ordered_count = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.active && slot.visible {
+                ordered[ordered_count] = (slot.z_order, index);
+                ordered_count += 1;
             }
-            let Some((index, _)) = next else {
-                break;
-            };
-            drawn[index] = true;
+        }
+        ordered[..ordered_count].sort_unstable();
+
+        for &(_, index) in &ordered[..ordered_count] {
             let slot = &self.slots[index];
             if occlusion_floor.is_some_and(|floor| slot.z_order < floor) {
                 continue;
