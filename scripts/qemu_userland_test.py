@@ -315,9 +315,18 @@ def send_key_event(stream, key: str, down: bool) -> None:
     )
 
 
+def wait_for_perf_interval(last_report_host_time: float) -> None:
+    # The desktop checks its one-second report deadline only after wait_any
+    # returns. wait_any has no timer deadline, so an early input event can be
+    # consumed before the report is due and leave the guest asleep indefinitely.
+    remaining = 1.05 - (time.monotonic() - last_report_host_time)
+    if remaining > 0:
+        time.sleep(remaining)
+
+
 def arm_event_loop_wake(stream) -> None:
     # Press Shift before the measured idle interval. The terminal redraws its
-    # input caret on key-down; allow the guest to consume it before sampling.
+    # input caret on key-down; that frame is discarded as a warmup report.
     send_key_event(stream, "shift", True)
     time.sleep(0.1)
 
@@ -882,10 +891,13 @@ def run_desktop_perf_suite(
     )
     last_report_host_time = time.monotonic()
 
-    # Arm a modifier before the idle measurement. Its key-down redraw is
-    # explicitly discarded; the measured wake is only the non-rendering key-up.
-    arm_event_loop_wake(stream)
+    # Let the report interval expire before injecting the key-down. The desktop
+    # has no timer wake: an earlier event would be consumed, then wait_any would
+    # sleep again before the one-second report deadline. Snapshot the count
+    # before injection so a fast report cannot be missed.
+    wait_for_perf_interval(last_report_host_time)
     armed_before = perf_count()
+    arm_event_loop_wake(stream)
     wait_for_occurrences(
         log_path, "SHINU_PERF ", armed_before + 1, min(timeout, 30.0)
     )
@@ -1361,7 +1373,7 @@ def run_desktop_perf_suite(
                 {"client": "terminal", "width": 800, "height": 480},
                 {"client": "demo", "width": 360, "height": 200},
             ],
-            "input_cadence": "QMP relative pointer steps with 20 ms inter-step delay; QMP keyboard events",
+            "input_cadence": "QMP relative pointer steps paced at 60 Hz (16.67 ms target); QMP keyboard events",
         },
         "resolution": {"width": screen_width, "height": screen_height},
         "visual_checks": visual_checks,
