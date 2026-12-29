@@ -1042,7 +1042,7 @@ fn handle_message(
         if rendered {
             // The test waits for this after the geometry marker. The marker is
             // emitted only after the new outer frame reached the display surface.
-            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\\n");
+            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
         }
         return rendered;
     }

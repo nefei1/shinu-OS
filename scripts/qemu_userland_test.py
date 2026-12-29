@@ -505,15 +505,11 @@ def run_desktop_perf_suite(
                 send_key_event(stream, "shift", False)
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
-        all_lines = current_log.splitlines()
-        base_indices = [
-            index for index, line in enumerate(all_lines)
-            if line.startswith("SHINU_PERF ")
-        ]
-        new_base_indices = base_indices[before_count:]
-        if not new_base_indices:
+        report_chunks = current_log.split("SHINU_PERF ")[1:]
+        new_report_chunks = report_chunks[before_count:]
+        if not new_report_chunks:
             raise RuntimeError(f"no SHINU_PERF sample was captured for {label}")
-        legacy_metrics = "render_ms=" in all_lines[new_base_indices[-1]]
+        legacy_metrics = "render_ms=" in new_report_chunks[-1]
         if not legacy_metrics:
             complete_report_count = perf_count()
             wait_for_occurrences(
@@ -521,32 +517,22 @@ def run_desktop_perf_suite(
                 min(timeout, 5.0),
             )
             current_log = log_path.read_text(errors="replace")
-            all_lines = current_log.splitlines()
-            base_indices = [
-                index for index, line in enumerate(all_lines)
-                if line.startswith("SHINU_PERF ")
-            ]
-            new_base_indices = base_indices[before_count:]
-        new_lines = [
-            line for line in all_lines[new_base_indices[0]:]
-            if line.startswith("SHINU_PERF")
-        ]
+            report_chunks = current_log.split("SHINU_PERF ")[1:]
+            new_report_chunks = report_chunks[before_count:]
+        new_lines = ["SHINU_PERF " + chunk for chunk in new_report_chunks]
         parsed = [
-            {key: value for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", line)}
-            for line in new_lines
-        ]
-        latest_lines = [all_lines[new_base_indices[-1]]]
-        for line in all_lines[new_base_indices[-1] + 1:]:
-            if line.startswith("SHINU_PERF "):
-                break
-            if line.startswith("SHINU_PERF_"):
-                latest_lines.append(line)
-        latest = {}
-        for line in latest_lines:
-            latest.update({
+            {
                 key: value
-                for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", line)
-            })
+                for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\\s]+)", chunk)
+            }
+            for chunk in new_report_chunks
+        ]
+        latest = {
+            key: value
+            for key, value in re.findall(
+                r"([A-Za-z0-9_]+)=([^\\s]+)", new_report_chunks[-1]
+            )
+        }
         clock_resolution_us = int(latest.get(
             "clock_resolution_us", "1000" if legacy_metrics else "999999"
         ))
@@ -654,8 +640,6 @@ def run_desktop_perf_suite(
     # 1. A true idle interval. A Shift key release wakes the event-driven
     # loop without changing the scene; the report must show no render/present.
     before = perf_count()
-    time.sleep(1.2)
-    send_key_event(stream, "shift", False)
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
     if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
