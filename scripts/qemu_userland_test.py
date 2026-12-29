@@ -609,6 +609,9 @@ def run_desktop_perf_suite(
         )
         current_x, current_y = start_x, start_y
         pending_ids: list[int] = []
+        drag_move_marker = "SHINU_DESK03_WINDOW_DRAG_MOVED "
+        drag_move_count = log_path.read_text(errors="replace").count(drag_move_marker)
+        first_motion_sent = False
         for end_x, end_y in waypoints:
             delta_x = end_x - current_x
             delta_y = end_y - current_y
@@ -621,11 +624,34 @@ def run_desktop_perf_suite(
                 target_y = current_y + delta_y * step // steps
                 move_pointer_to_async(target_x, target_y, pending_ids)
                 steps_sent += 1
-                # Drive at the 60 FPS target; QMP responses are drained after
-                # the path so round-trip latency does not throttle this cadence.
+                if not first_motion_sent:
+                    # QMP acceptance is not guest input acknowledgement. Wait
+                    # until the compositor applies an actual window move before
+                    # queueing the remaining path or releasing the button.
+                    qmp_wait_for_responses(stream, pending_ids)
+                    pending_ids.clear()
+                    wait_for_occurrences(
+                        log_path,
+                        drag_move_marker,
+                        drag_move_count + 1,
+                        min(timeout, 5.0),
+                    )
+                    drag_move_count += 1
+                    first_motion_sent = True
+                # Drive at the 60 FPS target; the first event is acknowledged
+                # before continuing so a fast host cannot outrun guest input.
                 time.sleep(1 / 60)
             current_x, current_y = end_x, end_y
         qmp_wait_for_responses(stream, pending_ids)
+        if first_motion_sent:
+            expected_left = demo_left + current_x - start_x
+            expected_top = demo_top + current_y - start_y
+            final_drag_marker = (
+                f"{drag_move_marker}X={expected_left} Y={expected_top}"
+            )
+            wait_for_occurrences(
+                log_path, final_drag_marker, 1, min(timeout, 5.0)
+            )
         button("left", False)
         time.sleep(0.05)
         print(
