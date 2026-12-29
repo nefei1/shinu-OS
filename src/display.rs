@@ -215,6 +215,9 @@ impl RenderingBackend for SoftwareRenderer {
             }
         }
 
+        // Reuse a bounded per-damage list so row composition visits only
+        // surfaces that actually intersect the region, not every active slot.
+        let mut intersecting = [usize::MAX; SURFACE_COUNT];
         // Compose all regions before one synchronous scanout pass.
         for &damage in damages {
             let bounds = ScreenRect {
@@ -227,20 +230,30 @@ impl RenderingBackend for SoftwareRenderer {
                 continue;
             }
 
+            let mut intersecting_count = 0usize;
+            for &index in order[..count].iter() {
+                let Some(visible) = screen_bounds[index] else {
+                    continue;
+                };
+                if visible.left < bounds.right
+                    && visible.right > bounds.left
+                    && visible.top < bounds.bottom
+                    && visible.bottom > bounds.top
+                {
+                    intersecting[intersecting_count] = index;
+                    intersecting_count += 1;
+                }
+            }
+
             // The desktop compositor commonly submits a full-output opaque
             // surface. If the topmost surface intersecting this damage fully
             // covers it, lower surfaces and the console are completely hidden.
             // Copy that surface directly instead of first writing the console
             // and then overwriting it with the same opaque pixels.
-            let topmost_intersecting = order[..count].iter().rev().find_map(|&index| {
-                let visible = screen_bounds[index]?;
-                (visible.left < bounds.right
-                    && visible.right > bounds.left
-                    && visible.top < bounds.bottom
-                    && visible.bottom > bounds.top)
-                    .then_some((&surfaces[index], visible))
-            });
-            if let Some((entry, visible)) = topmost_intersecting {
+            if intersecting_count != 0 {
+                let topmost_index = intersecting[intersecting_count - 1];
+                let entry = &surfaces[topmost_index];
+                let visible = screen_bounds[topmost_index].unwrap();
                 if visible.left <= bounds.left
                     && visible.top <= bounds.top
                     && visible.right >= bounds.right
@@ -265,10 +278,8 @@ impl RenderingBackend for SoftwareRenderer {
                 let console_start = y * console.width + bounds.left;
                 let console_end = console_start + (bounds.right - bounds.left);
                 output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
-                for &index in order[..count].iter() {
-                    let Some(visible) = screen_bounds[index] else {
-                        continue;
-                    };
+                for &index in intersecting[..intersecting_count].iter() {
+                    let visible = screen_bounds[index].unwrap();
                     if y < visible.top || y >= visible.bottom {
                         continue;
                     }
