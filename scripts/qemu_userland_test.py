@@ -778,12 +778,20 @@ def run_desktop_perf_suite(
     demo_left, demo_top = long_left, long_top
     record_workload("04-long-distance-movement", before)
 
-    # 5. Resize the client while its content is changing.
-    before = perf_count()
+    # 5. Resize with changing content, then shrink and verify the newly
+    # exposed right/bottom strips match the scene underneath the window.
+    resize_underlay = log_path.with_name(f"{artifact_prefix}-resize-underlay.ppm")
+    press_keys(stream, ["alt", "tab"])
+    wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
+    capture_screen(stream, resize_underlay)
+    press_keys(stream, ["alt", "tab"])
     resize_start_x = min(screen_width - 4, demo_left + demo_width - 10)
     resize_start_y = min(screen_height - 4, demo_top + title_height + demo_height - 10)
     resize_end_x = min(screen_width - 4, resize_start_x + 48)
     resize_end_y = min(screen_height - 4, resize_start_y + 32)
+    resize_dx = resize_end_x - resize_start_x
+    resize_dy = resize_end_y - resize_start_y
+    before = perf_count()
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
     drag(resize_start_x, resize_start_y, resize_end_x, resize_end_y)
     wait_for_occurrences(
@@ -791,6 +799,61 @@ def run_desktop_perf_suite(
     )
     press_key(stream, "a")
     record_workload("05-resize-changing-content", before)
+
+    before_shrink = perf_count()
+    before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
+    drag(
+        resize_end_x,
+        resize_end_y,
+        resize_end_x - resize_dx,
+        resize_end_y - resize_dy,
+    )
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
+    )
+    record_workload("09-resize-exposed-region-restoration", before_shrink)
+    resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
+    capture_screen(stream, resize_screen)
+    resize_points = []
+    if resize_dx > 0:
+        resize_points.append((
+            "right-exposed-strip",
+            demo_left + demo_width + resize_dx // 2,
+            demo_top + title_height + demo_height // 2,
+        ))
+    if resize_dy > 0:
+        resize_points.append((
+            "bottom-exposed-strip",
+            demo_left + demo_width // 2,
+            demo_top + title_height + demo_height + resize_dy // 2,
+        ))
+    resize_checks = []
+    for label, x, y in resize_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        expected = screen_pixel(resize_underlay, x, y)
+        actual = screen_pixel(resize_screen, x, y)
+        resize_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    resize_passed = bool(resize_checks) and all(
+        item["passed"] for item in resize_checks
+    )
+    visual_checks.append({
+        "workload": "resize-exposed-region-restoration",
+        "samples": resize_checks,
+        "passed": resize_passed,
+    })
+    if not resize_passed and not allow_visual_mismatch:
+        raise RuntimeError(
+            "resizing did not restore newly exposed regions: "
+            f"{resize_checks}"
+        )
 
     # 8. Interleave updates from both clients while both remain alive.
     before = perf_count()
