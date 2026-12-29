@@ -613,6 +613,7 @@ def run_desktop_perf_suite(
             "kernel_surface_copy_us": total("surface_copy_us"),
             "kernel_composition_us": total("composition_us"),
             "kernel_scanout_write_us": total("scanout_write_us"),
+            "kernel_perf_available": kernel_perf_available,
         }
         accounted_elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
         wall_elapsed_us = aggregate["interval_ms"] * 1_000
@@ -648,7 +649,15 @@ def run_desktop_perf_suite(
         samples.append({
             "workload": label,
             "screenshot": screenshot.name,
-            "instrumentation_version": "legacy-ms" if legacy_metrics else "high-resolution",
+            "instrumentation_version": (
+                "legacy-ms"
+                if legacy_metrics
+                else (
+                    "high-resolution-kernel-split"
+                    if kernel_perf_available
+                    else "high-resolution"
+                )
+            ),
             "clock_resolution_us": clock_resolution_us,
             "presentation_scope": (
                 "legacy synchronous present counters" if legacy_metrics
