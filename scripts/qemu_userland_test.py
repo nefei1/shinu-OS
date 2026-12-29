@@ -1880,7 +1880,12 @@ def main() -> int:
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_CANCEL_OK",), interactive_timeout)
 
         # Re-open the same two-line clipboard payload and explicitly approve it.
-        # Both commands must execute in order and return to the shell prompt.
+        # A fresh clipboard transfer is required because the first preview's
+        # cancellation consumes the pending review object.
+        press_key(stream, "esc")
+        type_text(stream, "echo desk03_clipboard_ok")
+        press_key(stream, "ret")
+        wait_for_log(args.log, ("SHINU_DESK03_CLIPBOARD_SOURCE_READY",), interactive_timeout)
         press_keys(stream, ["ctrl", "shift", "m"])
         wait_for_log(args.log, ("SHINU_DESK03_MULTILINE_PREVIEW_OK",), interactive_timeout)
         press_keys(stream, ["ctrl", "ret"])
