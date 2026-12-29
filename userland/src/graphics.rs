@@ -469,7 +469,7 @@ impl Surface {
         if result < 0 {
             Err(result)
         } else {
-            self.canvas.damage = None;
+            self.canvas.clear_damage();
             Ok(())
         }
     }
@@ -818,6 +818,42 @@ mod tests {
         russian.draw_text(0, 0, "Привет", 0x00FF_FFFF);
         assert!(russian.pixels.iter().any(|pixel| *pixel != 0));
         assert_eq!(russian.damage, Some((0, 0, 35, 7)));
+    }
+
+    #[test]
+    fn disjoint_damage_regions_remain_separate() {
+        let mut canvas = Canvas::new(128, 96, 128 * 96 * 4).unwrap();
+        canvas.fill_rect(2, 3, 5, 6, 0x11);
+        canvas.fill_rect(100, 70, 7, 8, 0x22);
+
+        assert_eq!(canvas.damage_count, 2);
+        assert_eq!(canvas.damage_regions[0], (2, 3, 7, 9));
+        assert_eq!(canvas.damage_regions[1], (100, 70, 107, 78));
+    }
+
+    #[test]
+    fn overlapping_damage_regions_merge_to_their_union() {
+        let mut canvas = Canvas::new(64, 64, 64 * 64 * 4).unwrap();
+        canvas.fill_rect(4, 5, 12, 10, 0x11);
+        canvas.fill_rect(10, 9, 12, 10, 0x22);
+
+        assert_eq!(canvas.damage_count, 1);
+        assert_eq!(canvas.damage_regions[0], (4, 5, 22, 19));
+    }
+
+    #[test]
+    fn damage_region_overflow_falls_back_to_full_canvas_and_can_be_cleared() {
+        let mut canvas = Canvas::new(128, 128, 128 * 128 * 4).unwrap();
+        for index in 0..=crate::display_abi::MAX_DAMAGE_RECTS {
+            let offset = index * 7;
+            canvas.fill_rect(offset as i32, offset as i32, 2, 2, 0x11);
+        }
+
+        assert_eq!(canvas.damage_count, 1);
+        assert_eq!(canvas.damage_regions[0], (0, 0, 128, 128));
+        canvas.clear_damage();
+        assert_eq!(canvas.damage, None);
+        assert_eq!(canvas.damage_count, 0);
     }
 
     #[test]
