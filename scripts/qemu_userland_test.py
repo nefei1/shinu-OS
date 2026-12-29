@@ -544,6 +544,10 @@ def run_desktop_perf_suite(
                 log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
                 min(timeout, 5.0),
             )
+            wait_for_occurrences(
+                log_path, "SHINU_PERF_KERNEL", complete_report_count,
+                min(timeout, 5.0),
+            )
             current_log = log_path.read_text(errors="replace")
             report_chunks = current_log.split("SHINU_PERF ")[1:]
             new_report_chunks = report_chunks[before_count:]
