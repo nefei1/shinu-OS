@@ -514,14 +514,22 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
             },
         })
 
-    # 1. A true idle desktop: the event loop wakes only on its one-second
-    # reporting timeout and must not compose or present anything.
+    # 1. A true idle interval. Park the cursor on the background, allow the
+    # event-driven loop to block, then click without moving it. The resulting
+    # render must take the no-damage fast path and perform no presentation.
+    before_initial_cursor = perf_count()
+    move_pointer_to(8, 8)
+    wait_for_occurrences(
+        log_path, "SHINU_PERF ", before_initial_cursor + 1, min(timeout, 30.0)
+    )
     before = perf_count()
     time.sleep(1.2)
+    button("left", True)
+    button("left", False)
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
-    if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
-        raise RuntimeError(f"idle desktop performed visual work: {idle}")
+    if idle["frames"] or idle["present_calls"] or idle["no_damage"] < 1:
+        raise RuntimeError(f"idle desktop did not skip composition/presentation: {idle}")
 
     # 2. Small-area terminal updates.
     before = perf_count()
