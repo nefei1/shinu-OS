@@ -38,8 +38,22 @@ static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
 
 const PERF_HISTOGRAM_LIMITS_US: [u64; 16] = [
-    50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 33_000, 66_000, 100_000,
-    250_000, 500_000, 1_000_000, u64::MAX,
+    50,
+    100,
+    250,
+    500,
+    1_000,
+    2_000,
+    4_000,
+    8_000,
+    16_000,
+    33_000,
+    66_000,
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    u64::MAX,
 ];
 
 struct PerfHistogram {
@@ -611,15 +625,10 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         // frames (old window position updated, new position still stale) and
         // caused multiple scanout writes for one desktop frame.
         if tile_has_damage {
-            if let Some((left, top, right, bottom)) = tile.surface.canvas().damage_rect() {
-                let submitted_pixels = right
-                    .saturating_sub(left)
-                    .saturating_mul(bottom.saturating_sub(top)) as u64;
-                PERF_PRESENT_BYTES.fetch_add(
-                    submitted_pixels.saturating_mul(core::mem::size_of::<u32>() as u64),
-                    Ordering::Relaxed,
-                );
-            }
+            PERF_PRESENT_BYTES.fetch_add(
+                tile.surface.pending_damage_bytes(),
+                Ordering::Relaxed,
+            );
             let present_started = uptime_micros();
             let present_result = tile.surface.present();
             let present_elapsed = uptime_micros().saturating_sub(present_started);
@@ -1893,14 +1902,18 @@ fn run() -> i64 {
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
             line.push_u64(present_bytes);
-            line.push(b" frame_p50_us=");
-            line.push_u64(frame_p50_us);
-            line.push(b" frame_p95_us=");
-            line.push_u64(frame_p95_us);
-            line.push(b" input_p50_us=");
-            line.push_u64(input_p50_us);
-            line.push(b" input_p95_us=");
-            line.push_u64(input_p95_us);
+            line.push(b" frame_samples=");
+            line.push_u64(frame_samples);
+            line.push(b" frame_p50_bucket_us=");
+            line.push_u64(frame_p50_bucket_us);
+            line.push(b" frame_p95_bucket_us=");
+            line.push_u64(frame_p95_bucket_us);
+            line.push(b" input_to_present_samples=");
+            line.push_u64(input_samples);
+            line.push(b" input_to_present_p50_bucket_us=");
+            line.push_u64(input_p50_bucket_us);
+            line.push(b" input_to_present_p95_bucket_us=");
+            line.push_u64(input_p95_bucket_us);
             line.push(b" ipc=");
             line.push_u64(ipc_messages);
             line.push(b" input=");
