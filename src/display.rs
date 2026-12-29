@@ -483,7 +483,7 @@ impl RenderingBackend for RendererBackendKind {
         match self {
             Self::Software(renderer) => {
                 renderer.compose(console, surfaces, output, damage, measure_scanout)
-            },
+            }
         }
     }
     fn compose_regions(
