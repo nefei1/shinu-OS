@@ -131,7 +131,7 @@ struct PerfLine {
 impl PerfLine {
     fn new() -> Self {
         Self {
-            bytes: [0; 384],
+            bytes: [0; 256],
             len: 0,
         }
     }
