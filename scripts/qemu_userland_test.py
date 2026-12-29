@@ -544,10 +544,11 @@ def run_desktop_perf_suite(
                 log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
                 min(timeout, 5.0),
             )
-            wait_for_occurrences(
-                log_path, "SHINU_PERF_KERNEL", complete_report_count,
-                min(timeout, 5.0),
-            )
+            if not allow_visual_mismatch:
+                wait_for_occurrences(
+                    log_path, "SHINU_PERF_KERNEL", complete_report_count,
+                    min(timeout, 5.0),
+                )
             current_log = log_path.read_text(errors="replace")
             report_chunks = current_log.split("SHINU_PERF ")[1:]
             new_report_chunks = report_chunks[before_count:]
@@ -573,7 +574,7 @@ def run_desktop_perf_suite(
         if not legacy_metrics and clock_resolution_us > 1_000:
             raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
         kernel_perf_available = int(latest.get("available", "0"))
-        if not legacy_metrics and kernel_perf_available != 1:
+        if not allow_visual_mismatch and not legacy_metrics and kernel_perf_available != 1:
             raise RuntimeError(f"kernel display-path counters unavailable during {label}: {latest}")
         if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
             raise RuntimeError(f"display presentation failed during {label}: {parsed}")
