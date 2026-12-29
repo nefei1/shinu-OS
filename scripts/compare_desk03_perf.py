@@ -68,7 +68,7 @@ def main() -> int:
         f"- Framebuffer restoration checks: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
         "",
-        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Effective present MB/s current | Kernel validation/copy/compose/scanout µs/call current | Desktop active time baseline/current |",
+        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Effective present MB/s current | Kernel validation/copy/compose/scanout µs/interval current | Desktop active time baseline/current |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
@@ -86,7 +86,7 @@ def main() -> int:
             c["average_present_bytes"], c["average_present_us"]
         )
         kernel_present = " / ".join(
-            fmt(ratio(c[key], c["present_calls"]), 1)
+            fmt(c[key], 1)
             for key in (
                 "kernel_validation_us",
                 "kernel_surface_copy_us",
