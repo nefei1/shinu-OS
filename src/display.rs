@@ -66,6 +66,7 @@ impl SurfaceEntry {
     }
 }
 
+#[derive(Clone, Copy)]
 struct ScreenRect {
     left: usize,
     top: usize,
@@ -196,6 +197,23 @@ impl RenderingBackend for SoftwareRenderer {
             order[insert] = index;
             count += 1;
         }
+        // Surface geometry is stable for the duration of this synchronous
+        // composition. Clip it once rather than repeating signed-coordinate
+        // arithmetic for every damaged row and region.
+        let mut screen_bounds = [None; SURFACE_COUNT];
+        for (index, entry) in surfaces.iter().enumerate() {
+            if entry.active {
+                screen_bounds[index] = clipped_screen_rect(
+                    entry.x,
+                    entry.y,
+                    entry.width,
+                    entry.height,
+                    (0, 0, entry.width, entry.height),
+                    output.width(),
+                    output.height(),
+                );
+            }
+        }
 
         // Compose all regions before one synchronous scanout pass.
         for &damage in damages {
@@ -215,21 +233,12 @@ impl RenderingBackend for SoftwareRenderer {
             // Copy that surface directly instead of first writing the console
             // and then overwriting it with the same opaque pixels.
             let topmost_intersecting = order[..count].iter().rev().find_map(|&index| {
-                let entry = &surfaces[index];
-                let visible = clipped_screen_rect(
-                    entry.x,
-                    entry.y,
-                    entry.width,
-                    entry.height,
-                    (0, 0, entry.width, entry.height),
-                    output.width(),
-                    output.height(),
-                )?;
+                let visible = screen_bounds[index]?;
                 (visible.left < bounds.right
                     && visible.right > bounds.left
                     && visible.top < bounds.bottom
                     && visible.bottom > bounds.top)
-                    .then_some((entry, visible))
+                    .then_some((&surfaces[index], visible))
             });
             if let Some((entry, visible)) = topmost_intersecting {
                 if visible.left <= bounds.left
@@ -257,22 +266,21 @@ impl RenderingBackend for SoftwareRenderer {
                 let console_end = console_start + (bounds.right - bounds.left);
                 output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
                 for &index in order[..count].iter() {
-                    let entry = &surfaces[index];
-                    let local_y = y as i64 - entry.y as i64;
-                    if local_y < 0 || local_y >= entry.height as i64 {
+                    let Some(visible) = screen_bounds[index] else {
+                        continue;
+                    };
+                    if y < visible.top || y >= visible.bottom {
                         continue;
                     }
-                    let entry_left = (entry.x as i64).max(0) as usize;
-                    let entry_right = (entry.x as i64 + entry.width as i64)
-                        .clamp(0, output.width() as i64)
-                        as usize;
-                    let left = bounds.left.max(entry_left);
-                    let right = bounds.right.min(entry_right);
+                    let entry = &surfaces[index];
+                    let left = bounds.left.max(visible.left);
+                    let right = bounds.right.min(visible.right);
                     if left >= right {
                         continue;
                     }
                     let local_x = (left as i64 - entry.x as i64) as usize;
-                    let source_start = local_y as usize * entry.width + local_x;
+                    let local_y = (y as i64 - entry.y as i64) as usize;
+                    let source_start = local_y * entry.width + local_x;
                     let source_end = source_start + (right - left);
                     output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
                 }
