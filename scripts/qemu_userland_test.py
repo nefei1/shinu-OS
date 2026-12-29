@@ -332,6 +332,45 @@ def wake_event_loop(stream) -> None:
     send_key_event(stream, "insert", False)
 
 
+def wait_for_perf_report(
+    log_path: Path,
+    expected_count: int,
+    context: str,
+    last_report_host_time: float,
+    stream,
+    timeout: float,
+) -> float:
+    def perf_count() -> int:
+        try:
+            return log_path.read_text(errors="replace").count("SHINU_PERF ")
+        except FileNotFoundError:
+            return 0
+
+    if perf_count() >= expected_count:
+        return time.monotonic()
+
+    wait_for_perf_interval(last_report_host_time)
+    if perf_count() >= expected_count:
+        return time.monotonic()
+
+    deadline = time.monotonic() + min(timeout, 30.0)
+    while perf_count() < expected_count:
+        wake_event_loop(stream)
+        poll_deadline = min(deadline, time.monotonic() + 0.25)
+        while perf_count() < expected_count and time.monotonic() < poll_deadline:
+            time.sleep(0.05)
+        if perf_count() >= expected_count:
+            return time.monotonic()
+        if time.monotonic() >= deadline:
+            last = log_path.read_text(errors="replace") if log_path.exists() else ""
+            raise RuntimeError(
+                f"{context}: serial log contained {perf_count()} occurrences "
+                f"of 'SHINU_PERF ', expected {expected_count}; "
+                f"last output:\\n{last[-1000:]}"
+            )
+    return time.monotonic()
+
+
 def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
     # QMP acknowledging input-send-event only confirms that QEMU accepted the
     # event; it does not mean the guest has serviced the PS/2 IRQ. Keep the key
@@ -532,24 +571,9 @@ def run_desktop_perf_suite(
 
     def wait_for_perf_report(expected_count: int, context: str) -> None:
         nonlocal last_report_host_time
-        if perf_count() >= expected_count:
-            return
-        wait_for_perf_interval(last_report_host_time)
-        deadline = time.monotonic() + min(timeout, 30.0)
-        while perf_count() < expected_count:
-            wake_event_loop(stream)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError(
-                    f"{context}: serial log contained {perf_count()} occurrences "
-                    f"of 'SHINU_PERF ', expected {expected_count}"
-                )
-            try:
-                wait_for_occurrences(
-                    log_path, "SHINU_PERF ", expected_count, min(0.25, remaining)
-                )
-            except RuntimeError:
-                pass
+        last_report_host_time = wait_for_perf_report(
+            log_path, expected_count, context, last_report_host_time, stream, timeout
+        )
 
     def move_pointer_to(
         target_x: int, target_y: int, step_delay_s: float = 0.02
