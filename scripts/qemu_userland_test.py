@@ -872,11 +872,11 @@ def run_desktop_perf_suite(
         })
         last_report_host_time = time.monotonic()
 
-    # Put the pointer on an empty desktop corner. A button transition there
-    # wakes the window server but cannot activate a window or change the scene.
-    idle_wake_x = min(16, screen_width - 1)
-    idle_wake_y = min(16, screen_height - 1)
-    move_pointer_to(idle_wake_x, idle_wake_y)
+    # Keep the pointer in an empty desktop corner for deterministic
+    # background/cursor checks; no window can receive events at this position.
+    empty_corner_x = min(16, screen_width - 1)
+    empty_corner_y = min(16, screen_height - 1)
+    move_pointer_to(empty_corner_x, empty_corner_y)
     capture_screen(stream, initial_screen)
 
     # Discard startup composition and obtain a clean report boundary. The
@@ -1355,7 +1355,7 @@ def run_desktop_perf_suite(
                 {"client": "terminal", "width": 800, "height": 480},
                 {"client": "demo", "width": 360, "height": 200},
             ],
-            "input_cadence": "QMP relative pointer steps paced at 60 Hz (16.67 ms target); QMP keyboard events",
+            "input_cadence": "window drag: 60 Hz target (16.67 ms); pointer traversal: 50 Hz target (20 ms); keyboard events via QMP; Insert report wake excluded",
         },
         "resolution": {"width": screen_width, "height": screen_height},
         "visual_checks": visual_checks,
