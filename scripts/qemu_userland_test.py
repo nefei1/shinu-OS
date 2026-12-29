@@ -778,8 +778,8 @@ def run_desktop_perf_suite(
     demo_left, demo_top = long_left, long_top
     record_workload("04-long-distance-movement", before)
 
-    # 5. Resize with changing content, then shrink and verify the newly
-    # exposed right/bottom strips match the scene underneath the window.
+    # 5. Shrink the window while its content changes, then verify the
+    # newly exposed right/bottom strips match the scene underneath it.
     resize_underlay = log_path.with_name(f"{artifact_prefix}-resize-underlay.ppm")
     press_keys(stream, ["alt", "tab"])
     wait_for_occurrences(log_path, "SHINU_PERF ", perf_count() + 1, min(timeout, 5.0))
@@ -787,10 +787,10 @@ def run_desktop_perf_suite(
     press_keys(stream, ["alt", "tab"])
     resize_start_x = min(screen_width - 4, demo_left + demo_width - 10)
     resize_start_y = min(screen_height - 4, demo_top + title_height + demo_height - 10)
-    resize_end_x = min(screen_width - 4, resize_start_x + 48)
-    resize_end_y = min(screen_height - 4, resize_start_y + 32)
-    resize_dx = resize_end_x - resize_start_x
-    resize_dy = resize_end_y - resize_start_y
+    resize_end_x = max(demo_left + 96, resize_start_x - 48)
+    resize_end_y = max(demo_top + title_height + 64, resize_start_y - 32)
+    resize_dx = resize_start_x - resize_end_x
+    resize_dy = resize_start_y - resize_end_y
     before = perf_count()
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
     drag(resize_start_x, resize_start_y, resize_end_x, resize_end_y)
@@ -800,32 +800,20 @@ def run_desktop_perf_suite(
     press_key(stream, "a")
     record_workload("05-resize-changing-content", before)
 
-    before_shrink = perf_count()
-    before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
-    drag(
-        resize_end_x,
-        resize_end_y,
-        resize_end_x - resize_dx,
-        resize_end_y - resize_dy,
-    )
-    wait_for_occurrences(
-        log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
-    )
-    record_workload("09-resize-exposed-region-restoration", before_shrink)
     resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
     capture_screen(stream, resize_screen)
     resize_points = []
     if resize_dx > 0:
         resize_points.append((
             "right-exposed-strip",
-            demo_left + demo_width + resize_dx // 2,
+            demo_left + demo_width - resize_dx // 2,
             demo_top + title_height + demo_height // 2,
         ))
     if resize_dy > 0:
         resize_points.append((
             "bottom-exposed-strip",
             demo_left + demo_width // 2,
-            demo_top + title_height + demo_height + resize_dy // 2,
+            demo_top + title_height + demo_height - resize_dy // 2,
         ))
     resize_checks = []
     for label, x, y in resize_points:
@@ -854,6 +842,16 @@ def run_desktop_perf_suite(
             "resizing did not restore newly exposed regions: "
             f"{resize_checks}"
         )
+
+    # Restore the original size so the following workloads use the same
+    # window geometry as the movement and close checks.
+    before_expand = perf_count()
+    before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
+    drag(resize_end_x, resize_end_y, resize_start_x, resize_start_y)
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
+    )
+    record_workload("09-resize-restore-original-size", before_expand)
 
     # 8. Interleave updates from both clients while both remain alive.
     before = perf_count()
