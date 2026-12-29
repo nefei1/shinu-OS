@@ -91,6 +91,31 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
         f"last output:\n{last}"
     )
 
+def normalize_serial_diagnostics(output: str) -> str:
+    """Remove asynchronous TTY readiness diagnostics interleaved into shell output."""
+    return re.sub(r"SHINU_TTY_READER_READY pid=\\d+ focus=\\d+\\r?\\n?", "", output)
+
+
+def wait_for_serial_occurrences(
+    path: Path, marker: str, count: int, timeout: float
+) -> str:
+    """Wait for shell output while ignoring known interleaved TTY diagnostics."""
+    deadline = time.monotonic() + timeout + 5.0
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            raw = path.read_text(errors="replace")
+            last = normalize_serial_diagnostics(raw)
+        except FileNotFoundError:
+            pass
+        if last.count(marker) >= count:
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(
+        f"normalized serial log contained {last.count(marker)} occurrences of {marker!r}, "
+        f"expected {count}; last output:\\n{last}"
+    )
+
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
     payload = {"execute": command}
     if arguments is not None:
@@ -839,12 +864,18 @@ def run_desktop_perf_suite(
     capture_screen(stream, initial_screen)
 
     # Discard startup composition, focus/input delivery, and cursor movement.
+    # A click at the empty corner can be consumed without waking the compositor
+    # when the terminal owns input focus. A one-pixel cursor round trip is an
+    # unambiguous visual event and exercises the same relative-pointer path as
+    # the movement workloads; its frame is deliberately excluded from samples.
     warmup_before = perf_count()
     time.sleep(1.2)
     if perf_count() < warmup_before + 1:
-        wake_event_loop(
-            stream, pointer_x, pointer_y, idle_wake_x, idle_wake_y
-        )
+        warmup_x = min(screen_width - 1, idle_wake_x + 1)
+        if warmup_x == idle_wake_x:
+            warmup_x = max(0, idle_wake_x - 1)
+        move_pointer_to(warmup_x, idle_wake_y)
+        move_pointer_to(idle_wake_x, idle_wake_y)
     wait_for_occurrences(
         log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
     )
@@ -1898,20 +1929,20 @@ def main() -> int:
 
         type_text(stream, "test pipe-producer | missing")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("sh: pipeline spawn failed (errno -2)",), args.timeout)
+        wait_for_serial_occurrences(args.log, "sh: pipeline spawn failed (errno -2)", 1, args.timeout)
         recovered_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "echo pipeline-recovered")
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
         wait_for_occurrences(args.log, "shinu$ ", recovered_prompt_count + 1, args.timeout)
 
-        pipeline_spawn_failures = args.log.read_text(errors="replace").count(
-            "sh: pipeline spawn failed (errno -2)"
-        )
+        pipeline_spawn_failures = normalize_serial_diagnostics(
+            args.log.read_text(errors="replace")
+        ).count("sh: pipeline spawn failed (errno -2)")
         prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "test pipe-stdin-line | missing")
         press_key(stream, "ret")
-        wait_for_occurrences(
+        wait_for_serial_occurrences(
             args.log,
             "sh: pipeline spawn failed (errno -2)",
             pipeline_spawn_failures + 1,

@@ -11,9 +11,11 @@ from pathlib import Path
 from qemu_wait_for_markers import run_until_markers
 from qemu_userland_test import (
     normalize_qmp_key,
+    normalize_serial_diagnostics,
     read_qmp_greeting,
     wait_for_any_log,
     wait_for_new_occurrence,
+    wait_for_serial_occurrences,
     wake_event_loop,
 )
 
@@ -49,6 +51,27 @@ class QemuLogWaitTests(unittest.TestCase):
             path.write_text("TTY_READER_READY\\nTTY_READER_READY\\n")
             result = wait_for_new_occurrence(path, "TTY_READER_READY", 1, 0.1)
             self.assertEqual(result.count("TTY_READER_READY"), 2)
+
+    def test_normalizes_tty_readiness_marker_interleaved_into_shell_error(self) -> None:
+        output = (
+            "sh: pipeline spawn failed (errno -2)\\n"
+            "sh: pipeline spawn failed (errno SHINU_TTY_READER_READY "
+            "pid=127 focus=127\\n-2)\\n"
+        )
+        normalized = normalize_serial_diagnostics(output)
+        self.assertEqual(normalized.count("sh: pipeline spawn failed (errno -2)"), 2)
+
+    def test_waits_for_interleaved_shell_error_after_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial.log"
+            path.write_text(
+                "sh: pipeline spawn failed (errno SHINU_TTY_READER_READY "
+                "pid=127 focus=127\\n-2)\\n"
+            )
+            result = wait_for_serial_occurrences(
+                path, "sh: pipeline spawn failed (errno -2)", 1, 0.1
+            )
+            self.assertIn("sh: pipeline spawn failed (errno -2)", result)
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
