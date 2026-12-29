@@ -70,6 +70,8 @@ mod tests {
         assert_eq!(core::mem::size_of::<DisplayInfo>(), 40);
         assert_eq!(core::mem::size_of::<DisplayPerfCounters>(), 48);
         assert_eq!(core::mem::align_of::<DisplayPerfCounters>(), 8);
+        assert_eq!(core::mem::offset_of!(DisplayPerfCounters, version), 0);
+        assert_eq!(core::mem::offset_of!(DisplayPerfCounters, size), 4);
         assert_eq!(core::mem::offset_of!(DisplayPerfCounters, flags), 8);
         assert_eq!(
             core::mem::offset_of!(DisplayPerfCounters, validation_ns),
