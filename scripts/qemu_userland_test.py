@@ -915,6 +915,9 @@ def run_desktop_perf_suite(
     record_workload("04-long-distance-movement", before)
     long_screen = log_path.with_name(f"{artifact_prefix}-long-move-restored.ppm")
     capture_screen(stream, long_screen)
+    # The demo starts to the right of the terminal, so its vacated bounds
+    # should reveal the desktop background rather than the pre-move window.
+    long_background_pixel = screen_pixel(long_underlay, 48, 48)
     long_final_bounds = (
         demo_left,
         demo_top,
@@ -943,13 +946,13 @@ def run_desktop_perf_suite(
             and long_final_bounds[1] <= y < long_final_bounds[3]
         ):
             continue
-        expected = screen_pixel(long_underlay, x, y)
+        expected = long_background_pixel
         actual = screen_pixel(long_screen, x, y)
         long_checks.append({
             "label": label,
             "x": x,
             "y": y,
-            "underlay_pixel": expected,
+            "background_pixel": expected,
             "restored_pixel": actual,
             "passed": actual == expected,
         })
