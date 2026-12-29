@@ -499,7 +499,7 @@ def run_desktop_perf_suite(
             if perf_count() < before_count + 1:
                 # The guest reports on event-loop wake, not on a periodic timer.
                 # A modifier-only event flushes the interval without scene damage.
-                press_key(stream, "shift")
+                send_key_event(stream, "shift", False)
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
         all_lines = current_log.splitlines()
@@ -625,7 +625,7 @@ def run_desktop_perf_suite(
     # loop without changing the scene; the report must show no render/present.
     before = perf_count()
     time.sleep(1.2)
-    press_key(stream, "shift")
+    send_key_event(stream, "shift", False)
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
     if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
