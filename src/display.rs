@@ -206,7 +206,9 @@ impl ScanoutBackend for OutputBackend {
         match self {
             Self::Gop(output) => output.present(),
         }
-        if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
+        if let (Some(start), Some(end)) =
+            (started, crate::clock::performance_counter_nanos())
+        {
             record_scanout_elapsed_ns(end.saturating_sub(start));
         }
     }
@@ -620,7 +622,9 @@ fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
         ..
     } = display;
     renderer.compose_regions(console, surfaces, output, damages);
-    if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
+    if let (Some(start), Some(end)) =
+        (started, crate::clock::performance_counter_nanos())
+    {
         let elapsed = end.saturating_sub(start);
         let scanout = PERF_SCANOUT_WRITE_NS
             .load(Ordering::Relaxed)
