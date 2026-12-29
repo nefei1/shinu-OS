@@ -3701,7 +3701,13 @@ fn display_no_device_self_test() -> i64 {
         return 284;
     }
     let pixels = [0u32; 1];
-    if shinu_userland::display_surface_present(1, &pixels, (0, 0, 1, 1)) != -19
+    let damage = [shinu_userland::display_abi::SurfaceDamageRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    }];
+    if shinu_userland::display_surface_present(1, &pixels, &damage) != -19
         || shinu_userland::display_surface_destroy(1) != -19 {
         return 285;
     }
