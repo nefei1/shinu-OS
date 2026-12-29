@@ -483,6 +483,12 @@ def run_desktop_perf_suite(
     pointer_x = int(pointer_x_match.group(1))
     pointer_y = int(pointer_y_match.group(1))
 
+    # The performance path returns before the general desktop interaction
+    # tests, so it must select the relative PS/2 mouse explicitly here.
+    # Otherwise QMP relative events may be sent to an absolute tablet and
+    # never reach the guest's PS/2 IRQ/input path.
+    select_ps2_mouse(stream)
+
     artifact_prefix = f"{log_path.stem}-desk03-perf"
     initial_screen = log_path.with_name(f"{artifact_prefix}-initial.ppm")
     screen_width, screen_height = capture_screen(stream, initial_screen)
