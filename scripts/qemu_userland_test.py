@@ -427,6 +427,7 @@ def run_desktop_perf_suite(
     guest_commit: str | None = None,
     baseline_artifact_run: int | None = None,
     baseline_artifact_id: int | None = None,
+    allow_visual_mismatch: bool = False,
 ) -> None:
     """Run the bounded eight-workload compositor sample on the 4-vCPU guest."""
     log_text = log_path.read_text(errors="replace")
@@ -445,6 +446,7 @@ def run_desktop_perf_suite(
     demo_left = 440
     demo_top = min(560, screen_height - demo_height - title_height)
     samples: list[dict] = []
+    visual_checks: list[dict] = []
 
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
@@ -707,7 +709,15 @@ def run_desktop_perf_suite(
     closed_screen = log_path.with_name(f"{artifact_prefix}-upper-closed.ppm")
     capture_screen(stream, closed_screen)
     restored_pixel = screen_pixel(closed_screen, sample_x, sample_y)
-    if restored_pixel != underlay_pixel:
+    visual_check = {
+        "workload": "close-and-underlay-restoration",
+        "sample": {"x": sample_x, "y": sample_y},
+        "underlay_pixel": underlay_pixel,
+        "restored_pixel": restored_pixel,
+        "passed": restored_pixel == underlay_pixel,
+    }
+    visual_checks.append(visual_check)
+    if not visual_check["passed"] and not allow_visual_mismatch:
         raise RuntimeError(
             "closing upper client did not restore terminal underlay: "
             f"{underlay_pixel} -> {restored_pixel} at ({sample_x}, {sample_y})"
@@ -786,6 +796,7 @@ def run_desktop_perf_suite(
             "input_cadence": "QMP relative pointer steps with 20 ms inter-step delay; QMP keyboard events",
         },
         "resolution": {"width": screen_width, "height": screen_height},
+        "visual_checks": visual_checks,
         "workloads": samples,
     }
     result_path = log_path.with_name(f"{artifact_prefix}-results.json")
@@ -806,6 +817,7 @@ def main() -> int:
     parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
     parser.add_argument("--baseline-artifact-run", type=int)
     parser.add_argument("--baseline-artifact-id", type=int)
+    parser.add_argument("--allow-baseline-visual-mismatch", action="store_true")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -960,6 +972,7 @@ def main() -> int:
                 run_desktop_perf_suite(
                     stream, args.log, args.timeout, args.guest_commit,
                     args.baseline_artifact_run, args.baseline_artifact_id,
+                    args.allow_baseline_visual_mismatch,
                 )
             return 0
 
