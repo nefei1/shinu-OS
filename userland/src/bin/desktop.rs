@@ -1280,6 +1280,8 @@ fn run() -> i64 {
     PERF_ACTIVE_MS.store(0, Ordering::Relaxed);
     PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
     let mut perf_report_started = uptime_millis();
+    #[cfg(feature = "qemu-self-test")]
+    let mut wait_any_reported = false;
 
     loop {
         let loop_started = uptime_millis();
@@ -1301,6 +1303,11 @@ fn run() -> i64 {
             return ready;
         }
         let ready = ready as u64;
+        #[cfg(feature = "qemu-self-test")]
+        if !wait_any_reported {
+            let _ = write_all(shinu_userland::STDERR, b"SHINU_DESK03_SERVER_WAIT_ANY_OK\n");
+            wait_any_reported = true;
+        }
 
         if ready & WAIT_ANY_IPC != 0 {
             loop {
