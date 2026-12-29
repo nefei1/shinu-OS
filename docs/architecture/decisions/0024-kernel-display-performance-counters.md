@@ -27,6 +27,8 @@ The versioned repr(C) DisplayPerfCounters result has version 1 and an exact size
 
 The renderer carries an explicit measurement-scope flag to the output backend. Userland display-service composition enables scanout timing; kernel console composition disables it. This keeps the kernel component interval aligned with the userland compositor's own present calls and prevents the terminal mirror of performance logs from contaminating the next sample.
 
+The seven performance diagnostic lines are batched into one bounded stderr write. The next measurement interval starts after that write completes, so console mirroring is neither included in scanout totals nor charged to the next compositor-throughput interval.
+
 Counters use monotonic atomic totals. A successful read returns the delta since the previous read; it does not reset the underlying totals. This keeps composition's scanout subtraction valid if a report read races with a display operation. The userland desktop reads once per reporting interval, not once per frame. Timing hooks are compiled only for the freestanding kernel target when the qemu-perf-counter feature is enabled; other builds keep the versioned syscall available but return a clock-invalid zero snapshot.
 
 The syscall validates the exact output-structure size, validates the complete user output range as writable, and checks the existing display-service capability before copying the result. It does not expose a framebuffer pointer or grant additional display ownership.
