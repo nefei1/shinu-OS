@@ -55,13 +55,19 @@ def main() -> int:
     if not current_visual_ok:
         raise SystemExit("current compositor failed one or more framebuffer restoration checks")
 
-    primary_fps = current_workloads["03-continuous-overlap-movement"]["aggregate"]["effective_fps"]
+    primary = current_workloads["03-continuous-overlap-movement"]["aggregate"]
+    primary_fps = primary["effective_fps"]
+    primary_input_hz = primary.get("input", 0) * 1_000 / max(primary.get("interval_ms", 0), 1)
     kernel_perf_available = all(
         item["aggregate"].get("kernel_perf_available", 0) == 1
         for item in current["workloads"]
     )
-    minimum_status = "met" if primary_fps >= 30.0 else "not met"
-    target_status = "met" if primary_fps >= 60.0 else "not met"
+    minimum_status = (
+        "met" if primary_fps >= 30.0 and primary_input_hz >= 30.0 else "not met"
+    )
+    target_status = (
+        "met" if primary_fps >= 60.0 and primary_input_hz >= 60.0 else "not met"
+    )
     lines = [
         "# DESK-03-PERF baseline comparison",
         "",
@@ -73,6 +79,7 @@ def main() -> int:
         f"- Kernel component timing: {'available' if kernel_perf_available else 'unavailable'}.",
         f"- Configuration: q35, CPU qemu64, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
         f"- Primary continuous-movement workload: {primary_fps:.2f} FPS; 30 FPS minimum {minimum_status}; 60 FPS target {target_status}.",
+        f"- Primary input stimulus: {primary_input_hz:.2f} events/s; 30 Hz minimum {'met' if primary_input_hz >= 30.0 else 'not met'}; 60 Hz target {'met' if primary_input_hz >= 60.0 else 'not met'}.",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
         f"- Framebuffer restoration checks: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles, kernel-path timings, and present-byte counts are reported separately.",
@@ -141,6 +148,7 @@ def main() -> int:
         "## Interpretation notes",
         "",
         "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), not a VSync rate; operation timings use the high-resolution per-CPU performance counter.",
+        "- The 30/60 FPS status also requires the desktop to receive at least 30/60 input events per second in the primary movement workload; otherwise the result is stimulus-limited.",
         "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
         "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
