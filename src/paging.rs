@@ -1412,6 +1412,86 @@ pub fn current_user_range_accessible(start: u64, length: usize) -> bool {
     current_user_range_has_permission(start, length, false)
 }
 
+/// Checks only the pages touched by a sequence of equally sized user-memory rows.
+///
+/// Rows must be ordered and non-overlapping. Pages shared by adjacent rows are
+/// checked once, so narrow damage rectangles do not require validating the
+/// untouched portions of the backing surface.
+pub fn current_user_strided_range_accessible(
+    start: u64,
+    row_stride: usize,
+    row_offset: usize,
+    row_length: usize,
+    row_count: usize,
+) -> bool {
+    if row_count == 0 || row_length == 0 {
+        return true;
+    }
+    if start == 0
+        || start & (1 << 47) != 0
+        || (row_count > 1 && row_stride < row_length)
+    {
+        return false;
+    }
+
+    let Some(last_row_offset) = row_stride
+        .checked_mul(row_count - 1)
+        .and_then(|offset| offset.checked_add(row_offset))
+    else {
+        return false;
+    };
+    let Some(last_end_offset) = last_row_offset.checked_add(row_length) else {
+        return false;
+    };
+    let Some(end) = start.checked_add(last_end_offset as u64) else {
+        return false;
+    };
+    if end <= start || end > (1u64 << 47) {
+        return false;
+    }
+
+    let mapper = match PageMapper::current() {
+        Ok(mapper) => mapper,
+        Err(_) => return false,
+    };
+    let mut previous_page = None;
+
+    for row in 0..row_count {
+        let Some(row_delta) = row_stride.checked_mul(row) else {
+            return false;
+        };
+        let Some(row_start) = start
+            .checked_add(row_offset as u64)
+            .and_then(|address| address.checked_add(row_delta as u64))
+        else {
+            return false;
+        };
+        let Some(row_end) = row_start.checked_add(row_length as u64) else {
+            return false;
+        };
+        let mut page = row_start & !(PAGE_SIZE - 1);
+        let last_page = (row_end - 1) & !(PAGE_SIZE - 1);
+
+        loop {
+            if previous_page != Some(page) {
+                if !matches!(mapper.is_user_accessible(page), Ok(true)) {
+                    return false;
+                }
+                previous_page = Some(page);
+            }
+            if page == last_page {
+                break;
+            }
+            let Some(next_page) = page.checked_add(PAGE_SIZE) else {
+                return false;
+            };
+            page = next_page;
+        }
+    }
+
+    true
+}
+
 /// Checks that every page touched by a bounded user output buffer is user-writable.
 pub fn current_user_range_writable(start: u64, length: usize) -> bool {
     current_user_range_has_permission(start, length, true)
