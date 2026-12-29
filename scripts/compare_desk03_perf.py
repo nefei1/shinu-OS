@@ -33,7 +33,7 @@ def main() -> int:
         raise SystemExit("baseline/current QEMU versions differ")
     if baseline["resolution"] != current["resolution"]:
         raise SystemExit("baseline/current framebuffer resolutions differ")
-    for field in ("machine", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode"):
+    for field in ("machine", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode", "input_cadence"):
         if baseline["qemu_configuration"].get(field) != current["qemu_configuration"].get(field):
             raise SystemExit(f"baseline/current QEMU configuration differs: {field}")
     # Older baseline artifacts predate explicit CPU-model recording. Their
