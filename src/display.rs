@@ -137,17 +137,14 @@ trait RenderingBackend {
         output: &mut dyn ScanoutBackend,
         damage: Rect,
     );
+    /// Composes all supplied regions before one synchronous output commit.
     fn compose_regions(
         &mut self,
         console: &Surface,
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damages: &[Rect],
-    ) {
-        for &damage in damages {
-            self.compose(console, surfaces, output, damage);
-        }
-    }
+    );
     fn shutdown(&mut self) {}
 }
 
