@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Compare pinned DESK-03 baseline and current QEMU workload reports."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+
+def ratio(numerator: float, denominator: float) -> float | None:
+    return numerator / denominator if denominator else None
+
+
+def delta_percent(current: float, baseline: float) -> str:
+    if baseline == 0:
+        return "n/a"
+    return f"{(current / baseline - 1) * 100:+.1f}%"
+
+
+def fmt(value: float | None, digits: int = 2) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
+def main() -> int:
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: compare_desk03_perf.py BASELINE.json CURRENT.json OUTPUT.md")
+    baseline = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    current = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    output = Path(sys.argv[3])
+
+    if baseline["qemu_version"] != current["qemu_version"]:
+        raise SystemExit("baseline/current QEMU versions differ")
+    if baseline["resolution"] != current["resolution"]:
+        raise SystemExit("baseline/current framebuffer resolutions differ")
+    for field in ("machine", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode"):
+        if baseline["qemu_configuration"].get(field) != current["qemu_configuration"].get(field):
+            raise SystemExit(f"baseline/current QEMU configuration differs: {field}")
+
+    base_workloads = {item["workload"]: item for item in baseline["workloads"]}
+    current_workloads = {item["workload"]: item for item in current["workloads"]}
+    names = sorted(set(base_workloads) & set(current_workloads))
+    if len(names) != 8:
+        raise SystemExit(f"expected 8 matching workloads, found {len(names)}")
+
+    lines = [
+        "# DESK-03-PERF baseline comparison",
+        "",
+        f"- Baseline guest commit: `{baseline['commit']}`",
+        f"- Current guest commit: `{current['commit']}`",
+        f"- Harness commit: `{current['harness_commit']}`",
+        f"- QEMU: {current['qemu_version']}",
+        f"- Configuration: q35, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
+        f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
+        "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
+        "",
+        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+
+    for name in names:
+        b = base_workloads[name]["aggregate"]
+        c = current_workloads[name]["aggregate"]
+        b_fps = b["effective_fps"]
+        c_fps = c["effective_fps"]
+        b_ppf = ratio(b["present_calls"], b["frames"])
+        c_ppf = ratio(c["present_calls"], c["frames"])
+        b_damage = ratio(b["damage_pixels"], b["frames"])
+        c_damage = ratio(c["damage_pixels"], c["frames"])
+        current_percentiles = current_workloads[name]["latest_percentiles"]
+        lines.append(
+            f"| {name} | {b_fps:.2f} | {c_fps:.2f} | {delta_percent(c_fps, b_fps)} | "
+            f"{b['average_render_us']:.1f} / {c['average_render_us']:.1f} | "
+            f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
+            f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
+            f"{c['average_present_bytes']:.1f} |"
+        )
+        if current_percentiles:
+            lines.append(
+                f"  - {name}: current frame interval p50/p95 buckets "
+                f"{current_percentiles.get('frame_interval_p50_bucket_us', 'n/a')}/"
+                f"{current_percentiles.get('frame_interval_p95_bucket_us', 'n/a')} µs; "
+                f"render p50/p95 "
+                f"{current_percentiles.get('render_p50_bucket_us', 'n/a')}/"
+                f"{current_percentiles.get('render_p95_bucket_us', 'n/a')} µs; "
+                f"input-to-present p50/p95 "
+                f"{current_percentiles.get('p50_bucket_us', 'n/a')}/"
+                f"{current_percentiles.get('p95_bucket_us', 'n/a')} µs."
+            )
+
+    lines.extend([
+        "",
+        "## Interpretation notes",
+        "",
+        "- `FPS` is frames divided by the measured guest interval, not a VSync rate.",
+        "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
+        "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
+        "- `Present bytes/call` is available only in the current high-resolution instrumentation and measures the submitted damage rectangle bytes.",
+        "- Screenshots and raw SHINU_PERF samples are stored beside these reports in the CI artifact.",
+        "",
+    ])
+    output.write_text("\n".join(lines), encoding="utf-8")
+    print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
