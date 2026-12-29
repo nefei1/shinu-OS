@@ -148,7 +148,7 @@ impl Canvas {
         }
     }
 
-    /// Copies a clipped rectangle from a tightly packed XRGB8888 source buffer.
+    /// Copies a clipped rectangle from a tightly packed, normalized XRGB8888 source buffer.
     /// Damage is recorded once for the whole copied area rather than once per pixel.
     pub(crate) fn copy_rect_from_slice(
         &mut self,
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn copy_rect_from_slice_clips_and_marks_damage_once() {
         let mut canvas = Canvas::new(6, 5, 6 * 5 * 4).unwrap();
-        let source: alloc::vec::Vec<u32> = (0..20).map(|pixel| pixel | 0xAB00_0000).collect();
+        let source: alloc::vec::Vec<u32> = (0..20).collect();
         canvas.set_clip_rect(2, 1, 3, 3);
         assert!(canvas.copy_rect_from_slice(1, 0, &source, 5, 0, 0, 5, 4));
         canvas.reset_clip();
