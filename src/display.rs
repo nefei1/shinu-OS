@@ -317,17 +317,12 @@ impl RenderingBackend for SoftwareRenderer {
         let mut order = [usize::MAX; SURFACE_COUNT];
         let mut count = 0usize;
         for (index, entry) in surfaces.iter().enumerate() {
-            if !entry.active {
-                continue;
+            if entry.active {
+                order[count] = index;
+                count += 1;
             }
-            let mut insert = count;
-            while insert > 0 && surfaces[order[insert - 1]].sequence > entry.sequence {
-                order[insert] = order[insert - 1];
-                insert -= 1;
-            }
-            order[insert] = index;
-            count += 1;
         }
+        order[..count].sort_unstable_by_key(|&index| surfaces[index].sequence);
         // Surface geometry is stable for the duration of this synchronous
         // composition. Clip it once rather than repeating signed-coordinate
         // arithmetic for every damaged row and region.
