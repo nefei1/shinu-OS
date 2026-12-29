@@ -1263,9 +1263,9 @@ mod tests {
     #[test]
     fn moving_and_closing_window_restores_exact_underlying_framebuffer_pixels() {
         let mut manager = WindowManager::new();
-        let lower = manager.create(rect(20, 20, 100, 80), b"Lower").unwrap();
+        let lower = manager.create(rect(20, 20, 80, 60), b"Lower").unwrap();
         let upper = manager.create(rect(40, 40, 80, 60), b"Upper").unwrap();
-        let lower_pixels = alloc::vec![0x0011_2233; 100 * 80];
+        let lower_pixels = alloc::vec![0x0011_2233; 80 * 60];
         let upper_pixels = alloc::vec![0x0044_5566; 80 * 60];
         manager.present(lower, 1, &lower_pixels).unwrap();
         manager.present(upper, 1, &upper_pixels).unwrap();
