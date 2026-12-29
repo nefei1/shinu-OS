@@ -40,6 +40,34 @@ fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
+fn decoration_damage(outer: WindowRect, damage: WindowRect) -> (bool, bool) {
+    let titlebar = WindowRect {
+        x: outer.x,
+        y: outer.y,
+        width: outer.width,
+        height: outer.height.min(window_abi::WINDOW_TITLEBAR_HEIGHT),
+    };
+    let titlebar_damaged = intersect_rect(titlebar, damage).is_some();
+
+    const BORDER: u32 = 2;
+    let right_x = outer
+        .x
+        .saturating_add(outer.width.min(i32::MAX as u32) as i32)
+        .saturating_sub(BORDER as i32);
+    let bottom_y = outer
+        .y
+        .saturating_add(outer.height.min(i32::MAX as u32) as i32)
+        .saturating_sub(BORDER as i32);
+    let left_border = WindowRect { x: outer.x, y: outer.y, width: BORDER.min(outer.width), height: outer.height };
+    let right_border = WindowRect { x: right_x, y: outer.y, width: BORDER.min(outer.width), height: outer.height };
+    let bottom_border = WindowRect { x: outer.x, y: bottom_y, width: outer.width, height: BORDER.min(outer.height) };
+    let frame_damaged = intersect_rect(left_border, damage).is_some()
+        || intersect_rect(right_border, damage).is_some()
+        || intersect_rect(bottom_border, damage).is_some();
+
+    (titlebar_damaged, frame_damaged)
+}
+
 fn union_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     if left.width == 0 || left.height == 0 {
         return Some(right);
@@ -884,61 +912,26 @@ impl WindowManager {
             let y = outer_rect.y.saturating_sub(origin_y);
             let width = outer_rect.width;
             let height = outer_rect.height;
-            let title_color = if slot.focused {
-                ACTIVE_TITLE
-            } else {
-                INACTIVE_TITLE
-            };
-            let border_color = if slot.focused {
-                ACTIVE_BORDER
-            } else {
-                INACTIVE_BORDER
-            };
-            let title_text_color = if slot.focused {
-                ACTIVE_TITLE_TEXT
-            } else {
-                INACTIVE_TITLE_TEXT
-            };
-            output.fill_rect(x, y, width, window_abi::WINDOW_TITLEBAR_HEIGHT, title_color);
-            output.fill_rect(x, y, width, 2, border_color);
-            output.fill_rect(x, y, 2, height, border_color);
-            output.fill_rect(
-                x.saturating_add(width as i32).saturating_sub(2),
-                y,
-                2,
-                height,
-                border_color,
-            );
-            output.fill_rect(
-                x,
-                y.saturating_add(height as i32).saturating_sub(2),
-                width,
-                2,
-                border_color,
-            );
-            let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
-            output.draw_text(
-                x.saturating_add(7),
-                y.saturating_add(7),
-                title,
-                title_text_color,
-            );
-            let close_x = x.saturating_add(width as i32).saturating_sub(19);
-            output.fill_rect(close_x, y.saturating_add(4), 14, 14, 0x00B9_3C46);
-            output.line(
-                close_x.saturating_add(4),
-                y.saturating_add(7),
-                close_x.saturating_add(10),
-                y.saturating_add(13),
-                0x00FF_FFFF,
-            );
-            output.line(
-                close_x.saturating_add(10),
-                y.saturating_add(7),
-                close_x.saturating_add(4),
-                y.saturating_add(13),
-                0x00FF_FFFF,
-            );
+            let (titlebar_damaged, frame_damaged) = decoration_damage(outer_rect, clipped);
+            if titlebar_damaged {
+                let title_color = if slot.focused { ACTIVE_TITLE } else { INACTIVE_TITLE };
+                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                let title_text_color = if slot.focused { ACTIVE_TITLE_TEXT } else { INACTIVE_TITLE_TEXT };
+                output.fill_rect(x, y, width, window_abi::WINDOW_TITLEBAR_HEIGHT, title_color);
+                output.fill_rect(x, y, width, 2, border_color);
+                let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
+                output.draw_text(x.saturating_add(7), y.saturating_add(7), title, title_text_color);
+                let close_x = x.saturating_add(width as i32).saturating_sub(19);
+                output.fill_rect(close_x, y.saturating_add(4), 14, 14, 0x00B9_3C46);
+                output.line(close_x.saturating_add(4), y.saturating_add(7), close_x.saturating_add(10), y.saturating_add(13), 0x00FF_FFFF);
+                output.line(close_x.saturating_add(10), y.saturating_add(7), close_x.saturating_add(4), y.saturating_add(13), 0x00FF_FFFF);
+            }
+            if frame_damaged {
+                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                output.fill_rect(x, y, 2, height, border_color);
+                output.fill_rect(x.saturating_add(width as i32).saturating_sub(2), y, 2, height, border_color);
+                output.fill_rect(x, y.saturating_add(height as i32).saturating_sub(2), width, 2, border_color);
+            }
         }
         output.reset_clip();
         Some(clipped)
@@ -1089,6 +1082,15 @@ mod tests {
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
         assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
+    }
+
+    #[test]
+    fn client_damage_skips_titlebar_and_frame_decoration_work() {
+        let outer = rect(10, 10, 120, 102);
+        assert_eq!(decoration_damage(outer, rect(20, 40, 8, 8)), (false, false));
+        assert_eq!(decoration_damage(outer, rect(20, 12, 8, 8)), (true, false));
+        assert_eq!(decoration_damage(outer, rect(10, 50, 2, 8)), (false, true));
+        assert_eq!(decoration_damage(outer, rect(20, 110, 8, 2)), (false, true));
     }
 
     #[test]
