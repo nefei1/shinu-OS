@@ -137,6 +137,17 @@ trait RenderingBackend {
         output: &mut dyn ScanoutBackend,
         damage: Rect,
     );
+    fn compose_regions(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damages: &[Rect],
+    ) {
+        for &damage in damages {
+            self.compose(console, surfaces, output, damage);
+        }
+    }
     fn shutdown(&mut self) {}
 }
 
@@ -159,16 +170,19 @@ impl RenderingBackend for SoftwareRenderer {
         output: &mut dyn ScanoutBackend,
         damage: Rect,
     ) {
-        let bounds = ScreenRect {
-            left: damage.left,
-            top: damage.top,
-            right: damage.right.min(output.width()),
-            bottom: damage.bottom.min(output.height()),
-        };
-        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        self.compose_regions(console, surfaces, output, &[damage]);
+    }
+
+    fn compose_regions(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damages: &[Rect],
+    ) {
+        if damages.is_empty() {
             return;
         }
-
         let mut order = [usize::MAX; SURFACE_COUNT];
         let mut count = 0usize;
         for (index, entry) in surfaces.iter().enumerate() {
@@ -184,34 +198,40 @@ impl RenderingBackend for SoftwareRenderer {
             count += 1;
         }
 
-        for y in bounds.top..bounds.bottom {
-            let console_start = y * console.width + bounds.left;
-            let console_end = console_start + (bounds.right - bounds.left);
-            output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
-
-            // Opaque surfaces can be composed as horizontal spans. This
-            // avoids testing every window for every pixel and lets the GOP
-            // backend convert/copy an entire row segment in one operation.
-            for &index in order[..count].iter() {
-                let entry = &surfaces[index];
-                let local_y = y as i64 - entry.y as i64;
-                if local_y < 0 || local_y >= entry.height as i64 {
-                    continue;
+        // Compose all regions before one synchronous scanout commit.
+        for &damage in damages {
+            let bounds = ScreenRect {
+                left: damage.left,
+                top: damage.top,
+                right: damage.right.min(output.width()),
+                bottom: damage.bottom.min(output.height()),
+            };
+            if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+                continue;
+            }
+            for y in bounds.top..bounds.bottom {
+                let console_start = y * console.width + bounds.left;
+                let console_end = console_start + (bounds.right - bounds.left);
+                output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
+                for &index in order[..count].iter() {
+                    let entry = &surfaces[index];
+                    let local_y = y as i64 - entry.y as i64;
+                    if local_y < 0 || local_y >= entry.height as i64 {
+                        continue;
+                    }
+                    let entry_left = (entry.x as i64).max(0) as usize;
+                    let entry_right =
+                        (entry.x as i64 + entry.width as i64).clamp(0, output.width() as i64) as usize;
+                    let left = bounds.left.max(entry_left);
+                    let right = bounds.right.min(entry_right);
+                    if left >= right {
+                        continue;
+                    }
+                    let local_x = (left as i64 - entry.x as i64) as usize;
+                    let source_start = local_y as usize * entry.width + local_x;
+                    let source_end = source_start + (right - left);
+                    output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
                 }
-
-                let entry_left = (entry.x as i64).max(0) as usize;
-                let entry_right =
-                    (entry.x as i64 + entry.width as i64).clamp(0, output.width() as i64) as usize;
-                let left = bounds.left.max(entry_left);
-                let right = bounds.right.min(entry_right);
-                if left >= right {
-                    continue;
-                }
-
-                let local_x = (left as i64 - entry.x as i64) as usize;
-                let source_start = local_y as usize * entry.width + local_x;
-                let source_end = source_start + (right - left);
-                output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
             }
         }
         output.present();
@@ -255,6 +275,17 @@ impl RenderingBackend for RendererBackendKind {
     ) {
         match self {
             Self::Software(renderer) => renderer.compose(console, surfaces, output, damage),
+        }
+    }
+    fn compose_regions(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damages: &[Rect],
+    ) {
+        match self {
+            Self::Software(renderer) => renderer.compose_regions(console, surfaces, output, damages),
         }
     }
     fn shutdown(&mut self) {
@@ -581,75 +612,83 @@ pub(crate) fn present(
         if request.buffer_length != expected as u64 || request.buffer_ptr == 0 {
             return Err(DisplayError::InvalidArgument);
         }
-        let dx = request.damage_x as usize;
-        let dy = request.damage_y as usize;
-        let dw = request.damage_width as usize;
-        let dh = request.damage_height as usize;
-        if dw == 0
-            || dh == 0
-            || dx.checked_add(dw).is_none_or(|end| end > width)
-            || dy.checked_add(dh).is_none_or(|end| end > height)
-        {
+        let damage_count = request.damage_count as usize;
+        if damage_count == 0 || damage_count > abi::MAX_DAMAGE_RECTS || request.reserved != 0 {
             return Err(DisplayError::InvalidArgument);
         }
         let row_stride = width.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-        let row_base_offset = dy
-            .checked_mul(row_stride)
-            .ok_or(DisplayError::InvalidArgument)?;
-        let row_start = request
-            .buffer_ptr
-            .checked_add(row_base_offset as u64)
-            .ok_or(DisplayError::InvalidArgument)?;
-        let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-        let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-        if !crate::paging::current_user_strided_range_accessible(
-            row_start, row_stride, row_offset, row_bytes, dh,
-        ) {
-            return Err(DisplayError::BadAddress);
-        }
-        let entry = &mut display.surfaces[slot];
-        for row in dy..dy + dh {
-            let offset = row
-                .checked_mul(width)
-                .and_then(|n| n.checked_add(dx))
-                .and_then(|n| n.checked_mul(4))
+        // Validate every region and every user row before mutating kernel state.
+        for damage in &request.damages[..damage_count] {
+            let dx = damage.x as usize;
+            let dy = damage.y as usize;
+            let dw = damage.width as usize;
+            let dh = damage.height as usize;
+            if dw == 0
+                || dh == 0
+                || dx.checked_add(dw).is_none_or(|end| end > width)
+                || dy.checked_add(dh).is_none_or(|end| end > height)
+            {
+                return Err(DisplayError::InvalidArgument);
+            }
+            let row_base_offset = dy.checked_mul(row_stride).ok_or(DisplayError::InvalidArgument)?;
+            let row_start = request.buffer_ptr.checked_add(row_base_offset as u64)
                 .ok_or(DisplayError::InvalidArgument)?;
-            let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    (request.buffer_ptr as *const u8).add(offset),
-                    (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
-                    bytes,
-                );
+            let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+            let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+            if !crate::paging::current_user_strided_range_accessible(
+                row_start, row_stride, row_offset, row_bytes, dh,
+            ) {
+                return Err(DisplayError::BadAddress);
             }
         }
-        display.renderer.surface_updated(
-            request.handle,
-            Rect {
-                left: dx,
-                top: dy,
-                right: dx + dw,
-                bottom: dy + dh,
-            },
-        );
-        if let Some(bounds) = clipped_screen_rect(
-            x,
-            y,
-            width,
-            height,
-            (dx, dy, dw, dh),
-            display.output.width(),
-            display.output.height(),
-        ) {
-            compose(
-                display,
-                Rect {
-                    left: bounds.left,
-                    top: bounds.top,
-                    right: bounds.right,
-                    bottom: bounds.bottom,
-                },
-            );
+
+        let mut output_damages = [Rect::default(); abi::MAX_DAMAGE_RECTS];
+        let mut output_damage_count = 0usize;
+        {
+            let entry = &mut display.surfaces[slot];
+            for damage in &request.damages[..damage_count] {
+                let dx = damage.x as usize;
+                let dy = damage.y as usize;
+                let dw = damage.width as usize;
+                let dh = damage.height as usize;
+                for row in dy..dy + dh {
+                    let offset = row.checked_mul(width)
+                        .and_then(|n| n.checked_add(dx))
+                        .and_then(|n| n.checked_mul(4))
+                        .ok_or(DisplayError::InvalidArgument)?;
+                    let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                    unsafe {
+                        ptr::copy_nonoverlapping(
+                            (request.buffer_ptr as *const u8).add(offset),
+                            (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
+                            bytes,
+                        );
+                    }
+                }
+            }
+        }
+        for damage in &request.damages[..damage_count] {
+            let dx = damage.x as usize;
+            let dy = damage.y as usize;
+            let dw = damage.width as usize;
+            let dh = damage.height as usize;
+            display.renderer.surface_updated(request.handle, Rect {
+                left: dx, top: dy, right: dx + dw, bottom: dy + dh,
+            });
+            if let Some(bounds) = clipped_screen_rect(
+                x, y, width, height, (dx, dy, dw, dh),
+                display.output.width(), display.output.height(),
+            ) {
+                output_damages[output_damage_count] = Rect {
+                    left: bounds.left, top: bounds.top,
+                    right: bounds.right, bottom: bounds.bottom,
+                };
+                output_damage_count += 1;
+            }
+        }
+        if output_damage_count != 0 {
+            let DisplayCoordinator { renderer, console, surfaces, output, .. } = display;
+            renderer.compose_regions(console, surfaces, output, &output_damages[..output_damage_count]);
         }
         Ok(())
     })
