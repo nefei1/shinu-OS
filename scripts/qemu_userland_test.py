@@ -447,6 +447,7 @@ def run_desktop_perf_suite(
     demo_top = min(560, screen_height - demo_height - title_height)
     samples: list[dict] = []
     visual_checks: list[dict] = []
+    last_report_host_time = time.monotonic()
 
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
@@ -490,6 +491,15 @@ def run_desktop_perf_suite(
         time.sleep(0.1)
 
     def record_workload(label: str, before_count: int) -> None:
+        nonlocal last_report_host_time
+        if perf_count() < before_count + 1:
+            remaining = 1.05 - (time.monotonic() - last_report_host_time)
+            if remaining > 0:
+                time.sleep(remaining)
+            if perf_count() < before_count + 1:
+                # The guest reports on event-loop wake, not on a periodic timer.
+                # A modifier-only event flushes the interval without scene damage.
+                press_key(stream, "shift")
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
         all_lines = current_log.splitlines()
@@ -609,6 +619,7 @@ def run_desktop_perf_suite(
                 if "p50_" in key or "p95_" in key
             },
         })
+        last_report_host_time = time.monotonic()
 
     # 1. A true idle interval. A Shift key transition wakes the event-driven
     # loop without changing the scene; the report must show no render/present.
