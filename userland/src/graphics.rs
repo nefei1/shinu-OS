@@ -442,10 +442,8 @@ impl Surface {
         if self.canvas.damage_count == 0 {
             return Ok(());
         }
-        let mut damages = [
-            crate::display_abi::SurfaceDamageRect::default();
-            crate::display_abi::MAX_DAMAGE_RECTS
-        ];
+        let mut damages = [crate::display_abi::SurfaceDamageRect::default();
+            crate::display_abi::MAX_DAMAGE_RECTS];
         for (index, &(left, top, right, bottom)) in self.canvas.damage_regions
             [..self.canvas.damage_count]
             .iter()
@@ -459,7 +457,12 @@ impl Surface {
             ) else {
                 return Err(-22);
             };
-            damages[index] = crate::display_abi::SurfaceDamageRect { x, y, width, height };
+            damages[index] = crate::display_abi::SurfaceDamageRect {
+                x,
+                y,
+                width,
+                height,
+            };
         }
         let result = crate::display_surface_present(
             handle,

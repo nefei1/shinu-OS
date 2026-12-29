@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::{cell::UnsafeCell, ptr};
 
 use crate::{
-    graphics::{FramebufferInfo, Graphics, Rect, Surface, VideoError, MAX_DAMAGE_REGIONS},
+    graphics::{FramebufferInfo, Graphics, MAX_DAMAGE_REGIONS, Rect, Surface, VideoError},
     scheduler::ProcessId,
 };
 
@@ -219,8 +219,9 @@ impl RenderingBackend for SoftwareRenderer {
                         continue;
                     }
                     let entry_left = (entry.x as i64).max(0) as usize;
-                    let entry_right =
-                        (entry.x as i64 + entry.width as i64).clamp(0, output.width() as i64) as usize;
+                    let entry_right = (entry.x as i64 + entry.width as i64)
+                        .clamp(0, output.width() as i64)
+                        as usize;
                     let left = bounds.left.max(entry_left);
                     let right = bounds.right.min(entry_right);
                     if left >= right {
@@ -284,7 +285,9 @@ impl RenderingBackend for RendererBackendKind {
         damages: &[Rect],
     ) {
         match self {
-            Self::Software(renderer) => renderer.compose_regions(console, surfaces, output, damages),
+            Self::Software(renderer) => {
+                renderer.compose_regions(console, surfaces, output, damages)
+            }
         }
     }
     fn shutdown(&mut self) {
@@ -642,8 +645,12 @@ pub(crate) fn present(
             {
                 return Err(DisplayError::InvalidArgument);
             }
-            let row_base_offset = dy.checked_mul(row_stride).ok_or(DisplayError::InvalidArgument)?;
-            let row_start = request.buffer_ptr.checked_add(row_base_offset as u64)
+            let row_base_offset = dy
+                .checked_mul(row_stride)
+                .ok_or(DisplayError::InvalidArgument)?;
+            let row_start = request
+                .buffer_ptr
+                .checked_add(row_base_offset as u64)
                 .ok_or(DisplayError::InvalidArgument)?;
             let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
             let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
@@ -664,7 +671,8 @@ pub(crate) fn present(
                 let dw = damage.width as usize;
                 let dh = damage.height as usize;
                 for row in dy..dy + dh {
-                    let offset = row.checked_mul(width)
+                    let offset = row
+                        .checked_mul(width)
                         .and_then(|n| n.checked_add(dx))
                         .and_then(|n| n.checked_mul(4))
                         .ok_or(DisplayError::InvalidArgument)?;
@@ -684,23 +692,47 @@ pub(crate) fn present(
             let dy = damage.y as usize;
             let dw = damage.width as usize;
             let dh = damage.height as usize;
-            display.renderer.surface_updated(request.handle, Rect {
-                left: dx, top: dy, right: dx + dw, bottom: dy + dh,
-            });
+            display.renderer.surface_updated(
+                request.handle,
+                Rect {
+                    left: dx,
+                    top: dy,
+                    right: dx + dw,
+                    bottom: dy + dh,
+                },
+            );
             if let Some(bounds) = clipped_screen_rect(
-                x, y, width, height, (dx, dy, dw, dh),
-                display.output.width(), display.output.height(),
+                x,
+                y,
+                width,
+                height,
+                (dx, dy, dw, dh),
+                display.output.width(),
+                display.output.height(),
             ) {
                 output_damages[output_damage_count] = Rect {
-                    left: bounds.left, top: bounds.top,
-                    right: bounds.right, bottom: bounds.bottom,
+                    left: bounds.left,
+                    top: bounds.top,
+                    right: bounds.right,
+                    bottom: bounds.bottom,
                 };
                 output_damage_count += 1;
             }
         }
         if output_damage_count != 0 {
-            let DisplayCoordinator { renderer, console, surfaces, output, .. } = display;
-            renderer.compose_regions(console, surfaces, output, &output_damages[..output_damage_count]);
+            let DisplayCoordinator {
+                renderer,
+                console,
+                surfaces,
+                output,
+                ..
+            } = display;
+            renderer.compose_regions(
+                console,
+                surfaces,
+                output,
+                &output_damages[..output_damage_count],
+            );
         }
         Ok(())
     })
@@ -1323,8 +1355,18 @@ mod tests {
         let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
         let mut renderer = SoftwareRenderer;
         let damages = [
-            Rect { left: 0, top: 0, right: 2, bottom: 2 },
-            Rect { left: 6, top: 6, right: 8, bottom: 8 },
+            Rect {
+                left: 0,
+                top: 0,
+                right: 2,
+                bottom: 2,
+            },
+            Rect {
+                left: 6,
+                top: 6,
+                right: 8,
+                bottom: 8,
+            },
         ];
 
         renderer.compose_regions(&console, &[], &mut output, &damages);

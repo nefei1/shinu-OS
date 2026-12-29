@@ -190,9 +190,8 @@ impl Damage {
                 right: existing.right.max(merged.right),
                 bottom: existing.bottom.max(merged.bottom),
             };
-            let area = |value: Rect| {
-                (value.right - value.left).saturating_mul(value.bottom - value.top)
-            };
+            let area =
+                |value: Rect| (value.right - value.left).saturating_mul(value.bottom - value.top);
             if area(union) <= area(existing).saturating_add(area(merged)) {
                 merged = union;
                 self.count -= 1;
@@ -291,7 +290,12 @@ impl Surface {
                 right: x + 1,
                 bottom: y + 1,
             },
-            Rect { left: 0, top: 0, right: self.width, bottom: self.height },
+            Rect {
+                left: 0,
+                top: 0,
+                right: self.width,
+                bottom: self.height,
+            },
         );
     }
 
@@ -315,7 +319,12 @@ impl Surface {
 
         self.damage.mark(
             rect,
-            Rect { left: 0, top: 0, right: self.width, bottom: self.height },
+            Rect {
+                left: 0,
+                top: 0,
+                right: self.width,
+                bottom: self.height,
+            },
         );
     }
 
@@ -360,7 +369,12 @@ impl Surface {
                 right: self.width,
                 bottom: destination_y + rows,
             },
-            Rect { left: 0, top: 0, right: self.width, bottom: self.height },
+            Rect {
+                left: 0,
+                top: 0,
+                right: self.width,
+                bottom: self.height,
+            },
         );
     }
 }
@@ -744,7 +758,12 @@ mod tests {
         assert_eq!(graphics.surface.damage.regions().len(), 1);
         assert_eq!(
             graphics.surface.damage.regions()[0],
-            Rect { left: 0, top: 0, right: 128, bottom: 128 }
+            Rect {
+                left: 0,
+                top: 0,
+                right: 128,
+                bottom: 128
+            }
         );
     }
 

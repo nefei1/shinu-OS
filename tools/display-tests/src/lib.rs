@@ -115,7 +115,11 @@ mod graphics {
                 width,
                 height,
                 pixels,
-                damage: Damage { bounds: None, regions: [Rect::default(); MAX_DAMAGE_REGIONS], count: 0 },
+                damage: Damage {
+                    bounds: None,
+                    regions: [Rect::default(); MAX_DAMAGE_REGIONS],
+                    count: 0,
+                },
             })
         }
 
@@ -123,7 +127,12 @@ mod graphics {
             if left >= right || top >= bottom {
                 return;
             }
-            self.damage.mark(Rect { left, top, right, bottom });
+            self.damage.mark(Rect {
+                left,
+                top,
+                right,
+                bottom,
+            });
         }
 
         pub(crate) fn put_pixel(&mut self, x: usize, y: usize, pixel: u32) {

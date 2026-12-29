@@ -64,7 +64,10 @@ mod tests {
         );
         assert_eq!(core::mem::offset_of!(SurfacePresentRequest, handle), 8);
         assert_eq!(core::mem::offset_of!(SurfacePresentRequest, buffer_ptr), 16);
-        assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damage_count), 32);
+        assert_eq!(
+            core::mem::offset_of!(SurfacePresentRequest, damage_count),
+            32
+        );
         assert_eq!(core::mem::offset_of!(SurfacePresentRequest, damages), 40);
         assert_eq!(core::mem::offset_of!(SurfaceDamageRect, width), 8);
     }
