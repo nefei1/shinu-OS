@@ -55,6 +55,9 @@ def main() -> int:
     if not current_visual_ok:
         raise SystemExit("current compositor failed one or more framebuffer restoration checks")
 
+    primary_fps = current_workloads["03-continuous-overlap-movement"]["aggregate"]["effective_fps"]
+    minimum_status = "met" if primary_fps >= 30.0 else "not met"
+    target_status = "met" if primary_fps >= 60.0 else "not met"
     lines = [
         "# DESK-03-PERF baseline comparison",
         "",
@@ -64,6 +67,7 @@ def main() -> int:
         f"- QEMU: {current['qemu_version']}",
         f"- Performance clock: {current.get('performance_clock_source', 'legacy-unknown')}.",
         f"- Configuration: q35, CPU qemu64, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
+        f"- Primary continuous-movement workload: {primary_fps:.2f} FPS; 30 FPS minimum {minimum_status}; 60 FPS target {target_status}.",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
         f"- Framebuffer restoration checks: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles, kernel-path timings, and present-byte counts are reported separately.",
