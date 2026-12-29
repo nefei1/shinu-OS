@@ -208,6 +208,50 @@ impl RenderingBackend for SoftwareRenderer {
             if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
                 continue;
             }
+
+            // The desktop compositor commonly submits a full-output opaque
+            // surface. If the topmost surface intersecting this damage fully
+            // covers it, lower surfaces and the console are completely hidden.
+            // Copy that surface directly instead of first writing the console
+            // and then overwriting it with the same opaque pixels.
+            let topmost_intersecting = order[..count].iter().rev().find_map(|&index| {
+                let entry = &surfaces[index];
+                let visible = clipped_screen_rect(
+                    entry.x,
+                    entry.y,
+                    entry.width,
+                    entry.height,
+                    (0, 0, entry.width, entry.height),
+                    output.width(),
+                    output.height(),
+                )?;
+                (visible.left < bounds.right
+                    && visible.right > bounds.left
+                    && visible.top < bounds.bottom
+                    && visible.bottom > bounds.top)
+                    .then_some((entry, visible))
+            });
+            if let Some((entry, visible)) = topmost_intersecting {
+                if visible.left <= bounds.left
+                    && visible.top <= bounds.top
+                    && visible.right >= bounds.right
+                    && visible.bottom >= bounds.bottom
+                {
+                    for y in bounds.top..bounds.bottom {
+                        let local_y = (y as i64 - entry.y as i64) as usize;
+                        let local_x = (bounds.left as i64 - entry.x as i64) as usize;
+                        let source_start = local_y * entry.width + local_x;
+                        let source_end = source_start + (bounds.right - bounds.left);
+                        output.write_xrgb_row(
+                            bounds.left,
+                            y,
+                            &entry.pixels[source_start..source_end],
+                        );
+                    }
+                    continue;
+                }
+            }
+
             for y in bounds.top..bounds.bottom {
                 let console_start = y * console.width + bounds.left;
                 let console_end = console_start + (bounds.right - bounds.left);
@@ -1119,6 +1163,7 @@ mod tests {
         width: usize,
         height: usize,
         pixels: Vec<u32>,
+        row_writes: usize,
         presents: usize,
     }
 
@@ -1128,6 +1173,7 @@ mod tests {
                 width,
                 height,
                 pixels: alloc::vec![fill; width * height],
+                row_writes: 0,
                 presents: 0,
             }
         }
@@ -1142,6 +1188,11 @@ mod tests {
         }
         fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
             self.pixels[y * self.width + x] = pixel;
+        }
+        fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+            self.row_writes += 1;
+            let start = y * self.width + x;
+            self.pixels[start..start + pixels.len()].copy_from_slice(pixels);
         }
         fn present(&mut self) {
             self.presents += 1;
@@ -1253,6 +1304,37 @@ mod tests {
         assert_eq!(output.pixels[5 * 8 + 5], 0x0000_0011);
         assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
         assert_eq!(output.presents, 2);
+    }
+
+    #[test]
+    fn software_renderer_skips_console_copy_when_topmost_surface_covers_damage() {
+        let console = Surface::new(8, 8).unwrap();
+        let lower = test_entry(0, 0, 8, 8, 1, 0x00FF_0000);
+        let upper = test_entry(0, 0, 8, 8, 2, 0x0000_FF00);
+        let surfaces = [lower, upper];
+        let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(
+            &console,
+            &surfaces,
+            &mut output,
+            Rect {
+                left: 1,
+                top: 2,
+                right: 7,
+                bottom: 6,
+            },
+        );
+
+        for y in 2..6 {
+            for x in 1..7 {
+                assert_eq!(output.pixels[y * 8 + x], 0x0000_FF00);
+            }
+        }
+        assert_eq!(output.pixels[0], 0x00AA_AAAA);
+        assert_eq!(output.row_writes, 4);
+        assert_eq!(output.presents, 1);
     }
 
     #[test]
