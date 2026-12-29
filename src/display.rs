@@ -1,9 +1,8 @@
 use alloc::vec::Vec;
-use core::{
-    cell::UnsafeCell,
-    ptr,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use core::{cell::UnsafeCell, ptr};
+
+#[cfg(feature = "qemu-perf-counter")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
     graphics::{FramebufferInfo, Graphics, MAX_DAMAGE_REGIONS, Rect, Surface, VideoError},
