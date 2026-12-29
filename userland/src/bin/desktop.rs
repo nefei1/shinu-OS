@@ -14,9 +14,9 @@ use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
-    ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
-    high_resolution_clock_available, uptime_micros, uptime_millis, wait, wait_any,
-    wait_nonblocking, write_all,
+    high_resolution_clock_available, ipc_receive, ipc_send, shm_close, shm_create, shm_grant,
+    shm_map, shm_revoke, shm_unmap, uptime_micros, uptime_millis, wait, wait_any, wait_nonblocking,
+    write_all,
 };
 
 static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -357,10 +357,7 @@ fn flush_pending_frame_acks(
         .flatten()
         .any(|client| client.pending_frame_ack.is_some());
     let has_damage = manager.pending_damage_overflowed()
-        || manager
-            .pending_damage_regions()
-            .iter()
-            .any(Option::is_some);
+        || manager.pending_damage_regions().iter().any(Option::is_some);
     if frame_pending && has_damage && !render(manager, surface, cursor) {
         for client in clients.iter_mut().flatten() {
             flush_pending_non_frame_replies(client);
@@ -640,10 +637,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         // frames (old window position updated, new position still stale) and
         // caused multiple scanout writes for one desktop frame.
         if tile_has_damage {
-            PERF_PRESENT_BYTES.fetch_add(
-                tile.surface.pending_damage_bytes(),
-                Ordering::Relaxed,
-            );
+            PERF_PRESENT_BYTES.fetch_add(tile.surface.pending_damage_bytes(), Ordering::Relaxed);
             let present_started = uptime_micros();
             let present_result = tile.surface.present();
             let present_elapsed = uptime_micros().saturating_sub(present_started);
@@ -1414,7 +1408,11 @@ fn run() -> i64 {
     PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
     PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
     PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
-    let clock_resolution_us = if high_resolution_clock_available() { 1 } else { 10_000 };
+    let clock_resolution_us = if high_resolution_clock_available() {
+        1
+    } else {
+        10_000
+    };
     let mut perf_report_started = uptime_millis();
     #[cfg(feature = "qemu-self-test")]
     let mut wait_any_reported = false;
@@ -1909,7 +1907,11 @@ fn run() -> i64 {
             line.push(b" damage_us=");
             line.push_u64(damage_us);
             line.push(b" compose_us=");
-            line.push_u64(render_us.saturating_sub(present_us).saturating_sub(damage_us));
+            line.push_u64(
+                render_us
+                    .saturating_sub(present_us)
+                    .saturating_sub(damage_us),
+            );
             line.push(b" present_calls=");
             line.push_u64(present_calls);
             line.push(b" present_us=");
