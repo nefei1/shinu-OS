@@ -528,7 +528,7 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
         capture_screen(stream, screenshot)
         samples.append({
             "workload": label,
-            "screenshot": str(screenshot),
+            "screenshot": screenshot.name,
             "samples": new_lines,
             "aggregate": aggregate,
             "latest_percentiles": {
