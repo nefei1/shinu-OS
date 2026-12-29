@@ -490,8 +490,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         _ => {}
     }
 
+    let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
-    if damages.iter().all(Option::is_none) {
+    if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
         return true;
     }
@@ -499,7 +500,20 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         let origin_x = tile.origin_x as i32;
         let origin_y = tile.origin_y as i32;
         let mut tile_has_damage = false;
-        for damage in damages.iter().flatten().copied() {
+        let mut tile_damages = damages;
+        if damage_overflowed {
+            // A region-list overflow is represented as a full-tile repaint.
+            // This is the only safe fallback when an aggregate rectangle
+            // cannot be represented without losing invalidated coordinates.
+            tile_damages = [None; 16];
+            tile_damages[0] = Some(WindowRect {
+                x: origin_x,
+                y: origin_y,
+                width: tile.surface.canvas().width().min(u32::MAX as usize) as u32,
+                height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
+            });
+        }
+        for damage in tile_damages.iter().flatten().copied() {
             let Some(clipped) = manager.composite_region_damage(
                 tile.surface.canvas_mut(),
                 origin_x,
