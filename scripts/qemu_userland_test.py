@@ -91,13 +91,6 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
         f"last output:\n{last}"
     )
 
-def wait_for_shell_command_completion(
-    path: Path, previous_exit_count: int, previous_prompt_count: int, timeout: float
-) -> None:
-    """Wait for a command's exit status and the shell prompt that follows it."""
-    wait_for_occurrences(path, "exit status:", previous_exit_count + 1, timeout)
-    wait_for_occurrences(path, "shinu$ ", previous_prompt_count + 1, timeout)
-
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
     payload = {"execute": command}
     if arguments is not None:
@@ -1384,21 +1377,19 @@ def main() -> int:
                 ),
                 args.timeout,
             )
-            # The self-test marker is emitted before its process exits. Do
-            # not start the idle benchmark while the command is still writing
-            # its final terminal output; that would count test cleanup as
-            # compositor activity.
-            previous_exit_count = args.log.read_text(errors="replace").count("exit status:")
-            previous_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+            # The desktop terminal owns the shell's stdout pipe, so serial
+            # output cannot observe its final exit-status/prompt sequence.
+            # Wait for the terminal to acknowledge that it consumed the prompt
+            # before measuring an idle interval.
             type_text(stream, "test 'hello world' 42")
             press_key(stream, "ret")
             wait_for_log(
                 args.log,
-                ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",),
+                (
+                    "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
+                    "SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY",
+                ),
                 args.timeout,
-            )
-            wait_for_shell_command_completion(
-                args.log, previous_exit_count, previous_prompt_count, args.timeout
             )
             if args.desktop_perf:
                 if args.cpus != 4:

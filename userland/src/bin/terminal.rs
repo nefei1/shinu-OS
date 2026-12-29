@@ -74,6 +74,34 @@ fn contains_streamed_pattern(window: &[u8], previous_length: usize, pattern: &[u
             })
 }
 
+#[cfg(feature = "qemu-self-test")]
+fn contains_streamed_pattern_after(
+    window: &[u8],
+    previous_length: usize,
+    first: &[u8],
+    second: &[u8],
+) -> bool {
+    if first.is_empty() || second.is_empty() {
+        return false;
+    }
+    window
+        .windows(first.len())
+        .enumerate()
+        .any(|(first_start, candidate)| {
+            if first_start + first.len() <= previous_length || candidate != first {
+                return false;
+            }
+            let second_start = first_start + first.len();
+            window[second_start..]
+                .windows(second.len())
+                .enumerate()
+                .any(|(offset, candidate)| {
+                    let start = second_start + offset;
+                    start + second.len() > previous_length && candidate == second
+                })
+        })
+}
+
 struct Window {
     server_pid: u64,
     id: u64,
@@ -1567,6 +1595,10 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let mut input_prompt_reported = false;
     #[cfg(feature = "qemu-self-test")]
+    let mut external_command_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut external_command_prompt_reported = false;
+    #[cfg(feature = "qemu-self-test")]
     let mut multiline_first_seen = false;
     #[cfg(feature = "qemu-self-test")]
     let mut multiline_second_seen = false;
@@ -1737,15 +1769,39 @@ fn run(server_pid: u64) -> i64 {
                     multiline_submit_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
+                let external_command_seen_before = external_command_seen;
+                #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(
                     shell_output,
                     shell_output_history_len,
                     b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK",
                 ) {
+                    external_command_seen = true;
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK\n",
                     );
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !external_command_prompt_reported
+                    && ((external_command_seen_before
+                        && contains_streamed_pattern(
+                            shell_output,
+                            shell_output_history_len,
+                            b"shinu$ ",
+                        ))
+                        || contains_streamed_pattern_after(
+                            shell_output,
+                            shell_output_history_len,
+                            b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK",
+                            b"shinu$ ",
+                        ))
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY\n",
+                    );
+                    external_command_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(

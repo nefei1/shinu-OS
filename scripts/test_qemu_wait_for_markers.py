@@ -14,7 +14,6 @@ from qemu_userland_test import (
     read_qmp_greeting,
     wait_for_any_log,
     wait_for_new_occurrence,
-    wait_for_shell_command_completion,
     wake_event_loop,
 )
 
@@ -53,25 +52,6 @@ class QemuLogWaitTests(unittest.TestCase):
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
-    def test_shell_completion_waits_for_new_exit_status_and_prompt(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "serial.log"
-            path.write_text("exit status: 0\\nshinu$ \\ncommand marker\\n")
-
-            def finish_command() -> None:
-                time.sleep(0.05)
-                with path.open("a") as output:
-                    output.write("exit status: 0\\nshinu$ ")
-
-            import threading
-
-            writer = threading.Thread(target=finish_command)
-            writer.start()
-            started = time.monotonic()
-            wait_for_shell_command_completion(path, 1, 1, 1.0)
-            writer.join()
-            self.assertGreaterEqual(time.monotonic() - started, 0.04)
-
     def test_stops_a_live_process_after_all_markers_appear(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "serial.log"
