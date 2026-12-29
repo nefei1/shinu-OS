@@ -910,23 +910,6 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
-        let occlusion_floor = self
-            .slots
-            .iter()
-            .filter(|slot| slot.active && slot.visible)
-            .filter_map(|slot| {
-                let bounds = slot.rect.outer_rect()?;
-                contains_rect(bounds, clipped).then_some(slot.z_order)
-            })
-            .max();
-
-        let local_x = clipped.x.saturating_sub(origin_x);
-        let local_y = clipped.y.saturating_sub(origin_y);
-        output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
-        if occlusion_floor.is_none() {
-            output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
-        }
-
         let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
         let mut ordered_count = 0;
         for (index, slot) in self.slots.iter().enumerate() {
@@ -936,6 +919,21 @@ impl WindowManager {
             }
         }
         ordered[..ordered_count].sort_unstable();
+
+        let occlusion_floor = ordered[..ordered_count]
+            .iter()
+            .rev()
+            .find_map(|&(z_order, index)| {
+                let bounds = self.slots[index].rect.outer_rect()?;
+                contains_rect(bounds, clipped).then_some(z_order)
+            });
+
+        let local_x = clipped.x.saturating_sub(origin_x);
+        let local_y = clipped.y.saturating_sub(origin_y);
+        output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
+        if occlusion_floor.is_none() {
+            output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
+        }
 
         for &(_, index) in &ordered[..ordered_count] {
             let slot = &self.slots[index];
