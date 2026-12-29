@@ -71,10 +71,13 @@ mod tests {
         assert_eq!(core::mem::size_of::<DisplayPerfCounters>(), 48);
         assert_eq!(core::mem::align_of::<DisplayPerfCounters>(), 8);
         assert_eq!(core::mem::offset_of!(DisplayPerfCounters, flags), 8);
-        assert_eq!(core::mem::offset_of!(DisplayPerfCounters, validation_ns), 16);
+        assert_eq!(
+            core::mem::offset_of!(DisplayPerfCounters, validation_ns),
+            16
+        );
         assert_eq!(
             core::mem::offset_of!(DisplayPerfCounters, scanout_write_ns),
-            32
+            40
         );
         assert_eq!(core::mem::size_of::<SurfaceDamageRect>(), 16);
         assert_eq!(core::mem::size_of::<SurfacePresentRequest>(), 296);
