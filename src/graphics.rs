@@ -216,7 +216,7 @@ impl Damage {
         &self.regions[..self.count]
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.bounds = None;
         self.count = 0;
     }

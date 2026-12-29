@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::{cell::UnsafeCell, ptr};
 
 use crate::{
-    graphics::{FramebufferInfo, Graphics, Rect, Surface, VideoError},
+    graphics::{FramebufferInfo, Graphics, Rect, Surface, VideoError, MAX_DAMAGE_REGIONS},
     scheduler::ProcessId,
 };
 
@@ -379,10 +379,23 @@ pub(crate) fn console_copy_rows(destination_y: usize, source_y: usize, rows: usi
 
 pub(crate) fn console_present() {
     let _ = with_display(|display| {
-        if let Some(damage) = display.console.damage.bounds {
-            display.console.damage.clear();
-            compose(display, damage);
+        let damage_count = display.console.damage.regions().len();
+        if damage_count == 0 {
+            return;
         }
+        let mut damages = [Rect::default(); MAX_DAMAGE_REGIONS];
+        damages[..damage_count].copy_from_slice(display.console.damage.regions());
+        {
+            let DisplayCoordinator {
+                renderer,
+                console,
+                surfaces,
+                output,
+                ..
+            } = display;
+            renderer.compose_regions(console, surfaces, output, &damages[..damage_count]);
+        }
+        display.console.damage.clear();
     });
 }
 

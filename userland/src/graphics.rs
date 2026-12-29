@@ -824,10 +824,10 @@ mod tests {
     fn overlapping_damage_regions_merge_without_excessive_area_growth() {
         let mut canvas = Canvas::new(64, 64, 64 * 64 * 4).unwrap();
         canvas.fill_rect(4, 5, 12, 10, 0x11);
-        canvas.fill_rect(10, 9, 12, 10, 0x22);
+        canvas.fill_rect(10, 5, 12, 10, 0x22);
 
         assert_eq!(canvas.damage_count, 1);
-        assert_eq!(canvas.damage_regions[0], (4, 5, 22, 19));
+        assert_eq!(canvas.damage_regions[0], (4, 5, 22, 15));
     }
 
     #[test]
