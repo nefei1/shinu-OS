@@ -142,7 +142,7 @@ impl FramebufferInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Rect {
     pub(crate) left: usize,
     pub(crate) top: usize,
@@ -150,13 +150,26 @@ pub(crate) struct Rect {
     pub(crate) bottom: usize,
 }
 
-#[derive(Default)]
+pub(crate) const MAX_DAMAGE_REGIONS: usize = 16;
+
 pub(crate) struct Damage {
     pub(crate) bounds: Option<Rect>,
+    regions: [Rect; MAX_DAMAGE_REGIONS],
+    count: usize,
+}
+
+impl Default for Damage {
+    fn default() -> Self {
+        Self {
+            bounds: None,
+            regions: [Rect::default(); MAX_DAMAGE_REGIONS],
+            count: 0,
+        }
+    }
 }
 
 impl Damage {
-    fn mark(&mut self, rect: Rect) {
+    fn mark(&mut self, rect: Rect, full: Rect) {
         self.bounds = Some(match self.bounds {
             Some(current) => Rect {
                 left: current.left.min(rect.left),
@@ -166,10 +179,46 @@ impl Damage {
             },
             None => rect,
         });
+
+        let mut merged = rect;
+        let mut index = 0;
+        while index < self.count {
+            let existing = self.regions[index];
+            let union = Rect {
+                left: existing.left.min(merged.left),
+                top: existing.top.min(merged.top),
+                right: existing.right.max(merged.right),
+                bottom: existing.bottom.max(merged.bottom),
+            };
+            let area = |value: Rect| {
+                (value.right - value.left).saturating_mul(value.bottom - value.top)
+            };
+            if area(union) <= area(existing).saturating_add(area(merged)) {
+                merged = union;
+                self.count -= 1;
+                self.regions[index] = self.regions[self.count];
+            } else {
+                index += 1;
+            }
+        }
+
+        if self.count == MAX_DAMAGE_REGIONS {
+            // Fixed-capacity overflow conservatively repaints the complete surface.
+            self.regions[0] = full;
+            self.count = 1;
+        } else {
+            self.regions[self.count] = merged;
+            self.count += 1;
+        }
+    }
+
+    pub(crate) fn regions(&self) -> &[Rect] {
+        &self.regions[..self.count]
     }
 
     fn clear(&mut self) {
         self.bounds = None;
+        self.count = 0;
     }
 }
 
@@ -235,12 +284,15 @@ impl Surface {
 
         let index = y * self.width + x;
         self.pixels[index] = pixel;
-        self.damage.mark(Rect {
-            left: x,
-            top: y,
-            right: x + 1,
-            bottom: y + 1,
-        });
+        self.damage.mark(
+            Rect {
+                left: x,
+                top: y,
+                right: x + 1,
+                bottom: y + 1,
+            },
+            Rect { left: 0, top: 0, right: self.width, bottom: self.height },
+        );
     }
 
     pub(crate) fn fill_rect(
@@ -261,7 +313,10 @@ impl Surface {
             self.pixels[start..end].fill(pixel);
         }
 
-        self.damage.mark(rect);
+        self.damage.mark(
+            rect,
+            Rect { left: 0, top: 0, right: self.width, bottom: self.height },
+        );
     }
 
     pub(crate) fn pixel(&self, x: usize, y: usize) -> u32 {
@@ -298,12 +353,15 @@ impl Surface {
 
         self.pixels
             .copy_within(source_start..source_end, destination_start);
-        self.damage.mark(Rect {
-            left: 0,
-            top: destination_y,
-            right: self.width,
-            bottom: destination_y + rows,
-        });
+        self.damage.mark(
+            Rect {
+                left: 0,
+                top: destination_y,
+                right: self.width,
+                bottom: destination_y + rows,
+            },
+            Rect { left: 0, top: 0, right: self.width, bottom: self.height },
+        );
     }
 }
 
@@ -409,12 +467,20 @@ impl Graphics {
             }
         }
 
-        self.surface.damage.mark(Rect {
-            left: x,
-            top: y,
-            right: x + count,
-            bottom: y + 1,
-        });
+        self.surface.damage.mark(
+            Rect {
+                left: x,
+                top: y,
+                right: x + count,
+                bottom: y + 1,
+            },
+            Rect {
+                left: 0,
+                top: 0,
+                right: self.surface.width,
+                bottom: self.surface.height,
+            },
+        );
     }
 
     /// Copies rows within the off-screen surface using memmove semantics.
@@ -426,8 +492,10 @@ impl Graphics {
     /// The scanout operation is synchronous and best-effort; it does not
     /// provide VSync or tear-free guarantees.
     pub(crate) fn present(&mut self) {
-        if let Some(damage) = self.surface.damage.bounds {
-            self.scanout.present(&self.surface, damage);
+        if self.surface.damage.bounds.is_some() {
+            for &damage in self.surface.damage.regions() {
+                self.scanout.present(&self.surface, damage);
+            }
             self.surface.damage.clear();
         }
     }
