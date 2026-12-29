@@ -56,6 +56,10 @@ def main() -> int:
         raise SystemExit("current compositor failed one or more framebuffer restoration checks")
 
     primary_fps = current_workloads["03-continuous-overlap-movement"]["aggregate"]["effective_fps"]
+    kernel_perf_available = all(
+        item["aggregate"].get("kernel_perf_available", 0) == 1
+        for item in current["workloads"]
+    )
     minimum_status = "met" if primary_fps >= 30.0 else "not met"
     target_status = "met" if primary_fps >= 60.0 else "not met"
     lines = [
@@ -66,6 +70,7 @@ def main() -> int:
         f"- Harness commit: `{current['harness_commit']}`",
         f"- QEMU: {current['qemu_version']}",
         f"- Performance clock: {current.get('performance_clock_source', 'legacy-unknown')}.",
+        f"- Kernel component timing: {'available' if kernel_perf_available else 'unavailable'}.",
         f"- Configuration: q35, CPU qemu64, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
         f"- Primary continuous-movement workload: {primary_fps:.2f} FPS; 30 FPS minimum {minimum_status}; 60 FPS target {target_status}.",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
