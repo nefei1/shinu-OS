@@ -715,11 +715,19 @@ pub(crate) fn present(
                 .buffer_ptr
                 .checked_add(row_base_offset as u64)
                 .ok_or(DisplayError::InvalidArgument)?;
-            let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-            let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-            if !crate::paging::current_user_strided_range_accessible(
-                row_start, row_stride, row_offset, row_bytes, dh,
-            ) {
+            let accessible = if dx == 0 && dw == width {
+                let contiguous_bytes = dh
+                    .checked_mul(row_stride)
+                    .ok_or(DisplayError::InvalidArgument)?;
+                crate::paging::current_user_range_accessible(row_start, contiguous_bytes)
+            } else {
+                let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                crate::paging::current_user_strided_range_accessible(
+                    row_start, row_stride, row_offset, row_bytes, dh,
+                )
+            };
+            if !accessible {
                 return Err(DisplayError::BadAddress);
             }
         }
@@ -733,19 +741,38 @@ pub(crate) fn present(
                 let dy = damage.y as usize;
                 let dw = damage.width as usize;
                 let dh = damage.height as usize;
-                for row in dy..dy + dh {
-                    let offset = row
-                        .checked_mul(width)
-                        .and_then(|n| n.checked_add(dx))
-                        .and_then(|n| n.checked_mul(4))
+                if dx == 0 && dw == width {
+                    // Full-width rows are contiguous in both buffers. Keep the
+                    // same validated damage bounds but issue one bulk copy
+                    // instead of one copy operation per scanline.
+                    let offset = dy
+                        .checked_mul(row_stride)
                         .ok_or(DisplayError::InvalidArgument)?;
-                    let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                    let bytes = dh
+                        .checked_mul(row_stride)
+                        .ok_or(DisplayError::InvalidArgument)?;
                     unsafe {
                         ptr::copy_nonoverlapping(
                             (request.buffer_ptr as *const u8).add(offset),
                             (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
                             bytes,
                         );
+                    }
+                } else {
+                    for row in dy..dy + dh {
+                        let offset = row
+                            .checked_mul(width)
+                            .and_then(|n| n.checked_add(dx))
+                            .and_then(|n| n.checked_mul(4))
+                            .ok_or(DisplayError::InvalidArgument)?;
+                        let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                        unsafe {
+                            ptr::copy_nonoverlapping(
+                                (request.buffer_ptr as *const u8).add(offset),
+                                (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
+                                bytes,
+                            );
+                        }
                     }
                 }
             }
