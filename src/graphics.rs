@@ -731,6 +731,24 @@ mod tests {
     }
 
     #[test]
+    fn damage_region_capacity_overflow_falls_back_to_full_surface() {
+        let mut scanout = [SENTINEL; 128 * 128];
+        let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        for index in 0..=MAX_DAMAGE_REGIONS {
+            let offset = index * 7;
+            graphics.fill_rect(offset, offset, 1, 1, (255, 0, 0));
+        }
+
+        assert_eq!(graphics.surface.damage.regions().len(), 1);
+        assert_eq!(
+            graphics.surface.damage.regions()[0],
+            Rect { left: 0, top: 0, right: 128, bottom: 128 }
+        );
+    }
+
+    #[test]
     fn disjoint_damage_regions_present_without_copying_the_corridor() {
         let mut scanout = [SENTINEL; 32];
         let info = rgb_info(&mut scanout, 8, 4, 32);

@@ -13,6 +13,8 @@ use abi::{
     DISPLAY_ABI_VERSION, DISPLAY_PIXEL_FORMAT_XRGB8888, MAX_COMMITTED_BYTES_SYSTEM,
     MAX_PROCESS_BYTES, MAX_SURFACE_BYTES, MAX_SURFACES_PER_PROCESS, MAX_SURFACES_SYSTEM,
 };
+
+const _: () = assert!(abi::MAX_DAMAGE_RECTS == crate::graphics::MAX_DAMAGE_REGIONS);
 pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
 
 pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> bool {
