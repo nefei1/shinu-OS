@@ -14,8 +14,9 @@ use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
-    high_resolution_clock_available, ipc_receive, ipc_send, shm_close, shm_create, shm_grant,
-    shm_map, shm_revoke, shm_unmap, uptime_micros, uptime_millis, wait, wait_any, wait_nonblocking,
+    high_resolution_clock_available, ipc_receive, ipc_send, performance_counter_micros, shm_close,
+    shm_create, shm_grant, shm_map, shm_revoke, shm_unmap, uptime_millis, wait, wait_any,
+    wait_nonblocking,
     write_all,
 };
 
@@ -38,22 +39,8 @@ static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
 
 const PERF_HISTOGRAM_LIMITS_US: [u64; 16] = [
-    50,
-    100,
-    250,
-    500,
-    1_000,
-    2_000,
-    4_000,
-    8_000,
-    16_000,
-    33_000,
-    66_000,
-    100_000,
-    250_000,
-    500_000,
-    1_000_000,
-    1_000_000,
+    50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 33_000, 66_000, 100_000, 250_000,
+    500_000, 1_000_000, 1_000_000,
 ];
 
 struct PerfHistogram {
@@ -93,7 +80,10 @@ impl PerfHistogram {
             for (index, count) in counts.iter().enumerate() {
                 cumulative = cumulative.saturating_add(*count);
                 if cumulative >= rank.max(1) {
-                    return (PERF_HISTOGRAM_LIMITS_US[index], index == PERF_HISTOGRAM_LIMITS_US.len() - 1);
+                    return (
+                        PERF_HISTOGRAM_LIMITS_US[index],
+                        index == PERF_HISTOGRAM_LIMITS_US.len() - 1,
+                    );
                 }
             }
             (1_000_000, true)
@@ -523,7 +513,7 @@ fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
 
 fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
     PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
-    let render_started = uptime_micros();
+    let render_started = performance_counter_micros();
     const CURSOR_WIDTH: u32 = 12;
     const CURSOR_HEIGHT: u32 = 14;
     let cursor_rect = |position: (i32, i32)| WindowRect {
@@ -576,7 +566,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
 
     let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
-    let composition_started = uptime_micros();
+    let composition_started = performance_counter_micros();
     PERF_DAMAGE_US.fetch_add(
         composition_started.saturating_sub(render_started),
         Ordering::Relaxed,
@@ -584,7 +574,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
         PERF_RENDER_US.fetch_add(
-            uptime_micros().saturating_sub(render_started),
+            performance_counter_micros().saturating_sub(render_started),
             Ordering::Relaxed,
         );
         return true;
@@ -642,9 +632,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         // caused multiple scanout writes for one desktop frame.
         if tile_has_damage {
             PERF_PRESENT_BYTES.fetch_add(tile.surface.pending_damage_bytes(), Ordering::Relaxed);
-            let present_started = uptime_micros();
+            let present_started = performance_counter_micros();
             let present_result = tile.surface.present();
-            let present_elapsed = uptime_micros().saturating_sub(present_started);
+            let present_elapsed = performance_counter_micros().saturating_sub(present_started);
             PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
             PERF_PRESENT_US.fetch_add(present_elapsed, Ordering::Relaxed);
             if present_result.is_err() {
@@ -656,7 +646,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     manager.clear_damage();
     output.last_cursor = Some(cursor);
     PERF_RENDERED_FRAMES.fetch_add(1, Ordering::Relaxed);
-    let frame_completed_us = uptime_micros();
+    let frame_completed_us = performance_counter_micros();
     PERF_RENDER_US.fetch_add(
         frame_completed_us.saturating_sub(render_started),
         Ordering::Relaxed,
@@ -1422,10 +1412,10 @@ fn run() -> i64 {
     let mut wait_any_reported = false;
 
     loop {
-        let loop_started = uptime_micros();
+        let loop_started = performance_counter_micros();
         let wait_started = loop_started;
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
-        let wait_elapsed = uptime_micros().saturating_sub(wait_started);
+        let wait_elapsed = performance_counter_micros().saturating_sub(wait_started);
         PERF_WAIT_US.fetch_add(wait_elapsed, Ordering::Relaxed);
         PERF_LOOP_COUNT.fetch_add(1, Ordering::Relaxed);
         if ready < 0 {
@@ -1502,7 +1492,7 @@ fn run() -> i64 {
                     Err(error) => return error,
                 };
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
-                PERF_LAST_INPUT_US.store(uptime_micros(), Ordering::Relaxed);
+                PERF_LAST_INPUT_US.store(performance_counter_micros(), Ordering::Relaxed);
                 if event.kind == INPUT_EVENT_POINTER {
                     // Button transitions on the desktop background may not
                     // change scene state, but still provide a no-damage render
@@ -1862,7 +1852,7 @@ fn run() -> i64 {
             }
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
-        let loop_finished_us = uptime_micros();
+        let loop_finished_us = performance_counter_micros();
         PERF_ACTIVE_US.fetch_add(
             loop_finished_us
                 .saturating_sub(loop_started)
@@ -1887,12 +1877,27 @@ fn run() -> i64 {
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
-            let (frame_samples, frame_p50_bucket_us, frame_p50_over_1s, frame_p95_bucket_us, frame_p95_over_1s) =
-                PERF_FRAME_INTERVALS.take_percentiles();
-            let (render_samples, render_p50_bucket_us, render_p50_over_1s, render_p95_bucket_us, render_p95_over_1s) =
-                PERF_FRAME_LATENCIES.take_percentiles();
-            let (input_samples, input_p50_bucket_us, input_p50_over_1s, input_p95_bucket_us, input_p95_over_1s) =
-                PERF_INPUT_LATENCIES.take_percentiles();
+            let (
+                frame_samples,
+                frame_p50_bucket_us,
+                frame_p50_over_1s,
+                frame_p95_bucket_us,
+                frame_p95_over_1s,
+            ) = PERF_FRAME_INTERVALS.take_percentiles();
+            let (
+                render_samples,
+                render_p50_bucket_us,
+                render_p50_over_1s,
+                render_p95_bucket_us,
+                render_p95_over_1s,
+            ) = PERF_FRAME_LATENCIES.take_percentiles();
+            let (
+                input_samples,
+                input_p50_bucket_us,
+                input_p50_over_1s,
+                input_p95_bucket_us,
+                input_p95_over_1s,
+            ) = PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
             let mut line = PerfLine::new();

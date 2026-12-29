@@ -54,7 +54,8 @@ def main() -> int:
         f"- Current guest commit: `{current['commit']}`",
         f"- Harness commit: `{current['harness_commit']}`",
         f"- QEMU: {current['qemu_version']}",
-        f"- Configuration: q35, CPU qemu64,+invtsc, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
+        f"- Performance clock: {current.get('performance_clock_source', 'legacy-unknown')}.",
+        f"- Configuration: q35, CPU qemu64, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
         f"- Close/underlay visual check: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
@@ -82,16 +83,21 @@ def main() -> int:
             f"{c['average_present_bytes']:.1f} |"
         )
         if current_percentiles:
+            def bucket(value_key: str, overflow_key: str) -> str:
+                value = current_percentiles.get(value_key, "n/a")
+                overflow = current_percentiles.get(overflow_key, "0")
+                return f"{value}{'+' if overflow in ('1', 'true') else ''}"
+
             percentile_notes.append(
                 f"- {name}: frame interval p50/p95 buckets "
-                f"{current_percentiles.get('frame_interval_p50_bucket_us', 'n/a')}/"
-                f"{current_percentiles.get('frame_interval_p95_bucket_us', 'n/a')} µs; "
+                f"{bucket('frame_interval_p50_bucket_us', 'frame_interval_p50_over_1s')}/"
+                f"{bucket('frame_interval_p95_bucket_us', 'frame_interval_p95_over_1s')} µs; "
                 f"render p50/p95 "
-                f"{current_percentiles.get('render_p50_bucket_us', 'n/a')}/"
-                f"{current_percentiles.get('render_p95_bucket_us', 'n/a')} µs; "
+                f"{bucket('render_p50_bucket_us', 'render_p50_over_1s')}/"
+                f"{bucket('render_p95_bucket_us', 'render_p95_over_1s')} µs; "
                 f"input-to-present p50/p95 "
-                f"{current_percentiles.get('p50_bucket_us', 'n/a')}/"
-                f"{current_percentiles.get('p95_bucket_us', 'n/a')} µs."
+                f"{bucket('p50_bucket_us', 'p50_over_1s')}/"
+                f"{bucket('p95_bucket_us', 'p95_over_1s')} µs."
             )
 
     lines.extend([

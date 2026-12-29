@@ -186,7 +186,7 @@ virtio-fault-test-image: smp-timeout-test-image
 virtio-userland-test-image: userland-test limine
 	SHINU_USERLAND_NORMAL_BIN_DIR="$(USERLAND_TEST_BIN_DIR)" \
 	CARGO_TARGET_DIR="$(abspath $(SMP_TIMEOUT_TARGET_DIR))" \
-	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
+	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks,qemu-perf-counter
 	rm -rf $(VIRTIO_USERLAND_TEST_ISO_ROOT)
 	mkdir -p $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine $(VIRTIO_USERLAND_TEST_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/shinu-kernel

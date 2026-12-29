@@ -817,9 +817,21 @@ pub fn uptime_micros() -> u64 {
     uptime_nanos() / 1_000
 }
 
-/// True when nanosecond timing is backed by the calibrated invariant TSC.
+/// True when a sub-millisecond performance counter is available.
 pub fn high_resolution_clock_available() -> bool {
     syscall4(58, 0, 0, 0, 0) > 0
+}
+
+/// Returns a high-resolution, per-CPU performance timestamp in microseconds.
+/// Falls back to coarse monotonic uptime when the platform has no perf counter.
+#[inline]
+pub fn performance_counter_micros() -> u64 {
+    let nanos = syscall4(59, 0, 0, 0, 0);
+    if nanos < 0 {
+        uptime_micros()
+    } else {
+        nanos as u64 / 1_000
+    }
 }
 
 pub fn sleep_millis(milliseconds: u64) -> i64 {

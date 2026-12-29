@@ -62,6 +62,7 @@ const SYSCALL_PROCESS_SIGNAL: u64 = 55;
 const SYSCALL_PROCESS_TAKE_SIGNAL: u64 = 56;
 const SYSCALL_UPTIME_NANOS: u64 = 57;
 const SYSCALL_CLOCK_HIGH_RES: u64 = 58;
+const SYSCALL_PERF_COUNTER_NANOS: u64 = 59;
 #[cfg(feature = "smp-test-hooks")]
 const SYSCALL_SMP_TEST_HOOK: u64 = 35;
 
@@ -630,7 +631,13 @@ pub extern "C" fn dispatch(frame: *const u64) {
             }
         }
         SYSCALL_CLOCK_HIGH_RES => {
-            let result = if crate::clock::uses_invariant_tsc() { 1 } else { 0 };
+            let result = if crate::clock::performance_counter_available() { 1 } else { 0 };
+            unsafe {
+                frame.add(14).write_volatile(result);
+            }
+        }
+        SYSCALL_PERF_COUNTER_NANOS => {
+            let result = crate::clock::performance_counter_nanos().unwrap_or(ERROR_NOT_PERMITTED);
             unsafe {
                 frame.add(14).write_volatile(result);
             }

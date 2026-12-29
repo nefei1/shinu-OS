@@ -1456,7 +1456,9 @@ pub extern "C" fn kernel_main() -> ! {
     pic::initialize_timer();
     serial_write(b"8259 compatibility controller prepared; PIT programmed for 100 Hz\r\n");
 
-    let tsc_frequency_hz = if cpu_info.features.invariant_tsc {
+    let tsc_frequency_hz = if cpu_info.features.tsc
+        && (cpu_info.features.invariant_tsc || cfg!(feature = "qemu-perf-counter"))
+    {
         cpu_info
             .tsc_frequency_hz
             .or_else(pic::calibrate_tsc_frequency)
@@ -1476,6 +1478,14 @@ pub extern "C" fn kernel_main() -> ! {
         );
     }
     serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
+    if clock::performance_counter_available() {
+        if clock::uses_invariant_tsc() {
+            serial_write(b"SHINU_PERF_CLOCK_SOURCE=INVARIANT_TSC\r\n");
+        } else {
+            serial_write(b"SHINU_PERF_CLOCK_SOURCE=QEMU_CALIBRATED_TSC\r\n");
+        }
+        serial_write(b"SHINU_PERF_CLOCK_READY\r\n");
+    }
 
     let controller_ready = match i8042::initialize() {
         Ok(auxiliary) => {

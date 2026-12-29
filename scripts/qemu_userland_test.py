@@ -547,6 +547,8 @@ def run_desktop_perf_suite(
         clock_resolution_us = int(latest.get(
             "clock_resolution_us", "1000" if legacy_metrics else "999999"
         ))
+        if not legacy_metrics and "SHINU_PERF_CLOCK_READY" not in current_log:
+            raise RuntimeError(f"kernel did not expose a high-resolution performance counter during {label}")
         if not legacy_metrics and clock_resolution_us > 1_000:
             raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
         if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
@@ -767,9 +769,14 @@ def run_desktop_perf_suite(
             else None
         ),
         "qemu_version": qemu_version,
+        "performance_clock_source": (
+            re.search(r"SHINU_PERF_CLOCK_SOURCE=([A-Z0-9_]+)", log_text).group(1)
+            if re.search(r"SHINU_PERF_CLOCK_SOURCE=([A-Z0-9_]+)", log_text)
+            else "legacy-unknown"
+        ),
         "qemu_configuration": {
             "machine": "q35",
-            "cpu_model": "qemu64,+invtsc",
+            "cpu_model": "qemu64",
             "cpus": 4,
             "guest_ram_mb": 512,
             "firmware": "OVMF",
@@ -780,7 +787,7 @@ def run_desktop_perf_suite(
             "boot": "CD-ROM, OVMF UEFI, no reboot/no shutdown",
             "qemu_arguments": [
                 "-machine q35",
-                "-cpu qemu64,+invtsc",
+                "-cpu qemu64",
                 "-smp 4",
                 "-drive id=blockdisk,file=<DISK_IMAGE>,if=none,format=raw",
                 "-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
