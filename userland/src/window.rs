@@ -1210,21 +1210,21 @@ mod tests {
     #[test]
     fn damage_inside_opaque_top_window_preserves_underlying_pixels() {
         let mut manager = WindowManager::new();
-        let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
-        let upper = manager.create(rect(30, 30, 40, 30), b"Upper").unwrap();
-        let lower_frame = alloc::vec![0x00AA_0000; 100 * 80];
-        let mut upper_frame = alloc::vec![0x0000_AA00; 40 * 30];
+        let lower = manager.create(rect(10, 10, 150, 110), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 30, 100, 80), b"Upper").unwrap();
+        let lower_frame = alloc::vec![0x00AA_0000; 150 * 110];
+        let mut upper_frame = alloc::vec![0x0000_AA00; 100 * 80];
         manager.present(lower, 1, &lower_frame).unwrap();
         manager.present(upper, 1, &upper_frame).unwrap();
 
-        let mut output = Canvas::new(160, 120, 160 * 120 * 4).unwrap();
+        let mut output = Canvas::new(200, 160, 200 * 160 * 4).unwrap();
         manager.composite(&mut output);
         manager.clear_damage();
         output.clear_damage();
 
         for y in 5..10 {
             for x in 5..10 {
-                upper_frame[y * 40 + x] = 0x0000_00AA;
+                upper_frame[y * 100 + x] = 0x0000_00AA;
             }
         }
         manager
@@ -1236,7 +1236,7 @@ mod tests {
         assert_eq!(output.pixel(36, 58), Some(0x0000_00AA));
         assert_eq!(output.pixel(34, 58), Some(0x0000_AA00));
         assert_eq!(output.pixel(20, 58), Some(0x00AA_0000));
-        assert_eq!(output.pixel(150, 100), Some(BACKGROUND));
+        assert_eq!(output.pixel(190, 150), Some(BACKGROUND));
     }
 
     #[test]
