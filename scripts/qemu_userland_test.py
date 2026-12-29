@@ -623,7 +623,23 @@ def run_desktop_perf_suite(
         })
         last_report_host_time = time.monotonic()
 
-    # 1. A true idle interval. A Shift key transition wakes the event-driven
+    # Discard startup composition, initial focus/input delivery, and client
+    # frame acknowledgements before measuring a genuinely idle interval.
+    warmup_before = perf_count()
+    time.sleep(1.2)
+    if perf_count() < warmup_before + 1:
+        send_key_event(stream, "shift", False)
+    wait_for_occurrences(
+        log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
+    )
+    warmup_report_count = perf_count()
+    wait_for_occurrences(
+        log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
+        min(timeout, 5.0),
+    )
+    last_report_host_time = time.monotonic()
+
+    # 1. A true idle interval. A Shift key release wakes the event-driven
     # loop without changing the scene; the report must show no render/present.
     before = perf_count()
     time.sleep(1.2)
