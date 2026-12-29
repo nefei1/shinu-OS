@@ -48,12 +48,12 @@ def main() -> int:
     base_workloads = {item["workload"]: item for item in baseline["workloads"]}
     current_workloads = {item["workload"]: item for item in current["workloads"]}
     names = sorted(set(base_workloads) & set(current_workloads))
-    if len(names) != 8:
-        raise SystemExit(f"expected 8 matching workloads, found {len(names)}")
+    if len(names) != 9:
+        raise SystemExit(f"expected 9 matching workloads, found {len(names)}")
     baseline_visual_ok = all(item["passed"] for item in baseline.get("visual_checks", []))
     current_visual_ok = all(item["passed"] for item in current.get("visual_checks", []))
     if not current_visual_ok:
-        raise SystemExit("current compositor failed the close/underlay pixel restoration check")
+        raise SystemExit("current compositor failed one or more framebuffer restoration checks")
 
     lines = [
         "# DESK-03-PERF baseline comparison",
