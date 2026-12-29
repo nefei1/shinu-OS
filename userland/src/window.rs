@@ -1163,6 +1163,38 @@ mod tests {
     }
 
     #[test]
+    fn damage_inside_opaque_top_window_preserves_underlying_pixels() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 30, 40, 30), b"Upper").unwrap();
+        let lower_frame = alloc::vec![0x00AA_0000; 100 * 80];
+        let mut upper_frame = alloc::vec![0x0000_AA00; 40 * 30];
+        manager.present(lower, 1, &lower_frame).unwrap();
+        manager.present(upper, 1, &upper_frame).unwrap();
+
+        let mut output = Canvas::new(160, 120, 160 * 120 * 4).unwrap();
+        manager.composite(&mut output);
+        manager.clear_damage();
+        output.clear_damage();
+
+        for y in 5..10 {
+            for x in 5..10 {
+                upper_frame[y * 40 + x] = 0x0000_00AA;
+            }
+        }
+        manager
+            .present_damage(upper, 2, &upper_frame, (5, 5, 5, 5))
+            .unwrap();
+        let damage = manager.pending_damage_regions()[0].unwrap();
+        manager.composite_region_damage(&mut output, 0, 0, damage);
+
+        assert_eq!(output.pixel(36, 58), Some(0x0000_00AA));
+        assert_eq!(output.pixel(34, 58), Some(0x0000_AA00));
+        assert_eq!(output.pixel(20, 58), Some(0x00AA_0000));
+        assert_eq!(output.pixel(150, 100), Some(BACKGROUND));
+    }
+
+    #[test]
     fn client_damage_skips_titlebar_and_frame_decoration_work() {
         let outer = rect(10, 10, 120, 102);
         assert_eq!(decoration_damage(outer, rect(20, 40, 8, 8)), (false, false));
