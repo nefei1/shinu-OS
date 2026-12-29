@@ -551,6 +551,31 @@ def main() -> int:
             )
             wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
             wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
+
+            # Exercise both scheduler-backed GUI wait-any loops under SMP.
+            # The full desktop interaction suite remains in the single-vCPU
+            # run; this focused launch proves the server and terminal can wake
+            # on their independent IPC/input/pipe sources on multiple CPUs.
+            type_text(stream, "desktop")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                (
+                    "SHINU_DESK03_SERVER_READY",
+                    "SHINU_DESK03_TERMINAL_READY",
+                    "SHINU_DESK03_SERVER_WAIT_ANY_OK",
+                    "SHINU_DESK03_WAIT_ANY_OK",
+                    "SHINU_DESK03_SHELL_PIPE_OK",
+                ),
+                args.timeout,
+            )
+            type_text(stream, "test 'hello world' 42")
+            press_key(stream, "ret")
+            wait_for_log(
+                args.log,
+                ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",),
+                args.timeout,
+            )
             return 0
 
         # Let the shell park in TTY input wait before injecting the first key.
