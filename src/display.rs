@@ -592,9 +592,7 @@ pub(crate) fn present(
         {
             return Err(DisplayError::InvalidArgument);
         }
-        let row_stride = width
-            .checked_mul(4)
-            .ok_or(DisplayError::InvalidArgument)?;
+        let row_stride = width.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
         let row_base_offset = dy
             .checked_mul(row_stride)
             .ok_or(DisplayError::InvalidArgument)?;
@@ -605,11 +603,7 @@ pub(crate) fn present(
         let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
         let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
         if !crate::paging::current_user_strided_range_accessible(
-            row_start,
-            row_stride,
-            row_offset,
-            row_bytes,
-            dh,
+            row_start, row_stride, row_offset, row_bytes, dh,
         ) {
             return Err(DisplayError::BadAddress);
         }
