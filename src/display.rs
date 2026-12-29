@@ -140,12 +140,26 @@ impl ScanoutBackend for OutputBackend {
         }
     }
     fn write_xrgb_region(
-        &mut self, x: usize, y: usize, pixels: &[u32], source_width: usize,
-        source_x: usize, source_y: usize, width: usize, height: usize,
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
     ) {
         match self {
             Self::Gop(output) => output.write_xrgb_region(
-                x, y, pixels, source_width, source_x, source_y, width, height,
+                x,
+                y,
+                pixels,
+                source_width,
+                source_x,
+                source_y,
+                width,
+                height,
             ),
         }
     }
@@ -292,16 +306,28 @@ impl RenderingBackend for SoftwareRenderer {
                     let local_x = (bounds.left as i64 - entry.x as i64) as usize;
                     let local_y = (bounds.top as i64 - entry.y as i64) as usize;
                     output.write_xrgb_region(
-                        bounds.left, bounds.top, &entry.pixels, entry.width, local_x, local_y,
-                        bounds.right - bounds.left, bounds.bottom - bounds.top,
+                        bounds.left,
+                        bounds.top,
+                        &entry.pixels,
+                        entry.width,
+                        local_x,
+                        local_y,
+                        bounds.right - bounds.left,
+                        bounds.bottom - bounds.top,
                     );
                     continue;
                 }
             }
 
             output.write_xrgb_region(
-                bounds.left, bounds.top, &console.pixels, console.width,
-                bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                bounds.left,
+                bounds.top,
+                &console.pixels,
+                console.width,
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
             );
             for &index in intersecting[..intersecting_count].iter() {
                 let visible = screen_bounds[index].unwrap();
@@ -316,8 +342,14 @@ impl RenderingBackend for SoftwareRenderer {
                 let local_x = (left as i64 - entry.x as i64) as usize;
                 let local_y = (top as i64 - entry.y as i64) as usize;
                 output.write_xrgb_region(
-                    left, top, &entry.pixels, entry.width, local_x, local_y,
-                    right - left, bottom - top,
+                    left,
+                    top,
+                    &entry.pixels,
+                    entry.width,
+                    local_x,
+                    local_y,
+                    right - left,
+                    bottom - top,
                 );
             }
         }
@@ -1264,8 +1296,15 @@ mod tests {
             self.pixels[start..start + pixels.len()].copy_from_slice(pixels);
         }
         fn write_xrgb_region(
-            &mut self, x: usize, y: usize, pixels: &[u32], source_width: usize,
-            source_x: usize, source_y: usize, width: usize, height: usize,
+            &mut self,
+            x: usize,
+            y: usize,
+            pixels: &[u32],
+            source_width: usize,
+            source_x: usize,
+            source_y: usize,
+            width: usize,
+            height: usize,
         ) {
             self.region_writes += 1;
             for row in 0..height {
