@@ -43,6 +43,141 @@ pub fn irq_fx_scratch_ptr() -> *const FxState {
 global_asm!(
     r#"
 .section .text
+
+// Keep GS anchored to the kernel CpuLocal record before touching per-CPU
+// interrupt state. CS-based SWAPGS is the fast path; this paranoid check
+// repairs a stale user GS base if a context transition left it active.
+.macro shinu_write_text label
+    leaq \label(%rip), %rsi
+    movw $0x3f8, %dx
+.Lshinu_text_write\@:
+    lodsb
+    testb %al, %al
+    jz .Lshinu_text_done\@
+    outb %al, %dx
+    jmp .Lshinu_text_write\@
+.Lshinu_text_done\@:
+.endm
+
+.macro shinu_write_hex64 reg
+    movq \reg, %rax
+    movl $16, %ecx
+.Lshinu_hex_loop\@:
+    rolq $4, %rax
+    movb %al, %bl
+    andb $0x0f, %bl
+    cmpb $10, %bl
+    jb .Lshinu_hex_digit\@
+    addb $55, %bl
+    jmp .Lshinu_hex_emit\@
+.Lshinu_hex_digit\@:
+    addb $48, %bl
+.Lshinu_hex_emit\@:
+    movw $0x3f8, %dx
+    movb %bl, %al
+    outb %al, %dx
+    loop .Lshinu_hex_loop\@
+.endm
+
+.macro shinu_ensure_kernel_gs
+    movl $0xC0000101, %ecx
+    rdmsr
+    movl %eax, %r8d
+    movl %edx, %r9d
+    shlq $32, %r9
+    orq %r9, %r8
+    movq %r8, %rbp
+    xorq %r14, %r14
+    xorq %r15, %r15
+    testq %r8, %r8
+    jz .Lshinu_kernel_gs_fatal\@
+    movabsq $0xffff800000000000, %r10
+    cmpq %r10, %r8
+    jb .Lshinu_kernel_gs_fatal\@
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    je .Lshinu_kernel_gs_done\@
+
+    // Repair only the documented +4-byte skew, and only when the corrected
+    // address is a published CpuLocal slot belonging to the fixed array.
+    // Keep this path in assembly: Rust must not run before GS is trustworthy.
+    movq %r8, %rsi
+    andq $63, %rsi
+    cmpq $4, %rsi
+    jne .Lshinu_kernel_gs_fatal\@
+    movq %r8, %rsi
+    subq $4, %rsi
+    leaq SHINU_CPU_LOCALS(%rip), %rdi
+    cmpq %rdi, %rsi
+    jb .Lshinu_kernel_gs_fatal\@
+    movq %rsi, %rax
+    subq %rdi, %rax
+    xorq %rdx, %rdx
+    movq ${1}, %rcx
+    divq %rcx
+    testq %rdx, %rdx
+    jnz .Lshinu_kernel_gs_fatal\@
+    cmpq ${4}, %rax
+    jae .Lshinu_kernel_gs_fatal\@
+    movl {2}(%rsi), %edx
+    cmpl %eax, %edx
+    jne .Lshinu_kernel_gs_fatal\@
+    cmpb $0, {3}(%rsi)
+    je .Lshinu_kernel_gs_fatal\@
+
+    // SAFETY: the checks above prove %rsi is an initialized CpuLocal array
+    // element with its expected logical index. IRQ entry has IF cleared.
+    movq %rsi, (%rsi)
+    movq %rsi, %r8
+    movq %rsi, %r14
+    movl $0xC0000101, %ecx
+    movl %esi, %eax
+    movq %rsi, %rdx
+    shrq $32, %rdx
+    wrmsr
+    movq %gs:0, %rax
+    movq %rax, %r15
+    cmpq %r8, %rax
+    jne .Lshinu_kernel_gs_fatal\@
+    jmp .Lshinu_kernel_gs_done\@
+
+.Lshinu_kernel_gs_fatal\@:
+    // The IRQ entry has already performed SWAPGS based on the saved CS.
+    // IA32_KERNEL_GS_BASE now contains user GS, so never SWAPGS a second time.
+    movl $0xC0000102, %ecx
+    rdmsr
+    movl %eax, %r13d
+    movl %edx, %r9d
+    shlq $32, %r9
+    orq %r9, %r13
+    shinu_write_text .Lshinu_gs_fatal_msg\@
+    shinu_write_hex64 %rbp
+    shinu_write_text .Lshinu_gs_recovery_msg\@
+    shinu_write_hex64 %r14
+    shinu_write_text .Lshinu_gs_kgs_msg\@
+    shinu_write_hex64 %r13
+    shinu_write_text .Lshinu_gs_self_msg\@
+    shinu_write_hex64 %r15
+    shinu_write_text .Lshinu_gs_newline\@
+    cli
+.Lshinu_gs_fatal_loop\@:
+    hlt
+    jmp .Lshinu_gs_fatal_loop\@
+.Lshinu_gs_fatal_msg\@:
+    .asciz "SHINU_IRQ_GS_FATAL GS="
+.Lshinu_gs_recovery_msg\@:
+    .asciz " RECOVERY="
+.Lshinu_gs_kgs_msg\@:
+    .asciz " KGS="
+.Lshinu_gs_self_msg\@:
+    .asciz " SELF="
+.Lshinu_gs_newline\@:
+    .asciz "\r\n"
+
+.Lshinu_kernel_gs_done\@:
+    movq %gs:0, %rax
+.endm
 .global shinu_isr_0
 .type shinu_isr_0, @function
 shinu_isr_0:
@@ -446,8 +581,8 @@ shinu_irq_syscall:
 shinu_irq_common:
     cli
     cld
-    // The selected return frame is checked again before iretq; this also
-    // handles scheduler switches between kernel and user contexts.
+    // Fast path for ordinary user-to-kernel entries. The anchor check below
+    // also covers stale GS state after a context transition.
     testb $3, 24(%rsp)
     jz 2f
     swapgs
@@ -471,8 +606,8 @@ shinu_irq_common:
 
     // The scratch image belongs to this CPU. Maskable IRQs are disabled
     // here; the terminal NMI path never touches or overwrites this slot.
-    movq %gs:0, %rax
-    fxsave64 {irq_fx_offset}(%rax)
+    shinu_ensure_kernel_gs
+    fxsave64 {0}(%rax)
     movq %rsp, %rdi
     andq $-16, %rsp
     call shinu_irq_dispatch
@@ -503,7 +638,11 @@ shinu_irq_common:
     iretq
 
     "#,
-    irq_fx_offset = const crate::smp::IRQ_FX_SCRATCH_OFFSET,
+    const crate::smp::IRQ_FX_SCRATCH_OFFSET,
+    const crate::smp::CPU_LOCAL_SIZE,
+    const crate::smp::CPU_LOCAL_LOGICAL_ID_OFFSET,
+    const crate::smp::CPU_LOCAL_STATE_OFFSET,
+    const crate::smp::MAX_CPUS,
     options(att_syntax)
 );
 

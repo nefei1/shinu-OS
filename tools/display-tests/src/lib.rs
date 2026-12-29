@@ -64,9 +64,9 @@ mod graphics {
     }
 
     pub(crate) struct Surface {
-        width: usize,
+        pub(crate) width: usize,
         height: usize,
-        pixels: Vec<u32>,
+        pub(crate) pixels: Vec<u32>,
         pub(crate) damage: Damage,
     }
 
@@ -190,6 +190,18 @@ mod graphics {
         pub(crate) fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
             if x < self.width && y < self.height {
                 self.pixels[y * self.width + x] = pixel & 0x00FF_FFFF;
+            }
+        }
+
+        pub(crate) fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+            if y >= self.height || x >= self.width || pixels.is_empty() {
+                return;
+            }
+            let count = pixels.len().min(self.width - x);
+            let start = y * self.width + x;
+            let end = start + count;
+            for (destination, &pixel) in self.pixels[start..end].iter_mut().zip(&pixels[..count]) {
+                *destination = pixel & 0x00FF_FFFF;
             }
         }
 

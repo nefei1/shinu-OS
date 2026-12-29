@@ -8,6 +8,8 @@ extern crate alloc;
 mod directory_abi;
 #[path = "../abi/input.rs"]
 mod input_abi;
+#[path = "../abi/ipc.rs"]
+mod ipc_abi;
 #[path = "../abi/open_handles.rs"]
 mod open_handle_abi;
 #[path = "../abi/pipe.rs"]
@@ -18,8 +20,12 @@ mod process_abi;
 mod shared_memory_abi;
 #[path = "../abi/temporary_file.rs"]
 mod temporary_file_abi;
+#[path = "../abi/user_file.rs"]
+mod user_file_abi;
 #[path = "../abi/user_mapping.rs"]
 mod user_mapping_abi;
+#[path = "../abi/window.rs"]
+mod window_abi;
 
 use core::{
     alloc::Layout,
@@ -71,6 +77,7 @@ mod scheduler;
 mod shell;
 mod smp;
 mod smp_validation;
+mod spinlock;
 mod storage_sync_policy;
 mod syscall;
 mod terminal;
@@ -806,10 +813,22 @@ fn verify_page_allocator() {
     serial_write(b"SHINU_MEMORY_READY\r\n");
 }
 
-const BOOTSTRAP_STACK_SIZE: usize = 128 * 1024;
+const BOOTSTRAP_STACK_SIZE: usize = 512 * 1024;
+const BOOTSTRAP_STACK_GUARD_SIZE: usize = 32 * 1024;
+const BOOTSTRAP_STACK_GUARD_BYTE: u8 = 0xA5;
 
 #[repr(C, align(4096))]
 struct BootstrapStack([u8; BOOTSTRAP_STACK_SIZE]);
+
+pub(crate) fn bootstrap_stack_guard_intact() -> bool {
+    let guard = core::ptr::addr_of!(BOOTSTRAP_STACK).cast::<u8>();
+    for offset in 0..BOOTSTRAP_STACK_GUARD_SIZE {
+        if unsafe { guard.add(offset).read_volatile() } != BOOTSTRAP_STACK_GUARD_BYTE {
+            return false;
+        }
+    }
+    true
+}
 
 #[used]
 #[unsafe(no_mangle)]
@@ -848,10 +867,18 @@ pub extern "C" fn kernel_main() -> ! {
     }
     let stack_start = core::ptr::addr_of!(BOOTSTRAP_STACK) as u64;
     let stack_end = stack_start + BOOTSTRAP_STACK_SIZE as u64;
-    if current_stack_pointer < stack_start || current_stack_pointer > stack_end {
+    let stack_guard_end = stack_start + BOOTSTRAP_STACK_GUARD_SIZE as u64;
+    if current_stack_pointer < stack_guard_end || current_stack_pointer > stack_end {
         fail(b"kernel entry did not switch to the dedicated bootstrap stack");
     }
+    unsafe {
+        (stack_start as *mut u8)
+            .write_bytes(BOOTSTRAP_STACK_GUARD_BYTE, BOOTSTRAP_STACK_GUARD_SIZE);
+    }
     serial_write(b"SHINU_BOOTSTRAP_STACK_READY\r\n");
+    serial_write(b"SHINU_BOOTSTRAP_STACK_SIZE=");
+    serial_write_u64(BOOTSTRAP_STACK_SIZE as u64);
+    serial_write(b"\r\nSHINU_BOOTSTRAP_STACK_GUARD_READY\r\n");
     serial_write(b"\r\nShinu OS kernel\r\n");
     serial_write(b"Architecture: x86_64\r\n");
 
@@ -1772,7 +1799,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     let (active_tasks, terminated_tasks, task_capacity) = scheduler::task_counts();
-    if active_tasks != 4 || terminated_tasks != 1 || task_capacity != 9 {
+    if active_tasks != 4 || terminated_tasks != 1 || task_capacity != scheduler::MAX_TASKS {
         fail(b"kernel task accounting self-test failed");
     }
 

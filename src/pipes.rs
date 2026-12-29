@@ -3,7 +3,9 @@ use crate::pipe_abi::{
     EndpointDirection, MAX_PIPES, PIPE_CAPACITY, PipeBuffer, PipeError, PipeIdentity,
     PipeLifecycle, PipeSlotState,
 };
-use core::{arch::asm, cell::UnsafeCell};
+use core::arch::asm;
+
+use crate::spinlock::SpinLock;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PipeIoError {
@@ -11,6 +13,7 @@ pub enum PipeIoError {
     DirectionMismatch,
     InvalidWriteSize,
     BrokenPipe,
+    Interrupted,
     Invariant,
     SchedulerUnavailable,
     NoCapacity,
@@ -29,22 +32,24 @@ impl PipeObject {
         }
     }
 }
-struct PipeTable(UnsafeCell<[PipeObject; MAX_PIPES]>);
-// SAFETY: all access is serialized by local interrupt masking on this single-CPU kernel.
-unsafe impl Sync for PipeTable {}
-static PIPES: PipeTable = PipeTable(UnsafeCell::new([
+// Cross-CPU exclusion protects the non-atomic ring-buffer indices. Local
+// interrupt masking below also prevents same-CPU interrupt re-entry.
+static PIPES: SpinLock<[PipeObject; MAX_PIPES]> = SpinLock::new([
     PipeObject::new(),
     PipeObject::new(),
     PipeObject::new(),
     PipeObject::new(),
-]));
+]);
 
 fn with_interrupts_disabled<R>(operation: impl FnOnce(&mut [PipeObject; MAX_PIPES]) -> R) -> R {
     let restore = !crate::scheduler::interrupts_are_disabled_for_pipe();
     unsafe {
         asm!("cli", options(nostack));
     }
-    let result = operation(unsafe { &mut *PIPES.0.get() });
+    let result = {
+        let mut pipes = PIPES.lock();
+        operation(&mut pipes)
+    };
     if restore {
         unsafe {
             asm!("sti", options(nostack));
@@ -162,7 +167,7 @@ pub(crate) fn remove_waiter(identity: PipeIdentity) -> Result<(), PipeIoError> {
     })
 }
 
-fn read_ready(identity: PipeIdentity, _required: usize) -> bool {
+pub(crate) fn read_ready(identity: PipeIdentity, _required: usize) -> bool {
     with_interrupts_disabled(|pipes| {
         pipes.get(identity.slot).map_or(true, |pipe| {
             pipe.lifecycle.validate(identity).is_err()
@@ -179,6 +184,33 @@ fn write_ready(identity: PipeIdentity, required: usize) -> bool {
                 || pipe.lifecycle.readers == 0
         })
     })
+}
+
+/// Attempts one pipe read without parking the current task.
+///
+/// `Ok(None)` means the pipe is currently empty but still has writers;
+/// `Ok(Some(0))` means EOF; and `Ok(Some(n))` returns the bytes copied.
+pub fn try_read(identity: PipeIdentity, output: &mut [u8]) -> Result<Option<usize>, PipeIoError> {
+    if output.is_empty() {
+        return Ok(Some(0));
+    }
+    let result = with_interrupts_disabled(|pipes| {
+        let pipe = pipes
+            .get_mut(identity.slot)
+            .ok_or(PipeIoError::InvalidDescriptor)?;
+        pipe.lifecycle.validate(identity).map_err(map_error)?;
+        if !pipe.buffer.is_empty() {
+            Ok(Some(pipe.buffer.read(output)))
+        } else if pipe.lifecycle.writers == 0 {
+            Ok(Some(0))
+        } else {
+            Ok(None)
+        }
+    });
+    if matches!(result, Ok(Some(count)) if count != 0) {
+        crate::scheduler::notify_pipe_ready(identity);
+    }
+    result
 }
 
 pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoError> {
@@ -230,7 +262,10 @@ pub fn read(identity: PipeIdentity, output: &mut [u8]) -> Result<usize, PipeIoEr
                     crate::scheduler::notify_pipe_ready(identity);
                     return Err(PipeIoError::Invariant);
                 }
-                waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
+                waited.map_err(|error| match error {
+                    crate::scheduler::WaitError::Interrupted => PipeIoError::Interrupted,
+                    _ => PipeIoError::SchedulerUnavailable,
+                })?;
             }
         }
     }
@@ -290,7 +325,10 @@ pub fn write(identity: PipeIdentity, input: &[u8]) -> Result<usize, PipeIoError>
                     crate::scheduler::notify_pipe_ready(identity);
                     return Err(PipeIoError::Invariant);
                 }
-                waited.map_err(|_| PipeIoError::SchedulerUnavailable)?;
+                waited.map_err(|error| match error {
+                    crate::scheduler::WaitError::Interrupted => PipeIoError::Interrupted,
+                    _ => PipeIoError::SchedulerUnavailable,
+                })?;
             }
         }
     }

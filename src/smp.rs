@@ -17,12 +17,15 @@ use crate::{
     apic, cpu, fpu, gdt, interrupts,
     smp_validation::{
         CpuIdentity, CpuState, SmpError, is_valid_transition, madt_processor_matches,
-        validate_cpu_array_pointer, validate_cpu_record_pointer, validate_topology,
+        should_send_reschedule_ipi, validate_cpu_array_pointer, validate_cpu_record_pointer,
+        validate_topology,
     },
 };
 
 const IA32_GS_BASE: u32 = 0xC000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+const AP_CR3_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+const AP_BOOT_INDEX_MASK: u64 = 0xFFF;
 const AP_START_TIMEOUT: usize = 20_000_000;
 const IPI_ACK_TIMEOUT: usize = 10_000_000;
 #[cfg(feature = "smp-test-hooks")]
@@ -51,6 +54,9 @@ pub struct CpuLocal {
 }
 
 pub const IRQ_FX_SCRATCH_OFFSET: usize = core::mem::offset_of!(CpuLocal, irq_fx_scratch);
+pub const CPU_LOCAL_SIZE: usize = size_of::<CpuLocal>();
+pub const CPU_LOCAL_LOGICAL_ID_OFFSET: usize = core::mem::offset_of!(CpuLocal, logical_id);
+pub const CPU_LOCAL_STATE_OFFSET: usize = core::mem::offset_of!(CpuLocal, state);
 const _: () = assert!(IRQ_FX_SCRATCH_OFFSET & 0xF == 0);
 
 impl CpuLocal {
@@ -102,6 +108,7 @@ impl CpuLocal {
     }
 }
 
+#[repr(transparent)]
 struct CpuLocalStorage(UnsafeCell<[CpuLocal; MAX_CPUS]>);
 unsafe impl Sync for CpuLocalStorage {}
 
@@ -114,12 +121,16 @@ impl CpuLocalStorage {
 struct FallbackScratch(UnsafeCell<fpu::FxState>);
 unsafe impl Sync for FallbackScratch {}
 
-static CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
+#[unsafe(no_mangle)]
+static SHINU_CPU_LOCALS: CpuLocalStorage = CpuLocalStorage::new();
 static FALLBACK_IRQ_FX_SCRATCH: FallbackScratch =
     FallbackScratch(UnsafeCell::new(fpu::FxState::initial()));
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
+static BSP_KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 static IPI_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static TLB_SHOOTDOWN_ACK_COUNT: AtomicU64 = AtomicU64::new(0);
+static TLB_SHOOTDOWN_RELEASE_GENERATION: [AtomicU64; MAX_CPUS] =
+    [const { AtomicU64::new(0) }; MAX_CPUS];
 static NEXT_RESCHEDULE_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 static SCHEDULER_ACTIVATION_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -170,7 +181,7 @@ pub struct SmpSummary {
 }
 
 fn local_ptr(index: usize) -> *mut CpuLocal {
-    unsafe { CPU_LOCALS.0.get().cast::<CpuLocal>().add(index) }
+    unsafe { SHINU_CPU_LOCALS.0.get().cast::<CpuLocal>().add(index) }
 }
 
 fn local_at(index: usize) -> Option<&'static CpuLocal> {
@@ -270,7 +281,7 @@ pub fn current_cpu() -> Option<&'static CpuLocal> {
         return None;
     }
 
-    let start = CPU_LOCALS.0.get() as usize;
+    let start = SHINU_CPU_LOCALS.0.get() as usize;
     let length = size_of::<CpuLocal>() * MAX_CPUS;
     let end = start.checked_add(length)?;
     if pointer < start || pointer >= end || (pointer - start) % size_of::<CpuLocal>() != 0 {
@@ -283,6 +294,23 @@ pub fn current_cpu() -> Option<&'static CpuLocal> {
 
 pub fn current_cpu_index() -> Option<usize> {
     current_cpu().map(|local| local.logical_id as usize)
+}
+
+/// Returns a bounded diagnostic snapshot of the current CPU-local GS anchor.
+/// The pointer is dereferenced only after proving it identifies an array slot.
+#[cfg(feature = "smp-test-hooks")]
+pub(crate) fn debug_gs_anchor() -> (usize, usize) {
+    let pointer = read_msr(IA32_GS_BASE) as usize;
+    let start = SHINU_CPU_LOCALS.0.get() as usize;
+    let length = size_of::<CpuLocal>() * MAX_CPUS;
+    let end = start.saturating_add(length);
+    let valid = pointer >= start && pointer < end && (pointer - start) % size_of::<CpuLocal>() == 0;
+    let first_word = if valid {
+        unsafe { (pointer as *const usize).read_volatile() }
+    } else {
+        0
+    };
+    (pointer, first_word)
 }
 
 pub fn irq_fx_scratch_ptr() -> *const fpu::FxState {
@@ -336,6 +364,17 @@ pub fn handle_ipi() {
                     local.tlb_ack_generation.store(request, Ordering::Release);
                     TLB_SHOOTDOWN_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
                 }
+                // Keep the target CPU out of user mode until the caller has
+                // finished changing the page tables. This closes the window
+                // between acknowledging the invalidation and removing PTEs.
+                while TLB_SHOOTDOWN_RELEASE_GENERATION[index].load(Ordering::Acquire) != request {
+                    core::hint::spin_loop();
+                }
+                // A failed shootdown makes this CPU permanently unsafe to
+                // schedule: it may still hold translations for live mappings.
+                if local.state() != CpuState::Online {
+                    offline_halt();
+                }
             }
             local.ipi_acknowledgements.fetch_add(1, Ordering::Release);
             #[cfg(feature = "smp-test-hooks")]
@@ -367,6 +406,18 @@ pub fn initialize_bsp(
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack));
     }
+    // AP entry must use the same kernel page-table root as the BSP before
+    // touching shared per-CPU statics. The root is packed into Limine's
+    // per-AP extra argument below; low 12 bits carry the logical CPU index.
+    let active_cr3: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {}, cr3",
+            out(reg) active_cr3,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    BSP_KERNEL_CR3.store(active_cr3 & AP_CR3_ADDRESS_MASK, Ordering::Release);
     let Some(observed) = observed_lapic_id else {
         use_bsp_only(0, 0);
         return Err(SmpError::LocalApicIdentityUnavailable);
@@ -639,7 +690,10 @@ pub fn begin_power_quiescence(generation: u64) -> u64 {
     for index in 1..count {
         if target_mask & (1u64 << index) != 0 {
             if let Some(local) = local_at(index) {
-                let _ = apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
+                // The local APIC ICR is shared by every destination. Serialize
+                // each bounded send so a later AP is not silently skipped while
+                // the previous IPI is still in delivery.
+                let _ = apic::send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR);
             }
         }
     }
@@ -1067,7 +1121,7 @@ pub fn send_reschedule_ipi(index: usize) -> bool {
         return false;
     }
     request_reschedule(local);
-    if current_cpu_index() == Some(index) {
+    if !should_send_reschedule_ipi(current_cpu_index(), index) {
         return true;
     }
     apic::try_send_fixed_ipi(local.lapic_id as u8, interrupts::IPI_VECTOR)
@@ -1151,8 +1205,20 @@ pub fn send_tlb_shootdown(index: usize, generation: u64) -> bool {
         }
         core::hint::spin_loop();
     }
+    // A CPU that did not acknowledge a shootdown cannot safely resume:
+    // it may retain stale translations. Mark it failed before releasing the
+    // rendezvous; the IPI handler will halt it instead of returning to user.
+    fail_cpu(index);
+    TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
     report_tlb_shootdown_failure(b"ACK_TIMEOUT", index, generation, Some(local.lapic_id));
     false
+}
+
+/// Releases a CPU parked by a successful TLB shootdown rendezvous.
+pub fn release_tlb_shootdown(index: usize, generation: u64) {
+    if index < MAX_CPUS {
+        TLB_SHOOTDOWN_RELEASE_GENERATION[index].store(generation, Ordering::Release);
+    }
 }
 
 /// Requests independent AP timer calibration while APs remain outside scheduling.
@@ -1410,6 +1476,13 @@ pub fn start_aps(
     {
         return summary();
     }
+    let bsp_kernel_cr3 = BSP_KERNEL_CR3.load(Ordering::Acquire);
+    if bsp_kernel_cr3 == 0 || bsp_kernel_cr3 & !AP_CR3_ADDRESS_MASK != 0 {
+        for index in 1..discovered {
+            fail_cpu(index);
+        }
+        return summary();
+    }
 
     let bsp_lapic_id = local_at(0).map(|local| local.lapic_id as u8);
     if bsp_lapic_id != apic::local_apic_id() || !acpi_topology_matches(info) {
@@ -1440,7 +1513,7 @@ pub fn start_aps(
             continue;
         }
         let mp_info = unsafe { &*(pointer as *const MpInfo) };
-        mp_info.bootstrap(ap_entry_dispatch, index as u64);
+        mp_info.bootstrap(ap_entry_dispatch, bsp_kernel_cr3 | index as u64);
     }
 
     for index in 1..discovered {
@@ -1564,18 +1637,37 @@ fn offline_halt() -> ! {
 }
 
 unsafe extern "C" fn ap_entry_dispatch(info: &MpInfo) -> ! {
-    #[cfg(feature = "smp-test-hooks")]
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    let argument = info.extra_argument();
+    let index = (argument & AP_BOOT_INDEX_MASK) as usize;
+    let kernel_cr3 = argument & AP_CR3_ADDRESS_MASK;
+    if index == 0
+        || index >= MAX_CPUS
+        || kernel_cr3 == 0
+        || argument & !(AP_CR3_ADDRESS_MASK | AP_BOOT_INDEX_MASK) != 0
     {
-        unsafe {
-            core::arch::asm!("cli", options(nomem, nostack));
-        }
-        if info.extra_argument() == 1
-            && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
-            && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)
-        {
-            while !AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.load(Ordering::Acquire) {
-                core::hint::spin_loop();
-            }
+        offline_halt();
+    }
+
+    // Limine supplies the AP handoff context; switch to the BSP's canonical
+    // root before reading CPU_COUNT, MP_INFO_POINTERS, or SHINU_CPU_LOCALS.
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {}",
+            in(reg) kernel_cr3,
+            options(nostack, preserves_flags),
+        );
+    }
+
+    #[cfg(feature = "smp-test-hooks")]
+    if index == 1
+        && AP_TIMEOUT_TEST_REQUESTED.load(Ordering::Acquire)
+        && AP_TIMEOUT_TEST_LATE_ENTRY_REQUESTED.load(Ordering::Acquire)
+    {
+        while !AP_TIMEOUT_TEST_ALLOW_LATE_ENTRY.load(Ordering::Acquire) {
+            core::hint::spin_loop();
         }
     }
     unsafe { ap_entry(info) }
@@ -1586,7 +1678,7 @@ unsafe extern "C" fn ap_entry(info: &MpInfo) -> ! {
         core::arch::asm!("cli", "cld", options(nomem, nostack));
     }
 
-    let index = info.extra_argument() as usize;
+    let index = (info.extra_argument() & AP_BOOT_INDEX_MASK) as usize;
     if index == 0 || index >= CPU_COUNT.load(Ordering::Acquire) {
         offline_halt();
     }

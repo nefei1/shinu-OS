@@ -4,7 +4,7 @@ use core::{
     cell::UnsafeCell,
     hint::spin_loop,
     mem::{align_of, size_of},
-    ptr::{null_mut, NonNull},
+    ptr::{NonNull, null_mut},
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
 
@@ -88,7 +88,10 @@ impl HeapState {
 
         let new_block = start.cast::<FreeBlock>();
         unsafe {
-            new_block.write(FreeBlock { size, next: current });
+            new_block.write(FreeBlock {
+                size,
+                next: current,
+            });
             if previous.is_null() {
                 self.free_head = new_block;
             } else {
@@ -336,19 +339,11 @@ impl HeapState {
             return;
         }
 
-        let header = unsafe {
-            pointer
-                .sub(HEADER_SIZE)
-                .cast::<AllocationHeader>()
-                .read()
-        };
+        let header = unsafe { pointer.sub(HEADER_SIZE).cast::<AllocationHeader>().read() };
 
         if header.block_start != 0 && header.block_size >= MIN_FREE_BLOCK {
             unsafe {
-                self.insert_free_block(
-                    header.block_start as *mut u8,
-                    header.block_size,
-                );
+                self.insert_free_block(header.block_start as *mut u8, header.block_size);
             }
             self.reclaim_empty_pages();
         }
@@ -512,16 +507,17 @@ pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
     }
     let vector_capacity = values.capacity();
     if values.len() != 16_384
-        || values.iter().enumerate().any(|(index, value)| {
-            *value != (index as u64 ^ 0xA55A_1234)
-        })
+        || values
+            .iter()
+            .enumerate()
+            .any(|(index, value)| *value != (index as u64 ^ 0xA55A_1234))
     {
         return Err(HeapError::DataVerificationFailed);
     }
     drop(values);
 
-    let layout = Layout::from_size_align(257, 4096)
-        .map_err(|_| HeapError::AlignmentVerificationFailed)?;
+    let layout =
+        Layout::from_size_align(257, 4096).map_err(|_| HeapError::AlignmentVerificationFailed)?;
     let first = unsafe { alloc(layout) };
     if first.is_null() {
         return Err(HeapError::AllocationFailed);
@@ -537,8 +533,7 @@ pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
         first.add(layout.size() - 1).write_volatile(0xA5);
     }
     let data_is_valid = unsafe {
-        first.read_volatile() == 0x5A
-            && first.add(layout.size() - 1).read_volatile() == 0xA5
+        first.read_volatile() == 0x5A && first.add(layout.size() - 1).read_volatile() == 0xA5
     };
     unsafe {
         dealloc(first, layout);
@@ -578,8 +573,7 @@ pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
 
     // Prove that the heap can grow again from reclaimed frames and return the
     // backing page after the allocation is released.
-    let probe_layout =
-        Layout::from_size_align(128, 16).map_err(|_| HeapError::AllocationFailed)?;
+    let probe_layout = Layout::from_size_align(128, 16).map_err(|_| HeapError::AllocationFailed)?;
     let probe = unsafe { alloc(probe_layout) };
     if probe.is_null() {
         return Err(HeapError::AllocationFailed);
@@ -588,8 +582,7 @@ pub fn initialize_and_test() -> Result<HeapSummary, HeapError> {
         probe.write_bytes(0xA5, probe_layout.size());
     }
     let probe_is_valid = unsafe {
-        probe.read_volatile() == 0xA5
-            && probe.add(probe_layout.size() - 1).read_volatile() == 0xA5
+        probe.read_volatile() == 0xA5 && probe.add(probe_layout.size() - 1).read_volatile() == 0xA5
     };
     unsafe {
         dealloc(probe, probe_layout);

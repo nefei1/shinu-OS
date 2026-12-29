@@ -4,13 +4,12 @@ use core::{
     hint::spin_loop,
     mem::size_of,
     ptr::NonNull,
-    sync::atomic::{fence, AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering, fence},
 };
 
 use crate::{
     block::{BlockDevice, BlockDeviceInfo, BlockError, SECTOR_SIZE},
-    clock,
-    memory,
+    clock, memory,
     paging::{MappedRange, MappingWindow},
     pci::{self, PciBarKind, PciConfigAccess, PciDevice},
     virtio_lifecycle::{RequestFailure, VirtioLifecycle},
@@ -113,9 +112,7 @@ struct PciMsixCapability {
     pba_offset: u32,
 }
 
-fn find_pci_msix_capability(
-    config: &PciConfigAccess,
-) -> Option<PciMsixCapability> {
+fn find_pci_msix_capability(config: &PciConfigAccess) -> Option<PciMsixCapability> {
     let status = config.read_u16(0x06)?;
     if status & PCI_STATUS_CAPABILITIES_LIST == 0 {
         return None;
@@ -156,8 +153,11 @@ fn find_pci_msix_capability(
             let pba_offset = pba & !0x7;
             let table_entries = (control & 0x07FF) + 1;
 
-            if table_bar >= 6 || pba_bar >= 6
-                || table_offset.checked_add(PCI_MSIX_TABLE_ENTRY_SIZE).is_none()
+            if table_bar >= 6
+                || pba_bar >= 6
+                || table_offset
+                    .checked_add(PCI_MSIX_TABLE_ENTRY_SIZE)
+                    .is_none()
             {
                 return None;
             }
@@ -199,7 +199,9 @@ impl Drop for MsixState {
         if let Some(control) = self.config.read_u16(self.control_offset) {
             let disabled_and_masked =
                 (control | PCI_MSIX_CONTROL_FUNCTION_MASK) & !PCI_MSIX_CONTROL_ENABLE;
-            let _ = self.config.write_u16(self.control_offset, disabled_and_masked);
+            let _ = self
+                .config
+                .write_u16(self.control_offset, disabled_and_masked);
         }
     }
 }
@@ -280,14 +282,13 @@ where
 
         let pointer = u16::from(offset);
         let id = read(pointer).ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
-        let next = read(pointer + 1)
-            .ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
+        let next = read(pointer + 1).ok_or(VirtioPciCapabilityError::InvalidCapabilityChain)?;
 
         if id == PCI_VENDOR_SPECIFIC_CAPABILITY {
-            let capability_length = read(pointer + 2)
-                .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
-            let capability_type = read(pointer + 3)
-                .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+            let capability_length =
+                read(pointer + 2).ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+            let capability_type =
+                read(pointer + 3).ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
 
             let capability_end = pointer
                 .checked_add(u16::from(capability_length))
@@ -298,12 +299,10 @@ where
 
             if matches!(
                 capability_type,
-                VIRTIO_PCI_CAP_COMMON_CFG
-                    | VIRTIO_PCI_CAP_NOTIFY_CFG
-                    | VIRTIO_PCI_CAP_DEVICE_CFG
+                VIRTIO_PCI_CAP_COMMON_CFG | VIRTIO_PCI_CAP_NOTIFY_CFG | VIRTIO_PCI_CAP_DEVICE_CFG
             ) {
-                let bar = read(pointer + 4)
-                    .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
+                let bar =
+                    read(pointer + 4).ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
                 let region_offset = read_u32_from_config(&mut read, pointer + 8)
                     .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
                 let region_length = read_u32_from_config(&mut read, pointer + 12)
@@ -326,8 +325,7 @@ where
                         if common.is_some() {
                             return Err(VirtioPciCapabilityError::DuplicateCapability);
                         }
-                        if region_length < VIRTIO_COMMON_CFG_MIN_LENGTH
-                            || region_offset & 0x03 != 0
+                        if region_length < VIRTIO_COMMON_CFG_MIN_LENGTH || region_offset & 0x03 != 0
                         {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
@@ -347,9 +345,7 @@ where
                             .ok_or(VirtioPciCapabilityError::InvalidVendorCapability)?;
                         // VirtIO allows zero (shared notification address) or
                         // an even power-of-two byte stride.
-                        if multiplier != 0
-                            && (multiplier < 2 || !multiplier.is_power_of_two())
-                        {
+                        if multiplier != 0 && (multiplier < 2 || !multiplier.is_power_of_two()) {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
                         notify = Some(region);
@@ -359,8 +355,7 @@ where
                         if device.is_some() {
                             return Err(VirtioPciCapabilityError::DuplicateCapability);
                         }
-                        if region_length < VIRTIO_DEVICE_CFG_MIN_LENGTH
-                            || region_offset & 0x03 != 0
+                        if region_length < VIRTIO_DEVICE_CFG_MIN_LENGTH || region_offset & 0x03 != 0
                         {
                             return Err(VirtioPciCapabilityError::InvalidVendorCapability);
                         }
@@ -433,14 +428,28 @@ pub fn capability_decode_self_test() -> bool {
         }
     }
 
-    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
-    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
-    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
-    let valid = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
+    add_cap(
+        &mut config,
         0x40,
-        |offset| config.get(usize::from(offset)).copied(),
+        0x54,
+        VIRTIO_PCI_CAP_COMMON_CFG,
+        0,
+        0x100,
+        56,
     );
+    add_cap(
+        &mut config,
+        0x54,
+        0x68,
+        VIRTIO_PCI_CAP_NOTIFY_CFG,
+        2,
+        0x200,
+        4096,
+    );
+    add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
+    let valid = decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+        config.get(usize::from(offset)).copied()
+    });
     let valid_chain = valid.is_ok_and(|caps| {
         caps.common.bar == 0
             && caps.common.offset == 0x100
@@ -451,86 +460,139 @@ pub fn capability_decode_self_test() -> bool {
     });
 
     config[0x55] = 0x40;
-    let cycle_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidCapabilityChain);
+    let cycle_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidCapabilityChain);
 
     config[0x55] = 0x68;
     config[0x69] = 0xA1;
-    let invalid_pointer_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+    let invalid_pointer_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
 
     config[0x69] = 0;
     config[0x42] = 15;
-    let short_capability_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+    let short_capability_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
 
-    let unaligned_head_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x41,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
-    let missing_list_detected = decode_virtio_pci_capabilities(
+    let unaligned_head_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x41, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidCapabilityPointer);
+    let missing_list_detected =
+        decode_virtio_pci_capabilities(0, 0x40, |offset| config.get(usize::from(offset)).copied())
+            == Err(VirtioPciCapabilityError::MissingCapabilityList);
+
+    add_cap(
+        &mut config,
+        0x40,
+        0x54,
+        VIRTIO_PCI_CAP_COMMON_CFG,
         0,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::MissingCapabilityList);
-
-    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
-    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+        0x100,
+        56,
+    );
+    add_cap(
+        &mut config,
+        0x54,
+        0x68,
+        VIRTIO_PCI_CAP_NOTIFY_CFG,
+        2,
+        0x200,
+        4096,
+    );
     add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
     config[0x57] = VIRTIO_PCI_CAP_COMMON_CFG;
-    let duplicate_common_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::DuplicateCapability);
+    let duplicate_common_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::DuplicateCapability);
 
-    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
-    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(
+        &mut config,
+        0x40,
+        0x54,
+        VIRTIO_PCI_CAP_COMMON_CFG,
+        0,
+        0x100,
+        56,
+    );
+    add_cap(
+        &mut config,
+        0x54,
+        0x68,
+        VIRTIO_PCI_CAP_NOTIFY_CFG,
+        2,
+        0x200,
+        4096,
+    );
     add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
     config[0x44] = 6;
-    let invalid_bar_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+    let invalid_bar_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
 
-    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
-    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(
+        &mut config,
+        0x40,
+        0x54,
+        VIRTIO_PCI_CAP_COMMON_CFG,
+        0,
+        0x100,
+        56,
+    );
+    add_cap(
+        &mut config,
+        0x54,
+        0x68,
+        VIRTIO_PCI_CAP_NOTIFY_CFG,
+        2,
+        0x200,
+        4096,
+    );
     add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
     config[0x48..0x4C].copy_from_slice(&u32::MAX.to_le_bytes());
-    let overflowing_region_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+    let overflowing_region_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
 
-    add_cap(&mut config, 0x40, 0x54, VIRTIO_PCI_CAP_COMMON_CFG, 0, 0x100, 56);
-    add_cap(&mut config, 0x54, 0x68, VIRTIO_PCI_CAP_NOTIFY_CFG, 2, 0x200, 4096);
+    add_cap(
+        &mut config,
+        0x40,
+        0x54,
+        VIRTIO_PCI_CAP_COMMON_CFG,
+        0,
+        0x100,
+        56,
+    );
+    add_cap(
+        &mut config,
+        0x54,
+        0x68,
+        VIRTIO_PCI_CAP_NOTIFY_CFG,
+        2,
+        0x200,
+        4096,
+    );
     add_cap(&mut config, 0x68, 0, VIRTIO_PCI_CAP_DEVICE_CFG, 4, 0x400, 8);
     config[0x54 + 16..0x54 + 20].copy_from_slice(&0u32.to_le_bytes());
-    let zero_multiplier_accepted = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    )
-    .is_ok_and(|caps| caps.notify_multiplier == 0);
+    let zero_multiplier_accepted =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        })
+        .is_ok_and(|caps| caps.notify_multiplier == 0);
 
     config[0x54 + 16..0x54 + 20].copy_from_slice(&1u32.to_le_bytes());
-    let invalid_multiplier_detected = decode_virtio_pci_capabilities(
-        PCI_STATUS_CAPABILITIES_LIST,
-        0x40,
-        |offset| config.get(usize::from(offset)).copied(),
-    ) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
+    let invalid_multiplier_detected =
+        decode_virtio_pci_capabilities(PCI_STATUS_CAPABILITIES_LIST, 0x40, |offset| {
+            config.get(usize::from(offset)).copied()
+        }) == Err(VirtioPciCapabilityError::InvalidVendorCapability);
 
     valid_chain
         && cycle_detected
@@ -588,37 +650,87 @@ struct BlockRequestHeader {
 struct DmaRegion {
     pointer: NonNull<u8>,
     page_count: usize,
+    physical_address: u64,
 }
 
 impl DmaRegion {
     fn allocate(page_count: usize) -> Result<Self, VirtioBlockError> {
         let pointer = memory::allocate_zeroed_pages_below(page_count, DMA_ADDRESS_LIMIT)
             .ok_or(VirtioBlockError::DmaUnavailable)?;
+        let virtual_address = pointer.as_ptr() as u64;
+        let release_pages = || {
+            for index in 0..page_count {
+                let page = unsafe {
+                    NonNull::new_unchecked(pointer.as_ptr().add(index * memory::PAGE_SIZE as usize))
+                };
+                let _ = unsafe { memory::free_page(page) };
+            }
+        };
+        let Some(physical_address) = crate::paging::current_translation(virtual_address)
+            .ok()
+            .flatten()
+        else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+        let Some(expected_physical_address) = virtual_address.checked_sub(memory::hhdm_offset())
+        else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+        if physical_address != expected_physical_address {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        }
+        let Some(length) = (page_count as u64).checked_mul(memory::PAGE_SIZE) else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+        let Some(end) = physical_address.checked_add(length) else {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        };
+
+        let mut contiguous = physical_address != 0
+            && physical_address & (memory::PAGE_SIZE - 1) == 0
+            && end <= DMA_ADDRESS_LIMIT;
+        for index in 1..page_count {
+            let Some(page_offset) = (index as u64).checked_mul(memory::PAGE_SIZE) else {
+                contiguous = false;
+                break;
+            };
+            let Some(expected) = physical_address.checked_add(page_offset) else {
+                contiguous = false;
+                break;
+            };
+            let Some(page_virtual) = virtual_address.checked_add(page_offset) else {
+                contiguous = false;
+                break;
+            };
+            if crate::paging::current_translation(page_virtual)
+                .ok()
+                .flatten()
+                != Some(expected)
+            {
+                contiguous = false;
+                break;
+            }
+        }
+
+        if !contiguous {
+            release_pages();
+            return Err(VirtioBlockError::DmaUnavailable);
+        }
+
         Ok(Self {
             pointer,
             page_count,
+            physical_address,
         })
     }
 
     fn physical_address(&self) -> Result<u64, VirtioBlockError> {
-        let physical = (self.pointer.as_ptr() as u64)
-            .checked_sub(memory::hhdm_offset())
-            .ok_or(VirtioBlockError::DmaUnavailable)?;
-        let length = (self.page_count as u64)
-            .checked_mul(memory::PAGE_SIZE)
-            .ok_or(VirtioBlockError::DmaUnavailable)?;
-        let end = physical
-            .checked_add(length)
-            .ok_or(VirtioBlockError::DmaUnavailable)?;
-
-        if physical == 0
-            || physical & (memory::PAGE_SIZE - 1) != 0
-            || end > DMA_ADDRESS_LIMIT
-        {
-            return Err(VirtioBlockError::DmaUnavailable);
-        }
-
-        Ok(physical)
+        Ok(self.physical_address)
     }
 }
 
@@ -687,7 +799,9 @@ pub fn dma_ownership_self_test() -> bool {
     let second_replacement = match memory::allocate_zeroed_page() {
         Some(page) => page,
         None => {
-            unsafe { let _ = memory::free_page(first_replacement); }
+            unsafe {
+                let _ = memory::free_page(first_replacement);
+            }
             return false;
         }
     };
@@ -698,9 +812,7 @@ pub fn dma_ownership_self_test() -> bool {
     }
     let first_released = unsafe { memory::free_page(first_replacement).is_ok() };
     let second_released = unsafe { memory::free_page(second_replacement).is_ok() };
-    first_released
-        && second_released
-        && memory::allocated_page_count() == baseline + 2
+    first_released && second_released && memory::allocated_page_count() == baseline + 2
 }
 
 #[cfg(feature = "smp-test-hooks")]
@@ -761,8 +873,7 @@ pub fn request_timeout_and_dma_self_test() -> bool {
         return false;
     };
     drop(first_device);
-    if memory::allocated_page_count().checked_add(first_dma_pages)
-        != Some(allocated_before_drop)
+    if memory::allocated_page_count().checked_add(first_dma_pages) != Some(allocated_before_drop)
         || first_dma_addresses[..first_dma_pages]
             .iter()
             .any(|&address| !memory::page_is_reclaimed_for_test(address))
@@ -992,7 +1103,9 @@ impl VirtioBlock {
     }
 
     fn request_dma(&self) -> &DmaRegion {
-        self.request.as_ref().expect("active VirtIO request DMA region")
+        self.request
+            .as_ref()
+            .expect("active VirtIO request DMA region")
     }
 
     fn enable_queue_interrupts(&self) {
@@ -1106,8 +1219,6 @@ pub fn completion_interrupt_count() -> u64 {
     COMPLETION_INTERRUPT_COUNT.load(Ordering::Acquire)
 }
 
-
-
 struct DeviceLockGuard {
     // Drop releases the preemption guard after the device lock itself.
     _preemption: crate::scheduler::PreemptionGuard,
@@ -1140,8 +1251,13 @@ impl DeviceLockGuard {
         }
         let deadline = clock::ticks().saturating_add(timeout_ticks);
         loop {
-            if DEVICE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                return Ok(Self { _preemption: preemption });
+            if DEVICE_LOCK
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(Self {
+                    _preemption: preemption,
+                });
             }
             if clock::ticks() >= deadline {
                 return Err(BlockError::LockTimeout);
@@ -1251,8 +1367,7 @@ impl MmioRegion {
             .flatten()
             .find(|bar| bar.index == capability.bar)
             .ok_or(VirtioBlockError::InvalidMmioBar)?;
-        if !matches!(bar.kind, PciBarKind::Memory32 | PciBarKind::Memory64)
-            || bar.base_address == 0
+        if !matches!(bar.kind, PciBarKind::Memory32 | PciBarKind::Memory64) || bar.base_address == 0
         {
             return Err(VirtioBlockError::InvalidMmioBar);
         }
@@ -1271,8 +1386,7 @@ impl MmioRegion {
             .checked_add(u64::from(capability.length))
             .ok_or(VirtioBlockError::InvalidMmioBar)?;
 
-        let window = MappingWindow::new()
-            .map_err(|_| VirtioBlockError::MmioMappingUnavailable)?;
+        let window = MappingWindow::new().map_err(|_| VirtioBlockError::MmioMappingUnavailable)?;
         let mapping = window
             .map_uncached(physical_address, length)
             .map_err(|_| VirtioBlockError::MmioMappingUnavailable)?;
@@ -1280,16 +1394,8 @@ impl MmioRegion {
         Ok(Self { mapping, length })
     }
 
-    fn register_pointer(
-        &self,
-        offset: usize,
-        size: usize,
-        alignment: usize,
-    ) -> Option<*mut u8> {
-        if alignment == 0
-            || !alignment.is_power_of_two()
-            || offset & (alignment - 1) != 0
-        {
+    fn register_pointer(&self, offset: usize, size: usize, alignment: usize) -> Option<*mut u8> {
+        if alignment == 0 || !alignment.is_power_of_two() || offset & (alignment - 1) != 0 {
             return None;
         }
         let end = offset.checked_add(size)?;
@@ -1310,12 +1416,16 @@ impl MmioRegion {
 
     fn read_u16(&self, offset: usize) -> Option<u16> {
         let pointer = self.register_pointer(offset, size_of::<u16>(), 2)?;
-        Some(u16::from_le(unsafe { pointer.cast::<u16>().read_volatile() }))
+        Some(u16::from_le(unsafe {
+            pointer.cast::<u16>().read_volatile()
+        }))
     }
 
     fn read_u32(&self, offset: usize) -> Option<u32> {
         let pointer = self.register_pointer(offset, size_of::<u32>(), 4)?;
-        Some(u32::from_le(unsafe { pointer.cast::<u32>().read_volatile() }))
+        Some(u32::from_le(unsafe {
+            pointer.cast::<u32>().read_volatile()
+        }))
     }
 
     fn read_u64_pair(&self, low_offset: usize) -> Option<u64> {
@@ -1402,12 +1512,20 @@ impl ModernVirtioPci {
             return false;
         }
 
-        let Some(table_bar) = self.pci_device.bars.iter().flatten()
+        let Some(table_bar) = self
+            .pci_device
+            .bars
+            .iter()
+            .flatten()
             .find(|bar| bar.index == capability.table_bar)
         else {
             return false;
         };
-        let Some(pba_bar) = self.pci_device.bars.iter().flatten()
+        let Some(pba_bar) = self
+            .pci_device
+            .bars
+            .iter()
+            .flatten()
             .find(|bar| bar.index == capability.pba_bar)
         else {
             return false;
@@ -1421,7 +1539,8 @@ impl ModernVirtioPci {
         }
 
         let pba_bytes = u32::from(capability.table_entries).div_ceil(64) * 8;
-        if pba_bar.base_address
+        if pba_bar
+            .base_address
             .checked_add(u64::from(capability.pba_offset))
             .and_then(|base| base.checked_add(u64::from(pba_bytes)))
             .is_none()
@@ -1465,10 +1584,7 @@ impl ModernVirtioPci {
             || !table.write_u32(12, 0)
             || table.read_u32(12) != Some(0)
         {
-            let _ = config.write_u16(
-                control_offset,
-                masked_control & !PCI_MSIX_CONTROL_ENABLE,
-            );
+            let _ = config.write_u16(control_offset, masked_control & !PCI_MSIX_CONTROL_ENABLE);
             let _ = self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX);
             return false;
         }
@@ -1483,8 +1599,7 @@ impl ModernVirtioPci {
             let _ = table.write_u32(12, PCI_MSIX_TABLE_VECTOR_MASK);
             let _ = config.write_u16(
                 control_offset,
-                enabled_control & !PCI_MSIX_CONTROL_ENABLE
-                    | PCI_MSIX_CONTROL_FUNCTION_MASK,
+                enabled_control & !PCI_MSIX_CONTROL_ENABLE | PCI_MSIX_CONTROL_FUNCTION_MASK,
             );
             let _ = self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX);
             return false;
@@ -1519,8 +1634,8 @@ impl ModernVirtioPci {
         let Some(queue_notify_offset) = self.common.read_u16(COMMON_QUEUE_NOTIFY_OFF) else {
             return false;
         };
-        let byte_offset = u64::from(queue_notify_offset)
-            .checked_mul(u64::from(self.notify_multiplier));
+        let byte_offset =
+            u64::from(queue_notify_offset).checked_mul(u64::from(self.notify_multiplier));
         let Some(byte_offset) = byte_offset.and_then(|value| usize::try_from(value).ok()) else {
             return false;
         };
@@ -1536,9 +1651,15 @@ impl ModernVirtioPci {
     ) -> bool {
         if !self.common.write_u16(COMMON_QUEUE_SIZE, queue_size)
             || !self.common.write_u16(COMMON_QUEUE_MSIX_VECTOR, u16::MAX)
-            || !self.common.write_u64_pair(COMMON_QUEUE_DESC, descriptor_address)
-            || !self.common.write_u64_pair(COMMON_QUEUE_DRIVER, driver_address)
-            || !self.common.write_u64_pair(COMMON_QUEUE_DEVICE, device_address)
+            || !self
+                .common
+                .write_u64_pair(COMMON_QUEUE_DESC, descriptor_address)
+            || !self
+                .common
+                .write_u64_pair(COMMON_QUEUE_DRIVER, driver_address)
+            || !self
+                .common
+                .write_u64_pair(COMMON_QUEUE_DEVICE, device_address)
         {
             return false;
         }
@@ -1633,9 +1754,7 @@ impl VirtioTransport {
                 modern
                     .common
                     .write_u32(COMMON_DRIVER_FEATURE_SELECT, selector)
-                    && modern
-                        .common
-                        .write_u32(COMMON_DRIVER_FEATURE, features)
+                    && modern.common.write_u32(COMMON_DRIVER_FEATURE, features)
             }
         }
     }
@@ -1659,12 +1778,8 @@ impl VirtioTransport {
 
     fn queue_is_unconfigured(&self) -> bool {
         match self {
-            Self::LegacyIo { io_base } => {
-                io_read_u32(*io_base + REG_QUEUE_PFN) == 0
-            }
-            Self::ModernPci(modern) => {
-                modern.common.read_u16(COMMON_QUEUE_ENABLE) == Some(0)
-            }
+            Self::LegacyIo { io_base } => io_read_u32(*io_base + REG_QUEUE_PFN) == 0,
+            Self::ModernPci(modern) => modern.common.read_u16(COMMON_QUEUE_ENABLE) == Some(0),
         }
     }
 
@@ -1740,12 +1855,10 @@ fn queue_layout(queue_size: u16) -> Option<(usize, usize)> {
     let descriptor_bytes = usize::from(queue_size).checked_mul(size_of::<VirtqueueDescriptor>())?;
     let available_bytes = 6usize.checked_add(usize::from(queue_size).checked_mul(2)?)?;
     let used_unaligned = descriptor_bytes.checked_add(available_bytes)?;
-    let used_ring_offset = used_unaligned
-        .checked_add(QUEUE_ALIGNMENT - 1)?
-        & !(QUEUE_ALIGNMENT - 1);
-    let used_bytes = 6usize.checked_add(usize::from(queue_size).checked_mul(
-        size_of::<VirtqueueUsedElement>(),
-    )?)?;
+    let used_ring_offset =
+        used_unaligned.checked_add(QUEUE_ALIGNMENT - 1)? & !(QUEUE_ALIGNMENT - 1);
+    let used_bytes = 6usize
+        .checked_add(usize::from(queue_size).checked_mul(size_of::<VirtqueueUsedElement>())?)?;
     let total_bytes = used_ring_offset.checked_add(used_bytes)?;
     let rounded_bytes = total_bytes.checked_add(QUEUE_ALIGNMENT - 1)?;
     let queue_pages = rounded_bytes / QUEUE_ALIGNMENT;
@@ -1762,16 +1875,18 @@ fn find_io_base(device: &PciDevice) -> Result<u16, VirtioBlockError> {
         .ok_or(VirtioBlockError::InvalidIoBar)?;
 
     let base = u16::try_from(bar.base_address).map_err(|_| VirtioBlockError::InvalidIoBar)?;
-    if base == 0 || base.checked_add(REG_DEVICE_CONFIG_CAPACITY_HIGH + 4).is_none() {
+    if base == 0
+        || base
+            .checked_add(REG_DEVICE_CONFIG_CAPACITY_HIGH + 4)
+            .is_none()
+    {
         return Err(VirtioBlockError::InvalidIoBar);
     }
 
     Ok(base)
 }
 
-fn enable_pci_io_and_bus_master(
-    config: &PciConfigAccess,
-) -> Result<(), VirtioBlockError> {
+fn enable_pci_io_and_bus_master(config: &PciConfigAccess) -> Result<(), VirtioBlockError> {
     let command = config
         .read_u16(PCI_COMMAND)
         .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
@@ -1793,9 +1908,7 @@ fn enable_pci_io_and_bus_master(
     Ok(())
 }
 
-fn enable_pci_memory_and_bus_master(
-    config: &PciConfigAccess,
-) -> Result<(), VirtioBlockError> {
+fn enable_pci_memory_and_bus_master(config: &PciConfigAccess) -> Result<(), VirtioBlockError> {
     let command = config
         .read_u16(PCI_COMMAND)
         .ok_or(VirtioBlockError::PciConfigurationUnavailable)?;
@@ -1859,14 +1972,11 @@ impl VirtioBlock {
         }
 
         if modern {
-            if !transport.write_status(
-                STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
-            ) {
+            if !transport.write_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK) {
                 return Err(VirtioBlockError::DeviceRejected);
             }
             let features_status = transport.read_status();
-            if features_status & STATUS_FEATURES_OK == 0
-                || features_status & STATUS_ERROR_MASK != 0
+            if features_status & STATUS_FEATURES_OK == 0 || features_status & STATUS_ERROR_MASK != 0
             {
                 return Err(VirtioBlockError::DeviceRejected);
             }
@@ -1891,14 +2001,12 @@ impl VirtioBlock {
         let descriptor_bytes = usize::from(queue_size) * size_of::<VirtqueueDescriptor>();
         let driver_address = queue_physical
             .checked_add(
-                u64::try_from(descriptor_bytes)
-                    .map_err(|_| VirtioBlockError::DmaUnavailable)?,
+                u64::try_from(descriptor_bytes).map_err(|_| VirtioBlockError::DmaUnavailable)?,
             )
             .ok_or(VirtioBlockError::DmaUnavailable)?;
         let device_address = queue_physical
             .checked_add(
-                u64::try_from(used_ring_offset)
-                    .map_err(|_| VirtioBlockError::DmaUnavailable)?,
+                u64::try_from(used_ring_offset).map_err(|_| VirtioBlockError::DmaUnavailable)?,
             )
             .ok_or(VirtioBlockError::DmaUnavailable)?;
 
@@ -1993,16 +2101,13 @@ impl VirtioBlock {
         // This fault is injected after the request is submitted and notified,
         // so it exercises the same fail-closed path as a missing completion.
         if force_timeout {
-            let _ = self
-                .lifecycle
-                .observe_request_progress(true, false, true);
+            let _ = self.lifecycle.observe_request_progress(true, false, true);
             restore_interrupt_state();
             return Err(BlockError::Timeout);
         }
 
         #[cfg(feature = "smp-test-hooks")]
-        let suppress_completion =
-            SUPPRESS_NEXT_COMPLETION_FOR_TEST.swap(false, Ordering::AcqRel);
+        let suppress_completion = SUPPRESS_NEXT_COMPLETION_FOR_TEST.swap(false, Ordering::AcqRel);
         #[cfg(not(feature = "smp-test-hooks"))]
         let suppress_completion = false;
 
@@ -2134,7 +2239,9 @@ impl VirtioBlock {
             available_ring.add(2 + ring_slot).write_volatile(0u16);
             fence(Ordering::Release);
             self.available_index = self.available_index.wrapping_add(1);
-            available_ring.add(1).write_volatile(self.available_index.to_le());
+            available_ring
+                .add(1)
+                .write_volatile(self.available_index.to_le());
         }
 
         self.requests_submitted = self.requests_submitted.wrapping_add(1);
@@ -2194,9 +2301,10 @@ impl VirtioBlock {
         }
 
         let request_virtual = self.request_dma().pointer.as_ptr();
-        let request_physical = (request_virtual as u64)
-            .checked_sub(memory::hhdm_offset())
-            .ok_or(BlockError::DeviceError)?;
+        let request_physical = self
+            .request_dma()
+            .physical_address()
+            .map_err(|_| BlockError::DeviceError)?;
         let status_physical = request_physical
             .checked_add(size_of::<BlockRequestHeader>() as u64)
             .ok_or(BlockError::DeviceError)?;
@@ -2215,7 +2323,11 @@ impl VirtioBlock {
                 .write_volatile(0xFF);
         }
 
-        let descriptors = self.queue_dma().pointer.as_ptr().cast::<VirtqueueDescriptor>();
+        let descriptors = self
+            .queue_dma()
+            .pointer
+            .as_ptr()
+            .cast::<VirtqueueDescriptor>();
         unsafe {
             descriptors.add(0).write_volatile(VirtqueueDescriptor {
                 address: request_physical.to_le(),
@@ -2270,9 +2382,10 @@ impl VirtioBlock {
         }
 
         let request_virtual = self.request_dma().pointer.as_ptr();
-        let request_physical = (request_virtual as u64)
-            .checked_sub(memory::hhdm_offset())
-            .ok_or(BlockError::DeviceError)?;
+        let request_physical = self
+            .request_dma()
+            .physical_address()
+            .map_err(|_| BlockError::DeviceError)?;
         let data_virtual = unsafe { request_virtual.add(REQUEST_DATA_OFFSET) };
         let data_physical = request_physical
             .checked_add(REQUEST_DATA_OFFSET as u64)
@@ -2297,11 +2410,17 @@ impl VirtioBlock {
             sector: first_sector.to_le(),
         };
         unsafe {
-            request_virtual.cast::<BlockRequestHeader>().write_volatile(header);
+            request_virtual
+                .cast::<BlockRequestHeader>()
+                .write_volatile(header);
             status_virtual.write_volatile(0xFF);
         }
 
-        let descriptors = self.queue_dma().pointer.as_ptr().cast::<VirtqueueDescriptor>();
+        let descriptors = self
+            .queue_dma()
+            .pointer
+            .as_ptr()
+            .cast::<VirtqueueDescriptor>();
         unsafe {
             descriptors.add(0).write_volatile(VirtqueueDescriptor {
                 address: request_physical.to_le(),
@@ -2349,11 +2468,7 @@ impl BlockDevice for VirtioBlock {
         }
     }
 
-    fn read_sectors(
-        &mut self,
-        first_sector: u64,
-        output: &mut [u8],
-    ) -> Result<(), BlockError> {
+    fn read_sectors(&mut self, first_sector: u64, output: &mut [u8]) -> Result<(), BlockError> {
         self.ensure_operational()?;
         if output.len() % SECTOR_SIZE != 0 {
             return Err(BlockError::InvalidBufferLength);
@@ -2362,8 +2477,8 @@ impl BlockDevice for VirtioBlock {
             return Ok(());
         }
 
-        let sector_count = u64::try_from(output.len() / SECTOR_SIZE)
-            .map_err(|_| BlockError::OutOfRange)?;
+        let sector_count =
+            u64::try_from(output.len() / SECTOR_SIZE).map_err(|_| BlockError::OutOfRange)?;
         let end_sector = first_sector
             .checked_add(sector_count)
             .ok_or(BlockError::OutOfRange)?;
@@ -2382,11 +2497,7 @@ impl BlockDevice for VirtioBlock {
         Ok(())
     }
 
-    fn write_sectors(
-        &mut self,
-        first_sector: u64,
-        input: &[u8],
-    ) -> Result<(), BlockError> {
+    fn write_sectors(&mut self, first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
         self.ensure_operational()?;
         if self.info.device_read_only {
             return Err(BlockError::ReadOnly);
@@ -2398,8 +2509,8 @@ impl BlockDevice for VirtioBlock {
             return Ok(());
         }
 
-        let sector_count = u64::try_from(input.len() / SECTOR_SIZE)
-            .map_err(|_| BlockError::OutOfRange)?;
+        let sector_count =
+            u64::try_from(input.len() / SECTOR_SIZE).map_err(|_| BlockError::OutOfRange)?;
         let end_sector = first_sector
             .checked_add(sector_count)
             .ok_or(BlockError::OutOfRange)?;
@@ -2467,8 +2578,7 @@ pub fn initialize() -> Result<Option<BlockDeviceInfo>, VirtioBlockError> {
         return Ok(None);
     };
 
-    let window = MappingWindow::new()
-        .map_err(|_| VirtioBlockError::PciMappingUnavailable)?;
+    let window = MappingWindow::new().map_err(|_| VirtioBlockError::PciMappingUnavailable)?;
     let config = pci::open_config(&device, &window)
         .map_err(|_| VirtioBlockError::PciConfigurationUnavailable)?;
 
@@ -2565,7 +2675,9 @@ pub fn write_sectors(first_sector: u64, input: &[u8]) -> Result<(), BlockError> 
     // Mark the device dirty before submission: a failed multi-chunk write may
     // have completed earlier chunks and still requires a durability flush.
     if WRITE_GENERATION
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| current.checked_add(1))
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current.checked_add(1)
+        })
         .is_err()
     {
         return Err(BlockError::DirtyGenerationMismatch);
@@ -2630,8 +2742,7 @@ pub fn is_locked() -> bool {
 /// Returns true when a successful or partially completed write has not yet
 /// been covered by a successful device flush.
 pub fn has_unflushed_writes() -> bool {
-    WRITE_GENERATION.load(Ordering::Acquire)
-        != FLUSHED_WRITE_GENERATION.load(Ordering::Acquire)
+    WRITE_GENERATION.load(Ordering::Acquire) != FLUSHED_WRITE_GENERATION.load(Ordering::Acquire)
 }
 
 /// Returns the number of block requests submitted since device initialization.
@@ -2654,19 +2765,11 @@ impl BlockDevice for VirtioBlockDevice {
         crate::virtio_blk::info().ok_or(BlockError::NotReady)
     }
 
-    fn read_sectors(
-        &mut self,
-        first_sector: u64,
-        output: &mut [u8],
-    ) -> Result<(), BlockError> {
+    fn read_sectors(&mut self, first_sector: u64, output: &mut [u8]) -> Result<(), BlockError> {
         crate::virtio_blk::read_sectors(first_sector, output)
     }
 
-    fn write_sectors(
-        &mut self,
-        first_sector: u64,
-        input: &[u8],
-    ) -> Result<(), BlockError> {
+    fn write_sectors(&mut self, first_sector: u64, input: &[u8]) -> Result<(), BlockError> {
         crate::virtio_blk::write_sectors(first_sector, input)
     }
 

@@ -11,10 +11,16 @@ pub use allocator::growth_calls as heap_growth_calls;
 
 #[path = "../../abi/directory.rs"]
 mod directory_abi;
+#[path = "../../abi/ipc.rs"]
+mod ipc_abi;
 #[path = "../../abi/open_handles.rs"]
 mod open_handle_abi;
 #[path = "../../abi/user_mapping.rs"]
 mod user_mapping_abi;
+#[path = "../../abi/user_file.rs"]
+mod user_file_abi;
+#[path = "../../abi/shared_memory.rs"]
+mod shared_memory_abi;
 #[path = "../../abi/pipe.rs"]
 mod pipe_abi;
 #[path = "../../abi/process.rs"]
@@ -24,12 +30,20 @@ mod shell_pipeline_abi;
 #[path = "../../abi/temporary_file.rs"]
 mod temporary_file_abi;
 #[path = "../../abi/display.rs"]
-mod display_abi;
+pub mod display_abi;
 #[path = "../../abi/input.rs"]
 mod input_abi;
+#[path = "../../abi/window.rs"]
+pub mod window_abi;
+
+pub use window_abi::{WindowMessage, WindowMessageKind};
 
 pub mod graphics;
 pub mod input;
+pub mod keyboard_layout;
+pub mod terminal;
+pub mod window;
+pub use window::{WindowId, WindowManager, WindowRect};
 pub use display_abi::DisplayInfo;
 pub use shell_pipeline_abi::{
     split as split_pipeline, split_background, SplitError as PipelineSplitError,
@@ -44,13 +58,17 @@ pub use temporary_file_abi::{
 pub use process_abi::{
     ProcessRecord, ProcessSnapshot, PublicProcessState, SpawnOptions,
     PROCESS_ABI_VERSION, PROCESS_FLAG_EXIT_CODE_VALID, PROCESS_FLAG_TERMINATION_REQUESTED,
-    SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF,
+    PROCESS_SIGNAL_SIGINT,
+    SPAWN_OPTIONS_VERSION, SPAWN_STDIN_AT_EOF, SPAWN_DISPLAY_SERVICE,
+    SPAWN_OPTIONS_V2_VERSION, SPAWN_INHERIT_STDIO, SPAWN_TAKE_INPUT_FOCUS, SpawnOptionsV2,
 };
 
 pub use open_handle_abi::{
     OpenHandleList, OpenHandleRecord, ACCESS_APPEND, ACCESS_READ, ACCESS_WRITE,
     KIND_CWD, KIND_DIRECTORY, KIND_FILE, MAX_RECORDS as MAX_OPEN_HANDLE_RESULTS,
 };
+pub use user_file_abi::MAX_USER_FILE_DESCRIPTORS;
+pub use ipc_abi::{MAILBOX_CAPACITY as MAX_IPC_MESSAGES, MAX_MESSAGE_LENGTH as MAX_IPC_MESSAGE_LENGTH};
 
 use core::arch::{asm, global_asm};
 use core::{alloc::Layout, panic::PanicInfo, ptr::NonNull};
@@ -188,10 +206,23 @@ pub const MAX_PIPE_COMMANDS: usize = pipe_abi::MAX_PIPE_COMMANDS;
 pub const MAX_ARGUMENT_LENGTH: usize = 255;
 pub const IPC_MAX_MESSAGE_LENGTH: usize = 64;
 pub const IPC_RECEIVE_NONBLOCK: u64 = 1;
-pub const SHM_MAX_OBJECT_SIZE: usize = 16 * 1024 * 1024;
+pub const WAIT_ANY_INPUT: u64 = 1 << 0;
+pub const WAIT_ANY_IPC: u64 = 1 << 1;
+pub const WAIT_ANY_PIPE_READ: u64 = 1 << 2;
+pub const WAIT_ANY_CHILD: u64 = 1 << 3;
+pub const SHM_MAX_OBJECT_SIZE: usize = shared_memory_abi::MAX_OBJECT_SIZE;
+pub const SHM_MAX_TOTAL_SIZE: usize = shared_memory_abi::MAX_TOTAL_SIZE;
+pub const SHM_PAGE_SIZE: usize = shared_memory_abi::PAGE_SIZE;
+pub const SHM_MAX_OBJECTS: usize = shared_memory_abi::MAX_OBJECTS;
+pub const SHM_MAX_HANDLES: usize = shared_memory_abi::MAX_HANDLES_PER_PROCESS;
+
+pub const fn shm_quota_allows(current_pages: usize, requested_pages: usize) -> bool {
+    shared_memory_abi::quota_allows(current_pages, requested_pages)
+}
 pub const SHM_RIGHT_READ: u64 = 1;
 pub const SHM_RIGHT_WRITE: u64 = 2;
 pub const SHM_RIGHT_GRANT: u64 = 4;
+pub const MAX_USER_MAPPINGS: usize = user_mapping_abi::MAX_MAPPINGS;
 pub use user_mapping_abi::{VM_READ, VM_WRITE};
 
 #[inline(always)]
@@ -294,6 +325,15 @@ pub fn read(descriptor: u64, output: &mut [u8]) -> i64 {
         return -22;
     }
     syscall4(3, descriptor, output.as_mut_ptr() as u64, output.len() as u64, 0)
+}
+
+/// Reads without parking the process. Returns -EAGAIN when a pipe or TTY
+/// currently has no data; regular files complete immediately.
+pub fn read_nonblocking(descriptor: u64, output: &mut [u8]) -> i64 {
+    if output.len() > MAX_SYSCALL_IO {
+        return -22;
+    }
+    syscall4(3, descriptor, output.as_mut_ptr() as u64, output.len() as u64, 1)
 }
 
 /// Opens a VFS path using the kernel's existing open flags.
@@ -597,6 +637,101 @@ pub fn spawn_with_stdio(
 }
 
 /// Starts a direct child with a versioned set of standard-stream options.
+/// Starts the designated graphical server as a direct child. The kernel
+/// grants the exclusive display-service capability only to this process.
+/// Launches a child with the version-2 explicit stdio contract.
+pub fn spawn_with_stdio_v2(
+    path: &[u8],
+    argv: &[*const u8],
+    stdin_read_fd: Option<u64>,
+    stdout_write_fd: Option<u64>,
+    stderr_write_fd: Option<u64>,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+) -> i64 {
+    spawn_with_stdio_v2_with_focus(
+        path,
+        argv,
+        stdin_read_fd,
+        stdout_write_fd,
+        stderr_write_fd,
+        stdin_at_eof,
+        inherit_stdio,
+        false,
+    )
+}
+
+/// Starts a version-2 child and transfers input focus before it can enter
+/// its first syscall on another CPU.
+pub fn spawn_with_stdio_v2_with_focus(
+    path: &[u8],
+    argv: &[*const u8],
+    stdin_read_fd: Option<u64>,
+    stdout_write_fd: Option<u64>,
+    stderr_write_fd: Option<u64>,
+    stdin_at_eof: bool,
+    inherit_stdio: bool,
+    take_input_focus: bool,
+) -> i64 {
+    if path.is_empty()
+        || path.len() > MAX_PATH_LENGTH
+        || path.contains(&0)
+        || argv.is_empty()
+        || argv.len() > MAX_ARGUMENTS
+        || argv.iter().any(|pointer| pointer.is_null())
+        || (stdin_at_eof && stdin_read_fd.is_some())
+    {
+        return -22;
+    }
+    let mut flags = 0;
+    if stdin_at_eof { flags |= SPAWN_STDIN_AT_EOF; }
+    if inherit_stdio { flags |= SPAWN_INHERIT_STDIO; }
+    if take_input_focus { flags |= SPAWN_TAKE_INPUT_FOCUS; }
+    let options = SpawnOptionsV2 {
+        version: SPAWN_OPTIONS_V2_VERSION,
+        size: core::mem::size_of::<SpawnOptionsV2>() as u64,
+        flags,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv.as_ptr() as u64,
+        argc: argv.len() as u64,
+        stdin_read_fd: stdin_read_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+        stdout_write_fd: stdout_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+        stderr_write_fd: stderr_write_fd.unwrap_or(pipe_abi::NO_PIPE_DESCRIPTOR),
+    };
+    syscall4(38, &options as *const _ as u64, 0, 0, 0)
+}
+
+/// Starts an external command with the current process's standard streams.
+pub fn spawn_inheriting_stdio(path: &[u8], argv: &[*const u8]) -> i64 {
+    spawn_with_stdio_v2(path, argv, None, None, None, false, true)
+}
+
+pub fn spawn_display_service(path: &[u8], argv: &[*const u8]) -> i64 {
+    if path.is_empty()
+        || path.len() > MAX_PATH_LENGTH
+        || path.contains(&0)
+        || argv.is_empty()
+        || argv.len() > MAX_ARGUMENTS
+        || argv.iter().any(|pointer| pointer.is_null())
+    {
+        return -22;
+    }
+    let options = process_abi::SpawnOptionsV2 {
+        version: process_abi::SPAWN_OPTIONS_V2_VERSION,
+        size: core::mem::size_of::<process_abi::SpawnOptionsV2>() as u64,
+        flags: process_abi::SPAWN_DISPLAY_SERVICE,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv.as_ptr() as u64,
+        argc: argv.len() as u64,
+        stdin_read_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
+        stdout_write_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
+        stderr_write_fd: pipe_abi::NO_PIPE_DESCRIPTOR,
+    };
+    syscall4(38, &options as *const _ as u64, 0, 0, 0)
+}
+
 pub fn spawn_with_options(
     path: &[u8],
     argv: &[*const u8],
@@ -647,7 +782,30 @@ pub fn terminate_child(process_id: u64) -> i64 {
     syscall4(37, process_id, 0, 0, 0)
 }
 
+const SYSCALL_PROCESS_SIGNAL: u64 = 55;
+const SYSCALL_PROCESS_TAKE_SIGNAL: u64 = 56;
+
+/// Sends a supported signal to a direct child process. Currently only SIGINT
+/// is available; repeated sends coalesce until the child consumes the signal.
+pub fn send_signal(process_id: u64, signal: u64) -> i64 {
+    if process_id == 0 || process_id > i64::MAX as u64 {
+        return -22;
+    }
+    syscall4(SYSCALL_PROCESS_SIGNAL, process_id, signal, 0, 0)
+}
+
+/// Takes the current process's pending signal (2 for SIGINT, 0 when none).
+/// Language runtimes can translate SIGINT into their native interrupt exception.
+pub fn take_signal() -> i64 {
+    syscall4(SYSCALL_PROCESS_TAKE_SIGNAL, 0, 0, 0, 0)
+}
+
 /// Sleeps the current process for at least the requested number of milliseconds.
+/// Returns monotonic uptime in milliseconds.
+pub fn uptime_millis() -> u64 {
+    syscall4(54, 0, 0, 0, 0).max(0) as u64
+}
+
 pub fn sleep_millis(milliseconds: u64) -> i64 {
     syscall4(39, milliseconds, 0, 0, 0)
 }
@@ -682,6 +840,11 @@ pub fn power_transition(reboot: bool) -> i64 {
 /// Waits for one direct child and stores its signed exit status on success.
 pub fn wait(process_id: u64, status: &mut i64) -> i64 {
     syscall4(7, process_id, status as *mut i64 as u64, 0, 0)
+}
+
+/// Consumes a completed direct-child status without blocking.
+pub fn wait_nonblocking(process_id: u64, status: &mut i64) -> i64 {
+    syscall4(52, process_id, status as *mut i64 as u64, 0, 0)
 }
 
 /// Returns the current process ID, or a negative errno value.
@@ -752,6 +915,19 @@ pub fn ipc_receive(output: &mut [u8], sender_pid: Option<&mut u64>, flags: u64) 
         sender_address,
         flags,
     )
+}
+
+/// Parks until one selected event source becomes ready. For
+/// WAIT_ANY_PIPE_READ, pass the readable pipe descriptor; otherwise pass zero.
+pub fn wait_any(mask: u64, pipe_descriptor: Option<u64>) -> i64 {
+    if mask == 0
+        || mask & !(WAIT_ANY_INPUT | WAIT_ANY_IPC | WAIT_ANY_PIPE_READ | WAIT_ANY_CHILD) != 0
+        || (mask & WAIT_ANY_PIPE_READ != 0 && pipe_descriptor.is_none())
+        || (mask & WAIT_ANY_PIPE_READ == 0 && pipe_descriptor.is_some())
+    {
+        return -22;
+    }
+    syscall4(51, mask, pipe_descriptor.unwrap_or(0), 0, 0)
 }
 
 /// Creates a zero-initialized shared-memory object and returns a local handle.

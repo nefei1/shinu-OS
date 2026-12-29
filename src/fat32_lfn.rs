@@ -12,7 +12,10 @@ pub(crate) struct DirectorySlot {
 }
 
 impl DirectorySlot {
-    pub const EMPTY: Self = Self { sector_lba: 0, offset: 0 };
+    pub const EMPTY: Self = Self {
+        sector_lba: 0,
+        offset: 0,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -47,7 +50,12 @@ impl LongNameState {
     }
 
     pub fn push(&mut self, slot: DirectorySlot, entry: &[u8]) -> bool {
-        if entry.len() != 32 || entry[11] != 0x0F || entry[12] != 0 || entry[26] != 0 || entry[27] != 0 {
+        if entry.len() != 32
+            || entry[11] != 0x0F
+            || entry[12] != 0
+            || entry[26] != 0
+            || entry[27] != 0
+        {
             self.reset();
             return false;
         }
@@ -79,9 +87,11 @@ impl LongNameState {
         }
 
         let name_offset = (ordinal as usize - 1) * LFN_CHARS_PER_ENTRY;
-        const NAME_OFFSETS: [usize; LFN_CHARS_PER_ENTRY] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        const NAME_OFFSETS: [usize; LFN_CHARS_PER_ENTRY] =
+            [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
         for (index, offset) in NAME_OFFSETS.iter().copied().enumerate() {
-            self.units[name_offset + index] = u16::from_le_bytes([entry[offset], entry[offset + 1]]);
+            self.units[name_offset + index] =
+                u16::from_le_bytes([entry[offset], entry[offset + 1]]);
         }
 
         self.slots[self.slot_count as usize] = slot;
@@ -115,7 +125,11 @@ impl LongNameState {
             }
         }
 
-        if terminated && self.units[name_length + 1..maximum_units].iter().any(|unit| *unit != 0xFFFF) {
+        if terminated
+            && self.units[name_length + 1..maximum_units]
+                .iter()
+                .any(|unit| *unit != 0xFFFF)
+        {
             return None;
         }
         if name_length == 0 || name_length > crate::directory_abi::MAX_UTF16_NAME_UNITS {
@@ -140,7 +154,10 @@ impl LongNameState {
 }
 
 pub(crate) fn short_name_checksum(short_name: &[u8; 11]) -> u8 {
-    short_name.iter().copied().fold(0u8, |sum, byte| sum.rotate_right(1).wrapping_add(byte))
+    short_name
+        .iter()
+        .copied()
+        .fold(0u8, |sum, byte| sum.rotate_right(1).wrapping_add(byte))
 }
 
 pub(crate) fn encode(name: &str, short_name: &[u8; 11]) -> Option<Vec<[u8; 32]>> {
@@ -168,12 +185,18 @@ pub(crate) fn encode(name: &str, short_name: &[u8; 11]) -> Option<Vec<[u8; 32]>>
 
     let checksum = short_name_checksum(short_name);
     let mut entries = Vec::with_capacity(entry_count);
-    const NAME_OFFSETS: [usize; LFN_CHARS_PER_ENTRY] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+    const NAME_OFFSETS: [usize; LFN_CHARS_PER_ENTRY] =
+        [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
     for physical_index in 0..entry_count {
         let ordinal = (entry_count - physical_index) as u8;
         let mut entry = [0u8; 32];
-        entry[0] = ordinal | if physical_index == 0 { LFN_LAST_ENTRY } else { 0 };
+        entry[0] = ordinal
+            | if physical_index == 0 {
+                LFN_LAST_ENTRY
+            } else {
+                0
+            };
         entry[11] = 0x0F;
         entry[12] = 0;
         entry[13] = checksum;
@@ -205,18 +228,32 @@ pub(crate) fn is_valid_name(name: &str) -> bool {
 
 fn is_valid_name_character(character: char) -> bool {
     !character.is_control()
-        && !matches!(character, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '|' )
+        && !matches!(character, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '|')
         && character as u32 != 92
 }
 
 pub(crate) fn format_short_name(short_name: &[u8; 11], nt_case: u8) -> String {
-    let base_end = short_name[..8].iter().rposition(|byte| *byte != b' ').map_or(0, |index| index + 1);
-    let extension_end = short_name[8..].iter().rposition(|byte| *byte != b' ').map_or(0, |index| index + 1);
+    let base_end = short_name[..8]
+        .iter()
+        .rposition(|byte| *byte != b' ')
+        .map_or(0, |index| index + 1);
+    let extension_end = short_name[8..]
+        .iter()
+        .rposition(|byte| *byte != b' ')
+        .map_or(0, |index| index + 1);
 
     let mut name = String::new();
     for (index, byte) in short_name[..base_end].iter().copied().enumerate() {
-        let byte = if index == 0 && byte == 0x05 { 0xE5 } else { byte };
-        let mut character = if byte.is_ascii_graphic() { byte as char } else { '_' };
+        let byte = if index == 0 && byte == 0x05 {
+            0xE5
+        } else {
+            byte
+        };
+        let mut character = if byte.is_ascii_graphic() {
+            byte as char
+        } else {
+            '_'
+        };
         if nt_case & 0x08 != 0 {
             character = character.to_ascii_lowercase();
         }
@@ -226,7 +263,11 @@ pub(crate) fn format_short_name(short_name: &[u8; 11], nt_case: u8) -> String {
     if extension_end > 0 {
         name.push('.');
         for byte in short_name[8..8 + extension_end].iter().copied() {
-            let mut character = if byte.is_ascii_graphic() { byte as char } else { '_' };
+            let mut character = if byte.is_ascii_graphic() {
+                byte as char
+            } else {
+                '_'
+            };
             if nt_case & 0x10 != 0 {
                 character = character.to_ascii_lowercase();
             }
@@ -288,11 +329,12 @@ pub(crate) fn alias_candidate(name: &str, serial: u32) -> [u8; 11] {
         if extension_length == 3 {
             break;
         }
-        alias[8 + extension_length] = if character.is_ascii_alphanumeric() || is_short_name_punctuation(character) {
-            character.to_ascii_uppercase() as u8
-        } else {
-            b'_'
-        };
+        alias[8 + extension_length] =
+            if character.is_ascii_alphanumeric() || is_short_name_punctuation(character) {
+                character.to_ascii_uppercase() as u8
+            } else {
+                b'_'
+            };
         extension_length += 1;
     }
 
@@ -305,7 +347,6 @@ fn is_short_name_punctuation(character: char) -> bool {
         '$' | '%' | '-' | '_' | '@' | '~' | '!' | '(' | ')' | '{' | '}' | '^' | '#' | '&'
     ) || character as u32 == 39
 }
-
 
 pub(crate) fn self_test() -> bool {
     let names = [

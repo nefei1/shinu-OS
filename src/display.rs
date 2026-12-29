@@ -15,6 +15,11 @@ use abi::{
 };
 pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
 
+pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> bool {
+    request.version == DISPLAY_ABI_VERSION
+        && request.size as usize == core::mem::size_of::<SurfacePresentRequest>()
+}
+
 const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +76,15 @@ trait ScanoutBackend {
     fn width(&self) -> usize;
     fn height(&self) -> usize;
     fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32);
+
+    /// Writes one clipped XRGB8888 row. Backends may use a bulk row path;
+    /// the default preserves the pixel-wise fallback for simple test outputs.
+    fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        for (offset, &pixel) in pixels.iter().enumerate() {
+            self.put_xrgb_pixel(x + offset, y, pixel);
+        }
+    }
+
     fn present(&mut self);
     fn shutdown(&mut self) {}
 }
@@ -95,6 +109,11 @@ impl ScanoutBackend for OutputBackend {
     fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
         match self {
             Self::Gop(output) => output.put_xrgb_pixel(x, y, pixel),
+        }
+    }
+    fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        match self {
+            Self::Gop(output) => output.write_xrgb_row(x, y, pixels),
         }
     }
     fn present(&mut self) {
@@ -166,21 +185,33 @@ impl RenderingBackend for SoftwareRenderer {
         }
 
         for y in bounds.top..bounds.bottom {
-            for x in bounds.left..bounds.right {
-                let mut pixel = console.pixel(x, y);
-                for &index in order[..count].iter() {
-                    let entry = &surfaces[index];
-                    let local_x = x as i64 - entry.x as i64;
-                    let local_y = y as i64 - entry.y as i64;
-                    if local_x >= 0
-                        && local_y >= 0
-                        && local_x < entry.width as i64
-                        && local_y < entry.height as i64
-                    {
-                        pixel = entry.pixels[local_y as usize * entry.width + local_x as usize];
-                    }
+            let console_start = y * console.width + bounds.left;
+            let console_end = console_start + (bounds.right - bounds.left);
+            output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
+
+            // Opaque surfaces can be composed as horizontal spans. This
+            // avoids testing every window for every pixel and lets the GOP
+            // backend convert/copy an entire row segment in one operation.
+            for &index in order[..count].iter() {
+                let entry = &surfaces[index];
+                let local_y = y as i64 - entry.y as i64;
+                if local_y < 0 || local_y >= entry.height as i64 {
+                    continue;
                 }
-                output.put_xrgb_pixel(x, y, pixel);
+
+                let entry_left = (entry.x as i64).max(0) as usize;
+                let entry_right =
+                    (entry.x as i64 + entry.width as i64).clamp(0, output.width() as i64) as usize;
+                let left = bounds.left.max(entry_left);
+                let right = bounds.right.min(entry_right);
+                if left >= right {
+                    continue;
+                }
+
+                let local_x = (left as i64 - entry.x as i64) as usize;
+                let source_start = local_y as usize * entry.width + local_x;
+                let source_end = source_start + (right - left);
+                output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
             }
         }
         output.present();
@@ -700,6 +731,33 @@ fn cleanup_process_from(display: &mut DisplayCoordinator, owner: ProcessId) {
 }
 
 pub(crate) fn cleanup_process(owner: ProcessId) {
+    #[cfg(target_os = "none")]
+    {
+        let _ = with_display(|display| {
+            let matched = display
+                .surfaces
+                .iter()
+                .filter(|entry| entry.active && entry.owner == Some(owner))
+                .count() as u64;
+            crate::serial_write_raw(b"SHINU_DISPLAY_CLEANUP pid=");
+            crate::serial_write_u64_raw(owner.as_raw());
+            crate::serial_write_raw(b" matched=");
+            crate::serial_write_u64_raw(matched);
+            crate::serial_write_raw(b"\\r\\n");
+            cleanup_process_from(display, owner);
+            let remaining = display
+                .surfaces
+                .iter()
+                .filter(|entry| entry.active && entry.owner == Some(owner))
+                .count() as u64;
+            crate::serial_write_raw(b"SHINU_DISPLAY_CLEANUP_DONE pid=");
+            crate::serial_write_u64_raw(owner.as_raw());
+            crate::serial_write_raw(b" remaining=");
+            crate::serial_write_u64_raw(remaining);
+            crate::serial_write_raw(b"\\r\\n");
+        });
+    }
+    #[cfg(not(target_os = "none"))]
     let _ = with_display(|display| cleanup_process_from(display, owner));
 }
 
@@ -709,21 +767,32 @@ mod tests {
 
     #[test]
     fn surface_quota_checks_allow_exact_limits_and_reject_overflow() {
+        let surface_limit = MAX_SURFACE_BYTES as usize;
+        let process_limit = MAX_PROCESS_BYTES as usize;
+        let system_limit = MAX_COMMITTED_BYTES_SYSTEM as usize;
         assert_eq!(
-            check_surface_quotas(4 * 1024 * 1024, 3, 12 * 1024 * 1024, 4 * 1024 * 1024,),
+            check_surface_quotas(
+                process_limit - surface_limit,
+                MAX_SURFACES_PER_PROCESS as usize - 1,
+                system_limit - surface_limit,
+                surface_limit,
+            ),
             Ok(())
         );
         assert_eq!(
-            check_surface_quotas(0, 0, 0, 4 * 1024 * 1024 + 1),
+            check_surface_quotas(0, 0, 0, surface_limit + 1),
             Err(DisplayError::InvalidArgument)
         );
-        assert_eq!(check_surface_quotas(0, 4, 0, 4), Err(DisplayError::NoSpace));
         assert_eq!(
-            check_surface_quotas(8 * 1024 * 1024, 0, 0, 1),
+            check_surface_quotas(0, MAX_SURFACES_PER_PROCESS as usize, 0, 4),
             Err(DisplayError::NoSpace)
         );
         assert_eq!(
-            check_surface_quotas(0, 0, 16 * 1024 * 1024, 1),
+            check_surface_quotas(process_limit, 0, 0, 1),
+            Err(DisplayError::NoSpace)
+        );
+        assert_eq!(
+            check_surface_quotas(0, 0, system_limit, 1),
             Err(DisplayError::NoSpace)
         );
         assert_eq!(
@@ -758,7 +827,7 @@ mod tests {
         let owner = ProcessId::from_raw(1).unwrap();
         let (mut display, _scanout) = test_display(2, 2);
         assert_eq!(
-            create_in(&mut display, owner, 1025, 1024, 0, 0, |buffer, count| {
+            create_in(&mut display, owner, 8193, 8192, 0, 0, |buffer, count| {
                 buffer.try_reserve_exact(count).map_err(|_| ())
             }),
             Err(DisplayError::InvalidArgument)
@@ -773,12 +842,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(display.committed_bytes, 8 * 1024 * 1024);
-        assert_eq!(
-            create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
-                buffer.try_reserve_exact(count).map_err(|_| ())
-            }),
-            Err(DisplayError::NoSpace)
-        );
+        let third = create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
+            buffer.try_reserve_exact(count).map_err(|_| ())
+        })
+        .unwrap();
+        destroy_from(&mut display, owner, third).unwrap();
         destroy_from(&mut display, owner, first).unwrap();
         destroy_from(&mut display, owner, second).unwrap();
         assert_eq!(display.committed_bytes, 0);
@@ -787,8 +855,7 @@ mod tests {
     #[test]
     fn create_enforces_system_byte_quota_and_releases_it_on_destroy() {
         let (mut display, _scanout) = test_display(2, 2);
-        // Two owners can each commit their 8 MiB process quota, reaching
-        // the 16 MiB system quota without exceeding either process limit.
+        // Ordinary frames remain well below the multi-GiB system ceiling.
         for raw_owner in 1..=2 {
             let owner = ProcessId::from_raw(raw_owner).unwrap();
             for _ in 0..2 {
@@ -799,18 +866,7 @@ mod tests {
             }
         }
         assert_eq!(display.committed_bytes, 16 * 1024 * 1024);
-        assert_eq!(
-            create_in(
-                &mut display,
-                ProcessId::from_raw(5).unwrap(),
-                1,
-                1,
-                0,
-                0,
-                |buffer, count| buffer.try_reserve_exact(count).map_err(|_| ()),
-            ),
-            Err(DisplayError::NoSpace)
-        );
+        assert!(display.committed_bytes < MAX_COMMITTED_BYTES_SYSTEM as usize);
         let handle = ((1u64) << 32) | 1;
         destroy_from(&mut display, ProcessId::from_raw(1).unwrap(), handle).unwrap();
         assert_eq!(display.committed_bytes, 12 * 1024 * 1024);
@@ -833,7 +889,7 @@ mod tests {
         let (mut display, _scanout) = test_display(2, 2);
         for raw_owner in 1..=8 {
             let owner = ProcessId::from_raw(raw_owner).unwrap();
-            for _ in 0..4 {
+            for _ in 0..16 {
                 create_in(&mut display, owner, 1, 1, 0, 0, |buffer, count| {
                     buffer.try_reserve_exact(count).map_err(|_| ())
                 })
@@ -842,7 +898,7 @@ mod tests {
         }
         assert_eq!(
             display.surfaces.iter().filter(|entry| entry.active).count(),
-            32
+            128
         );
         assert_eq!(
             create_in(
@@ -960,7 +1016,8 @@ mod tests {
         assert_eq!(decode_handle((7u64 << 32) | 32), Some((31, 7)));
         assert_eq!(decode_handle(0), None);
         assert_eq!(decode_handle(1), None);
-        assert_eq!(decode_handle((1u64 << 32) | 33), None);
+        assert_eq!(decode_handle((1u64 << 32) | 128), Some((127, 1)));
+        assert_eq!(decode_handle((1u64 << 32) | 129), None);
     }
 
     struct TestScanout {
