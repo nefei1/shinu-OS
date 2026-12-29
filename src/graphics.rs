@@ -710,6 +710,7 @@ mod tests {
 
         graphics.present();
         assert_eq!(graphics.surface.damage.bounds, None);
+        assert!(graphics.surface.damage.regions().is_empty());
     }
 
     #[test]

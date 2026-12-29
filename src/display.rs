@@ -381,7 +381,7 @@ pub(crate) fn console_copy_rows(destination_y: usize, source_y: usize, rows: usi
 pub(crate) fn console_present() {
     let _ = with_display(|display| {
         if let Some(damage) = display.console.damage.bounds {
-            display.console.damage.bounds = None;
+            display.console.damage.clear();
             compose(display, damage);
         }
     });
