@@ -225,8 +225,6 @@ mod shell_input_tests {
         let mut start = 0;
         let mut end = payload.len();
 
-        let first = consume_buffered_line(&mut line, &mut 0, &pending, &mut start, &mut end);
-        assert!(first.is_ok());
         let mut first_length = 0;
         let first = consume_buffered_line(
             &mut line,
