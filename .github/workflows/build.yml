@@ -4775,6 +4775,72 @@ jobs:
           cleanup_userland_qemu
           trap - EXIT
 
+          if [ "$variant" = "modern-4cpu" ]; then
+            baseline_dir="build/desk03-baseline"
+            baseline_zip="build/desk03-baseline-fixtures.zip"
+            mkdir -p "$baseline_dir"
+            curl --fail --location --silent --show-error --retry 3 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/nefei1/shinu-OS/actions/artifacts/18109296925/zip" \
+              --output "$baseline_zip"
+            echo "fbe611f599c485b707cf81ea60cf5ce5a2d24e5635620d7039aefba0b9aa97d2  $baseline_zip" | sha256sum --check
+            unzip -p "$baseline_zip" build/shinu-virtio-blk-test.iso > "$baseline_dir/shinu-virtio-blk-test.iso"
+            unzip -p "$baseline_zip" build/virtio-userland-modern-disk.img > "$baseline_dir/virtio-userland-modern-disk.img"
+            baseline_iso="$baseline_dir/shinu-virtio-blk-test.iso"
+            baseline_disk="$baseline_dir/virtio-userland-modern-disk.img"
+            baseline_vars="$baseline_dir/OVMF_VARS.fd"
+            cp "$ovmf_vars" "$baseline_vars"
+            baseline_log="/tmp/shinu-\${GITHUB_RUN_ID}-\${GITHUB_RUN_ATTEMPT}-userland-modern-4cpu-baseline.log"
+            baseline_debug="/tmp/shinu-\${GITHUB_RUN_ID}-\${GITHUB_RUN_ATTEMPT}-userland-modern-4cpu-baseline-debug.log"
+            baseline_qmp_socket="/tmp/shinu-\${GITHUB_RUN_ID}-\${GITHUB_RUN_ATTEMPT}-userland-modern-4cpu-baseline.sock"
+            rm -f "$baseline_log" "$baseline_debug" "$baseline_qmp_socket"
+            baseline_qemu_pid=""
+            cleanup_baseline_qemu() {
+              if [ -n "$baseline_qemu_pid" ]; then
+                kill "$baseline_qemu_pid" 2>/dev/null || true
+                wait "$baseline_qemu_pid" 2>/dev/null || true
+              fi
+              cp "$baseline_log" build/qemu-userland-modern-4cpu-baseline.log 2>/dev/null || true
+              cp "$baseline_debug" build/qemu-userland-modern-4cpu-baseline-debug.log 2>/dev/null || true
+              cp /tmp/*-desk03-perf-*.ppm build/ 2>/dev/null || true
+              cp /tmp/*-desk03-perf-results.json build/ 2>/dev/null || true
+            }
+            qemu-system-x86_64 \
+              -machine q35 \
+              -smp "$cpus" \
+              -drive "id=blockdisk,file=$baseline_disk,if=none,format=raw" \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+              -device "virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,\${virtio_mode}" \
+              -netdev user,id=net-rp1 \
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -m 512M \
+              -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" \
+              -drive "if=pflash,format=raw,file=$baseline_vars" \
+              -cdrom "$baseline_iso" \
+              -boot order=d \
+              -serial "file:$baseline_log" \
+              -qmp "unix:$baseline_qmp_socket,server=on,wait=off" \
+              -monitor none \
+              -display none \
+              -no-reboot \
+              -no-shutdown \
+              -d guest_errors -D "$baseline_debug" \
+              "\${video_args[@]}" \
+              >/dev/null 2>&1 &
+            baseline_qemu_pid=$!
+            trap cleanup_baseline_qemu EXIT
+            python3 scripts/qemu_userland_test.py \
+              --qmp "$baseline_qmp_socket" --log "$baseline_log" --timeout 180 \
+              --cpus 4 --smp-only --desktop-perf \
+              --guest-commit fd035be80833c9fb5a6fe33d23bfeb889574e435 \
+              --baseline-artifact-run 52435155938 --baseline-artifact-id 18109296925
+            cleanup_baseline_qemu
+            trap - EXIT
+          fi
+
           if [ "$transport" = "modern" ] && [ "$cpus" -eq 2 ]; then
             # The remote-CPU timeout/quarantine scenario is required at both
             # 2 and 4 vCPUs; it deliberately suppresses one matching IPI ack.
