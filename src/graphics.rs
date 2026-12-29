@@ -610,36 +610,20 @@ impl Scanout {
             let destination_start = row * self.stride + damage.left;
             let source = &surface.pixels[source_start..source_start + row_width];
 
-            // Keep each physical framebuffer access volatile, but unroll the
-            // common four-pixel group to amortize loop-control instructions.
-            // The final loop preserves exact behavior for odd row widths.
-            // SAFETY: damage is clipped to the framebuffer dimensions, and
-            // FramebufferInfo validated the mapped range and row stride.
-            let destination = unsafe { self.address.add(destination_start) };
-            let mut column = 0usize;
-            while column + 4 <= row_width {
-                // SAFETY: all four offsets are below row_width, which is
-                // contained in the validated destination row.
-                unsafe {
-                    destination.add(column).write_volatile(source[column]);
-                    destination
-                        .add(column + 1)
-                        .write_volatile(source[column + 1]);
-                    destination
-                        .add(column + 2)
-                        .write_volatile(source[column + 2]);
-                    destination
-                        .add(column + 3)
-                        .write_volatile(source[column + 3]);
-                }
-                column += 4;
-            }
-            while column < row_width {
-                // SAFETY: column is below row_width in the validated row.
-                unsafe {
-                    destination.add(column).write_volatile(source[column]);
-                }
-                column += 1;
+            // GOP framebuffer memory is a pixel-storage aperture, not a
+            // side-effecting device-register window. Copy each contiguous row
+            // as ordinary memory so LLVM can select an optimized bulk-copy
+            // sequence instead of emitting one volatile store per pixel.
+            // SAFETY: damage is clipped to the framebuffer dimensions;
+            // FramebufferInfo validated the mapped writable range and stride;
+            // source belongs to the distinct kernel-owned surface allocation,
+            // so the source and destination ranges cannot overlap.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.as_ptr(),
+                    self.address.add(destination_start).cast::<u32>(),
+                    row_width,
+                );
             }
         }
     }
