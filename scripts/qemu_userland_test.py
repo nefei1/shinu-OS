@@ -541,10 +541,14 @@ def run_desktop_perf_suite(
         if not legacy_metrics:
             complete_report_count = perf_count()
             wait_for_occurrences(
-                log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
+                log_path, "SHINU_PERF_LATENCY", complete_report_count,
                 min(timeout, 5.0),
             )
             if not allow_visual_mismatch:
+                wait_for_occurrences(
+                    log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
+                    min(timeout, 5.0),
+                )
                 wait_for_occurrences(
                     log_path, "SHINU_PERF_KERNEL", complete_report_count,
                     min(timeout, 5.0),
