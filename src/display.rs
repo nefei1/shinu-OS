@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::{cell::UnsafeCell, ptr};
 
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
@@ -20,43 +20,43 @@ use abi::{
 const _: () = assert!(abi::MAX_DAMAGE_RECTS == crate::graphics::MAX_DAMAGE_REGIONS);
 pub(crate) use abi::{DisplayInfo, DisplayPerfCounters, SurfacePresentRequest};
 
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_VALIDATION_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_SURFACE_COPY_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_COMPOSITION_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_SCANOUT_WRITE_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_VALIDATION_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_SURFACE_COPY_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_COMPOSITION_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 static PERF_SCANOUT_WRITE_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 fn take_elapsed_ns(total: &AtomicU64, reported: &AtomicU64) -> u64 {
     let current = total.load(Ordering::Relaxed);
     current.saturating_sub(reported.swap(current, Ordering::Relaxed))
 }
 
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 fn record_elapsed_ns(target: &AtomicU64, start: Option<u64>, end: Option<u64>) {
     if let (Some(start), Some(end)) = (start, end) {
         target.fetch_add(end.saturating_sub(start), Ordering::Relaxed);
     }
 }
 
-#[cfg(feature = "qemu-perf-counter")]
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
 pub(crate) fn record_scanout_elapsed_ns(elapsed_ns: u64) {
     PERF_SCANOUT_WRITE_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
 }
 
 pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
-    #[cfg(feature = "qemu-perf-counter")]
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
     {
         let flags = if crate::clock::performance_counter_available() {
             abi::DISPLAY_PERF_COUNTERS_CLOCK_VALID
@@ -73,7 +73,7 @@ pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
             scanout_write_ns: take_elapsed_ns(&PERF_SCANOUT_WRITE_NS, &PERF_SCANOUT_WRITE_REPORTED_NS),
         };
     }
-    #[cfg(not(feature = "qemu-perf-counter"))]
+    #[cfg(not(all(target_os = "none", feature = "qemu-perf-counter")))]
     {
         DisplayPerfCounters {
             version: abi::DISPLAY_PERF_COUNTERS_VERSION,
@@ -232,12 +232,12 @@ impl ScanoutBackend for OutputBackend {
         }
     }
     fn present(&mut self) {
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         let started = crate::clock::performance_counter_nanos();
         match self {
             Self::Gop(output) => output.present(),
         }
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
             record_scanout_elapsed_ns(end.saturating_sub(start));
         }
@@ -642,9 +642,9 @@ fn clipped_screen_rect(
 }
 
 fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
-    #[cfg(feature = "qemu-perf-counter")]
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
     let scanout_before = PERF_SCANOUT_WRITE_NS.load(Ordering::Relaxed);
-    #[cfg(feature = "qemu-perf-counter")]
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
     let started = crate::clock::performance_counter_nanos();
     let DisplayCoordinator {
         renderer,
@@ -654,7 +654,7 @@ fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
         ..
     } = display;
     renderer.compose_regions(console, surfaces, output, damages);
-    #[cfg(feature = "qemu-perf-counter")]
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
     if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
         let elapsed = end.saturating_sub(start);
         let scanout = PERF_SCANOUT_WRITE_NS
@@ -812,7 +812,7 @@ pub(crate) fn present(
     request: SurfacePresentRequest,
 ) -> Result<(), DisplayError> {
     with_display(|display| {
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         let validation_started = crate::clock::performance_counter_nanos();
         if request.version != DISPLAY_ABI_VERSION
             || request.size as usize != core::mem::size_of::<SurfacePresentRequest>()
@@ -880,9 +880,9 @@ pub(crate) fn present(
             }
         }
 
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         let copy_started = crate::clock::performance_counter_nanos();
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         record_elapsed_ns(&PERF_VALIDATION_NS, validation_started, copy_started);
 
         let mut output_damages = [Rect::default(); abi::MAX_DAMAGE_RECTS];
@@ -937,9 +937,9 @@ pub(crate) fn present(
                 }
             }
         }
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         let composition_started = crate::clock::performance_counter_nanos();
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         record_elapsed_ns(&PERF_SURFACE_COPY_NS, copy_started, composition_started);
         for damage in &request.damages[..damage_count] {
             let dx = damage.x as usize;
@@ -973,9 +973,9 @@ pub(crate) fn present(
                 output_damage_count += 1;
             }
         }
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         let composition_finished = crate::clock::performance_counter_nanos();
-        #[cfg(feature = "qemu-perf-counter")]
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
         record_elapsed_ns(
             &PERF_COMPOSITION_NS,
             composition_started,
