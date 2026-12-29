@@ -66,7 +66,7 @@ def main() -> int:
         f"- Configuration: q35, CPU qemu64, 4 vCPU, 512 MiB, OVMF, VirtIO modern, e1000e, {current['resolution']['width']}x{current['resolution']['height']}",
         f"- Clock resolution: baseline {baseline['workloads'][0]['clock_resolution_us']} µs; current {current['workloads'][0]['clock_resolution_us']} µs.",
         f"- Framebuffer restoration checks: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
-        "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles and present-byte counts are reported separately.",
+        "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles, kernel-path timings, and present-byte counts are reported separately.",
         "",
         "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Effective present MB/s current | Kernel validation/copy/compose/scanout µs/interval current | Desktop active time baseline/current |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
