@@ -104,6 +104,32 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
 
 
+def qmp_send_command_async(
+    stream, command: str, arguments: dict, command_id: int
+) -> None:
+    payload = {"execute": command, "arguments": arguments, "id": command_id}
+    stream.write((json.dumps(payload) + "\r\n").encode())
+
+
+def qmp_wait_for_responses(stream, command_ids: list[int]) -> None:
+    pending = set(command_ids)
+    while pending:
+        line = stream.readline()
+        if not line:
+            raise RuntimeError("QMP connection closed while waiting for input events")
+        response = json.loads(line)
+        if "event" in response:
+            continue
+        command_id = response.get("id")
+        if command_id not in pending:
+            raise RuntimeError(f"unexpected QMP response while draining input events: {response}")
+        if "error" in response:
+            raise RuntimeError(f"QMP input-send-event failed: {response['error']}")
+        if "return" not in response:
+            raise RuntimeError(f"unexpected QMP input-send-event response: {response}")
+        pending.remove(command_id)
+
+
 def read_qmp_greeting(stream):
     while True:
         line = stream.readline()
@@ -491,6 +517,36 @@ def run_desktop_perf_suite(
             log_path, marker, previous + 1, timeout
         )
 
+    next_qmp_command_id = 1
+
+    def move_pointer_to_async(
+        target_x: int, target_y: int, pending_ids: list[int]
+    ) -> None:
+        nonlocal pointer_x, pointer_y, next_qmp_command_id
+        target_x = max(0, min(screen_width - 1, target_x))
+        target_y = max(0, min(screen_height - 1, target_y))
+        delta_x = target_x - pointer_x
+        delta_y = target_y - pointer_y
+        while delta_x != 0 or delta_y != 0:
+            step_x = max(-127, min(127, delta_x))
+            step_y = max(-127, min(127, delta_y))
+            command_id = next_qmp_command_id
+            next_qmp_command_id += 1
+            qmp_send_command_async(
+                stream,
+                "input-send-event",
+                {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": step_x}},
+                    {"type": "rel", "data": {"axis": "y", "value": step_y}},
+                ]},
+                command_id,
+            )
+            pending_ids.append(command_id)
+            pointer_x += step_x
+            pointer_y += step_y
+            delta_x -= step_x
+            delta_y -= step_y
+
     def button(name: str, down: bool) -> None:
         qmp_command(
             stream,
@@ -507,6 +563,7 @@ def run_desktop_perf_suite(
         button("left", True)
         time.sleep(0.05)
         current_x, current_y = start_x, start_y
+        pending_ids: list[int] = []
         for end_x, end_y in waypoints:
             delta_x = end_x - current_x
             delta_y = end_y - current_y
@@ -517,10 +574,11 @@ def run_desktop_perf_suite(
             for step in range(1, steps + 1):
                 target_x = current_x + delta_x * step // steps
                 target_y = current_y + delta_y * step // steps
-                move_pointer_to(target_x, target_y, step_delay_s=0)
+                move_pointer_to_async(target_x, target_y, pending_ids)
                 steps_sent += 1
                 time.sleep(1 / 30)
             current_x, current_y = end_x, end_y
+        qmp_wait_for_responses(stream, pending_ids)
         button("left", False)
         time.sleep(0.05)
         print(
