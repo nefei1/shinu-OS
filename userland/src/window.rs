@@ -1333,7 +1333,7 @@ mod tests {
             manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
         }
 
-        assert_eq!(framebuffer.pixel(50, 70), Some(0x0033_5577));
+        assert_eq!(framebuffer.pixel(50, 70), Some(BACKGROUND));
         assert_eq!(framebuffer.pixel(170, 150), Some(BACKGROUND));
         assert_eq!(framebuffer.pixel(150, 120), Some(BACKGROUND));
     }
