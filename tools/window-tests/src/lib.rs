@@ -8,6 +8,16 @@ mod input_abi;
 
 pub mod display_abi {
     pub const DISPLAY_PIXEL_FORMAT_XRGB8888: u32 = 1;
+    pub const MAX_DAMAGE_RECTS: usize = 16;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    #[repr(C)]
+    pub struct SurfaceDamageRect {
+        pub x: u32,
+        pub y: u32,
+        pub width: u32,
+        pub height: u32,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -28,7 +38,7 @@ pub fn display_surface_create(_width: u32, _height: u32, _x: i32, _y: i32) -> Re
 pub fn display_surface_present(
     _handle: u64,
     _pixels: &[u32],
-    _damage: (u32, u32, u32, u32),
+    _damages: &[display_abi::SurfaceDamageRect],
 ) -> i64 {
     0
 }
