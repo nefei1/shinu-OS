@@ -2022,11 +2022,44 @@ def main() -> int:
             (28, 30, 34), min(interactive_timeout, 5.0),
         )
         assert_screen_pixel(stacked_screen, 200, 80, (230, 181, 102))
+
+        # Close the raised demo first. The terminal remains underneath; the
+        # exact pixel sampled while the terminal was topmost must be restored
+        # after the demo's old bounds and decorations are invalidated.
+        terminal_underlay = screen_pixel(stacked_screen, 700, 300)
+        demo_focus_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_DEMO_FOCUS_OK"
+        )
+        alt_f4_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_ALT_F4_CLOSE_OK"
+        )
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1,
+            interactive_timeout,
+        )
+        press_keys(stream, ["alt", "f4"])
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 1,
+            interactive_timeout,
+        )
+        demo_closed_screen = args.log.with_name("desk03-demo-closed.ppm")
+        capture_screen(stream, demo_closed_screen)
+        restored_terminal_pixel = screen_pixel(demo_closed_screen, 700, 300)
+        if restored_terminal_pixel != terminal_underlay:
+            raise RuntimeError(
+                "closing the upper demo did not restore the terminal pixel: "
+                f"was {terminal_underlay}, now {restored_terminal_pixel}"
+            )
+
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), interactive_timeout)
         press_keys(stream, ["alt", "f4"])
-        wait_for_log(args.log, ("SHINU_DESK03_ALT_F4_CLOSE_OK",), interactive_timeout)
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 2,
+            interactive_timeout,
+        )
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), interactive_timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, interactive_timeout)
         time.sleep(0.1)
