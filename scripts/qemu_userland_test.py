@@ -315,12 +315,15 @@ def send_key_event(stream, key: str, down: bool) -> None:
     )
 
 
-def wake_event_loop(stream) -> None:
-    # A balanced modifier transition wakes the input wait without changing
-    # pointer coordinates, cursor damage, focus, or terminal text. A release
-    # alone is insufficient when the modifier is already up.
+def arm_event_loop_wake(stream) -> None:
+    # Press Shift before the measured idle interval. The terminal may redraw
+    # its input caret on key-down, so that frame must be consumed as warmup.
     send_key_event(stream, "shift", True)
-    time.sleep(0.1)
+
+
+def wake_event_loop(stream) -> None:
+    # Releasing an already-held modifier wakes the input wait. The terminal's
+    # key-up path does not redraw unless a layout chord is being committed.
     send_key_event(stream, "shift", False)
 
 
@@ -878,8 +881,22 @@ def run_desktop_perf_suite(
     )
     last_report_host_time = time.monotonic()
 
-    # 1. A true idle interval. A balanced Shift transition wakes the
-    # event-driven input wait without moving the cursor or damaging the scene.
+    # Arm a modifier before the idle measurement. Its key-down redraw is
+    # explicitly discarded; the measured wake is only the non-rendering key-up.
+    arm_event_loop_wake(stream)
+    armed_before = perf_count()
+    wait_for_occurrences(
+        log_path, "SHINU_PERF ", armed_before + 1, min(timeout, 30.0)
+    )
+    armed_report_count = perf_count()
+    wait_for_occurrences(
+        log_path, "SHINU_PERF_PRESENTATION", armed_report_count,
+        min(timeout, 5.0),
+    )
+    last_report_host_time = time.monotonic()
+
+    # 1. A true idle interval. Releasing the already-held modifier wakes the
+    # event-driven input wait without moving the cursor or redrawing the terminal.
     before = perf_count()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
@@ -892,7 +909,7 @@ def run_desktop_perf_suite(
         or idle["present_bytes"]
     ):
         raise RuntimeError(f"idle desktop performed damage or presentation work: {idle}")
-    # Keep the wake-only modifier transition outside the next workload interval.
+    # The measured modifier release is complete; leave the next interval clean.
     time.sleep(1.1)
 
     # 2. Small-area terminal updates.
