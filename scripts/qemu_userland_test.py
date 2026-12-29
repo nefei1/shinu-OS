@@ -578,7 +578,10 @@ def run_desktop_perf_suite(
     drag_start_index = 0
 
     def drag_path(
-        start_x: int, start_y: int, waypoints: list[tuple[int, int]]
+        start_x: int,
+        start_y: int,
+        waypoints: list[tuple[int, int]],
+        expect_window_move: bool = True,
     ) -> None:
         nonlocal drag_start_index
         drag_started = time.monotonic()
@@ -625,25 +628,27 @@ def run_desktop_perf_suite(
                 move_pointer_to_async(target_x, target_y, pending_ids)
                 steps_sent += 1
                 if not first_motion_sent:
-                    # QMP acceptance is not guest input acknowledgement. Wait
-                    # until the compositor applies an actual window move before
-                    # queueing the remaining path or releasing the button.
+                    # QMP acceptance is not guest input acknowledgement. For
+                    # window moves, wait until the compositor applies the first
+                    # step before queueing the rest of the path. Resize gestures
+                    # have their own post-release composed acknowledgement.
                     qmp_wait_for_responses(stream, pending_ids)
                     pending_ids.clear()
-                    wait_for_occurrences(
-                        log_path,
-                        drag_move_marker,
-                        drag_move_count + 1,
-                        min(timeout, 5.0),
-                    )
-                    drag_move_count += 1
+                    if expect_window_move:
+                        wait_for_occurrences(
+                            log_path,
+                            drag_move_marker,
+                            drag_move_count + 1,
+                            min(timeout, 5.0),
+                        )
+                        drag_move_count += 1
                     first_motion_sent = True
                 # Drive at the 60 FPS target; the first event is acknowledged
                 # before continuing so a fast host cannot outrun guest input.
                 time.sleep(1 / 60)
             current_x, current_y = end_x, end_y
         qmp_wait_for_responses(stream, pending_ids)
-        if first_motion_sent:
+        if first_motion_sent and expect_window_move:
             expected_left = demo_left + current_x - start_x
             expected_top = demo_top + current_y - start_y
             final_drag_marker = (
@@ -659,8 +664,17 @@ def run_desktop_perf_suite(
             f"host_elapsed_ms={(time.monotonic() - drag_started) * 1000:.1f}"
         )
 
-    def drag(start_x: int, start_y: int, end_x: int, end_y: int) -> None:
-        drag_path(start_x, start_y, [(end_x, end_y)])
+    def drag(
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        expect_window_move: bool = True,
+    ) -> None:
+        drag_path(
+            start_x, start_y, [(end_x, end_y)],
+            expect_window_move=expect_window_move,
+        )
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
@@ -1035,7 +1049,10 @@ def run_desktop_perf_suite(
     resize_dy = resize_start_y - resize_end_y
     before = perf_count()
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
-    drag(resize_start_x, resize_start_y, resize_end_x, resize_end_y)
+    drag(
+        resize_start_x, resize_start_y, resize_end_x, resize_end_y,
+        expect_window_move=False,
+    )
     wait_for_occurrences(
         log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
     )
@@ -1098,7 +1115,10 @@ def run_desktop_perf_suite(
     # window geometry as the movement and close checks.
     before_expand = perf_count()
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
-    drag(resize_end_x, resize_end_y, resize_start_x, resize_start_y)
+    drag(
+        resize_end_x, resize_end_y, resize_start_x, resize_start_y,
+        expect_window_move=False,
+    )
     wait_for_occurrences(
         log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
     )
