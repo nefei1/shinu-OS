@@ -1417,7 +1417,7 @@ fn run() -> i64 {
     loop {
         let loop_started = uptime_micros();
         let wait_started = loop_started;
-        let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, Some(1_000));
+        let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
         let wait_elapsed = uptime_micros().saturating_sub(wait_started);
         PERF_WAIT_US.fetch_add(wait_elapsed, Ordering::Relaxed);
         PERF_LOOP_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -1497,6 +1497,10 @@ fn run() -> i64 {
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
                 PERF_LAST_INPUT_US.store(uptime_micros(), Ordering::Relaxed);
                 if event.kind == INPUT_EVENT_POINTER {
+                    // Button transitions on the desktop background may not
+                    // change scene state, but still provide a no-damage render
+                    // opportunity so the compositor's skip path stays tested.
+                    input_needs_render = true;
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
                         if let Some(id) = pointer_capture.take() {
