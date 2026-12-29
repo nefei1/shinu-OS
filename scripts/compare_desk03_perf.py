@@ -101,7 +101,7 @@ def main() -> int:
             f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
             f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
             f"{c['average_present_bytes']:.1f} | "
-            f"{effective_present_mbps:.1f} | "
+            f"{fmt(effective_present_mbps, 1)} | "
             f"{kernel_present} | "
             f"{b.get('active_time_percent', 0.0):.1f}% / {c.get('active_time_percent', 0.0):.1f}% |"
         )
