@@ -366,7 +366,7 @@ def wait_for_perf_report(
             raise RuntimeError(
                 f"{context}: serial log contained {perf_count()} occurrences "
                 f"of 'SHINU_PERF ', expected {expected_count}; "
-                f"last output:\\n{last[-1000:]}"
+                f"last output:\n{last[-1000:]}"
             )
     return time.monotonic()
 
@@ -569,7 +569,7 @@ def run_desktop_perf_suite(
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
 
-    def wait_for_perf_report(expected_count: int, context: str) -> None:
+    def wait_for_next_perf_report(expected_count: int, context: str) -> None:
         nonlocal last_report_host_time
         last_report_host_time = wait_for_perf_report(
             log_path, expected_count, context, last_report_host_time, stream, timeout
@@ -750,7 +750,7 @@ def run_desktop_perf_suite(
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal last_report_host_time
-        wait_for_perf_report(before_count + 1, label)
+        wait_for_next_perf_report(before_count + 1, label)
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
         new_report_chunks = report_chunks[before_count:]
@@ -903,7 +903,7 @@ def run_desktop_perf_suite(
     # Discard startup composition and obtain a clean report boundary. The
     # QEMU-only Insert wake is ignored by the desktop and cannot damage the scene.
     warmup_before = perf_count()
-    wait_for_perf_report(warmup_before + 1, "performance warmup")
+    wait_for_next_perf_report(warmup_before + 1, "performance warmup")
     warmup_report_count = perf_count()
     wait_for_occurrences(
         log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
@@ -1201,7 +1201,7 @@ def run_desktop_perf_suite(
     before_pointer_move = perf_count()
     pointer_moved = move_pointer_to(8, 8)
     if pointer_moved:
-        wait_for_perf_report(
+        wait_for_next_perf_report(
             before_pointer_move + 1, "cursor reposition before close"
         )
     # Focus changes are input-state transitions, not guaranteed scene damage.
