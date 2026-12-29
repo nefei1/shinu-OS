@@ -152,9 +152,32 @@ impl PerfLine {
     }
 }
 
-fn write_perf_line(mut line: PerfLine) {
-    line.push(b"\n");
-    let _ = write_all(STDERR, &line.bytes[..line.len]);
+struct PerfReport {
+    bytes: [u8; 4096],
+    len: usize,
+}
+
+impl PerfReport {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 4096],
+            len: 0,
+        }
+    }
+
+    fn push_line(&mut self, mut line: PerfLine) {
+        line.push(b"\n");
+        let available = self.bytes.len().saturating_sub(self.len);
+        let count = line.len.min(available);
+        self.bytes[self.len..self.len + count].copy_from_slice(&line.bytes[..count]);
+        self.len += count;
+    }
+
+    fn flush(self) {
+        // One write avoids seven separate kernel-console mirror presentations
+        // for every once-per-second performance report.
+        let _ = write_all(STDERR, &self.bytes[..self.len]);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1903,6 +1926,7 @@ fn run() -> i64 {
             let kernel_perf_available = (kernel_perf.flags
                 & shinu_userland::display_abi::DISPLAY_PERF_COUNTERS_CLOCK_VALID)
                 != 0;
+            let mut report = PerfReport::new();
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF interval_ms=");
             line.push_u64(interval_ms);
@@ -1930,7 +1954,7 @@ fn run() -> i64 {
             line.push_u64(present_us);
             line.push(b" present_errors=");
             line.push_u64(present_errors);
-            write_perf_line(line);
+            report.push_line(line);
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_DAMAGE regions=");
@@ -1939,7 +1963,7 @@ fn run() -> i64 {
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
             line.push_u64(present_bytes);
-            write_perf_line(line);
+            report.push_line(line);
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_LOOP ipc=");
@@ -1952,7 +1976,7 @@ fn run() -> i64 {
             line.push_u64(active_us);
             line.push(b" loops=");
             line.push_u64(loops);
-            write_perf_line(line);
+            report.push_line(line);
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_LATENCY clock_resolution_us=");
@@ -1977,7 +2001,7 @@ fn run() -> i64 {
             line.push_u64(render_p95_bucket_us);
             line.push(b" render_p95_over_1s=");
             line.push_u64(render_p95_over_1s as u64);
-            write_perf_line(line);
+            report.push_line(line);
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_INPUT_LATENCY input_to_present_samples=");
@@ -1990,13 +2014,13 @@ fn run() -> i64 {
             line.push_u64(input_p95_bucket_us);
             line.push(b" p95_over_1s=");
             line.push_u64(input_p95_over_1s as u64);
-            write_perf_line(line);
+            report.push_line(line);
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_PRESENTATION scope=sync_syscall_kernel_copy_output");
             line.push(b" kernel_components=validation,copy,composition,scanout_write");
             line.push(b" scanout_completion=not_separately_observable");
-            write_perf_line(line);
+            report.push_line(line);
 
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_KERNEL available=");
@@ -2009,7 +2033,8 @@ fn run() -> i64 {
             line.push_u64(kernel_perf.composition_ns / 1_000);
             line.push(b" scanout_write_us=");
             line.push_u64(kernel_perf.scanout_write_ns / 1_000);
-            write_perf_line(line);
+            report.push_line(line);
+            report.flush();
             perf_report_started = loop_finished;
         }
     }
