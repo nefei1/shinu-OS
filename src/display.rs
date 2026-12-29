@@ -481,7 +481,9 @@ impl RenderingBackend for RendererBackendKind {
         measure_scanout: bool,
     ) {
         match self {
-            Self::Software(renderer) => renderer.compose(console, surfaces, output, damage, measure_scanout),
+            Self::Software(renderer) => {
+                renderer.compose(console, surfaces, output, damage, measure_scanout)
+            },
         }
     }
     fn compose_regions(
