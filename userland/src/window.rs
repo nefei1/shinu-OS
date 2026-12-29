@@ -1297,6 +1297,28 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_window_restores_exposed_framebuffer_to_background() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(30, 30, 120, 90), b"Resize").unwrap();
+        let pixels = alloc::vec![0x0033_5577; 120 * 90];
+        manager.present(id, 1, &pixels).unwrap();
+
+        let mut framebuffer = Canvas::new(220, 180, 220 * 180 * 4).unwrap();
+        manager.composite(&mut framebuffer);
+        manager.clear_damage();
+        framebuffer.clear_damage();
+
+        manager.resize_exact(id, 70, 50, 220, 180).unwrap();
+        for damage in manager.pending_damage_regions().into_iter().flatten() {
+            manager.composite_region_damage(&mut framebuffer, 0, 0, damage);
+        }
+
+        assert_eq!(framebuffer.pixel(50, 70), Some(0x0033_5577));
+        assert_eq!(framebuffer.pixel(150, 100), Some(BACKGROUND));
+        assert_eq!(framebuffer.pixel(100, 100), Some(BACKGROUND));
+    }
+
+    #[test]
     fn damage_region_capacity_overflow_requests_full_repaint() {
         let mut manager = WindowManager::new();
         for index in 0..16 {
