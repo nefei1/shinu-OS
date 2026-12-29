@@ -15,7 +15,8 @@ use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
     ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
-    uptime_micros, uptime_millis, wait, wait_any, wait_nonblocking, write_all,
+    high_resolution_clock_available, uptime_micros, uptime_millis, wait, wait_any,
+    wait_nonblocking, write_all,
 };
 
 static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -31,6 +32,7 @@ static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
 static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
@@ -548,6 +550,11 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
 
     let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
+    let composition_started = uptime_micros();
+    PERF_DAMAGE_US.fetch_add(
+        composition_started.saturating_sub(render_started),
+        Ordering::Relaxed,
+    );
     if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
         return true;
@@ -1377,10 +1384,12 @@ fn run() -> i64 {
     PERF_WAIT_US.store(0, Ordering::Relaxed);
     PERF_ACTIVE_US.store(0, Ordering::Relaxed);
     PERF_DAMAGE_REGIONS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_BYTES.store(0, Ordering::Relaxed);
     PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
     PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
     PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
+    let clock_resolution_us = if high_resolution_clock_available() { 1 } else { 10_000 };
     let mut perf_report_started = uptime_millis();
     #[cfg(feature = "qemu-self-test")]
     let mut wait_any_reported = false;
@@ -1845,13 +1854,18 @@ fn run() -> i64 {
             let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
-            let (_, frame_p50_bucket_us, frame_p95_bucket_us) = PERF_FRAME_INTERVALS.take_percentiles();
-            let (_, input_p50_bucket_us, input_p95_bucket_us) = PERF_INPUT_LATENCIES.take_percentiles();
+            let (frame_samples, frame_p50_bucket_us, frame_p95_bucket_us) =
+                PERF_FRAME_INTERVALS.take_percentiles();
+            let (input_samples, input_p50_bucket_us, input_p95_bucket_us) =
+                PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
             let mut line = PerfLine::new();
-            line.push(b"SHINU_PERF interval_ms=");
+            line.push(b"SHINU_PERF clock_resolution_us=");
+            line.push_u64(clock_resolution_us);
+            line.push(b" interval_ms=");
             line.push_u64(interval_ms);
             line.push(b" fps_milli=");
             line.push_u64(fps_milli);
@@ -1863,8 +1877,10 @@ fn run() -> i64 {
             line.push_u64(no_damage);
             line.push(b" render_us=");
             line.push_u64(render_us);
+            line.push(b" damage_us=");
+            line.push_u64(damage_us);
             line.push(b" compose_us=");
-            line.push_u64(render_us.saturating_sub(present_us));
+            line.push_u64(render_us.saturating_sub(present_us).saturating_sub(damage_us));
             line.push(b" present_calls=");
             line.push_u64(present_calls);
             line.push(b" present_us=");
