@@ -482,15 +482,34 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
     def record_workload(label: str, before_count: int) -> None:
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
-        perf_lines = [line for line in current_log.splitlines() if "SHINU_PERF " in line]
-        new_lines = perf_lines[before_count:]
-        if not new_lines:
+        all_lines = current_log.splitlines()
+        base_indices = [
+            index for index, line in enumerate(all_lines)
+            if line.startswith("SHINU_PERF ")
+        ]
+        new_base_indices = base_indices[before_count:]
+        if not new_base_indices:
             raise RuntimeError(f"no SHINU_PERF sample was captured for {label}")
+        new_lines = [
+            line for line in all_lines[new_base_indices[0]:]
+            if line.startswith("SHINU_PERF")
+        ]
         parsed = [
             {key: value for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", line)}
             for line in new_lines
         ]
-        latest = parsed[-1]
+        latest_lines = [all_lines[new_base_indices[-1]]]
+        for line in all_lines[new_base_indices[-1] + 1:]:
+            if line.startswith("SHINU_PERF "):
+                break
+            if line.startswith("SHINU_PERF_"):
+                latest_lines.append(line)
+        latest = {}
+        for line in latest_lines:
+            latest.update({
+                key: value
+                for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", line)
+            })
         if int(latest.get("clock_resolution_us", "999999")) > 1_000:
             raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
         if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
