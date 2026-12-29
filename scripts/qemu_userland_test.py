@@ -835,6 +835,7 @@ def run_desktop_perf_suite(
     before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
     press_keys(stream, ["alt", "f4"])
     wait_for_occurrences(log_path, "SHINU_DESK03_CLIENT_EXITED", before_exit + 1, timeout)
+    record_workload("06-close-and-underlay-restoration", before)
     closed_screen = log_path.with_name(f"{artifact_prefix}-upper-closed.ppm")
     capture_screen(stream, closed_screen)
     close_checks = []
