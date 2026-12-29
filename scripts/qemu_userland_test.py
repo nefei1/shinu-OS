@@ -595,7 +595,7 @@ def run_desktop_perf_suite(stream, log_path: Path, timeout: float) -> None:
     # 4. A single long-distance movement across the output.
     before = perf_count()
     long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
-    long_top = max(0, screen_height - demo_height - title_height - 16)
+    long_top = 24
     drag(demo_left + 100, demo_top + 6, long_left + 100, long_top + 6)
     demo_left, demo_top = long_left, long_top
     record_workload("04-long-distance-movement", before)
