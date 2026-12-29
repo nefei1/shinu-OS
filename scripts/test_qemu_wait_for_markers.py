@@ -96,7 +96,7 @@ class QemuQmpWakeTests(unittest.TestCase):
     def test_wakes_event_loop_with_a_real_modifier_transition(self) -> None:
         class FakeQmpStream:
             def __init__(self) -> None:
-                self.responses = iter((b'{"return":{}}\\n', b'{"return":{}}\\n'))
+                self.responses = iter((b'{"return":{}}\n', b'{"return":{}}\n'))
                 self.writes: list[bytes] = []
 
             def write(self, payload: bytes) -> int:
