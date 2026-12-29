@@ -1319,7 +1319,7 @@ mod tests {
     #[test]
     fn shrinking_window_restores_exposed_framebuffer_to_background() {
         let mut manager = WindowManager::new();
-        let id = manager.create(rect(30, 30, 120, 90), b"Resize").unwrap();
+        let id = manager.create(rect(30, 30, 160, 120), b"Resize").unwrap();
         let pixels = alloc::vec![0x0033_5577; 160 * 120];
         manager.present(id, 1, &pixels).unwrap();
 
