@@ -569,9 +569,12 @@ def run_desktop_perf_suite(
             {"events": [{"type": "btn", "data": {"down": down, "button": name}}]},
         )
 
+    drag_start_index = 0
+
     def drag_path(
         start_x: int, start_y: int, waypoints: list[tuple[int, int]]
     ) -> None:
+        nonlocal drag_start_index
         drag_started = time.monotonic()
         steps_sent = 0
         if not move_pointer_to(start_x, start_y, step_delay_s=0):
@@ -580,6 +583,18 @@ def run_desktop_perf_suite(
             refresh_x = start_x + 1 if start_x + 1 < screen_width else start_x - 1
             move_pointer_to(refresh_x, start_y, step_delay_s=0)
             move_pointer_to(start_x, start_y, step_delay_s=0)
+        # QMP acknowledging the relative-motion command does not prove that the
+        # guest PS/2 path has delivered it. Confirm the software cursor is at the
+        # requested grab point before pressing, otherwise a drag can silently
+        # become a click and leave the next workload waiting for a frame.
+        drag_start_index += 1
+        drag_start_screen = log_path.with_name(
+            f"{artifact_prefix}-drag-start-{drag_start_index}.ppm"
+        )
+        wait_for_screen_pixel(
+            stream, drag_start_screen, start_x, start_y, (255, 255, 255),
+            min(timeout, 5.0),
+        )
         button("left", True)
         time.sleep(0.05)
         current_x, current_y = start_x, start_y
