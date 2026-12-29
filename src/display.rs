@@ -25,6 +25,15 @@ static PERF_VALIDATION_NS: AtomicU64 = AtomicU64::new(0);
 static PERF_SURFACE_COPY_NS: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITION_NS: AtomicU64 = AtomicU64::new(0);
 static PERF_SCANOUT_WRITE_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_VALIDATION_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_SURFACE_COPY_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITION_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+static PERF_SCANOUT_WRITE_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+
+fn take_elapsed_ns(total: &AtomicU64, reported: &AtomicU64) -> u64 {
+    let current = total.load(Ordering::Relaxed);
+    current.saturating_sub(reported.swap(current, Ordering::Relaxed))
+}
 
 fn record_elapsed_ns(target: &AtomicU64, start: Option<u64>, end: Option<u64>) {
     if let (Some(start), Some(end)) = (start, end) {
@@ -46,10 +55,19 @@ pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
         version: abi::DISPLAY_PERF_COUNTERS_VERSION,
         size: core::mem::size_of::<DisplayPerfCounters>() as u32,
         flags,
-        validation_ns: PERF_VALIDATION_NS.swap(0, Ordering::Relaxed),
-        surface_copy_ns: PERF_SURFACE_COPY_NS.swap(0, Ordering::Relaxed),
-        composition_ns: PERF_COMPOSITION_NS.swap(0, Ordering::Relaxed),
-        scanout_write_ns: PERF_SCANOUT_WRITE_NS.swap(0, Ordering::Relaxed),
+        validation_ns: take_elapsed_ns(&PERF_VALIDATION_NS, &PERF_VALIDATION_REPORTED_NS),
+        surface_copy_ns: take_elapsed_ns(
+            &PERF_SURFACE_COPY_NS,
+            &PERF_SURFACE_COPY_REPORTED_NS,
+        ),
+        composition_ns: take_elapsed_ns(
+            &PERF_COMPOSITION_NS,
+            &PERF_COMPOSITION_REPORTED_NS,
+        ),
+        scanout_write_ns: take_elapsed_ns(
+            &PERF_SCANOUT_WRITE_NS,
+            &PERF_SCANOUT_WRITE_REPORTED_NS,
+        ),
     }
 }
 
