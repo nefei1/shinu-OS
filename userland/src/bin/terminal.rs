@@ -1567,6 +1567,12 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let mut input_prompt_reported = false;
     #[cfg(feature = "qemu-self-test")]
+    let mut multiline_first_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut multiline_second_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut multiline_submit_prompt_reported = false;
+    #[cfg(feature = "qemu-self-test")]
     let mut stderr_spawn_failure_seen = false;
     #[cfg(feature = "qemu-self-test")]
     let mut stderr_spawn_failure_prompt_reported = false;
@@ -1689,6 +1695,46 @@ fn run(server_pid: u64) -> i64 {
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_PIPELINE_STDIN_ROUTING_OK\n",
                     );
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !multiline_first_seen
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"desk03_paste_one",
+                    )
+                {
+                    multiline_first_seen = true;
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_MULTILINE_LINE_ONE_OK\n",
+                    );
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !multiline_second_seen
+                    && contains_streamed_pattern(
+                        shell_output,
+                        shell_output_history_len,
+                        b"desk03_paste_two",
+                    )
+                {
+                    multiline_second_seen = true;
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_MULTILINE_LINE_TWO_OK\n",
+                    );
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if multiline_first_seen
+                    && multiline_second_seen
+                    && !multiline_submit_prompt_reported
+                    && contains_streamed_pattern(shell_output, shell_output_history_len, b"shinu$ ")
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_MULTILINE_SUBMIT_PROMPT_READY\n",
+                    );
+                    multiline_submit_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(
