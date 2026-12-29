@@ -1412,6 +1412,21 @@ pub fn current_user_range_accessible(start: u64, length: usize) -> bool {
     current_user_range_has_permission(start, length, false)
 }
 
+fn strided_range_end_offset(
+    row_stride: usize,
+    row_offset: usize,
+    row_length: usize,
+    row_count: usize,
+) -> Option<usize> {
+    let row_end = row_offset.checked_add(row_length)?;
+    if row_end > row_stride {
+        return None;
+    }
+    row_stride
+        .checked_mul(row_count - 1)?
+        .checked_add(row_end)
+}
+
 /// Checks only the pages touched by a sequence of equally sized user-memory rows.
 ///
 /// Rows must be ordered and non-overlapping. Pages shared by adjacent rows are
@@ -1434,13 +1449,9 @@ pub fn current_user_strided_range_accessible(
         return false;
     }
 
-    let Some(last_row_offset) = row_stride
-        .checked_mul(row_count - 1)
-        .and_then(|offset| offset.checked_add(row_offset))
+    let Some(last_end_offset) =
+        strided_range_end_offset(row_stride, row_offset, row_length, row_count)
     else {
-        return false;
-    };
-    let Some(last_end_offset) = last_row_offset.checked_add(row_length) else {
         return false;
     };
     let Some(end) = start.checked_add(last_end_offset as u64) else {
@@ -2115,5 +2126,31 @@ impl Drop for MappedRange {
             let virtual_address = self.virtual_base + (index as u64) * PAGE_SIZE;
             let _ = self.mapper.unmap_page(virtual_address);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod strided_user_range_tests {
+    use super::strided_range_end_offset;
+
+    #[test]
+    fn strided_range_end_is_bounded_to_each_row() {
+        assert_eq!(strided_range_end_offset(64, 8, 16, 3), Some(152));
+        assert_eq!(strided_range_end_offset(64, 48, 16, 1), Some(64));
+        assert_eq!(strided_range_end_offset(64, 49, 16, 1), None);
+        assert_eq!(strided_range_end_offset(64, 0, 65, 2), None);
+    }
+
+    #[test]
+    fn strided_range_end_rejects_arithmetic_overflow() {
+        assert_eq!(
+            strided_range_end_offset(usize::MAX, 0, 1, usize::MAX),
+            None
+        );
+        assert_eq!(
+            strided_range_end_offset(usize::MAX, usize::MAX, 1, 1),
+            None
+        );
     }
 }
