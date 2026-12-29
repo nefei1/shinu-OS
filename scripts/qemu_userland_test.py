@@ -428,6 +428,7 @@ def run_desktop_perf_suite(
     log_path: Path,
     timeout: float,
     guest_commit: str | None = None,
+    harness_commit: str | None = None,
     baseline_artifact_run: int | None = None,
     baseline_artifact_id: int | None = None,
     allow_visual_mismatch: bool = False,
@@ -795,9 +796,10 @@ def run_desktop_perf_suite(
         ["qemu-system-x86_64", "--version"], text=True
     ).splitlines()[0]
     repository = Path(__file__).resolve().parents[1]
-    harness_commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
-    ).strip()
+    if harness_commit is None:
+        harness_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+        ).strip()
     result = {
         "commit": guest_commit or harness_commit,
         "harness_commit": harness_commit,
@@ -877,6 +879,7 @@ def main() -> int:
     parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and focused SMP, cross-CPU input, process-cancellation, and VirtIO checks")
     parser.add_argument("--desktop-perf", action="store_true", help="run the eight-workload desktop compositor performance suite (requires four CPUs)")
     parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
+    parser.add_argument("--harness-commit", help="commit SHA of the host-side QEMU test harness")
     parser.add_argument("--baseline-artifact-run", type=int)
     parser.add_argument("--baseline-artifact-id", type=int)
     parser.add_argument("--allow-baseline-visual-mismatch", action="store_true")
@@ -1033,7 +1036,7 @@ def main() -> int:
                     raise RuntimeError("--desktop-perf requires --cpus 4")
                 run_desktop_perf_suite(
                     stream, args.log, args.timeout, args.guest_commit,
-                    args.baseline_artifact_run, args.baseline_artifact_id,
+                    args.harness_commit, args.baseline_artifact_run, args.baseline_artifact_id,
                     args.allow_baseline_visual_mismatch,
                 )
             return 0

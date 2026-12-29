@@ -4748,7 +4748,8 @@ jobs:
           trap cleanup_userland_qemu EXIT
 
           python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus" "${test_args[@]}"
+            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus" \
+            --harness-commit "$GITHUB_SHA" "${test_args[@]}"
           if [ "$variant" = "no-framebuffer" ]; then
             grep -Fq "SHINU_DISPLAY_NO_DEVICE_OK" "$log_file"
           fi
@@ -4842,7 +4843,7 @@ jobs:
             trap cleanup_baseline_qemu EXIT
             python3 scripts/qemu_userland_test.py \
               --qmp "$baseline_qmp_socket" --log "$baseline_log" --timeout 180 \
-              --cpus 4 --smp-only --desktop-perf \
+              --harness-commit "$GITHUB_SHA" --cpus 4 --smp-only --desktop-perf \
               --guest-commit fd035be80833c9fb5a6fe33d23bfeb889574e435 \
               --baseline-artifact-run 52435155938 --baseline-artifact-id 18109296925 \
               --allow-baseline-visual-mismatch
