@@ -929,7 +929,6 @@ def run_desktop_perf_suite(
             "closing upper client did not restore terminal underlay: "
             f"{close_checks}"
         )
-    record_workload("06-close-and-underlay-restoration", before)
 
     # 7. Rapid cursor traversal across window and desktop boundaries. The
     # final cursor returns to its starting point; every prior cursor footprint
