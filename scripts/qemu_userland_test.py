@@ -595,8 +595,12 @@ def run_desktop_perf_suite(
             stream, drag_start_screen, start_x, start_y, (255, 255, 255),
             min(timeout, 5.0),
         )
+        drag_marker = "SHINU_DESK03_WINDOW_DRAG_STARTED"
+        drag_marker_count = log_path.read_text(errors="replace").count(drag_marker)
         button("left", True)
-        time.sleep(0.05)
+        wait_for_occurrences(
+            log_path, drag_marker, drag_marker_count + 1, min(timeout, 5.0)
+        )
         current_x, current_y = start_x, start_y
         pending_ids: list[int] = []
         for end_x, end_y in waypoints:
