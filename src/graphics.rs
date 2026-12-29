@@ -513,26 +513,41 @@ impl Graphics {
         if width == 0 || height == 0 || source_width == 0 {
             return;
         }
-        let Some(source_right) = source_x.checked_add(width) else { return; };
-        let Some(source_bottom) = source_y.checked_add(height) else { return; };
-        let Some(destination_right) = x.checked_add(width) else { return; };
-        let Some(destination_bottom) = y.checked_add(height) else { return; };
-        let Some(source_end) = source_bottom.checked_mul(source_width) else { return; };
-        if source_right > source_width || source_end > pixels.len()
+        let Some(source_right) = source_x.checked_add(width) else {
+            return;
+        };
+        let Some(source_bottom) = source_y.checked_add(height) else {
+            return;
+        };
+        let Some(destination_right) = x.checked_add(width) else {
+            return;
+        };
+        let Some(destination_bottom) = y.checked_add(height) else {
+            return;
+        };
+        let Some(source_end) = source_bottom.checked_mul(source_width) else {
+            return;
+        };
+        if source_right > source_width
+            || source_end > pixels.len()
             || destination_right > self.surface.width
             || destination_bottom > self.surface.height
         {
             return;
         }
 
-        let direct_rgb = self.format.red.maximum == 0xFF && self.format.red.shift == 16
-            && self.format.green.maximum == 0xFF && self.format.green.shift == 8
-            && self.format.blue.maximum == 0xFF && self.format.blue.shift == 0;
+        let direct_rgb = self.format.red.maximum == 0xFF
+            && self.format.red.shift == 16
+            && self.format.green.maximum == 0xFF
+            && self.format.green.shift == 8
+            && self.format.blue.maximum == 0xFF
+            && self.format.blue.shift == 0;
         for row in 0..height {
             let source_start = (source_y + row) * source_width + source_x;
             let destination_start = (y + row) * self.surface.width + x;
             let source = &pixels[source_start..source_start + width];
-            let destination = &mut self.surface.pixels[destination_start..destination_start + width];
+            let destination =
+                &mut self.surface.pixels[destination_start..destination_start + width];
             if direct_rgb {
                 destination.copy_from_slice(source);
                 for pixel in destination {
@@ -547,9 +562,20 @@ impl Graphics {
                 }
             }
         }
+
         self.surface.damage.mark(
-            Rect { left: x, top: y, right: destination_right, bottom: destination_bottom },
-            Rect { left: 0, top: 0, right: self.surface.width, bottom: self.surface.height },
+            Rect {
+                left: x,
+                top: y,
+                right: destination_right,
+                bottom: destination_bottom,
+            },
+            Rect {
+                left: 0,
+                top: 0,
+                right: self.surface.width,
+                bottom: self.surface.height,
+            },
         );
     }
 
@@ -727,6 +753,35 @@ mod tests {
             )
             .unwrap_err(),
             VideoError::InvalidDimensions
+        );
+    }
+
+    #[test]
+    fn writes_xrgb_region_and_tracks_damage_once() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+        let source = [
+            0x0000_0001, 0x0000_0002, 0x0000_0003, 0x0000_0004,
+            0x0000_0011, 0x0000_0012, 0x0000_0013, 0x0000_0014,
+            0x0000_0021, 0x0000_0022, 0x0000_0023, 0x0000_0024,
+            0x0000_0031, 0x0000_0032, 0x0000_0033, 0x0000_0034,
+        ];
+
+        graphics.write_xrgb_region(1, 1, &source, 4, 1, 1, 2, 2);
+
+        assert_eq!(graphics.surface.pixels[5], 0x0000_0012);
+        assert_eq!(graphics.surface.pixels[6], 0x0000_0013);
+        assert_eq!(graphics.surface.pixels[9], 0x0000_0022);
+        assert_eq!(graphics.surface.pixels[10], 0x0000_0023);
+        assert_eq!(
+            graphics.surface.damage.bounds,
+            Some(Rect {
+                left: 1,
+                top: 1,
+                right: 3,
+                bottom: 3,
+            })
         );
     }
 

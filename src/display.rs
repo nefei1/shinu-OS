@@ -88,9 +88,25 @@ trait ScanoutBackend {
         }
     }
     fn write_xrgb_region(
-        &mut self, x: usize, y: usize, pixels: &[u32], source_width: usize,
-        source_x: usize, source_y: usize, width: usize, height: usize,
-    );
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
+    ) {
+        for row in 0..height {
+            let source_start = (source_y + row) * source_width + source_x;
+            self.write_xrgb_row(
+                x,
+                y + row,
+                &pixels[source_start..source_start + width],
+            );
+        }
+    }
 
     fn present(&mut self);
     fn shutdown(&mut self) {}
