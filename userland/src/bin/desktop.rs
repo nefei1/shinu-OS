@@ -123,7 +123,7 @@ fn write_i32(value: i32) {
 }
 
 struct PerfLine {
-    bytes: [u8; 384],
+    bytes: [u8; 1024],
     len: usize,
 }
 
