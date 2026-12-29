@@ -1427,25 +1427,18 @@ fn strided_range_end_offset(
         .checked_add(row_end)
 }
 
-/// Checks only the pages touched by a sequence of equally sized user-memory rows.
-///
-/// Rows must be ordered and non-overlapping. Pages shared by adjacent rows are
-/// checked once, so narrow damage rectangles do not require validating the
-/// untouched portions of the backing surface.
-pub fn current_user_strided_range_accessible(
+fn strided_range_pages_accessible(
     start: u64,
     row_stride: usize,
     row_offset: usize,
     row_length: usize,
     row_count: usize,
+    mut page_is_accessible: impl FnMut(u64) -> bool,
 ) -> bool {
     if row_count == 0 || row_length == 0 {
         return true;
     }
-    if start == 0
-        || start & (1 << 47) != 0
-        || (row_count > 1 && row_stride < row_length)
-    {
+    if start == 0 || start & (1 << 47) != 0 {
         return false;
     }
 
@@ -1461,12 +1454,7 @@ pub fn current_user_strided_range_accessible(
         return false;
     }
 
-    let mapper = match PageMapper::current() {
-        Ok(mapper) => mapper,
-        Err(_) => return false,
-    };
     let mut previous_page = None;
-
     for row in 0..row_count {
         let Some(row_delta) = row_stride.checked_mul(row) else {
             return false;
@@ -1485,7 +1473,7 @@ pub fn current_user_strided_range_accessible(
 
         loop {
             if previous_page != Some(page) {
-                if !matches!(mapper.is_user_accessible(page), Ok(true)) {
+                if !page_is_accessible(page) {
                     return false;
                 }
                 previous_page = Some(page);
@@ -1501,6 +1489,47 @@ pub fn current_user_strided_range_accessible(
     }
 
     true
+}
+
+/// Checks only the pages touched by a sequence of equally sized user-memory rows.
+///
+/// Rows must be ordered and non-overlapping. Pages shared by adjacent rows are
+/// checked once, so narrow damage rectangles do not require validating the
+/// untouched portions of the backing surface.
+pub fn current_user_strided_range_accessible(
+    start: u64,
+    row_stride: usize,
+    row_offset: usize,
+    row_length: usize,
+    row_count: usize,
+) -> bool {
+    if row_count == 0 || row_length == 0 {
+        return true;
+    }
+    let Some(last_end_offset) =
+        strided_range_end_offset(row_stride, row_offset, row_length, row_count)
+    else {
+        return false;
+    };
+    let Some(end) = start.checked_add(last_end_offset as u64) else {
+        return false;
+    };
+    if start == 0 || start & (1 << 47) != 0 || end <= start || end > (1u64 << 47) {
+        return false;
+    }
+
+    let mapper = match PageMapper::current() {
+        Ok(mapper) => mapper,
+        Err(_) => return false,
+    };
+    strided_range_pages_accessible(
+        start,
+        row_stride,
+        row_offset,
+        row_length,
+        row_count,
+        |page| matches!(mapper.is_user_accessible(page), Ok(true)),
+    )
 }
 
 /// Checks that every page touched by a bounded user output buffer is user-writable.
@@ -2132,7 +2161,9 @@ impl Drop for MappedRange {
 
 #[cfg(test)]
 mod strided_user_range_tests {
-    use super::strided_range_end_offset;
+    use super::{
+        strided_range_end_offset, strided_range_pages_accessible, PAGE_SIZE,
+    };
 
     #[test]
     fn strided_range_end_is_bounded_to_each_row() {
@@ -2152,5 +2183,51 @@ mod strided_user_range_tests {
             strided_range_end_offset(usize::MAX, usize::MAX, 1, 1),
             None
         );
+    }
+
+    #[test]
+    fn validates_only_pages_intersecting_damaged_rows() {
+        let mut checked = alloc::vec::Vec::new();
+        assert!(strided_range_pages_accessible(
+            0x1000,
+            0x2000,
+            0,
+            4,
+            2,
+            |page| {
+                checked.push(page);
+                true
+            },
+        ));
+        assert_eq!(checked, [0x1000, 0x3000]);
+    }
+
+    #[test]
+    fn checks_a_shared_page_only_once_and_rejects_an_inaccessible_page() {
+        let mut checked = alloc::vec::Vec::new();
+        assert!(!strided_range_pages_accessible(
+            0x1FF0,
+            24,
+            0,
+            16,
+            2,
+            |page| {
+                checked.push(page);
+                page != 0x2000
+            },
+        ));
+        assert_eq!(checked, [0x1000, 0x2000]);
+    }
+
+    #[test]
+    fn rejects_rows_that_extend_beyond_the_stride() {
+        assert!(!strided_range_pages_accessible(
+            0x1000,
+            PAGE_SIZE as usize,
+            PAGE_SIZE as usize - 4,
+            8,
+            2,
+            |_| true,
+        ));
     }
 }
