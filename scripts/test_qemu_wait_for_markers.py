@@ -93,27 +93,32 @@ class QemuWaitForMarkersTests(unittest.TestCase):
 
 
 class QemuQmpWakeTests(unittest.TestCase):
-    def test_wakes_event_loop_with_a_real_modifier_transition(self) -> None:
-        class FakeQmpStream:
-            def __init__(self) -> None:
-                self.responses = iter((b'{"return":{}}\n', b'{"return":{}}\n'))
-                self.writes: list[bytes] = []
+    class FakeQmpStream:
+        def __init__(self) -> None:
+            self.responses = iter((b'{"return":{}}\n', b'{"return":{}}\n'))
+            self.writes: list[bytes] = []
 
-            def write(self, payload: bytes) -> int:
-                self.writes.append(payload)
-                return len(payload)
+        def write(self, payload: bytes) -> int:
+            self.writes.append(payload)
+            return len(payload)
 
-            def readline(self) -> bytes:
-                return next(self.responses)
+        def readline(self) -> bytes:
+            return next(self.responses)
 
-        stream = FakeQmpStream()
-        wake_event_loop(stream)
+    def test_wakes_event_loop_with_background_button_transition(self) -> None:
+        stream = self.FakeQmpStream()
+        wake_event_loop(stream, 16, 16, 16, 16)
         requests = [json.loads(payload) for payload in stream.writes]
-        transitions = [
-            request["arguments"]["events"][0]["data"]["down"]
-            for request in requests
-        ]
-        self.assertEqual(transitions, [True, False])
+        events = [request["arguments"]["events"][0] for request in requests]
+        self.assertEqual([event["type"] for event in events], ["btn", "btn"])
+        self.assertEqual([event["data"]["button"] for event in events], ["left", "left"])
+        self.assertEqual([event["data"]["down"] for event in events], [True, False])
+
+    def test_refuses_to_click_when_pointer_is_not_on_background(self) -> None:
+        stream = self.FakeQmpStream()
+        with self.assertRaisesRegex(ValueError, "empty desktop corner"):
+            wake_event_loop(stream, 640, 400, 16, 16)
+        self.assertEqual(stream.writes, [])
 
 
 class QemuQmpGreetingTests(unittest.TestCase):

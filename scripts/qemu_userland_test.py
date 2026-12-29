@@ -290,11 +290,19 @@ def send_key_event(stream, key: str, down: bool) -> None:
     )
 
 
-def wake_event_loop(stream) -> None:
-    # A release-only event is ignored when the modifier is already up. Send a
-    # real transition so an event-driven desktop waiting without damage wakes.
-    send_key_event(stream, "shift", True)
-    send_key_event(stream, "shift", False)
+def wake_event_loop(
+    stream, pointer_x: int, pointer_y: int, background_x: int, background_y: int
+) -> None:
+    # Only click the known empty desktop corner. The window manager receives
+    # pointer transitions there without changing focus, selection, or the scene.
+    if (pointer_x, pointer_y) != (background_x, background_y):
+        raise ValueError("no-damage wake requires the pointer at the empty desktop corner")
+    for down in (True, False):
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]},
+        )
 
 
 def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
@@ -605,10 +613,11 @@ def run_desktop_perf_suite(
             if remaining > 0:
                 time.sleep(remaining)
             if perf_count() < before_count + 1:
-                # The guest reports on event-loop wake, not on a periodic timer.
-                # Force a real modifier transition: a release alone is ignored
-                # when Shift was already up. This wakes the loop without scene damage.
-                wake_event_loop(stream)
+                # A no-damage click is safe only while the pointer is over the
+                # empty desktop corner. Other workloads must produce their own report.
+                wake_event_loop(
+                    stream, pointer_x, pointer_y, idle_wake_x, idle_wake_y
+                )
         wait_for_occurrences(log_path, "SHINU_PERF ", before_count + 1, min(timeout, 30.0))
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
@@ -752,12 +761,20 @@ def run_desktop_perf_suite(
         })
         last_report_host_time = time.monotonic()
 
-    # Discard startup composition, initial focus/input delivery, and client
-    # frame acknowledgements before measuring a genuinely idle interval.
+    # Put the pointer on an empty desktop corner. A button transition there
+    # wakes the window server but cannot activate a window or change the scene.
+    idle_wake_x = min(16, screen_width - 1)
+    idle_wake_y = min(16, screen_height - 1)
+    move_pointer_to(idle_wake_x, idle_wake_y)
+    capture_screen(stream, initial_screen)
+
+    # Discard startup composition, focus/input delivery, and cursor movement.
     warmup_before = perf_count()
     time.sleep(1.2)
     if perf_count() < warmup_before + 1:
-        wake_event_loop(stream)
+        wake_event_loop(
+            stream, pointer_x, pointer_y, idle_wake_x, idle_wake_y
+        )
     wait_for_occurrences(
         log_path, "SHINU_PERF ", warmup_before + 1, min(timeout, 30.0)
     )
@@ -768,14 +785,14 @@ def run_desktop_perf_suite(
     )
     last_report_host_time = time.monotonic()
 
-    # 1. A true idle interval. A Shift key release wakes the event-driven
-    # loop without changing the scene; the report must show no render/present.
+    # 1. A true idle interval. A background button transition wakes the
+    # event-driven window server without changing the scene.
     before = perf_count()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
     if idle["frames"] or idle["present_calls"] or idle["render_calls"]:
         raise RuntimeError(f"idle desktop performed visual work: {idle}")
-    # Do not let the no-present Shift input contaminate the next input latency.
+    # Do not let the no-present background click contaminate the next input latency.
     time.sleep(1.1)
 
     # 2. Small-area terminal updates.
