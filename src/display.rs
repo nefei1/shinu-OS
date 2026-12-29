@@ -43,6 +43,8 @@ pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
         0
     };
     DisplayPerfCounters {
+        version: abi::DISPLAY_PERF_COUNTERS_VERSION,
+        size: core::mem::size_of::<DisplayPerfCounters>() as u32,
         flags,
         validation_ns: PERF_VALIDATION_NS.swap(0, Ordering::Relaxed),
         surface_copy_ns: PERF_SURFACE_COPY_NS.swap(0, Ordering::Relaxed),
