@@ -1124,6 +1124,11 @@ def run_desktop_perf_suite(
 
     resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
     capture_screen(stream, resize_screen)
+    # The pre-resize screenshot contains the window being shrunk. It is a
+    # valid expected underlay only where another window (the terminal) covers
+    # the exposed strip; elsewhere the correct scene is the desktop background.
+    desktop_background = screen_pixel(initial_screen, screen_width - 8, 8)
+    terminal_outer_bounds = (80, 72, 880, 574)
     resize_points = []
     if resize_dx > 0:
         exposed_x = demo_left + demo_width - resize_dx // 2
@@ -1145,7 +1150,15 @@ def run_desktop_perf_suite(
     for label, x, y in resize_points:
         if not (0 <= x < screen_width and 0 <= y < screen_height):
             continue
-        expected = screen_pixel(resize_underlay, x, y)
+        terminal_covers_point = (
+            terminal_outer_bounds[0] <= x < terminal_outer_bounds[2]
+            and terminal_outer_bounds[1] <= y < terminal_outer_bounds[3]
+        )
+        expected = (
+            screen_pixel(resize_underlay, x, y)
+            if terminal_covers_point
+            else desktop_background
+        )
         actual = screen_pixel(resize_screen, x, y)
         resize_checks.append({
             "label": label,
