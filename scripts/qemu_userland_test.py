@@ -433,7 +433,7 @@ def run_desktop_perf_suite(
     baseline_artifact_id: int | None = None,
     allow_visual_mismatch: bool = False,
 ) -> None:
-    """Run the bounded eight-workload compositor sample on the 4-vCPU guest."""
+    """Run the bounded nine-workload compositor sample on the 4-vCPU guest."""
     log_text = log_path.read_text(errors="replace")
     pointer_x_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", log_text)
     pointer_y_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\d+)", log_text)
@@ -1120,7 +1120,7 @@ def main() -> int:
     parser.add_argument("--tlb-timeout-test", action="store_true")
     parser.add_argument("--no-framebuffer", action="store_true")
     parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and focused SMP, cross-CPU input, process-cancellation, and VirtIO checks")
-    parser.add_argument("--desktop-perf", action="store_true", help="run the eight-workload desktop compositor performance suite (requires four CPUs)")
+    parser.add_argument("--desktop-perf", action="store_true", help="run the nine-workload desktop compositor performance suite (requires four CPUs)")
     parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
     parser.add_argument("--harness-commit", help="commit SHA of the host-side QEMU test harness")
     parser.add_argument("--baseline-artifact-run", type=int)
