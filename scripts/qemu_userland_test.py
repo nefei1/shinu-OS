@@ -2033,6 +2033,9 @@ def main() -> int:
         alt_f4_count = args.log.read_text(errors="replace").count(
             "SHINU_DESK03_ALT_F4_CLOSE_OK"
         )
+        client_exit_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_CLIENT_EXITED"
+        )
         press_keys(stream, ["alt", "tab"])
         wait_for_occurrences(
             args.log, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1,
@@ -2041,6 +2044,10 @@ def main() -> int:
         press_keys(stream, ["alt", "f4"])
         wait_for_occurrences(
             args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 1,
+            interactive_timeout,
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_CLIENT_EXITED", client_exit_count + 1,
             interactive_timeout,
         )
         demo_closed_screen = args.log.with_name("desk03-demo-closed.ppm")
