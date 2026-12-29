@@ -1842,7 +1842,10 @@ fn run() -> i64 {
                 }
             }
             if let Some((id, x, y)) = pending_drag {
-                if manager.move_clamped(id, x, y, info.width, info.height).is_ok() {
+                if manager
+                    .move_clamped(id, x, y, info.width, info.height)
+                    .is_ok()
+                {
                     #[cfg(feature = "qemu-self-test")]
                     if let Ok(rect) = manager.rect(id) {
                         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_DRAG_MOVED X=");
