@@ -33,9 +33,17 @@ def main() -> int:
         raise SystemExit("baseline/current QEMU versions differ")
     if baseline["resolution"] != current["resolution"]:
         raise SystemExit("baseline/current framebuffer resolutions differ")
-    for field in ("machine", "cpu_model", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode"):
+    for field in ("machine", "cpus", "guest_ram_mb", "firmware", "block_device", "network_device", "virtio_mode"):
         if baseline["qemu_configuration"].get(field) != current["qemu_configuration"].get(field):
             raise SystemExit(f"baseline/current QEMU configuration differs: {field}")
+    # Older baseline artifacts predate explicit CPU-model recording. Their
+    # omitted model is QEMU's documented x86_64 default, qemu64.
+    baseline_cpu_model = baseline["qemu_configuration"].get("cpu_model", "qemu64")
+    current_cpu_model = current["qemu_configuration"].get("cpu_model", "qemu64")
+    if baseline_cpu_model != current_cpu_model:
+        raise SystemExit(
+            f"baseline/current QEMU CPU model differs: {baseline_cpu_model!r} != {current_cpu_model!r}"
+        )
 
     base_workloads = {item["workload"]: item for item in baseline["workloads"]}
     current_workloads = {item["workload"]: item for item in current["workloads"]}
