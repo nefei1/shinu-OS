@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from qemu_wait_for_markers import run_until_markers
 from qemu_userland_test import (
@@ -18,6 +19,7 @@ from qemu_userland_test import (
     wait_for_new_occurrence,
     wait_for_serial_occurrences,
     wake_event_loop,
+    wait_for_perf_interval,
 )
 
 
@@ -146,6 +148,23 @@ class QemuQmpWakeTests(unittest.TestCase):
         self.assertEqual(event["type"], "key")
         self.assertEqual(event["data"]["key"]["data"], "shift")
         self.assertFalse(event["data"]["down"])
+
+    def test_waits_until_perf_report_deadline_before_waking_guest(self) -> None:
+        with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
+            "qemu_userland_test.time.sleep"
+        ) as sleep:
+            wait_for_perf_interval(9.0)
+
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args.args[0], 0.05)
+
+    def test_does_not_sleep_when_perf_report_deadline_has_passed(self) -> None:
+        with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
+            "qemu_userland_test.time.sleep"
+        ) as sleep:
+            wait_for_perf_interval(8.0)
+
+        sleep.assert_not_called()
 
 
 class QemuQmpGreetingTests(unittest.TestCase):
