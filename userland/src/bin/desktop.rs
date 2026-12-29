@@ -101,6 +101,7 @@ impl PerfHistogram {
 }
 
 static PERF_FRAME_INTERVALS: PerfHistogram = PerfHistogram::new();
+static PERF_FRAME_LATENCIES: PerfHistogram = PerfHistogram::new();
 static PERF_INPUT_LATENCIES: PerfHistogram = PerfHistogram::new();
 static PERF_LOOP_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -350,7 +351,12 @@ fn flush_pending_frame_acks(
         .iter()
         .flatten()
         .any(|client| client.pending_frame_ack.is_some());
-    if frame_pending && !render(manager, surface, cursor) {
+    let has_damage = manager.pending_damage_overflowed()
+        || manager
+            .pending_damage_regions()
+            .iter()
+            .any(Option::is_some);
+    if frame_pending && has_damage && !render(manager, surface, cursor) {
         for client in clients.iter_mut().flatten() {
             flush_pending_non_frame_replies(client);
         }
@@ -571,6 +577,10 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     );
     if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
+        PERF_RENDER_US.fetch_add(
+            uptime_micros().saturating_sub(render_started),
+            Ordering::Relaxed,
+        );
         return true;
     }
     for tile in output.tiles.iter_mut().flatten() {
@@ -648,13 +658,15 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         frame_completed_us.saturating_sub(render_started),
         Ordering::Relaxed,
     );
+    PERF_FRAME_LATENCIES.record(frame_completed_us.saturating_sub(render_started));
     let previous_frame_us = PERF_LAST_FRAME_US.swap(frame_completed_us, Ordering::Relaxed);
     if previous_frame_us != 0 {
         PERF_FRAME_INTERVALS.record(frame_completed_us.saturating_sub(previous_frame_us));
     }
     let input_started_us = PERF_LAST_INPUT_US.swap(0, Ordering::Relaxed);
-    if input_started_us != 0 {
-        PERF_INPUT_LATENCIES.record(frame_completed_us.saturating_sub(input_started_us));
+    let input_latency_us = frame_completed_us.saturating_sub(input_started_us);
+    if input_started_us != 0 && input_latency_us <= 1_000_000 {
+        PERF_INPUT_LATENCIES.record(input_latency_us);
     }
     true
 }
@@ -847,15 +859,15 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::FrameAckPoll as u16 {
-        if clients[slot].is_some_and(|client| client.pending_frame_ack.is_some())
-            && !render(manager, surface, cursor)
-        {
-            flush_pending_non_frame_replies(clients[slot].as_mut().unwrap());
-            return false;
-        }
         let close_pending = {
             let client = clients[slot].as_mut().unwrap();
-            flush_pending_client_replies(client);
+            // Frame ACKs are flushed after the current IPC/input batch has
+            // reached its final scene state. Do not render from an individual
+            // poll while more client updates may still be queued.
+            flush_pending_non_frame_replies(client);
+            if client.pending_frame_ack.is_none() {
+                flush_pending_client_replies(client);
+            }
             if client.input_overflow && !client.close_pending {
                 let mut snapshot = WindowMessage::empty(WindowMessageKind::Focus);
                 snapshot.window_id = client.id.raw();
@@ -934,10 +946,9 @@ fn handle_message(
         let current = clients[slot].as_mut().unwrap();
         current.last_sequence = message.sequence;
         current.pending_frame_ack = Some(message.sequence);
-        if !render(manager, surface, cursor) {
-            return false;
-        }
-        flush_pending_client_replies(current);
+        // The shared pixels have been copied into the manager-owned window
+        // buffer. Defer composition and ACK until the event loop drains the
+        // current IPC/input batch, so multiple clients contribute one frame.
         return true;
     }
 
@@ -1867,6 +1878,8 @@ fn run() -> i64 {
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
             let (frame_samples, frame_p50_bucket_us, frame_p95_bucket_us) =
                 PERF_FRAME_INTERVALS.take_percentiles();
+            let (render_samples, render_p50_bucket_us, render_p95_bucket_us) =
+                PERF_FRAME_LATENCIES.take_percentiles();
             let (input_samples, input_p50_bucket_us, input_p95_bucket_us) =
                 PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
@@ -1902,12 +1915,18 @@ fn run() -> i64 {
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
             line.push_u64(present_bytes);
-            line.push(b" frame_samples=");
+            line.push(b" frame_interval_samples=");
             line.push_u64(frame_samples);
-            line.push(b" frame_p50_bucket_us=");
+            line.push(b" frame_interval_p50_bucket_us=");
             line.push_u64(frame_p50_bucket_us);
-            line.push(b" frame_p95_bucket_us=");
+            line.push(b" frame_interval_p95_bucket_us=");
             line.push_u64(frame_p95_bucket_us);
+            line.push(b" render_samples=");
+            line.push_u64(render_samples);
+            line.push(b" render_p50_bucket_us=");
+            line.push_u64(render_p50_bucket_us);
+            line.push(b" render_p95_bucket_us=");
+            line.push_u64(render_p95_bucket_us);
             line.push(b" input_to_present_samples=");
             line.push_u64(input_samples);
             line.push(b" input_to_present_p50_bucket_us=");
