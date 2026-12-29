@@ -692,6 +692,11 @@ def run_desktop_perf_suite(
     wait_for_occurrences(log_path, "SHINU_DESK03_DEMO_FOCUS_OK", before_focus + 1, timeout)
 
     # 3. Continuous movement over both the static desktop and overlapping terminal.
+    initial_demo_left, initial_demo_top = demo_left, demo_top
+    movement_underlay = log_path.with_name(f"{artifact_prefix}-movement-underlay.ppm")
+    press_keys(stream, ["alt", "tab"])
+    capture_screen(stream, movement_underlay)
+    press_keys(stream, ["alt", "tab"])
     before = perf_count()
     destinations = [
         (max(0, screen_width - demo_width - 16), max(0, screen_height - demo_height - title_height - 16)),
@@ -712,6 +717,54 @@ def run_desktop_perf_suite(
     record_workload("03-continuous-overlap-movement", before)
     if samples[-1]["aggregate"]["frames"] == 0:
         raise RuntimeError("continuous movement workload produced no frames")
+
+    movement_screen = log_path.with_name(f"{artifact_prefix}-movement-restored.ppm")
+    capture_screen(stream, movement_screen)
+    final_bounds = (
+        demo_left,
+        demo_top,
+        demo_left + demo_width,
+        demo_top + title_height + demo_height,
+    )
+    movement_points = [
+        ("titlebar", initial_demo_left + 8, initial_demo_top + 8),
+        (
+            "client-center",
+            initial_demo_left + demo_width // 2,
+            initial_demo_top + title_height + demo_height // 2,
+        ),
+        (
+            "client-lower-right",
+            initial_demo_left + demo_width - 8,
+            initial_demo_top + title_height + demo_height - 8,
+        ),
+    ]
+    movement_checks = []
+    for label, x, y in movement_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        if final_bounds[0] <= x < final_bounds[2] and final_bounds[1] <= y < final_bounds[3]:
+            continue
+        expected = screen_pixel(movement_underlay, x, y)
+        actual = screen_pixel(movement_screen, x, y)
+        movement_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    if not movement_checks or not all(item["passed"] for item in movement_checks):
+        raise RuntimeError(
+            "window movement did not restore its previous bounds: "
+            f"{movement_checks}"
+        )
+    visual_checks.append({
+        "workload": "movement-old-bounds-restoration",
+        "samples": movement_checks,
+        "passed": True,
+    })
 
     # 4. A single long-distance movement across the output.
     before = perf_count()
