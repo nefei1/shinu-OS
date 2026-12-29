@@ -31,6 +31,7 @@ static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
 static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
 
@@ -603,6 +604,15 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         // frames (old window position updated, new position still stale) and
         // caused multiple scanout writes for one desktop frame.
         if tile_has_damage {
+            if let Some((left, top, right, bottom)) = tile.surface.canvas().damage_rect() {
+                let submitted_pixels = right
+                    .saturating_sub(left)
+                    .saturating_mul(bottom.saturating_sub(top)) as u64;
+                PERF_PRESENT_BYTES.fetch_add(
+                    submitted_pixels.saturating_mul(core::mem::size_of::<u32>() as u64),
+                    Ordering::Relaxed,
+                );
+            }
             let present_started = uptime_micros();
             let present_result = tile.surface.present();
             let present_elapsed = uptime_micros().saturating_sub(present_started);
@@ -1367,6 +1377,7 @@ fn run() -> i64 {
     PERF_WAIT_US.store(0, Ordering::Relaxed);
     PERF_ACTIVE_US.store(0, Ordering::Relaxed);
     PERF_DAMAGE_REGIONS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_BYTES.store(0, Ordering::Relaxed);
     PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
     PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
     PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
@@ -1834,9 +1845,9 @@ fn run() -> i64 {
             let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
-            let damage_bytes_est = damage_pixels.saturating_mul(4);
-            let (_, frame_p50_us, frame_p95_us) = PERF_FRAME_INTERVALS.take_percentiles();
-            let (_, input_p50_us, input_p95_us) = PERF_INPUT_LATENCIES.take_percentiles();
+            let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
+            let (_, frame_p50_bucket_us, frame_p95_bucket_us) = PERF_FRAME_INTERVALS.take_percentiles();
+            let (_, input_p50_bucket_us, input_p95_bucket_us) = PERF_INPUT_LATENCIES.take_percentiles();
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
             let mut line = PerfLine::new();
@@ -1864,8 +1875,8 @@ fn run() -> i64 {
             line.push_u64(damage_regions);
             line.push(b" damage_pixels=");
             line.push_u64(damage_pixels);
-            line.push(b" damage_bytes_est=");
-            line.push_u64(damage_bytes_est);
+            line.push(b" present_bytes=");
+            line.push_u64(present_bytes);
             line.push(b" frame_p50_us=");
             line.push_u64(frame_p50_us);
             line.push(b" frame_p95_us=");
