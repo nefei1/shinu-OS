@@ -56,18 +56,9 @@ pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
         size: core::mem::size_of::<DisplayPerfCounters>() as u32,
         flags,
         validation_ns: take_elapsed_ns(&PERF_VALIDATION_NS, &PERF_VALIDATION_REPORTED_NS),
-        surface_copy_ns: take_elapsed_ns(
-            &PERF_SURFACE_COPY_NS,
-            &PERF_SURFACE_COPY_REPORTED_NS,
-        ),
-        composition_ns: take_elapsed_ns(
-            &PERF_COMPOSITION_NS,
-            &PERF_COMPOSITION_REPORTED_NS,
-        ),
-        scanout_write_ns: take_elapsed_ns(
-            &PERF_SCANOUT_WRITE_NS,
-            &PERF_SCANOUT_WRITE_REPORTED_NS,
-        ),
+        surface_copy_ns: take_elapsed_ns(&PERF_SURFACE_COPY_NS, &PERF_SURFACE_COPY_REPORTED_NS),
+        composition_ns: take_elapsed_ns(&PERF_COMPOSITION_NS, &PERF_COMPOSITION_REPORTED_NS),
+        scanout_write_ns: take_elapsed_ns(&PERF_SCANOUT_WRITE_NS, &PERF_SCANOUT_WRITE_REPORTED_NS),
     }
 }
 
@@ -638,9 +629,7 @@ fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
         ..
     } = display;
     renderer.compose_regions(console, surfaces, output, damages);
-    if let (Some(start), Some(end)) =
-        (started, crate::clock::performance_counter_nanos())
-    {
+    if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
         let elapsed = end.saturating_sub(start);
         let scanout = PERF_SCANOUT_WRITE_NS
             .load(Ordering::Relaxed)
