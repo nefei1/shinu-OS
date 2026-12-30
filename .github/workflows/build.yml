@@ -4791,7 +4791,10 @@ jobs:
 
             # Rebuild the pinned guest from source: the old workflow artifact
             # has expired, and reusing current binaries would invalidate the
-            # before/after comparison.
+            # before/after comparison. The CI container runs as root while
+            # checkout files are owned by the runner user; explicitly trust
+            # this workspace before using git worktree in the container.
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
             git fetch --no-tags origin "$baseline_commit"
             git worktree add --detach "$baseline_source" "$baseline_commit"
             make -C "$baseline_source" virtio-userland-test-image \
