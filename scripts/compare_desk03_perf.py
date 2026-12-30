@@ -56,8 +56,11 @@ def main() -> int:
         raise SystemExit("current compositor failed one or more framebuffer restoration checks")
 
     primary = current_workloads["03-continuous-overlap-movement"]["aggregate"]
-    primary_fps = primary["effective_fps"]
-    primary_input_hz = primary.get("input", 0) * 1_000 / max(primary.get("interval_ms", 0), 1)
+    primary_fps = primary.get("active_fps", primary["effective_fps"])
+    primary_input_hz = primary.get(
+        "active_input_hz",
+        primary.get("input", 0) * 1_000 / max(primary.get("interval_ms", 0), 1),
+    )
     kernel_perf_available = all(
         item["aggregate"].get("kernel_perf_available", 0) == 1
         for item in current["workloads"]
@@ -92,8 +95,12 @@ def main() -> int:
     for name in names:
         b = base_workloads[name]["aggregate"]
         c = current_workloads[name]["aggregate"]
-        b_fps = b["effective_fps"]
-        c_fps = c["effective_fps"]
+        if name == "03-continuous-overlap-movement":
+            b_fps = b.get("active_fps", b["effective_fps"])
+            c_fps = c.get("active_fps", c["effective_fps"])
+        else:
+            b_fps = b["effective_fps"]
+            c_fps = c["effective_fps"]
         b_ppf = ratio(b["present_calls"], b["frames"])
         c_ppf = ratio(c["present_calls"], c["frames"])
         b_damage = ratio(b["damage_pixels"], b["frames"])
@@ -147,8 +154,8 @@ def main() -> int:
         "",
         "## Interpretation notes",
         "",
-        "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), not a VSync rate; operation timings use the high-resolution per-CPU performance counter.",
-        "- The 30/60 FPS status also requires the desktop to receive at least 30/60 input events per second in the primary movement workload; otherwise the result is stimulus-limited.",
+        "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), except workload 03, which uses the host-measured active drag duration so report-wake idle time does not dilute movement throughput; neither value is a VSync rate.",
+        "- The 30/60 FPS status also requires the desktop to receive at least 30/60 input events per second during the measured primary drag; otherwise the result is stimulus-limited.",
         "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
         "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
