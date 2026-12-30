@@ -4,11 +4,15 @@ use std::time::Instant;
 
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 800;
-const TILE: usize = 16;
-const TILE_COLUMNS: usize = WIDTH / TILE;
-const TILE_ROWS: usize = HEIGHT / TILE;
-const TILE_COUNT: usize = TILE_COLUMNS * TILE_ROWS;
-const TILE_WORDS: usize = TILE_COUNT.div_ceil(64);
+const TILE_8_COLUMNS: usize = WIDTH / 8;
+const TILE_8_ROWS: usize = HEIGHT / 8;
+const TILE_8_WORDS: usize = (TILE_8_COLUMNS * TILE_8_ROWS).div_ceil(64);
+const TILE_16_COLUMNS: usize = WIDTH / 16;
+const TILE_16_ROWS: usize = HEIGHT / 16;
+const TILE_16_WORDS: usize = (TILE_16_COLUMNS * TILE_16_ROWS).div_ceil(64);
+const TILE_32_COLUMNS: usize = WIDTH / 32;
+const TILE_32_ROWS: usize = HEIGHT / 32;
+const TILE_32_WORDS: usize = (TILE_32_COLUMNS * TILE_32_ROWS).div_ceil(64);
 const REGION_CAPACITY: usize = 16;
 const SCANLINE_SPANS: usize = 16;
 const REPEATS: usize = 24;
@@ -130,11 +134,22 @@ impl RegionDamage {
     }
 }
 
-struct TileDamage {
+struct TileDamage<
+    const TILE: usize,
+    const TILE_COLUMNS: usize,
+    const TILE_ROWS: usize,
+    const TILE_WORDS: usize,
+> {
     bits: [u64; TILE_WORDS],
 }
 
-impl TileDamage {
+impl<
+        const TILE: usize,
+        const TILE_COLUMNS: usize,
+        const TILE_ROWS: usize,
+        const TILE_WORDS: usize,
+    > TileDamage<TILE, TILE_COLUMNS, TILE_ROWS, TILE_WORDS>
+{
     fn new() -> Self {
         Self {
             bits: [0; TILE_WORDS],
@@ -194,6 +209,10 @@ impl TileDamage {
         output
     }
 }
+
+type Tile8Damage = TileDamage<8, TILE_8_COLUMNS, TILE_8_ROWS, TILE_8_WORDS>;
+type Tile16Damage = TileDamage<16, TILE_16_COLUMNS, TILE_16_ROWS, TILE_16_WORDS>;
+type Tile32Damage = TileDamage<32, TILE_32_COLUMNS, TILE_32_ROWS, TILE_32_WORDS>;
 
 #[derive(Clone, Copy, Default)]
 struct Span {
@@ -311,7 +330,7 @@ fn hybrid_output(rects: &[Rect]) -> Vec<Rect> {
         regions.add(*rect);
     }
     if regions.overflowed {
-        let mut tiles = TileDamage::new();
+        let mut tiles = Tile16Damage::new();
         for rect in rects {
             tiles.mark(*rect);
         }
@@ -324,7 +343,9 @@ fn hybrid_output(rects: &[Rect]) -> Vec<Rect> {
 #[derive(Clone, Copy)]
 enum Strategy {
     Region,
-    Tile,
+    Tile8,
+    Tile16,
+    Tile32,
     Scanline,
     Hybrid,
 }
@@ -333,7 +354,9 @@ impl Strategy {
     fn name(self) -> &'static str {
         match self {
             Self::Region => "Region",
-            Self::Tile => "Tile-16",
+            Self::Tile8 => "Tile-8",
+            Self::Tile16 => "Tile-16",
+            Self::Tile32 => "Tile-32",
             Self::Scanline => "Scanline",
             Self::Hybrid => "Hybrid",
         }
@@ -342,9 +365,11 @@ impl Strategy {
     fn state_bytes(self) -> usize {
         match self {
             Self::Region => size_of::<RegionDamage>(),
-            Self::Tile => size_of::<TileDamage>(),
+            Self::Tile8 => size_of::<Tile8Damage>(),
+            Self::Tile16 => size_of::<Tile16Damage>(),
+            Self::Tile32 => size_of::<Tile32Damage>(),
             Self::Scanline => size_of::<ScanlineDamage>(),
-            Self::Hybrid => size_of::<RegionDamage>().max(size_of::<TileDamage>()),
+            Self::Hybrid => size_of::<RegionDamage>() + size_of::<Tile16Damage>(),
         }
     }
 
@@ -357,8 +382,22 @@ impl Strategy {
                 }
                 damage.output()
             }
-            Self::Tile => {
-                let mut damage = TileDamage::new();
+            Self::Tile8 => {
+                let mut damage = Tile8Damage::new();
+                for rect in rects {
+                    damage.mark(*rect);
+                }
+                damage.output()
+            }
+            Self::Tile16 => {
+                let mut damage = Tile16Damage::new();
+                for rect in rects {
+                    damage.mark(*rect);
+                }
+                damage.output()
+            }
+            Self::Tile32 => {
+                let mut damage = Tile32Damage::new();
                 for rect in rects {
                     damage.mark(*rect);
                 }
@@ -461,14 +500,16 @@ fn metrics(output: &[Rect], actual: &[u8]) -> (usize, usize, usize) {
 fn report_region_tile_scanline_and_hybrid_damage_costs() {
     let strategies = [
         Strategy::Region,
-        Strategy::Tile,
+        Strategy::Tile8,
+        Strategy::Tile16,
+        Strategy::Tile32,
         Strategy::Scanline,
         Strategy::Hybrid,
     ];
 
     println!(
-        "damage benchmark: {}x{}, tile={}x{}, frames={}, repeats={}",
-        WIDTH, HEIGHT, TILE, TILE, FRAMES, REPEATS
+        "damage benchmark: {}x{}, tile candidates=8/16/32, frames={}, repeats={}",
+        WIDTH, HEIGHT, FRAMES, REPEATS
     );
     println!(
         "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10}",
