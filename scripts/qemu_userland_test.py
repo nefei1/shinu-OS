@@ -385,6 +385,7 @@ def wait_for_perf_report(
     stream,
     timeout: float,
     allow_missing_wake_ack: bool = False,
+    legacy_release_key: str | None = None,
 ) -> float:
     def perf_count() -> int:
         try:
@@ -393,10 +394,30 @@ def wait_for_perf_report(
             return 0
 
     if perf_count() >= expected_count:
+        if legacy_release_key is not None:
+            send_key_event(stream, legacy_release_key, False)
         return time.monotonic()
 
     wait_for_perf_interval(last_report_host_time)
     if perf_count() >= expected_count:
+        if legacy_release_key is not None:
+            send_key_event(stream, legacy_release_key, False)
+        return time.monotonic()
+
+    if legacy_release_key is not None:
+        # The old guest has no no-render wake hook. Arm this key before the
+        # measured interval and release it only after the report deadline;
+        # key-up is ignored by both desktop clients and merely wakes wait_any.
+        send_key_event(stream, legacy_release_key, False)
+        deadline = time.monotonic() + min(timeout, 30.0)
+        while perf_count() < expected_count:
+            if time.monotonic() >= deadline:
+                last = log_path.read_text(errors="replace") if log_path.exists() else ""
+                raise RuntimeError(
+                    f"{context}: legacy key-up wake did not produce the expected "
+                    f"SHINU_PERF report; last output:\n{last[-1000:]}"
+                )
+            time.sleep(0.02)
         return time.monotonic()
 
     deadline = time.monotonic() + min(timeout, 30.0)
@@ -633,12 +654,31 @@ def run_desktop_perf_suite(
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
 
-    def wait_for_next_perf_report(expected_count: int, context: str) -> None:
+    def wait_for_next_perf_report(
+        expected_count: int, context: str, release_legacy_wake: bool = False
+    ) -> None:
         nonlocal last_report_host_time
         last_report_host_time = wait_for_perf_report(
             log_path, expected_count, context, last_report_host_time, stream, timeout,
             allow_missing_wake_ack=allow_visual_mismatch,
+            legacy_release_key="scroll_lock" if release_legacy_wake else None,
         )
+
+    legacy_wake_armed = False
+
+    def begin_workload() -> int:
+        nonlocal legacy_wake_armed
+        if allow_visual_mismatch:
+            if legacy_wake_armed:
+                raise RuntimeError("legacy performance wake key was not released")
+            send_key_event(stream, "scroll_lock", True)
+            # Flush any client-side key-down redraw outside the measured
+            # interval, then hold ScrollLock until the post-interval key-up.
+            wait_for_next_perf_report(
+                perf_count() + 1, "legacy performance wake arming"
+            )
+            legacy_wake_armed = True
+        return perf_count()
 
     def move_pointer_to(
         target_x: int, target_y: int, step_delay_s: float = 0.02
@@ -845,8 +885,16 @@ def run_desktop_perf_suite(
         )
 
     def record_workload(label: str, before_count: int) -> None:
-        nonlocal last_report_host_time
-        wait_for_next_perf_report(before_count + 1, label)
+        nonlocal legacy_wake_armed
+        if allow_visual_mismatch:
+            if not legacy_wake_armed:
+                raise RuntimeError(f"{label}: legacy performance wake key was not armed")
+            wait_for_next_perf_report(
+                before_count + 1, label, release_legacy_wake=True
+            )
+            legacy_wake_armed = False
+        else:
+            wait_for_next_perf_report(before_count + 1, label)
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
         new_report_chunks = report_chunks[before_count:]
@@ -914,7 +962,12 @@ def run_desktop_perf_suite(
             "damage_pixels": total("pixels", "damage_pixels"),
             "present_bytes": total("present_bytes"),
             "ipc": total("ipc"),
-            "input": total("input"),
+            "input": max(
+                0, total("input") - (2 if allow_visual_mismatch else 0)
+            ),
+            "synthetic_wake_input_events_excluded": (
+                2 if allow_visual_mismatch else 0
+            ),
             "interval_ms": total("interval_ms"),
             "wait_us": total("wait_us", "wait_ms", 1_000),
             "active_us": total("active_us", "active_ms", 1_000),
@@ -1009,7 +1062,7 @@ def run_desktop_perf_suite(
 
     # 1. A true idle interval. The test-only Insert wake completes the
     # event-driven report without changing the framebuffer or input counters.
-    before = perf_count()
+    before = begin_workload()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
     if (
@@ -1025,7 +1078,7 @@ def run_desktop_perf_suite(
     time.sleep(1.1)
 
     # 2. Small-area terminal updates.
-    before = perf_count()
+    before = begin_workload()
     for index in range(3):
         type_text(stream, f"echo PERF_SMALL_{index}")
         press_key(stream, "ret")
@@ -1057,7 +1110,7 @@ def run_desktop_perf_suite(
     # (now focused above the terminal) and make the expected pixels wrong.
     switch_to_terminal()
     press_keys(stream, ["alt", "tab"])
-    before = perf_count()
+    before = begin_workload()
     destinations = [
         (max(0, screen_width - demo_width - 16), max(0, screen_height - demo_height - title_height - 16)),
         (16, 24),
@@ -1137,7 +1190,7 @@ def run_desktop_perf_suite(
     press_keys(stream, ["alt", "tab"])
     long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
     long_top = 24
-    before = perf_count()
+    before = begin_workload()
     drag(demo_left + 100, demo_top + 6, long_left + 100, long_top + 6)
     demo_left, demo_top = long_left, long_top
     record_workload("04-long-distance-movement", before)
@@ -1210,7 +1263,7 @@ def run_desktop_perf_suite(
     resize_end_y = max(demo_top + title_height + 64, resize_start_y - 32)
     resize_dx = resize_start_x - resize_end_x
     resize_dy = resize_start_y - resize_end_y
-    before = perf_count()
+    before = begin_workload()
     demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
     demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
     if allow_visual_mismatch:
@@ -1303,7 +1356,7 @@ def run_desktop_perf_suite(
 
     # Restore the original size so the following workloads use the same
     # window geometry as the movement and close checks.
-    before_expand = perf_count()
+    before_expand = begin_workload()
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
     # The resize endpoint is the new window's exclusive right/bottom
     # edge. Start the reverse drag eight pixels inside the resize handle;
@@ -1318,7 +1371,7 @@ def run_desktop_perf_suite(
     record_workload("09-resize-restore-original-size", before_expand)
 
     # 8. Interleave updates from both clients while both remain alive.
-    before = perf_count()
+    before = begin_workload()
     press_keys(stream, ["alt", "tab"])
     type_text(stream, "echo PERF_CONCURRENT_TERMINAL_A")
     press_key(stream, "ret")
@@ -1366,7 +1419,7 @@ def run_desktop_perf_suite(
         ),
     ]
     press_keys(stream, ["alt", "tab"])
-    before = perf_count()
+    before = begin_workload()
     before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
     press_keys(stream, ["alt", "f4"])
     wait_for_occurrences(log_path, "SHINU_DESK03_CLIENT_EXITED", before_exit + 1, timeout)
@@ -1418,7 +1471,7 @@ def run_desktop_perf_suite(
         (100, 120), (screen_width - 24, screen_height // 2),
         (screen_width // 3, screen_height - 24), (8, 8),
     ]
-    before = perf_count()
+    before = begin_workload()
     for target_x, target_y in cursor_targets:
         move_pointer_to(target_x, target_y)
     record_workload("07-rapid-pointer-and-cursor-overlap", before)
