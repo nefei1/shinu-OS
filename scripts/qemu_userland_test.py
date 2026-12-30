@@ -867,10 +867,12 @@ def run_desktop_perf_suite(
                 )
         button("left", False)
         time.sleep(0.05)
+        drag_elapsed_seconds = time.monotonic() - drag_started
         print(
             f"DESK03_HOST_DRAG waypoints={len(waypoints)} steps={steps_sent} "
-            f"host_elapsed_ms={(time.monotonic() - drag_started) * 1000:.1f}"
+            f"host_elapsed_ms={drag_elapsed_seconds * 1000:.1f}"
         )
+        return drag_elapsed_seconds
 
     def drag(
         start_x: int,
@@ -884,7 +886,9 @@ def run_desktop_perf_suite(
             expect_window_move=expect_window_move,
         )
 
-    def record_workload(label: str, before_count: int) -> None:
+    def record_workload(
+        label: str, before_count: int, active_duration_s: float | None = None
+    ) -> None:
         nonlocal legacy_wake_armed, last_report_host_time
         # A report can arrive while a workload is still running. Re-anchor the
         # host-side interval deadline at workload completion so a legacy key-up
@@ -1005,6 +1009,14 @@ def run_desktop_perf_suite(
             round(aggregate["frames"] * 1_000_000 / elapsed_us, 3)
             if elapsed_us else 0.0
         )
+        if active_duration_s is not None and active_duration_s > 0:
+            aggregate["active_duration_seconds"] = round(active_duration_s, 3)
+            aggregate["active_fps"] = round(
+                aggregate["frames"] / active_duration_s, 3
+            )
+            aggregate["active_input_hz"] = round(
+                aggregate["input"] / active_duration_s, 3
+            )
         aggregate["active_time_percent"] = (
             round(aggregate["active_us"] * 100 / elapsed_us, 2)
             if elapsed_us else 0.0
@@ -1133,7 +1145,7 @@ def run_desktop_perf_suite(
         (max(0, screen_width - demo_width - 16), max(0, screen_height // 3)),
     ]
     grab_x, grab_y = demo_left + 100, demo_top + 6
-    drag_path(
+    drag_elapsed_seconds = drag_path(
         grab_x,
         grab_y,
         [
@@ -1142,7 +1154,10 @@ def run_desktop_perf_suite(
         ],
     )
     demo_left, demo_top = destinations[-1]
-    record_workload("03-continuous-overlap-movement", before)
+    record_workload(
+        "03-continuous-overlap-movement", before,
+        active_duration_s=drag_elapsed_seconds,
+    )
     if samples[-1]["aggregate"]["frames"] == 0:
         raise RuntimeError("continuous movement workload produced no frames")
 
