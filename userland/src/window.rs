@@ -894,8 +894,7 @@ impl WindowManager {
         let _ = self.composite_region_damage(output, origin_x, origin_y, full_tile);
     }
 
-    /// Repaints only the intersection of the requested global damage region
-    /// and this output tile. Window pixels outside the damage are not visited.
+    /// Repaints one damage region using a stable z-order snapshot.
     pub fn composite_region_damage(
         &self,
         output: &mut Canvas,
@@ -903,6 +902,44 @@ impl WindowManager {
         origin_y: i32,
         damage: WindowRect,
     ) -> Option<WindowRect> {
+        let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut count = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.active && slot.visible {
+                ordered[count] = (slot.z_order, index);
+                count += 1;
+            }
+        }
+        ordered[..count].sort_unstable();
+        self.composite_region_damage_ordered(output, origin_x, origin_y, damage, &ordered[..count])
+    }
+
+    /// Repaints a set of damage regions while building z-order only once.
+    /// This mirrors a compositor render-element snapshot: all regions in one
+    /// frame observe the same bounded ordering and window state.
+    pub fn composite_damage_regions(
+        &self,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        damages: &[WindowRect],
+    ) -> usize {
+        let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut count = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.active && slot.visible {
+                ordered[count] = (slot.z_order, index);
+                count += 1;
+            }
+        }
+        ordered[..count].sort_unstable();
+        damages.iter().filter(|damage| {
+            self.composite_region_damage_ordered(
+                output, origin_x, origin_y, **damage, &ordered[..count]
+            ).is_some()
+        }).count()
+    }
+
         let tile = WindowRect {
             x: origin_x,
             y: origin_y,
@@ -910,18 +947,8 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
-        let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
-        let mut ordered_count = 0;
-        for (index, slot) in self.slots.iter().enumerate() {
-            if slot.active && slot.visible {
-                ordered[ordered_count] = (slot.z_order, index);
-                ordered_count += 1;
-            }
-        }
-        ordered[..ordered_count].sort_unstable();
-
         let occlusion_floor =
-            ordered[..ordered_count]
+            ordered
                 .iter()
                 .rev()
                 .find_map(|&(z_order, index)| {
