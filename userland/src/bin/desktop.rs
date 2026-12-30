@@ -33,6 +33,8 @@ static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
+static PERF_PLAN_US: AtomicU64 = AtomicU64::new(0);
+static PERF_PLAN_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_US: AtomicU64 = AtomicU64::new(0);
 static PERF_CURSOR_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -588,6 +590,14 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         _ => {}
     }
 
+    let plan_started = performance_counter_micros();
+    if manager.prepare_render_plan() {
+        PERF_PLAN_REBUILDS.fetch_add(1, Ordering::Relaxed);
+    }
+    PERF_PLAN_US.fetch_add(
+        performance_counter_micros().saturating_sub(plan_started),
+        Ordering::Relaxed,
+    );
     let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
     let composition_started = performance_counter_micros();
@@ -1940,6 +1950,8 @@ fn run() -> i64 {
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
+            let plan_us = PERF_PLAN_US.swap(0, Ordering::Relaxed);
+            let plan_rebuilds = PERF_PLAN_REBUILDS.swap(0, Ordering::Relaxed);
             let compositor_us = PERF_COMPOSITOR_US.swap(0, Ordering::Relaxed);
             let cursor_us = PERF_CURSOR_US.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
@@ -1986,6 +1998,10 @@ fn run() -> i64 {
             line.push_u64(render_us);
             line.push(b" damage_us=");
             line.push_u64(damage_us);
+            line.push(b" plan_us=");
+            line.push_u64(plan_us);
+            line.push(b" plan_rebuilds=");
+            line.push_u64(plan_rebuilds);
             line.push(b" compose_us=");
             line.push_u64(
                 render_us
