@@ -1609,7 +1609,7 @@ def run_desktop_perf_suite(
                 {"client": "terminal", "width": 800, "height": 480},
                 {"client": "demo", "width": 360, "height": 200},
             ],
-            "input_cadence": "window drag: 60 Hz target (16.67 ms); pointer traversal: 50 Hz target (20 ms); keyboard events via QMP; Insert report wake excluded",
+            "input_cadence": "window drag: 75 Hz target (13.33 ms); pointer traversal: 50 Hz target (20 ms); keyboard events via QMP; Insert report wake excluded",
         },
         "resolution": {"width": screen_width, "height": screen_height},
         "visual_checks": visual_checks,
