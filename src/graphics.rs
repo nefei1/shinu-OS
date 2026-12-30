@@ -542,22 +542,37 @@ impl Graphics {
             && self.format.green.shift == 8
             && self.format.blue.maximum == 0xFF
             && self.format.blue.shift == 0;
-        for row in 0..height {
-            let source_start = (source_y + row) * source_width + source_x;
-            let destination_start = (y + row) * self.surface.width + x;
-            let source = &pixels[source_start..source_start + width];
-            let destination =
-                &mut self.surface.pixels[destination_start..destination_start + width];
-            if direct_rgb {
-                // Kernel-owned surface pixels are normalized when the user
-                // frame is accepted, so composition needs only the bulk copy.
-                destination.copy_from_slice(source);
-            } else {
-                for (destination, &pixel) in destination.iter_mut().zip(source) {
-                    let red = ((pixel >> 16) & 0xFF) as u8;
-                    let green = ((pixel >> 8) & 0xFF) as u8;
-                    let blue = (pixel & 0xFF) as u8;
-                    *destination = self.format.pack((red, green, blue));
+        if direct_rgb
+            && x == 0
+            && source_x == 0
+            && width == source_width
+            && width == self.surface.width
+        {
+            // A full-width rectangle is contiguous in both buffers. Copy it
+            // once instead of issuing one slice copy per row.
+            let source_start = source_y * source_width;
+            let destination_start = y * self.surface.width;
+            let pixel_count = width * height;
+            self.surface.pixels[destination_start..destination_start + pixel_count]
+                .copy_from_slice(&pixels[source_start..source_start + pixel_count]);
+        } else {
+            for row in 0..height {
+                let source_start = (source_y + row) * source_width + source_x;
+                let destination_start = (y + row) * self.surface.width + x;
+                let source = &pixels[source_start..source_start + width];
+                let destination =
+                    &mut self.surface.pixels[destination_start..destination_start + width];
+                if direct_rgb {
+                    // Kernel-owned surface pixels are normalized when the user
+                    // frame is accepted, so composition needs only the bulk copy.
+                    destination.copy_from_slice(source);
+                } else {
+                    for (destination, &pixel) in destination.iter_mut().zip(source) {
+                        let red = ((pixel >> 16) & 0xFF) as u8;
+                        let green = ((pixel >> 8) & 0xFF) as u8;
+                        let blue = (pixel & 0xFF) as u8;
+                        *destination = self.format.pack((red, green, blue));
+                    }
                 }
             }
         }
@@ -604,6 +619,27 @@ struct Scanout {
 impl Scanout {
     fn present(&mut self, surface: &Surface, damage: Rect) {
         let row_width = damage.right - damage.left;
+        if damage.left == 0
+            && damage.right == surface.width
+            && self.stride == surface.width
+        {
+            // With matching packed strides the entire full-width rectangle is
+            // contiguous in scanout as well as in the retained surface.
+            let source_start = damage.top * surface.width;
+            let pixel_count = row_width * (damage.bottom - damage.top);
+            // SAFETY: damage is clipped to the framebuffer dimensions;
+            // FramebufferInfo validated the mapped writable range and stride;
+            // source belongs to the distinct kernel-owned surface allocation,
+            // so the source and destination ranges cannot overlap.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    surface.pixels.as_ptr().add(source_start),
+                    self.address.add(damage.top * self.stride).cast::<u32>(),
+                    pixel_count,
+                );
+            }
+            return;
+        }
 
         for row in damage.top..damage.bottom {
             let source_start = row * surface.width + damage.left;
@@ -799,6 +835,40 @@ mod tests {
                 bottom: 3,
             })
         );
+    }
+
+    #[test]
+    fn full_width_xrgb_region_copies_contiguous_rows() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+        let source = [
+            1, 2, 3, 4,
+            11, 12, 13, 14,
+            21, 22, 23, 24,
+            31, 32, 33, 34,
+        ];
+
+        graphics.write_xrgb_region(0, 1, &source, 4, 0, 0, 4, 2);
+        assert_eq!(&graphics.surface.pixels[4..12], &[1, 2, 3, 4, 11, 12, 13, 14]);
+        graphics.present();
+        assert_eq!(&scanout[4..12], &[1, 2, 3, 4, 11, 12, 13, 14]);
+        assert_eq!(&scanout[..4], &[SENTINEL; 4]);
+        assert_eq!(&scanout[12..], &[SENTINEL; 4]);
+    }
+
+    #[test]
+    fn full_width_scanout_copy_preserves_unmodified_rows() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 1, 4, 2, (0x12, 0x34, 0x56));
+        graphics.present();
+
+        assert_eq!(&scanout[..4], &[SENTINEL; 4]);
+        assert_eq!(&scanout[4..12], &[0x0012_3456; 8]);
+        assert_eq!(&scanout[12..], &[SENTINEL; 4]);
     }
 
     #[test]
