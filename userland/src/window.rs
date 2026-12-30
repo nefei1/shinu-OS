@@ -1305,11 +1305,11 @@ mod tests {
     #[test]
     fn render_plan_is_retained_until_scene_geometry_or_order_changes() {
         let mut manager = WindowManager::new();
-        let first = manager.create(rect(10, 10, 80, 60), b"First").unwrap();
+        let first = manager.create(rect(10, 10, 100, 80), b"First").unwrap();
         assert!(manager.prepare_render_plan());
         assert!(!manager.prepare_render_plan());
 
-        let pixels = alloc::vec![0x0012_3456; 80 * 60];
+        let pixels = alloc::vec![0x0012_3456; 100 * 80];
         manager.present(first, 1, &pixels).unwrap();
         assert!(
             !manager.prepare_render_plan(),
@@ -1320,7 +1320,7 @@ mod tests {
         assert!(manager.prepare_render_plan());
         assert!(!manager.prepare_render_plan());
 
-        let second = manager.create(rect(30, 30, 80, 60), b"Second").unwrap();
+        let second = manager.create(rect(30, 30, 100, 80), b"Second").unwrap();
         assert!(manager.prepare_render_plan());
         manager.focus(first).unwrap();
         assert!(manager.prepare_render_plan());
