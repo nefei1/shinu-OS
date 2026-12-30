@@ -172,34 +172,63 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
         self.bits[index / 64] & (1u64 << (index % 64)) != 0
     }
 
+    fn push_run(output: &mut Vec<Rect>, tile_y: usize, run_start: usize, run_end: usize) {
+        let current = Rect {
+            left: (run_start * TILE) as u16,
+            top: (tile_y * TILE) as u16,
+            right: (run_end * TILE).min(WIDTH) as u16,
+            bottom: ((tile_y + 1) * TILE).min(HEIGHT) as u16,
+        };
+        if let Some(previous) = output.iter_mut().rev().find(|previous| {
+            previous.left == current.left
+                && previous.right == current.right
+                && previous.bottom == current.top
+        }) {
+            previous.bottom = current.bottom;
+        } else {
+            output.push(current);
+        }
+    }
+
     fn output(&self) -> Vec<Rect> {
         let mut output: Vec<Rect> = Vec::new();
         for tile_y in 0..TILE_ROWS {
-            let mut tile_x = 0;
-            while tile_x < TILE_COLUMNS {
-                if !self.contains(tile_y * TILE_COLUMNS + tile_x) {
-                    tile_x += 1;
-                    continue;
-                }
-                let run_start = tile_x;
-                while tile_x < TILE_COLUMNS && self.contains(tile_y * TILE_COLUMNS + tile_x) {
-                    tile_x += 1;
-                }
-                let current = Rect {
-                    left: (run_start * TILE) as u16,
-                    top: (tile_y * TILE) as u16,
-                    right: (tile_x * TILE).min(WIDTH) as u16,
-                    bottom: ((tile_y + 1) * TILE).min(HEIGHT) as u16,
-                };
-                if let Some(previous) = output.iter_mut().rev().find(|previous| {
-                    previous.left == current.left
-                        && previous.right == current.right
-                        && previous.bottom == current.top
-                }) {
-                    previous.bottom = current.bottom;
+            let row_start = tile_y * TILE_COLUMNS;
+            let row_end = row_start + TILE_COLUMNS;
+            let first_word = row_start / 64;
+            let last_word = (row_end - 1) / 64;
+            let mut run_start = None;
+            let mut previous_tile = 0;
+
+            for word_index in first_word..=last_word {
+                let word_start = word_index * 64;
+                let first_bit = row_start.saturating_sub(word_start);
+                let end_bit = (row_end - word_start).min(64);
+                let lower_mask = u64::MAX << first_bit;
+                let upper_mask = if end_bit == 64 {
+                    u64::MAX
                 } else {
-                    output.push(current);
+                    (1u64 << end_bit) - 1
+                };
+                let mut word = self.bits[word_index] & lower_mask & upper_mask;
+
+                while word != 0 {
+                    let tile_x = word_index * 64 + word.trailing_zeros() as usize - row_start;
+                    if let Some(start) = run_start {
+                        if tile_x != previous_tile + 1 {
+                            Self::push_run(&mut output, tile_y, start, previous_tile + 1);
+                            run_start = Some(tile_x);
+                        }
+                    } else {
+                        run_start = Some(tile_x);
+                    }
+                    previous_tile = tile_x;
+                    word &= word - 1;
                 }
+            }
+
+            if let Some(start) = run_start {
+                Self::push_run(&mut output, tile_y, start, previous_tile + 1);
             }
         }
         output
