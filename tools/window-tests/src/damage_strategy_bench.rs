@@ -190,8 +190,7 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
             bottom: ((tile_y + 1) * TILE).min(HEIGHT) as u16,
         };
         let previous = previous_runs[run_start];
-        let output_index = if previous.row.checked_add(1) == Some(tile_y)
-            && previous.end == run_end
+        let output_index = if previous.row.checked_add(1) == Some(tile_y) && previous.end == run_end
         {
             output[previous.output_index].bottom = current.bottom;
             previous.output_index
@@ -620,9 +619,7 @@ impl DamageCoverage {
     }
 
     fn first_missing(&self, rendered: &Self) -> Option<usize> {
-        for (y, (required_row, rendered_row)) in
-            self.rows.iter().zip(&rendered.rows).enumerate()
-        {
+        for (y, (required_row, rendered_row)) in self.rows.iter().zip(&rendered.rows).enumerate() {
             for (word_index, (&required, &actual)) in
                 required_row.iter().zip(rendered_row).enumerate()
             {
@@ -742,7 +739,8 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
     );
 
     for trace in traces() {
-        let actual: Vec<DamageCoverage> = trace.frames.iter().map(|frame| coverage(frame)).collect();
+        let actual: Vec<DamageCoverage> =
+            trace.frames.iter().map(|frame| coverage(frame)).collect();
         for strategy in strategies {
             let start = Instant::now();
             let mut checksum = 0usize;
