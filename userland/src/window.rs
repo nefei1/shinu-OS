@@ -1352,6 +1352,39 @@ mod tests {
     }
 
     #[test]
+    fn render_plan_caches_opaque_visibility_until_scene_mutation() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
+        let upper = manager.create(rect(50, 30, 60, 60), b"Upper").unwrap();
+
+        assert!(manager.prepare_render_plan());
+        let plan = manager.render_plan.get();
+        assert_eq!(plan.count, 2);
+        assert_eq!(plan.elements[0].slot_index, lower.slot());
+        assert_eq!(plan.elements[1].slot_index, upper.slot());
+        assert_eq!(plan.elements[0].visible_count, 2);
+        assert_eq!(plan.elements[1].visible_count, 1);
+
+        let upper_bounds = manager.rect(upper).unwrap().outer_rect().unwrap();
+        let lower_fragments = plan.elements[0].visible_fragments;
+        assert!(
+            lower_fragments[..plan.elements[0].visible_count]
+                .iter()
+                .all(|fragment| intersect_rect(*fragment, upper_bounds).is_none()),
+            "cached lower-window fragments must exclude the opaque upper window"
+        );
+
+        let pixels = alloc::vec![0x0012_3456; 100 * 80];
+        manager.present(lower, 1, &pixels).unwrap();
+        assert!(!manager.prepare_render_plan());
+        assert_eq!(manager.render_plan.get().elements[0].visible_fragments, lower_fragments);
+
+        manager.move_to(upper, 150, 30).unwrap();
+        assert!(manager.prepare_render_plan());
+        assert_eq!(manager.render_plan.get().elements[0].visible_count, 1);
+    }
+
+    #[test]
     fn opaque_occlusion_subtraction_returns_disjoint_visible_fragments() {
         let damage = rect(20, 50, 120, 40);
         let occluder = rect(30, 30, 100, 80);
