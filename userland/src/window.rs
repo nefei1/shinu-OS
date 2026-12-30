@@ -1678,6 +1678,38 @@ mod tests {
     }
 
     #[test]
+    fn close_damage_fragments_match_a_full_recomposition() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 150, 110), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 30, 100, 80), b"Upper").unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 150 * 110])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 100 * 80])
+            .unwrap();
+
+        let mut incremental = Canvas::new(200, 180, 200 * 180 * 4).unwrap();
+        manager.composite(&mut incremental);
+        manager.clear_damage();
+        manager.close(lower).unwrap();
+
+        let damages = manager.pending_damage_regions();
+        manager.composite_damage_regions(&mut incremental, 0, 0, &damages);
+        let mut reference = Canvas::new(200, 180, 200 * 180 * 4).unwrap();
+        manager.composite(&mut reference);
+        for y in 0..180 {
+            for x in 0..200 {
+                assert_eq!(
+                    incremental.pixel(x, y),
+                    reference.pixel(x, y),
+                    "close damage mismatch at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn closing_fully_occluded_window_does_not_invalidate_output() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(20, 20, 100, 80), b"Lower").unwrap();
