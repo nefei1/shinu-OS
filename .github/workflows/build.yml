@@ -4787,11 +4787,11 @@ jobs:
             baseline_dir="build/desk03-baseline"
             baseline_zip="build/desk03-baseline-fixtures.zip"
             mkdir -p "$baseline_dir"
-            curl --fail --location --silent --show-error --retry 3 \
+            if curl --fail --location --silent --show-error --retry 3 \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/nefei1/shinu-OS/actions/artifacts/18109296925/zip" \
-              --output "$baseline_zip"
+              --output "$baseline_zip"; then
             echo "fbe611f599c485b707cf81ea60cf5ce5a2d24e5635620d7039aefba0b9aa97d2  $baseline_zip" | sha256sum --check
             unzip -p "$baseline_zip" build/shinu-virtio-blk-test.iso > "$baseline_dir/shinu-virtio-blk-test.iso"
             unzip -p "$baseline_zip" build/virtio-userland-modern-disk.img > "$baseline_dir/virtio-userland-modern-disk.img"
@@ -4853,6 +4853,16 @@ jobs:
             baseline_perf_json="build/$(basename "$baseline_log" .log)-desk03-perf-results.json"
             python3 scripts/compare_desk03_perf.py \
               "$baseline_perf_json" "$current_perf_json" build/desk03-perf-comparison.md
+            else
+              echo "::warning::Historical DESK-03 baseline artifact 18109296925 is no longer available; current workload assertions and perf capture ran, but comparative regression analysis is skipped."
+              cat > build/desk03-perf-comparison.md <<'EOF'
+# DESK-03 performance comparison
+
+**Skipped:** the pinned historical baseline artifact (`18109296925`) returned HTTP 404.
+
+The current workload completed and its raw measurements are retained in the integration diagnostics artifact. Do not interpret this run as a baseline-relative performance pass; restore or rebuild the pinned baseline before making comparative performance claims.
+EOF
+            fi
           fi
 
           if [ "$transport" = "modern" ] && [ "$cpus" -eq 2 ]; then
