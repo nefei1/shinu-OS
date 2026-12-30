@@ -361,6 +361,22 @@ fn hybrid_output(rects: &[Rect]) -> Vec<Rect> {
     }
 }
 
+fn hybrid8_output(rects: &[Rect]) -> Vec<Rect> {
+    let mut regions = RegionDamage::new();
+    for rect in rects {
+        regions.add(*rect);
+    }
+    if regions.overflowed {
+        let mut tiles = Tile8Damage::new();
+        for rect in rects {
+            tiles.mark(*rect);
+        }
+        tiles.output()
+    } else {
+        regions.output()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Strategy {
     Region,
@@ -369,6 +385,7 @@ enum Strategy {
     Tile32,
     Scanline,
     Hybrid,
+    Hybrid8,
 }
 
 impl Strategy {
@@ -379,7 +396,8 @@ impl Strategy {
             Self::Tile16 => "Tile-16",
             Self::Tile32 => "Tile-32",
             Self::Scanline => "Scanline",
-            Self::Hybrid => "Hybrid",
+            Self::Hybrid => "Hybrid-16",
+            Self::Hybrid8 => "Hybrid-8",
         }
     }
 
@@ -391,6 +409,7 @@ impl Strategy {
             Self::Tile32 => size_of::<Tile32Damage>(),
             Self::Scanline => size_of::<ScanlineDamage>(),
             Self::Hybrid => size_of::<RegionDamage>() + size_of::<Tile16Damage>(),
+            Self::Hybrid8 => size_of::<RegionDamage>() + size_of::<Tile8Damage>(),
         }
     }
 
@@ -432,6 +451,7 @@ impl Strategy {
                 damage.output()
             }
             Self::Hybrid => hybrid_output(rects),
+            Self::Hybrid8 => hybrid8_output(rects),
         }
     }
 }
@@ -542,6 +562,7 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
         Strategy::Tile32,
         Strategy::Scanline,
         Strategy::Hybrid,
+        Strategy::Hybrid8,
     ];
 
     println!(
