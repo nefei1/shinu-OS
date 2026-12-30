@@ -603,10 +603,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     PERF_PLAN_US.fetch_add(plan_elapsed, Ordering::Relaxed);
     let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
-    PERF_DAMAGE_INPUT_REGIONS.fetch_add(
-        damages.iter().flatten().count() as u64,
-        Ordering::Relaxed,
-    );
+    PERF_DAMAGE_INPUT_REGIONS.fetch_add(damages.iter().flatten().count() as u64, Ordering::Relaxed);
     if damage_overflowed {
         PERF_DAMAGE_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
     }
