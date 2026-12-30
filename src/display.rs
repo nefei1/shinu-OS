@@ -962,7 +962,6 @@ pub(crate) fn present(
                             .and_then(|n| n.checked_add(dx))
                             .and_then(|n| n.checked_mul(4))
                             .ok_or(DisplayError::InvalidArgument)?;
-                        let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
                         let pixel_start = offset / core::mem::size_of::<u32>();
                         // SAFETY: every strided row was validated above; this
                         // row's byte range is readable and disjoint from the
