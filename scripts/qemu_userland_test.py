@@ -1275,7 +1275,15 @@ def run_desktop_perf_suite(
     for label, x, y in close_points:
         if not (0 <= x < screen_width and 0 <= y < screen_height):
             continue
-        expected = screen_pixel(underlay_screen, x, y)
+        terminal_covers_point = (
+            terminal_outer_bounds[0] <= x < terminal_outer_bounds[2]
+            and terminal_outer_bounds[1] <= y < terminal_outer_bounds[3]
+        )
+        expected = (
+            screen_pixel(underlay_screen, x, y)
+            if terminal_covers_point
+            else desktop_background
+        )
         actual = screen_pixel(closed_screen, x, y)
         close_checks.append({
             "label": label,
