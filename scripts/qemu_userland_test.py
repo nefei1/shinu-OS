@@ -623,6 +623,7 @@ def run_desktop_perf_suite(
     timeout: float,
     guest_commit: str | None = None,
     harness_commit: str | None = None,
+    cpu_model: str = "qemu64",
     baseline_compat: bool = False,
 ) -> None:
     """Run the bounded nine-workload compositor sample on the 4-vCPU guest."""
@@ -1527,7 +1528,7 @@ def run_desktop_perf_suite(
         ),
         "qemu_configuration": {
             "machine": "q35",
-            "cpu_model": "qemu64",
+            "cpu_model": cpu_model,
             "cpus": 4,
             "guest_ram_mb": 512,
             "firmware": "OVMF",
@@ -1538,7 +1539,7 @@ def run_desktop_perf_suite(
             "boot": "CD-ROM, OVMF UEFI, no reboot/no shutdown",
             "qemu_arguments": [
                 "-machine q35",
-                "-cpu qemu64",
+                f"-cpu {cpu_model}",
                 "-smp 4",
                 "-drive id=blockdisk,file=<DISK_IMAGE>,if=none,format=raw",
                 "-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
@@ -1587,6 +1588,7 @@ def main() -> int:
     parser.add_argument("--desktop-perf", action="store_true", help="run the nine-workload desktop compositor performance suite (requires four CPUs)")
     parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
     parser.add_argument("--harness-commit", help="commit SHA of the host-side QEMU test harness")
+    parser.add_argument("--cpu-model", default="qemu64", help="QEMU CPU model used by the desktop benchmark")
     parser.add_argument(
         "--baseline-compat", "--allow-baseline-visual-mismatch",
         dest="baseline_compat", action="store_true",
@@ -1692,18 +1694,14 @@ def main() -> int:
             wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
             # Preserve the SMP-sensitive storage and remote process-lifecycle
-            # probes that the full interactive sequence used to repeat. The
-            # pinned pre-instrumentation baseline predates the current short-
-            # alias/LFN fixture contract, so its storage self-test is not a
-            # valid compositor prerequisite and is skipped only in baseline mode.
-            if not args.baseline_compat:
-                status_count = args.log.read_text(errors="replace").count("exit status: 0")
-                prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
-                type_text(stream, "test virtio-io-stress")
-                press_key(stream, "ret")
-                wait_for_log(args.log, ("SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK",), args.timeout)
-                wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
-                wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
+            # probes that the full interactive sequence used to repeat.
+            status_count = args.log.read_text(errors="replace").count("exit status: 0")
+            prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+            type_text(stream, "test virtio-io-stress")
+            press_key(stream, "ret")
+            wait_for_log(args.log, ("SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK",), args.timeout)
+            wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+            wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
             status_count = args.log.read_text(errors="replace").count("exit status: 0")
             prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
@@ -1756,7 +1754,7 @@ def main() -> int:
                     raise RuntimeError("--desktop-perf requires --cpus 4")
                 run_desktop_perf_suite(
                     stream, args.log, args.timeout, args.guest_commit,
-                    args.harness_commit, args.baseline_compat,
+                    args.harness_commit, args.cpu_model, args.baseline_compat,
                 )
             return 0
 
