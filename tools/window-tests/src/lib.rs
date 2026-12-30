@@ -57,3 +57,6 @@ pub mod keyboard_layout;
 
 #[path = "../../../userland/src/terminal.rs"]
 pub mod terminal;
+
+#[cfg(test)]
+mod damage_strategy_bench;
