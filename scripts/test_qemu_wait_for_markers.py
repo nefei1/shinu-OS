@@ -158,7 +158,7 @@ class QemuQmpWakeTests(unittest.TestCase):
                 wake_calls.append(None)
                 if len(wake_calls) == 2:
                     log.write_text(
-                        "SHINU_DESK03_PERF_WAKE\\nSHINU_PERF interval_ms=1000\\n"
+                        "SHINU_DESK03_PERF_WAKE\nSHINU_PERF interval_ms=1000\n"
                     )
 
             with patch("qemu_userland_test.wake_event_loop", side_effect=wake), patch(
