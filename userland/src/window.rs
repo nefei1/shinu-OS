@@ -5,7 +5,7 @@
 //! these operations without putting window policy in the kernel.
 
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, Ref, RefCell};
 
 use crate::{graphics::Canvas, window_abi};
 
@@ -310,7 +310,7 @@ pub struct WindowManager {
     damage: Option<WindowRect>,
     damage_regions: [Option<WindowRect>; 16],
     damage_overflowed: bool,
-    render_plan: Cell<RenderPlan>,
+    render_plan: RefCell<RenderPlan>,
     render_plan_dirty: Cell<bool>,
 }
 
@@ -329,7 +329,7 @@ impl WindowManager {
             damage: None,
             damage_regions: [None; 16],
             damage_overflowed: false,
-            render_plan: Cell::new(RenderPlan::empty()),
+            render_plan: RefCell::new(RenderPlan::empty()),
             render_plan_dirty: Cell::new(true),
         }
     }
@@ -401,14 +401,14 @@ impl WindowManager {
             plan.elements[index].visible_count = fragment_count;
         }
 
-        self.render_plan.set(plan);
+        *self.render_plan.borrow_mut() = plan;
         self.render_plan_dirty.set(false);
         true
     }
 
-    fn cached_render_plan(&self) -> RenderPlan {
+    fn cached_render_plan(&self) -> Ref<'_, RenderPlan> {
         self.prepare_render_plan();
-        self.render_plan.get()
+        self.render_plan.borrow()
     }
 
     pub const fn window_count(&self) -> usize {
@@ -1358,7 +1358,7 @@ mod tests {
         let upper = manager.create(rect(50, 30, 60, 60), b"Upper").unwrap();
 
         assert!(manager.prepare_render_plan());
-        let plan = manager.render_plan.get();
+        let plan = manager.render_plan.borrow();
         assert_eq!(plan.count, 2);
         assert_eq!(plan.elements[0].slot_index, lower.slot());
         assert_eq!(plan.elements[1].slot_index, upper.slot());
@@ -1367,6 +1367,7 @@ mod tests {
 
         let upper_bounds = manager.rect(upper).unwrap().outer_rect().unwrap();
         let lower_fragments = plan.elements[0].visible_fragments;
+        drop(plan);
         assert!(
             lower_fragments[..plan.elements[0].visible_count]
                 .iter()
@@ -1377,11 +1378,11 @@ mod tests {
         let pixels = alloc::vec![0x0012_3456; 100 * 80];
         manager.present(lower, 1, &pixels).unwrap();
         assert!(!manager.prepare_render_plan());
-        assert_eq!(manager.render_plan.get().elements[0].visible_fragments, lower_fragments);
+        assert_eq!(manager.render_plan.borrow().elements[0].visible_fragments, lower_fragments);
 
         manager.move_to(upper, 150, 30).unwrap();
         assert!(manager.prepare_render_plan());
-        assert_eq!(manager.render_plan.get().elements[0].visible_count, 1);
+        assert_eq!(manager.render_plan.borrow().elements[0].visible_count, 1);
     }
 
     #[test]
