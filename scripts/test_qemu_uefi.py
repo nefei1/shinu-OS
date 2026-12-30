@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import qemu_uefi
@@ -64,7 +65,7 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("order=c,strict=on", command)
         self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
         self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
-        self.assertEqual(command[command.index("-smp") + 1], "1")
+        self.assertEqual(command[command.index("-smp") + 1], str(qemu_uefi.available_host_cpus()))
         self.assertIn("-no-reboot", command)
         self.assertNotIn("-no-shutdown", command)
 
@@ -141,6 +142,21 @@ class QemuUefiTests(unittest.TestCase):
             Path("OVMF_VARS.fd"), "512M",
         )
         self.assertEqual(command[command.index("-display") + 1], "none")
+
+    def test_auto_cpu_count_respects_process_affinity_and_kernel_limit(self):
+        with mock.patch.object(qemu_uefi.os, "sched_getaffinity", return_value=set(range(8))):
+            self.assertEqual(qemu_uefi.available_host_cpus(), 8)
+        with mock.patch.object(qemu_uefi.os, "sched_getaffinity", return_value=set(range(32))):
+            self.assertEqual(qemu_uefi.available_host_cpus(), 16)
+
+    def test_auto_cpu_count_falls_back_when_affinity_is_unavailable(self):
+        with mock.patch.object(qemu_uefi.os, "sched_getaffinity", side_effect=OSError):
+            with mock.patch.object(qemu_uefi.os, "cpu_count", return_value=6):
+                self.assertEqual(qemu_uefi.available_host_cpus(), 6)
+
+    def test_make_run_defaults_to_auto_cpu_detection(self):
+        makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
+        self.assertIn("QEMU_CPUS ?= auto", makefile)
 
     def test_build_command_accepts_a_bounded_smp_topology(self):
         command = qemu_uefi.build_command(
