@@ -679,6 +679,11 @@ def run_desktop_perf_suite(
                 perf_count() + 1, "legacy performance wake arming"
             )
             legacy_wake_armed = True
+        else:
+            # Start every current-guest workload on a clean report boundary.
+            wait_for_next_perf_report(
+                perf_count() + 1, "performance workload boundary"
+            )
         return perf_count()
 
     def move_pointer_to(
@@ -782,17 +787,10 @@ def run_desktop_perf_suite(
             stream, drag_start_screen, start_x, start_y, (255, 255, 255),
             min(timeout, 5.0),
         )
-        drag_marker = "SHINU_DESK03_WINDOW_DRAG_STARTED"
-        drag_marker_count = log_path.read_text(errors="replace").count(drag_marker)
         button("left", True)
-        if baseline_compat:
-            # The pinned pre-instrumentation guest has no drag-start marker.
-            # Its first moved-frame pixel is the observable acknowledgement.
-            time.sleep(0.1)
-        else:
-            wait_for_occurrences(
-                log_path, drag_marker, drag_marker_count + 1, min(timeout, 5.0)
-            )
+        # Match the baseline input cadence. The first movement acknowledgement
+        # below confirms capture without a separate guest-dependent drag-start wait.
+        time.sleep(0.1)
         current_x, current_y = start_x, start_y
         pending_ids: list[int] = []
         drag_move_marker = "SHINU_DESK03_WINDOW_DRAG_MOVED "
@@ -887,15 +885,19 @@ def run_desktop_perf_suite(
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal legacy_wake_armed
+        # A report can arrive while a multi-waypoint workload is still running.
+        # Wait for one more report after host-side actions finish, then include
+        # all active intervals since before_count.
+        workload_end_count = perf_count()
         if baseline_compat:
             if not legacy_wake_armed:
                 raise RuntimeError(f"{label}: legacy performance wake key was not armed")
             wait_for_next_perf_report(
-                before_count + 1, label, release_legacy_wake=True
+                workload_end_count + 1, label, release_legacy_wake=True
             )
             legacy_wake_armed = False
         else:
-            wait_for_next_perf_report(before_count + 1, label)
+            wait_for_next_perf_report(workload_end_count + 1, label)
         current_log = log_path.read_text(errors="replace")
         report_chunks = current_log.split("SHINU_PERF ")[1:]
         new_report_chunks = report_chunks[before_count:]
@@ -920,7 +922,6 @@ def run_desktop_perf_suite(
             current_log = log_path.read_text(errors="replace")
             report_chunks = current_log.split("SHINU_PERF ")[1:]
             new_report_chunks = report_chunks[before_count:]
-        new_lines = ["SHINU_PERF " + chunk for chunk in new_report_chunks]
         parsed = [
             {
                 key: value
@@ -928,6 +929,15 @@ def run_desktop_perf_suite(
             }
             for chunk in new_report_chunks
         ]
+        if label != "01-idle":
+            # Ignore a trailing boundary interval with no rendered frames;
+            # it may contain only the no-damage wake used to close the sample.
+            while parsed and int(parsed[-1].get("frames", "0")) == 0:
+                parsed.pop()
+                new_report_chunks.pop()
+        if not parsed:
+            raise RuntimeError(f"{label}: no active SHINU_PERF sample was captured")
+        new_lines = ["SHINU_PERF " + chunk for chunk in new_report_chunks]
         latest = {
             key: value
             for key, value in re.findall(
