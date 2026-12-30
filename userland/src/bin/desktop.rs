@@ -33,6 +33,8 @@ static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_US: AtomicU64 = AtomicU64::new(0);
+static PERF_CURSOR_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
@@ -618,11 +620,16 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
             });
         }
+        let compositor_started = performance_counter_micros();
         let clipped_damages = manager.composite_damage_regions(
             tile.surface.canvas_mut(),
             origin_x,
             origin_y,
             &tile_damages,
+        );
+        PERF_COMPOSITOR_US.fetch_add(
+            performance_counter_micros().saturating_sub(compositor_started),
+            Ordering::Relaxed,
         );
         for clipped in clipped_damages.into_iter().flatten() {
             tile_has_damage = true;
@@ -635,10 +642,15 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 clipped.width,
                 clipped.height,
             );
+            let cursor_started = performance_counter_micros();
             draw_cursor(
                 &mut tile.surface,
                 cursor.0.saturating_sub(origin_x),
                 cursor.1.saturating_sub(origin_y),
+            );
+            PERF_CURSOR_US.fetch_add(
+                performance_counter_micros().saturating_sub(cursor_started),
+                Ordering::Relaxed,
             );
             tile.surface.canvas_mut().reset_clip();
             let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
@@ -1418,6 +1430,8 @@ fn run() -> i64 {
     PERF_ACTIVE_US.store(0, Ordering::Relaxed);
     PERF_DAMAGE_REGIONS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_US.store(0, Ordering::Relaxed);
+    PERF_COMPOSITOR_US.store(0, Ordering::Relaxed);
+    PERF_CURSOR_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_BYTES.store(0, Ordering::Relaxed);
     PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
     PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
@@ -1926,6 +1940,8 @@ fn run() -> i64 {
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
+            let compositor_us = PERF_COMPOSITOR_US.swap(0, Ordering::Relaxed);
+            let cursor_us = PERF_CURSOR_US.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
             let (
                 frame_samples,
@@ -2061,6 +2077,13 @@ fn run() -> i64 {
             line.push_u64(kernel_perf.composition_ns / 1_000);
             line.push(b" scanout_write_us=");
             line.push_u64(kernel_perf.scanout_write_ns / 1_000);
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_COMPOSITOR window_us=");
+            line.push_u64(compositor_us);
+            line.push(b" cursor_us=");
+            line.push_u64(cursor_us);
             report.push_line(line);
             report.flush();
             // The diagnostic write is outside the next measurement interval.
