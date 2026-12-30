@@ -1518,7 +1518,7 @@ fn run() -> i64 {
                     // The QEMU performance harness uses Insert as a no-render
                     // wake so event-driven one-second reports can complete
                     // without changing the scene or counting test input.
-                    let _ = write_all(STDERR, b"SHINU_DESK03_PERF_WAKE\\n");
+                    let _ = write_all(STDERR, b"SHINU_DESK03_PERF_WAKE\n");
                     continue;
                 }
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
