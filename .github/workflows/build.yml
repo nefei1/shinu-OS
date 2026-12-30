@@ -4868,6 +4868,7 @@ jobs:
             baseline_perf_json="build/$(basename "$baseline_log" .log)-desk03-perf-results.json"
             python3 scripts/compare_desk03_perf.py \
               "$baseline_perf_json" "$current_perf_json" build/desk03-perf-comparison.md
+          fi
 
           if [ "$transport" = "modern" ] && [ "$cpus" -eq 2 ]; then
             # The remote-CPU timeout/quarantine scenario is required at both
