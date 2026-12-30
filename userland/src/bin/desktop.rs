@@ -32,6 +32,8 @@ static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
 static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_INPUT_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_REBUILD_US: AtomicU64 = AtomicU64::new(0);
@@ -601,6 +603,13 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     PERF_PLAN_US.fetch_add(plan_elapsed, Ordering::Relaxed);
     let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
+    PERF_DAMAGE_INPUT_REGIONS.fetch_add(
+        damages.iter().flatten().count() as u64,
+        Ordering::Relaxed,
+    );
+    if damage_overflowed {
+        PERF_DAMAGE_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+    }
     let composition_started = performance_counter_micros();
     PERF_DAMAGE_US.fetch_add(
         composition_started.saturating_sub(render_started),
@@ -1950,6 +1959,8 @@ fn run() -> i64 {
             let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_input_regions = PERF_DAMAGE_INPUT_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_overflows = PERF_DAMAGE_OVERFLOWS.swap(0, Ordering::Relaxed);
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
             let plan_us = PERF_PLAN_US.swap(0, Ordering::Relaxed);
             let plan_rebuild_us = PERF_PLAN_REBUILD_US.swap(0, Ordering::Relaxed);
@@ -2023,6 +2034,10 @@ fn run() -> i64 {
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_DAMAGE regions=");
             line.push_u64(damage_regions);
+            line.push(b" input_regions=");
+            line.push_u64(damage_input_regions);
+            line.push(b" overflow_fallbacks=");
+            line.push_u64(damage_overflows);
             line.push(b" pixels=");
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");

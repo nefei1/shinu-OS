@@ -997,6 +997,8 @@ def run_desktop_perf_suite(
             "compose_us": total("compose_us", "compose_ms", 1_000),
             "present_us": total("present_us", "present_ms", 1_000),
             "damage_us": total("damage_us"),
+            "damage_input_regions": total("input_regions"),
+            "damage_overflows": total("overflow_fallbacks"),
             "plan_us": total("plan_us"),
             "plan_rebuild_us": total("plan_rebuild_us"),
             "plan_rebuilds": total("plan_rebuilds"),
@@ -1034,6 +1036,14 @@ def run_desktop_perf_suite(
         aggregate["average_render_us"] = (
             round(aggregate["render_us"] / aggregate["render_calls"], 2)
             if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_input_regions_per_render"] = (
+            round(aggregate["damage_input_regions"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_output_regions_per_frame"] = (
+            round(aggregate["damage_regions"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
         )
         aggregate["average_plan_us"] = (
             round(aggregate["plan_us"] / aggregate["render_calls"], 2)

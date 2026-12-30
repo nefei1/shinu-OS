@@ -146,6 +146,16 @@ def main() -> int:
                 f"{bucket('p95_bucket_us', 'p95_over_1s')} µs."
             )
 
+    damage_rows = []
+    for name in names:
+        aggregate = current_workloads[name]["aggregate"]
+        damage_rows.append(
+            f"| {name} | {aggregate.get('average_input_regions_per_render', 0.0):.2f} | "
+            f"{aggregate.get('damage_overflows', 0)} | "
+            f"{aggregate.get('average_output_regions_per_frame', 0.0):.2f} | "
+            f"{aggregate.get('damage_pixels_per_frame', 0.0):.0f} |"
+        )
+
     plan_rows = []
     for name in names:
         aggregate = current_workloads[name]["aggregate"]
@@ -156,6 +166,14 @@ def main() -> int:
         )
 
     lines.extend([
+        "",
+        "## Current-only damage representation",
+        "",
+        "The pinned baseline predates input-region and overflow instrumentation. An overflow fallback means the bounded region representation requested a conservative full-tile repaint.",
+        "",
+        "| Workload | Input regions/render current | Full-tile fallbacks current | Output regions/frame current | Damage pixels/frame current |",
+        "|---|---:|---:|---:|---:|",
+        *damage_rows,
         "",
         "## Current-only retained-plan cost",
         "",
