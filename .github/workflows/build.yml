@@ -254,7 +254,7 @@ jobs:
             tools/process-abi-tests/src/lib.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs \
             abi/window.rs userland/src/window.rs userland/src/keyboard_layout.rs userland/src/terminal.rs \
-            tools/window-tests/src/lib.rs
+            tools/window-tests/src/lib.rs tools/window-tests/src/damage_strategy_bench.rs
 
       - name: Test SMP topology validation and AP lifecycle transitions
         run: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml
@@ -318,6 +318,9 @@ jobs:
 
       - name: Test bounded userland window manager and compositor
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
+
+      - name: Compare Region, Tile, Scanline, and Hybrid damage strategies
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_region_tile_scanline_and_hybrid_damage_costs -- --ignored --nocapture
 
       - name: Test CI change classification
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py' -v
