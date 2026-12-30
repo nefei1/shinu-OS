@@ -1045,6 +1045,10 @@ def run_desktop_perf_suite(
             round(aggregate["damage_regions"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
         )
+        aggregate["average_damage_pixels_per_frame"] = (
+            round(aggregate["damage_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
         aggregate["average_plan_us"] = (
             round(aggregate["plan_us"] / aggregate["render_calls"], 2)
             if aggregate["render_calls"] else 0.0

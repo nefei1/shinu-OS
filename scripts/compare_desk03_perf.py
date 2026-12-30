@@ -153,7 +153,7 @@ def main() -> int:
             f"| {name} | {aggregate.get('average_input_regions_per_render', 0.0):.2f} | "
             f"{aggregate.get('damage_overflows', 0)} | "
             f"{aggregate.get('average_output_regions_per_frame', 0.0):.2f} | "
-            f"{aggregate.get('damage_pixels_per_frame', 0.0):.0f} |"
+            f"{aggregate.get('average_damage_pixels_per_frame', 0.0):.0f} |"
         )
 
     plan_rows = []
