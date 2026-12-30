@@ -4693,6 +4693,16 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" "$vars_file"
           rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
+          if [ "$variant" = "modern-4cpu" ]; then
+            # The current guest's boot-time VFS self-test mutates the FAT32
+            # fixture (including deleting its alias-collision entries). Keep
+            # an untouched copy before boot so the pinned baseline sees the
+            # exact same pristine workload image.
+            baseline_dir="build/desk03-baseline"
+            mkdir -p "$baseline_dir"
+            baseline_disk="$baseline_dir/virtio-userland-modern-disk.img"
+            cp "$disk_image" "$baseline_disk"
+          fi
           video_args=()
           test_args=()
           if [ "$variant" = "no-framebuffer" ]; then
@@ -4786,10 +4796,8 @@ jobs:
           trap - EXIT
 
           if [ "$variant" = "modern-4cpu" ]; then
-            baseline_dir="build/desk03-baseline"
             baseline_source="$RUNNER_TEMP/shinu-os-baseline"
             baseline_commit="fd035be80833c9fb5a6fe33d23bfeb889574e435"
-            mkdir -p "$baseline_dir"
 
             # Rebuild the pinned guest from source: the old workflow artifact
             # has expired, and reusing current binaries would invalidate the
@@ -4804,8 +4812,7 @@ jobs:
 
             baseline_iso="$baseline_dir/shinu-virtio-blk-test.iso"
             cp "$baseline_source/build/shinu-virtio-blk-test.iso" "$baseline_iso"
-            baseline_disk="$baseline_dir/virtio-userland-modern-disk.img"
-            cp build/virtio-userland-modern-disk.img "$baseline_disk"
+            test -s "$baseline_disk"
 
             # Keep the deterministic current fixture layout, but replace every
             # executable with its baseline-build counterpart so the guest
