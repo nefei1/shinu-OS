@@ -126,6 +126,37 @@ fn subtract_occluded_rect(
         )
 }
 
+/// Invalidates only the portion of a closed window that was visible
+/// above all remaining higher-z opaque windows. A bounded overflow falls back
+/// to the complete old window bounds, preserving conservative repaint safety.
+fn uncovered_close_fragments(
+    region: WindowRect,
+    occluders: &[WindowRect],
+    output: &mut [WindowRect; MAX_VISIBLE_DAMAGE_FRAGMENTS],
+) -> Option<usize> {
+    let mut fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+    fragments[0] = region;
+    let mut count = 1;
+
+    let mut scratch = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+    for &occluder in occluders {
+        let mut scratch_count = 0;
+        for fragment in fragments[..count].iter().copied() {
+            if !subtract_occluded_rect(fragment, occluder, &mut scratch, &mut scratch_count) {
+                return None;
+            }
+        }
+        core::mem::swap(&mut fragments, &mut scratch);
+        count = scratch_count;
+        if count == 0 {
+            break;
+        }
+    }
+
+    output[..count].copy_from_slice(&fragments[..count]);
+    Some(count)
+}
+
 fn shares_full_edge(left: WindowRect, right: WindowRect) -> bool {
     let left_right = left.x as i64 + left.width as i64;
     let right_right = right.x as i64 + right.width as i64;
@@ -504,6 +535,40 @@ impl WindowManager {
         self.damage_overflowed = false;
     }
 
+    fn invalidate_uncovered_window(&mut self, rect: WindowRect, removed_z_order: u64) {
+        let Some(outer) = rect.outer_rect() else {
+            return;
+        };
+
+        let mut occluders = [WindowRect::default(); window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut occluder_count = 0;
+        for slot in &self.slots {
+            if !slot.active || !slot.visible || slot.z_order <= removed_z_order {
+                continue;
+            }
+            let Some(occluder) = slot.rect.outer_rect() else {
+                // Invalid live geometry must never cause under-invalidation.
+                self.invalidate(outer);
+                return;
+            };
+            occluders[occluder_count] = occluder;
+            occluder_count += 1;
+        }
+
+        let mut fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+        let Some(fragment_count) = uncovered_close_fragments(
+            outer,
+            &occluders[..occluder_count],
+            &mut fragments,
+        ) else {
+            self.invalidate(outer);
+            return;
+        };
+        for fragment in fragments.into_iter().take(fragment_count) {
+            self.invalidate(fragment);
+        }
+    }
+
     fn invalidate_title(&mut self, rect: WindowRect) {
         self.invalidate(WindowRect {
             height: rect.height.min(window_abi::WINDOW_TITLEBAR_HEIGHT),
@@ -727,12 +792,16 @@ impl WindowManager {
     pub fn close(&mut self, id: WindowId) -> Result<(), i64> {
         let slot = self.slot(id)?;
         let old_rect = slot.rect;
+        let old_z_order = slot.z_order;
+        let was_visible = slot.visible;
         let bytes = slot.pixels.len().checked_mul(4).ok_or(-75i64)?;
         let remaining_bytes = self.committed_bytes.checked_sub(bytes).ok_or(-5i64)?;
         let was_focused = self.focused == Some(id);
         self.slots[id.slot()].clear();
         self.render_plan_dirty.set(true);
-        self.invalidate_window(old_rect);
+        if was_visible {
+            self.invalidate_uncovered_window(old_rect, old_z_order);
+        }
         self.committed_bytes = remaining_bytes;
         if was_focused {
             self.focused = None;
@@ -1574,6 +1643,46 @@ mod tests {
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
         assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
+    }
+
+    #[test]
+    fn closing_window_damages_only_pixels_exposed_below_higher_windows() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 150, 110), b"Lower").unwrap();
+        manager.create(rect(30, 30, 100, 80), b"Upper").unwrap();
+        manager.clear_damage();
+
+        manager.close(lower).unwrap();
+
+        let mut regions: alloc::vec::Vec<_> = manager
+            .pending_damage_regions()
+            .into_iter()
+            .flatten()
+            .collect();
+        regions.sort_unstable_by_key(|region| (region.y, region.x));
+        assert_eq!(
+            regions,
+            alloc::vec![
+                rect(10, 10, 150, 20),
+                rect(10, 30, 20, 102),
+                rect(130, 30, 30, 102),
+                rect(10, 132, 150, 10),
+            ]
+        );
+        assert_eq!(manager.pending_damage(), Some(rect(10, 10, 150, 132)));
+    }
+
+    #[test]
+    fn closing_fully_occluded_window_does_not_invalidate_output() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(20, 20, 100, 80), b"Lower").unwrap();
+        manager.create(rect(0, 0, 200, 160), b"Upper").unwrap();
+        manager.clear_damage();
+
+        manager.close(lower).unwrap();
+
+        assert_eq!(manager.pending_damage(), None);
+        assert!(manager.pending_damage_regions().iter().all(Option::is_none));
     }
 
     #[test]
