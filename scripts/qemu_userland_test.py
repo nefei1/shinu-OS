@@ -354,20 +354,28 @@ def wait_for_perf_report(
         return time.monotonic()
 
     deadline = time.monotonic() + min(timeout, 30.0)
+    wake_marker = "SHINU_DESK03_PERF_WAKE"
     while perf_count() < expected_count:
-        wake_marker = "SHINU_DESK03_PERF_WAKE"
-        wake_count = 0
         try:
             wake_count = log_path.read_text(errors="replace").count(wake_marker)
         except FileNotFoundError:
-            pass
+            wake_count = 0
         wake_event_loop(stream)
-        wait_for_occurrences(
-            log_path, wake_marker, wake_count + 1, min(timeout, 2.0)
-        )
         poll_deadline = min(deadline, time.monotonic() + 0.25)
-        while perf_count() < expected_count and time.monotonic() < poll_deadline:
-            time.sleep(0.05)
+        while time.monotonic() < poll_deadline:
+            try:
+                current_log = log_path.read_text(errors="replace")
+            except FileNotFoundError:
+                current_log = ""
+            if current_log.count("SHINU_PERF ") >= expected_count:
+                return time.monotonic()
+            if current_log.count(wake_marker) > wake_count:
+                # The guest consumed this no-render wake. Give the same event
+                # loop turn time to emit its due report before retrying.
+                while perf_count() < expected_count and time.monotonic() < poll_deadline:
+                    time.sleep(0.02)
+                break
+            time.sleep(0.02)
         if perf_count() >= expected_count:
             return time.monotonic()
         if time.monotonic() >= deadline:
