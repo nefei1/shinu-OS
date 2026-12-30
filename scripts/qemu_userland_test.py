@@ -1226,6 +1226,11 @@ def run_desktop_perf_suite(
             demo_left + 170, demo_top + title_height + 178, 60, 20,
             min(timeout, 5.0),
         )
+    else:
+        press_key(stream, "a")
+        wait_for_occurrences(
+            log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
+        )
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
     drag(
         resize_start_x, resize_start_y, resize_end_x, resize_end_y,
@@ -1234,11 +1239,6 @@ def run_desktop_perf_suite(
     wait_for_occurrences(
         log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
     )
-    if not allow_visual_mismatch:
-        press_key(stream, "a")
-        wait_for_occurrences(
-            log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
-        )
     record_workload("05-resize-changing-content", before)
 
     resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
