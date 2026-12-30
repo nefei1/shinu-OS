@@ -1378,7 +1378,10 @@ mod tests {
         let pixels = alloc::vec![0x0012_3456; 100 * 80];
         manager.present(lower, 1, &pixels).unwrap();
         assert!(!manager.prepare_render_plan());
-        assert_eq!(manager.render_plan.borrow().elements[0].visible_fragments, lower_fragments);
+        assert_eq!(
+            manager.render_plan.borrow().elements[0].visible_fragments,
+            lower_fragments
+        );
 
         manager.move_to(upper, 150, 30).unwrap();
         assert!(manager.prepare_render_plan());
