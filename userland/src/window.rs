@@ -922,8 +922,8 @@ impl WindowManager {
         output: &mut Canvas,
         origin_x: i32,
         origin_y: i32,
-        damages: &[WindowRect],
-    ) -> usize {
+        damages: &[Option<WindowRect>; 16],
+    ) -> [Option<WindowRect>; 16] {
         let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
         let mut count = 0;
         for (index, slot) in self.slots.iter().enumerate() {
@@ -933,11 +933,15 @@ impl WindowManager {
             }
         }
         ordered[..count].sort_unstable();
-        damages.iter().filter(|damage| {
-            self.composite_region_damage_ordered(
-                output, origin_x, origin_y, **damage, &ordered[..count]
-            ).is_some()
-        }).count()
+        let mut clipped = [None; 16];
+        for (index, damage) in damages.iter().enumerate() {
+            if let Some(damage) = damage {
+                clipped[index] = self.composite_region_damage_ordered(
+                    output, origin_x, origin_y, *damage, &ordered[..count]
+                );
+            }
+        }
+        clipped
     }
 
         let tile = WindowRect {
