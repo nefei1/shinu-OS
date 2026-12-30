@@ -1211,6 +1211,21 @@ def run_desktop_perf_suite(
     resize_dx = resize_start_x - resize_end_x
     resize_dy = resize_start_y - resize_end_y
     before = perf_count()
+    demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
+    demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
+    if allow_visual_mismatch:
+        # The old demo draws its input counter near the bottom of its original
+        # 200-pixel client surface. Send the key before shrinking that surface,
+        # then verify the counter pixels changed before the resize begins.
+        demo_key_before = log_path.with_name(f"{artifact_prefix}-demo-key-before.ppm")
+        demo_key_after = log_path.with_name(f"{artifact_prefix}-demo-key-after.ppm")
+        capture_screen(stream, demo_key_before)
+        press_key(stream, "a")
+        wait_for_screen_region_change(
+            stream, demo_key_after, demo_key_before,
+            demo_left + 170, demo_top + title_height + 178, 60, 20,
+            min(timeout, 5.0),
+        )
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
     drag(
         resize_start_x, resize_start_y, resize_end_x, resize_end_y,
@@ -1219,20 +1234,8 @@ def run_desktop_perf_suite(
     wait_for_occurrences(
         log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
     )
-    demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
-    demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
-    if allow_visual_mismatch:
-        demo_key_before = log_path.with_name(f"{artifact_prefix}-demo-key-before.ppm")
-        demo_key_after = log_path.with_name(f"{artifact_prefix}-demo-key-after.ppm")
-        capture_screen(stream, demo_key_before)
-    press_key(stream, "a")
-    if allow_visual_mismatch:
-        wait_for_screen_region_change(
-            stream, demo_key_after, demo_key_before,
-            demo_left + 12, demo_top + title_height + 12, 100, 40,
-            min(timeout, 5.0),
-        )
-    else:
+    if not allow_visual_mismatch:
+        press_key(stream, "a")
         wait_for_occurrences(
             log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
         )
