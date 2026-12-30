@@ -215,18 +215,24 @@ struct RenderElement {
     slot_index: usize,
     z_order: u64,
     rect: WindowRect,
+    visible_fragments: [WindowRect; MAX_VISIBLE_DAMAGE_FRAGMENTS],
+    visible_count: usize,
 }
 
 impl RenderElement {
+    const EMPTY_RECT: WindowRect = WindowRect {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+
     const EMPTY: Self = Self {
         slot_index: 0,
         z_order: 0,
-        rect: WindowRect {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        },
+        rect: Self::EMPTY_RECT,
+        visible_fragments: [Self::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS],
+        visible_count: 0,
     };
 }
 
@@ -328,9 +334,9 @@ impl WindowManager {
         }
     }
 
-    /// Rebuilds the retained draw-element snapshot only after scene mutations.
-    /// Returns true when a new plan was built; pixel-buffer damage does not
-    /// invalidate geometry or stacking state.
+    /// Rebuilds the retained draw-element snapshot and opaque visibility
+    /// fragments only after scene mutations. Pixel-buffer damage does not
+    /// invalidate geometry, stacking, or occlusion state.
     pub fn prepare_render_plan(&self) -> bool {
         if !self.render_plan_dirty.get() {
             return false;
@@ -342,12 +348,59 @@ impl WindowManager {
                     slot_index: index,
                     z_order: slot.z_order,
                     rect: slot.rect,
+                    visible_fragments: [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS],
+                    visible_count: 0,
                 };
                 plan.count += 1;
             }
         }
         plan.elements[..plan.count]
             .sort_unstable_by_key(|element| (element.z_order, element.slot_index));
+
+        // Window geometry and z-order are stable until the next scene
+        // mutation. Resolve opaque occlusion once here rather than repeating
+        // rectangle subtraction for every damage region on every frame.
+        for index in 0..plan.count {
+            let Some(bounds) = plan.elements[index].rect.outer_rect() else {
+                continue;
+            };
+            let mut fragments = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
+            fragments[0] = bounds;
+            let mut fragment_count = 1usize;
+            let mut overflowed = false;
+
+            for above in &plan.elements[index + 1..plan.count] {
+                let Some(occluder) = above.rect.outer_rect() else {
+                    continue;
+                };
+                let mut next = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
+                let mut next_count = 0usize;
+                for fragment in fragments[..fragment_count].iter().copied() {
+                    if !subtract_occluded_rect(fragment, occluder, &mut next, &mut next_count) {
+                        overflowed = true;
+                        break;
+                    }
+                }
+                if overflowed {
+                    break;
+                }
+                fragments = next;
+                fragment_count = next_count;
+                if fragment_count == 0 {
+                    break;
+                }
+            }
+
+            if overflowed {
+                // Preserve correctness if fragmentation exceeds the fixed
+                // budget. Higher-z elements are still drawn afterwards.
+                fragments[0] = bounds;
+                fragment_count = 1;
+            }
+            plan.elements[index].visible_fragments = fragments;
+            plan.elements[index].visible_count = fragment_count;
+        }
+
         self.render_plan.set(plan);
         self.render_plan_dirty.set(false);
         true
@@ -1139,52 +1192,19 @@ impl WindowManager {
                 continue;
             };
 
-            // Windows are opaque. Subtract every higher-z window before
-            // copying client pixels, so lower buffers are not copied beneath
-            // content that will immediately cover them.
-            let mut visible_fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
-            visible_fragments[0] = window_damage;
-            let mut visible_count = 1usize;
-            let mut fragment_overflowed = false;
-            for above_element in &ordered[order_index + 1..] {
-                let Some(above_rect) = above_element.rect.outer_rect() else {
-                    continue;
-                };
-                let mut next_fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
-                let mut next_count = 0usize;
-                for fragment in visible_fragments[..visible_count].iter().copied() {
-                    if !subtract_occluded_rect(
-                        fragment,
-                        above_rect,
-                        &mut next_fragments,
-                        &mut next_count,
-                    ) {
-                        fragment_overflowed = true;
-                        break;
-                    }
-                }
-                if fragment_overflowed {
-                    break;
-                }
-                visible_fragments = next_fragments;
-                visible_count = next_count;
-                if visible_count == 0 {
-                    break;
-                }
-            }
-            if fragment_overflowed {
-                // Correctness-first fallback: higher windows are composed
-                // afterwards and overwrite this complete lower intersection.
-                visible_fragments[0] = window_damage;
-                visible_count = 1;
-            }
-            if visible_count == 0 {
+            // Opaque visibility was resolved when the retained scene plan
+            // was built. Intersect its fragments with this frame's damage;
+            // no per-frame window-by-window occlusion subtraction is needed.
+            if element.visible_count == 0 {
                 continue;
             }
 
             if let Some(client_rect) = slot.rect.client_rect() {
                 if let Some(client_damage) = intersect_rect(client_rect, window_damage) {
-                    for fragment in visible_fragments[..visible_count].iter().copied() {
+                    for fragment in element.visible_fragments[..element.visible_count]
+                        .iter()
+                        .copied()
+                    {
                         let Some(copy_damage) = intersect_rect(client_damage, fragment) else {
                             continue;
                         };
