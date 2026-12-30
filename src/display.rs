@@ -91,9 +91,20 @@ pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> b
         && request.size as usize == core::mem::size_of::<SurfacePresentRequest>()
 }
 
-fn normalize_xrgb_pixels(pixels: &mut [u32]) {
-    for pixel in pixels {
-        *pixel &= 0x00FF_FFFF;
+/// Copies untrusted XRGB8888 bytes into kernel-owned pixels while clearing
+/// the unused high byte in the same pass.
+///
+/// # Safety
+/// `source` must reference at least `destination.len() * 4` readable bytes
+/// for the duration of the copy. The source and destination ranges must not
+/// overlap. The source may be unaligned; destination is an aligned `u32` slice.
+unsafe fn copy_normalized_xrgb_pixels(source: *const u8, destination: &mut [u32]) {
+    for (index, pixel) in destination.iter_mut().enumerate() {
+        let offset = index * core::mem::size_of::<u32>();
+        // SAFETY: the caller validates the complete user range before entering
+        // this helper; read_unaligned supports arbitrary user-buffer alignment.
+        let source_pixel = unsafe { ptr::read_unaligned(source.add(offset).cast::<u32>()) };
+        *pixel = source_pixel & 0x00FF_FFFF;
     }
 }
 
@@ -934,18 +945,16 @@ pub(crate) fn present(
                     let bytes = dh
                         .checked_mul(row_stride)
                         .ok_or(DisplayError::InvalidArgument)?;
-                    unsafe {
-                        ptr::copy_nonoverlapping(
-                            (request.buffer_ptr as *const u8).add(offset),
-                            (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
-                            bytes,
-                        );
-                    }
                     let pixel_start = offset / core::mem::size_of::<u32>();
                     let pixel_count = bytes / core::mem::size_of::<u32>();
-                    normalize_xrgb_pixels(
-                        &mut entry.pixels[pixel_start..pixel_start + pixel_count],
-                    );
+                    // SAFETY: the full-width row range was validated above;
+                    // source and destination are disjoint user/kernel ranges.
+                    unsafe {
+                        copy_normalized_xrgb_pixels(
+                            (request.buffer_ptr as *const u8).add(offset),
+                            &mut entry.pixels[pixel_start..pixel_start + pixel_count],
+                        );
+                    }
                 } else {
                     for row in dy..dy + dh {
                         let offset = row
@@ -954,15 +963,16 @@ pub(crate) fn present(
                             .and_then(|n| n.checked_mul(4))
                             .ok_or(DisplayError::InvalidArgument)?;
                         let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                        let pixel_start = offset / core::mem::size_of::<u32>();
+                        // SAFETY: every strided row was validated above; this
+                        // row's byte range is readable and disjoint from the
+                        // kernel-owned destination slice.
                         unsafe {
-                            ptr::copy_nonoverlapping(
+                            copy_normalized_xrgb_pixels(
                                 (request.buffer_ptr as *const u8).add(offset),
-                                (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
-                                bytes,
+                                &mut entry.pixels[pixel_start..pixel_start + dw],
                             );
                         }
-                        let pixel_start = offset / core::mem::size_of::<u32>();
-                        normalize_xrgb_pixels(&mut entry.pixels[pixel_start..pixel_start + dw]);
                     }
                 }
             }
@@ -1358,10 +1368,17 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_unused_xrgb_channel_when_accepting_surface_pixels() {
-        let mut pixels = [0xAB12_3456, 0xCD65_4321, 0xEF00_FF80];
-        normalize_xrgb_pixels(&mut pixels);
-        assert_eq!(pixels, [0x0012_3456, 0x0065_4321, 0x0000_FF80]);
+    fn copies_and_normalizes_unaligned_xrgb_pixels_in_one_pass() {
+        let source = [
+            0x00, 0x56, 0x34, 0x12, 0xAB, 0x21, 0x43, 0x65, 0xCD,
+        ];
+        let mut pixels = [0u32; 2];
+        // SAFETY: source[1..9] contains exactly two readable, intentionally
+        // unaligned XRGB8888 pixels and pixels is a separate destination.
+        unsafe {
+            copy_normalized_xrgb_pixels(source.as_ptr().add(1), &mut pixels);
+        }
+        assert_eq!(pixels, [0x0012_3456, 0x0065_4321]);
     }
 
     #[test]
