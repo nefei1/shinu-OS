@@ -385,7 +385,7 @@ def wait_for_perf_report(
     stream,
     timeout: float,
     allow_missing_wake_ack: bool = False,
-    legacy_release_key: str | None = None,
+    legacy_wake_key: str | None = None,
 ) -> float:
     def perf_count() -> int:
         try:
@@ -394,30 +394,31 @@ def wait_for_perf_report(
             return 0
 
     if perf_count() >= expected_count:
-        if legacy_release_key is not None:
-            send_key_event(stream, legacy_release_key, False)
+        if legacy_wake_key is not None:
+            send_key_event(stream, legacy_wake_key, False)
         return time.monotonic()
 
     wait_for_perf_interval(last_report_host_time)
     if perf_count() >= expected_count:
-        if legacy_release_key is not None:
-            send_key_event(stream, legacy_release_key, False)
+        if legacy_wake_key is not None:
+            send_key_event(stream, legacy_wake_key, False)
         return time.monotonic()
 
-    if legacy_release_key is not None:
-        # The old guest has no no-render wake hook. Arm this key before the
-        # measured interval and release it only after the report deadline;
-        # key-up is ignored by both desktop clients and merely wakes wait_any.
-        send_key_event(stream, legacy_release_key, False)
+    if legacy_wake_key is not None:
+        # The pinned guest does not expose the newer Insert wake hook. Repeat
+        # the armed key-down to notify wait_any, then release it after the
+        # report arrives so the next workload starts with a clean key state.
+        send_key_event(stream, legacy_wake_key, True)
         deadline = time.monotonic() + min(timeout, 30.0)
         while perf_count() < expected_count:
             if time.monotonic() >= deadline:
                 last = log_path.read_text(errors="replace") if log_path.exists() else ""
                 raise RuntimeError(
-                    f"{context}: legacy key-up wake did not produce the expected "
+                    f"{context}: legacy key-down wake did not produce the expected "
                     f"SHINU_PERF report; last output:\n{last[-1000:]}"
                 )
             time.sleep(0.02)
+        send_key_event(stream, legacy_wake_key, False)
         return time.monotonic()
 
     deadline = time.monotonic() + min(timeout, 30.0)
@@ -662,7 +663,7 @@ def run_desktop_perf_suite(
         last_report_host_time = wait_for_perf_report(
             log_path, expected_count, context, last_report_host_time, stream, timeout,
             allow_missing_wake_ack=baseline_compat,
-            legacy_release_key="scroll_lock" if release_legacy_wake else None,
+            legacy_wake_key="scroll_lock" if release_legacy_wake else None,
         )
 
     legacy_wake_armed = False
