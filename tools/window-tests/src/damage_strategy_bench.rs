@@ -143,12 +143,8 @@ struct TileDamage<
     bits: [u64; TILE_WORDS],
 }
 
-impl<
-        const TILE: usize,
-        const TILE_COLUMNS: usize,
-        const TILE_ROWS: usize,
-        const TILE_WORDS: usize,
-    > TileDamage<TILE, TILE_COLUMNS, TILE_ROWS, TILE_WORDS>
+impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const TILE_WORDS: usize>
+    TileDamage<TILE, TILE_COLUMNS, TILE_ROWS, TILE_WORDS>
 {
     fn new() -> Self {
         Self {
