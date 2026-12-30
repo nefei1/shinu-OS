@@ -944,6 +944,14 @@ impl WindowManager {
         clipped
     }
 
+    fn composite_region_damage_ordered(
+        &self,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        damage: WindowRect,
+        ordered: &[(u64, usize)],
+    ) -> Option<WindowRect> {
         let tile = WindowRect {
             x: origin_x,
             y: origin_y,
@@ -967,7 +975,7 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        for &(_, index) in &ordered[..ordered_count] {
+        for &(_, index) in ordered {
             let slot = &self.slots[index];
             if occlusion_floor.is_some_and(|floor| slot.z_order < floor) {
                 continue;
