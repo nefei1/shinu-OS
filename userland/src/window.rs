@@ -542,17 +542,22 @@ impl WindowManager {
 
         let mut occluders = [WindowRect::default(); window_abi::MAX_WINDOWS_PER_SESSION];
         let mut occluder_count = 0;
+        let mut invalid_occluder = false;
         for slot in &self.slots {
             if !slot.active || !slot.visible || slot.z_order <= removed_z_order {
                 continue;
             }
             let Some(occluder) = slot.rect.outer_rect() else {
                 // Invalid live geometry must never cause under-invalidation.
-                self.invalidate(outer);
-                return;
+                invalid_occluder = true;
+                break;
             };
             occluders[occluder_count] = occluder;
             occluder_count += 1;
+        }
+        if invalid_occluder {
+            self.invalidate(outer);
+            return;
         }
 
         let mut fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
