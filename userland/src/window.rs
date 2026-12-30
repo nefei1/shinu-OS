@@ -1632,12 +1632,10 @@ mod tests {
         reference.clear_damage();
         batched.clear_damage();
 
-        let damages = [
-            Some(rect(4, 8, 35, 40)),
-            Some(rect(110, 75, 50, 45)),
-            Some(rect(250, 180, 30, 25)),
-            None,
-        ];
+        let mut damages = [None; 16];
+        damages[0] = Some(rect(4, 8, 35, 40));
+        damages[1] = Some(rect(110, 75, 50, 45));
+        damages[2] = Some(rect(250, 180, 30, 25));
         for damage in damages.into_iter().flatten() {
             manager.composite_region_damage(&mut reference, 0, 0, damage);
         }
