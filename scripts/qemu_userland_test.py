@@ -355,7 +355,16 @@ def wait_for_perf_report(
 
     deadline = time.monotonic() + min(timeout, 30.0)
     while perf_count() < expected_count:
+        wake_marker = "SHINU_DESK03_PERF_WAKE"
+        wake_count = 0
+        try:
+            wake_count = log_path.read_text(errors="replace").count(wake_marker)
+        except FileNotFoundError:
+            pass
         wake_event_loop(stream)
+        wait_for_occurrences(
+            log_path, wake_marker, wake_count + 1, min(timeout, 2.0)
+        )
         poll_deadline = min(deadline, time.monotonic() + 0.25)
         while perf_count() < expected_count and time.monotonic() < poll_deadline:
             time.sleep(0.05)
