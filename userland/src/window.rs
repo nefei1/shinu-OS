@@ -920,13 +920,14 @@ impl WindowManager {
         }
         ordered[..ordered_count].sort_unstable();
 
-        let occlusion_floor = ordered[..ordered_count]
-            .iter()
-            .rev()
-            .find_map(|&(z_order, index)| {
-                let bounds = self.slots[index].rect.outer_rect()?;
-                contains_rect(bounds, clipped).then_some(z_order)
-            });
+        let occlusion_floor =
+            ordered[..ordered_count]
+                .iter()
+                .rev()
+                .find_map(|&(z_order, index)| {
+                    let bounds = self.slots[index].rect.outer_rect()?;
+                    contains_rect(bounds, clipped).then_some(z_order)
+                });
 
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
