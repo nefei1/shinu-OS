@@ -1368,9 +1368,7 @@ mod tests {
 
     #[test]
     fn copies_and_normalizes_unaligned_xrgb_pixels_in_one_pass() {
-        let source = [
-            0x00, 0x56, 0x34, 0x12, 0xAB, 0x21, 0x43, 0x65, 0xCD,
-        ];
+        let source = [0x00, 0x56, 0x34, 0x12, 0xAB, 0x21, 0x43, 0x65, 0xCD];
         let mut pixels = [0u32; 2];
         // SAFETY: source[1..9] contains exactly two readable, intentionally
         // unaligned XRGB8888 pixels and pixels is a separate destination.
