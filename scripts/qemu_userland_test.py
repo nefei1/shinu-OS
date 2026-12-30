@@ -1203,8 +1203,11 @@ def run_desktop_perf_suite(
     # window geometry as the movement and close checks.
     before_expand = perf_count()
     before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
+    # The resize endpoint is the new window's exclusive right/bottom
+    # edge. Start the reverse drag eight pixels inside the resize handle;
+    # clicking the edge itself falls through hit-testing to the window below.
     drag(
-        resize_end_x, resize_end_y, resize_start_x, resize_start_y,
+        resize_end_x - 8, resize_end_y - 8, resize_start_x, resize_start_y,
         expect_window_move=False,
     )
     wait_for_occurrences(
