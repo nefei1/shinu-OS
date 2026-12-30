@@ -146,7 +146,24 @@ def main() -> int:
                 f"{bucket('p95_bucket_us', 'p95_over_1s')} µs."
             )
 
+    plan_rows = []
+    for name in names:
+        aggregate = current_workloads[name]["aggregate"]
+        plan_rows.append(
+            f"| {name} | {aggregate.get('average_plan_us', 0.0):.2f} | "
+            f"{aggregate.get('plan_rebuilds', 0)} | "
+            f"{aggregate.get('average_plan_rebuild_us', 0.0):.2f} |"
+        )
+
     lines.extend([
+        "",
+        "## Current-only retained-plan cost",
+        "",
+        "The pinned baseline predates retained-plan instrumentation. Plan preparation includes the cached-plan check and any scene rebuild; average rebuild time is measured only on intervals where the plan was rebuilt.",
+        "",
+        "| Workload | Plan preparation µs/render current | Plan rebuilds current | Average rebuild µs current |",
+        "|---|---:|---:|---:|",
+        *plan_rows,
         "",
         "## Current-only latency percentiles",
         "",
