@@ -884,11 +884,12 @@ def run_desktop_perf_suite(
         )
 
     def record_workload(label: str, before_count: int) -> None:
-        nonlocal legacy_wake_armed
-        # A report can arrive while a multi-waypoint workload is still running.
-        # Wait for one more report after host-side actions finish, then include
-        # all active intervals since before_count.
+        nonlocal legacy_wake_armed, last_report_host_time
+        # A report can arrive while a workload is still running. Re-anchor the
+        # host-side interval deadline at workload completion so a legacy key-up
+        # wake is never sent before the guest's next report interval is due.
         workload_end_count = perf_count()
+        last_report_host_time = time.monotonic()
         if baseline_compat:
             if not legacy_wake_armed:
                 raise RuntimeError(f"{label}: legacy performance wake key was not armed")
