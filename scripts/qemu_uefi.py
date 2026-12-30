@@ -101,14 +101,33 @@ def prepare_vars(template: Path, writable: Path) -> None:
     print(f"Initialized writable OVMF variable store: {writable}")
 
 
+MAX_GUEST_CPUS = 16  # Must match src/smp_validation.rs::MAX_CPUS.
+
+
+def available_host_cpus() -> int:
+    """Return CPUs available to this process, respecting host affinity/cgroups."""
+    try:
+        count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        count = os.cpu_count() or 1
+    return max(1, min(count, MAX_GUEST_CPUS))
+
+
+def resolve_cpu_count(cpus: int | str) -> int:
+    if cpus == "auto":
+        return available_host_cpus()
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= MAX_GUEST_CPUS:
+        raise FirmwareError(f"CPU count must be between 1 and {MAX_GUEST_CPUS}, or 'auto'")
+    return cpus
+
+
 def build_command(
     qemu: str, disk: Path, code: Path, vars_image: Path, memory: str,
-    serial: str = "stdio", qmp: Path | None = None, cpus: int = 1,
+    serial: str = "stdio", qmp: Path | None = None, cpus: int | str = "auto",
     iso: Path | None = None, display: str = "none",
     allow_guest_reboot: bool = False,
 ) -> list[str]:
-    if not 1 <= cpus <= 16:
-        raise FirmwareError("CPU count must be between 1 and 16")
+    cpus = resolve_cpu_count(cpus)
     if iso is not None and (iso.is_symlink() or not iso.is_file()):
         raise FirmwareError(f"UEFI boot ISO must be an existing regular file: {iso}")
     command = [
@@ -153,7 +172,7 @@ def main() -> int:
     parser.add_argument("--vars-template", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--memory", default="512M")
-    parser.add_argument("--cpus", type=int, default=1)
+    parser.add_argument("--cpus", default="auto", help="guest vCPUs (1-16), or auto for host-available CPUs")
     parser.add_argument(
         "--display", default="none",
         help="QEMU display backend, or 'default' to select the host default",
