@@ -168,10 +168,6 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
         }
     }
 
-    fn contains(&self, index: usize) -> bool {
-        self.bits[index / 64] & (1u64 << (index % 64)) != 0
-    }
-
     fn push_run(output: &mut Vec<Rect>, tile_y: usize, run_start: usize, run_end: usize) {
         let current = Rect {
             left: (run_start * TILE) as u16,
@@ -518,6 +514,22 @@ fn metrics(output: &[Rect], actual: &[u8]) -> (usize, usize, usize) {
         .map(|rect| (rect.bottom - rect.top) as usize)
         .sum();
     (actual_pixels, output_pixels, rows)
+}
+
+#[test]
+fn tile_damage_output_covers_word_boundaries_and_partial_screen_edges() {
+    let rects = [
+        rect(503, 7, 18, 18),
+        rect(1023, 15, 18, 18),
+        rect(1271, 791, 9, 9),
+        rect(0, 0, 1, 1),
+    ];
+    let actual = coverage(&rects);
+
+    for strategy in [Strategy::Tile8, Strategy::Tile16, Strategy::Tile32] {
+        let output = strategy.plan(&rects);
+        metrics(&output, &actual);
+    }
 }
 
 #[test]
