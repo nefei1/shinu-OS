@@ -1,0 +1,542 @@
+use std::hint::black_box;
+use std::mem::size_of;
+use std::time::Instant;
+
+const WIDTH: usize = 1280;
+const HEIGHT: usize = 800;
+const TILE: usize = 16;
+const TILE_COLUMNS: usize = WIDTH / TILE;
+const TILE_ROWS: usize = HEIGHT / TILE;
+const TILE_COUNT: usize = TILE_COLUMNS * TILE_ROWS;
+const TILE_WORDS: usize = TILE_COUNT.div_ceil(64);
+const REGION_CAPACITY: usize = 16;
+const SCANLINE_SPANS: usize = 16;
+const REPEATS: usize = 24;
+const FRAMES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Rect {
+    left: u16,
+    top: u16,
+    right: u16,
+    bottom: u16,
+}
+
+impl Rect {
+    const EMPTY: Self = Self {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    const FULL: Self = Self {
+        left: 0,
+        top: 0,
+        right: WIDTH as u16,
+        bottom: HEIGHT as u16,
+    };
+
+    fn area(self) -> usize {
+        (self.right - self.left) as usize * (self.bottom - self.top) as usize
+    }
+}
+
+fn rect(left: usize, top: usize, width: usize, height: usize) -> Rect {
+    Rect {
+        left: left.min(WIDTH) as u16,
+        top: top.min(HEIGHT) as u16,
+        right: left.saturating_add(width).min(WIDTH) as u16,
+        bottom: top.saturating_add(height).min(HEIGHT) as u16,
+    }
+}
+
+fn intersects(left: Rect, right: Rect) -> bool {
+    left.left < right.right
+        && right.left < left.right
+        && left.top < right.bottom
+        && right.top < left.bottom
+}
+
+fn shares_full_edge(left: Rect, right: Rect) -> bool {
+    (left.top == right.top
+        && left.bottom == right.bottom
+        && (left.right == right.left || right.right == left.left))
+        || (left.left == right.left
+            && left.right == right.right
+            && (left.bottom == right.top || right.bottom == left.top))
+}
+
+fn union(left: Rect, right: Rect) -> Rect {
+    Rect {
+        left: left.left.min(right.left),
+        top: left.top.min(right.top),
+        right: left.right.max(right.right),
+        bottom: left.bottom.max(right.bottom),
+    }
+}
+
+struct RegionDamage {
+    rects: [Rect; REGION_CAPACITY],
+    count: usize,
+    overflowed: bool,
+}
+
+impl RegionDamage {
+    fn new() -> Self {
+        Self {
+            rects: [Rect::EMPTY; REGION_CAPACITY],
+            count: 0,
+            overflowed: false,
+        }
+    }
+
+    fn add(&mut self, rect: Rect) {
+        if self.overflowed || rect.area() == 0 {
+            return;
+        }
+
+        let mut merged = rect;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < self.count {
+                let existing = self.rects[index];
+                if intersects(existing, merged) || shares_full_edge(existing, merged) {
+                    merged = union(existing, merged);
+                    self.count -= 1;
+                    self.rects[index] = self.rects[self.count];
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        if self.count == REGION_CAPACITY {
+            self.overflowed = true;
+        } else {
+            self.rects[self.count] = merged;
+            self.count += 1;
+        }
+    }
+
+    fn output(&self) -> Vec<Rect> {
+        if self.overflowed {
+            vec![Rect::FULL]
+        } else {
+            self.rects[..self.count].to_vec()
+        }
+    }
+}
+
+struct TileDamage {
+    bits: [u64; TILE_WORDS],
+}
+
+impl TileDamage {
+    fn new() -> Self {
+        Self {
+            bits: [0; TILE_WORDS],
+        }
+    }
+
+    fn mark(&mut self, rect: Rect) {
+        if rect.area() == 0 {
+            return;
+        }
+        let left = rect.left as usize / TILE;
+        let top = rect.top as usize / TILE;
+        let right = (rect.right as usize - 1) / TILE;
+        let bottom = (rect.bottom as usize - 1) / TILE;
+        for y in top..=bottom {
+            for x in left..=right {
+                let index = y * TILE_COLUMNS + x;
+                self.bits[index / 64] |= 1u64 << (index % 64);
+            }
+        }
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        self.bits[index / 64] & (1u64 << (index % 64)) != 0
+    }
+
+    fn output(&self) -> Vec<Rect> {
+        let mut output: Vec<Rect> = Vec::new();
+        for tile_y in 0..TILE_ROWS {
+            let mut tile_x = 0;
+            while tile_x < TILE_COLUMNS {
+                if !self.contains(tile_y * TILE_COLUMNS + tile_x) {
+                    tile_x += 1;
+                    continue;
+                }
+                let run_start = tile_x;
+                while tile_x < TILE_COLUMNS
+                    && self.contains(tile_y * TILE_COLUMNS + tile_x)
+                {
+                    tile_x += 1;
+                }
+                let current = Rect {
+                    left: (run_start * TILE) as u16,
+                    top: (tile_y * TILE) as u16,
+                    right: (tile_x * TILE).min(WIDTH) as u16,
+                    bottom: ((tile_y + 1) * TILE).min(HEIGHT) as u16,
+                };
+                if let Some(previous) = output.iter_mut().rev().find(|previous| {
+                    previous.left == current.left
+                        && previous.right == current.right
+                        && previous.bottom == current.top
+                }) {
+                    previous.bottom = current.bottom;
+                } else {
+                    output.push(current);
+                }
+            }
+        }
+        output
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Span {
+    left: u16,
+    right: u16,
+}
+
+struct RowSpans {
+    spans: [Span; SCANLINE_SPANS],
+    count: usize,
+    full: bool,
+}
+
+impl RowSpans {
+    const EMPTY: Self = Self {
+        spans: [Span { left: 0, right: 0 }; SCANLINE_SPANS],
+        count: 0,
+        full: false,
+    };
+
+    fn add(&mut self, mut merged: Span) {
+        if self.full || merged.left >= merged.right {
+            return;
+        }
+
+        let mut index = 0;
+        while index < self.count {
+            let existing = self.spans[index];
+            if existing.left <= merged.right && merged.left <= existing.right {
+                merged.left = merged.left.min(existing.left);
+                merged.right = merged.right.max(existing.right);
+                self.count -= 1;
+                let mut shift = index;
+                while shift < self.count {
+                    self.spans[shift] = self.spans[shift + 1];
+                    shift += 1;
+                }
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+
+        if self.count == SCANLINE_SPANS {
+            self.spans[0] = Span {
+                left: 0,
+                right: WIDTH as u16,
+            };
+            self.count = 1;
+            self.full = true;
+            return;
+        }
+
+        let mut insert_at = 0;
+        while insert_at < self.count && self.spans[insert_at].left < merged.left {
+            insert_at += 1;
+        }
+        let mut shift = self.count;
+        while shift > insert_at {
+            self.spans[shift] = self.spans[shift - 1];
+            shift -= 1;
+        }
+        self.spans[insert_at] = merged;
+        self.count += 1;
+    }
+}
+
+struct ScanlineDamage {
+    rows: [RowSpans; HEIGHT],
+}
+
+impl ScanlineDamage {
+    fn new() -> Self {
+        Self {
+            rows: [const { RowSpans::EMPTY }; HEIGHT],
+        }
+    }
+
+    fn mark(&mut self, rect: Rect) {
+        for y in rect.top as usize..rect.bottom as usize {
+            self.rows[y].add(Span {
+                left: rect.left,
+                right: rect.right,
+            });
+        }
+    }
+
+    fn output(&self) -> Vec<Rect> {
+        let mut output: Vec<Rect> = Vec::new();
+        for (y, row) in self.rows.iter().enumerate() {
+            for span in row.spans[..row.count].iter().copied() {
+                if let Some(previous) = output.iter_mut().rev().find(|previous| {
+                    previous.left == span.left
+                        && previous.right == span.right
+                        && previous.bottom as usize == y
+                }) {
+                    previous.bottom = (y + 1) as u16;
+                } else {
+                    output.push(Rect {
+                        left: span.left,
+                        top: y as u16,
+                        right: span.right,
+                        bottom: (y + 1) as u16,
+                    });
+                }
+            }
+        }
+        output
+    }
+}
+
+fn hybrid_output(rects: &[Rect]) -> Vec<Rect> {
+    let mut regions = RegionDamage::new();
+    for rect in rects {
+        regions.add(*rect);
+    }
+    if regions.overflowed {
+        let mut tiles = TileDamage::new();
+        for rect in rects {
+            tiles.mark(*rect);
+        }
+        tiles.output()
+    } else {
+        regions.output()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Strategy {
+    Region,
+    Tile,
+    Scanline,
+    Hybrid,
+}
+
+impl Strategy {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Region => "Region",
+            Self::Tile => "Tile-16",
+            Self::Scanline => "Scanline",
+            Self::Hybrid => "Hybrid",
+        }
+    }
+
+    fn state_bytes(self) -> usize {
+        match self {
+            Self::Region => size_of::<RegionDamage>(),
+            Self::Tile => size_of::<TileDamage>(),
+            Self::Scanline => size_of::<ScanlineDamage>(),
+            Self::Hybrid => size_of::<RegionDamage>().max(size_of::<TileDamage>()),
+        }
+    }
+
+    fn plan(self, rects: &[Rect]) -> Vec<Rect> {
+        match self {
+            Self::Region => {
+                let mut damage = RegionDamage::new();
+                for rect in rects {
+                    damage.add(*rect);
+                }
+                damage.output()
+            }
+            Self::Tile => {
+                let mut damage = TileDamage::new();
+                for rect in rects {
+                    damage.mark(*rect);
+                }
+                damage.output()
+            }
+            Self::Scanline => {
+                let mut damage = ScanlineDamage::new();
+                for rect in rects {
+                    damage.mark(*rect);
+                }
+                damage.output()
+            }
+            Self::Hybrid => hybrid_output(rects),
+        }
+    }
+}
+
+struct Trace {
+    name: &'static str,
+    frames: Vec<Vec<Rect>>,
+}
+
+fn trace(name: &'static str, mut make_frame: impl FnMut(usize) -> Vec<Rect>) -> Trace {
+    Trace {
+        name,
+        frames: (0..FRAMES).map(&mut make_frame).collect(),
+    }
+}
+
+fn traces() -> Vec<Trace> {
+    vec![
+        trace("idle", |_| Vec::new()),
+        trace("terminal-small", |_| vec![rect(120, 720, 16, 14)]),
+        trace("continuous-overlap", |frame| {
+            let x = 300 + frame * 2;
+            vec![rect(x, 220, 400, 230), rect(x + 4, 220, 400, 230)]
+        }),
+        trace("long-distance", |frame| {
+            let x = 20 + frame * 10;
+            vec![rect(x, 220, 400, 230), rect(x + 4, 220, 400, 230)]
+        }),
+        trace("resize-content", |_| {
+            vec![rect(250, 200, 180, 130), rect(250, 200, 210, 150)]
+        }),
+        trace("close-underlay", |_| vec![rect(360, 130, 500, 540)]),
+        trace("cursor-overlap", |frame| {
+            let x = 100 + frame * 2;
+            vec![rect(x, 200, 16, 16), rect(x + 2, 200, 16, 16)]
+        }),
+        trace("concurrent-clients", |frame| {
+            vec![
+                rect(100 + frame * 2, 120, 150, 100),
+                rect(900 - frame * 2, 500, 150, 100),
+            ]
+        }),
+        trace("resize-restore", |_| vec![rect(300, 200, 150, 150)]),
+        trace("fragmented-overflow", |_| {
+            (0..20)
+                .map(|index| {
+                    rect(
+                        50 + (index % 5) * 220,
+                        40 + (index / 5) * 170,
+                        12,
+                        12,
+                    )
+                })
+                .collect()
+        }),
+    ]
+}
+
+fn mark_grid(grid: &mut [u8], rect: Rect) {
+    for y in rect.top as usize..rect.bottom as usize {
+        let row = y * WIDTH;
+        grid[row + rect.left as usize..row + rect.right as usize].fill(1);
+    }
+}
+
+fn coverage(rects: &[Rect]) -> Vec<u8> {
+    let mut grid = vec![0u8; WIDTH * HEIGHT];
+    for rect in rects {
+        mark_grid(&mut grid, *rect);
+    }
+    grid
+}
+
+fn metrics(output: &[Rect], actual: &[u8]) -> (usize, usize, usize) {
+    let output_grid = coverage(output);
+    for (index, (&required, &rendered)) in actual.iter().zip(&output_grid).enumerate() {
+        assert!(
+            required == 0 || rendered != 0,
+            "damage strategy omitted pixel {}",
+            index
+        );
+    }
+    let actual_pixels = actual.iter().filter(|pixel| **pixel != 0).count();
+    let output_pixels = output_grid.iter().filter(|pixel| **pixel != 0).count();
+    let rows = output
+        .iter()
+        .map(|rect| (rect.bottom - rect.top) as usize)
+        .sum();
+    (actual_pixels, output_pixels, rows)
+}
+
+#[test]
+fn report_region_tile_scanline_and_hybrid_damage_costs() {
+    let strategies = [
+        Strategy::Region,
+        Strategy::Tile,
+        Strategy::Scanline,
+        Strategy::Hybrid,
+    ];
+
+    println!(
+        "damage benchmark: {}x{}, tile={}x{}, frames={}, repeats={}",
+        WIDTH, HEIGHT, TILE, TILE, FRAMES, REPEATS
+    );
+    println!(
+        "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10}",
+        "workload", "strategy", "ns/frame", "pixels/frame", "overdraw", "rects", "state"
+    );
+
+    for trace in traces() {
+        let actual: Vec<Vec<u8>> = trace.frames.iter().map(|frame| coverage(frame)).collect();
+        for strategy in strategies {
+            let start = Instant::now();
+            let mut checksum = 0usize;
+            for _ in 0..REPEATS {
+                for frame in &trace.frames {
+                    let output = strategy.plan(frame);
+                    checksum = checksum.wrapping_add(
+                        output
+                            .iter()
+                            .map(|rect| rect.area().wrapping_add(rect.bottom as usize))
+                            .sum::<usize>(),
+                    );
+                    black_box(&output);
+                }
+            }
+            black_box(checksum);
+            let ns_per_frame = start.elapsed().as_nanos()
+                / (REPEATS * trace.frames.len()) as u128;
+
+            let mut actual_pixels = 0usize;
+            let mut output_pixels = 0usize;
+            let mut output_rects = 0usize;
+            let mut rows = 0usize;
+            for (frame, actual_grid) in trace.frames.iter().zip(&actual) {
+                let output = strategy.plan(frame);
+                let (actual_count, output_count, row_count) = metrics(&output, actual_grid);
+                actual_pixels += actual_count;
+                output_pixels += output_count;
+                output_rects += output.len();
+                rows += row_count;
+            }
+            let frame_count = trace.frames.len();
+            let actual_per_frame = actual_pixels / frame_count;
+            let output_per_frame = output_pixels / frame_count;
+            let overdraw = if actual_per_frame == 0 {
+                0.0
+            } else {
+                (output_per_frame.saturating_sub(actual_per_frame) as f64
+                    * 100.0)
+                    / actual_per_frame as f64
+            };
+            println!(
+                "{:<22} {:<9} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10}",
+                trace.name,
+                strategy.name(),
+                ns_per_frame,
+                output_per_frame,
+                overdraw,
+                output_rects as f64 / frame_count as f64,
+                strategy.state_bytes()
+            );
+            black_box(rows);
+        }
+    }
+}
