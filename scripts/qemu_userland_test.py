@@ -291,6 +291,52 @@ def wait_for_screen_pixel(
         time.sleep(min(0.1, remaining))
 
 
+def screen_region_pixels(
+    path: Path, x: int, y: int, width: int, height: int
+) -> bytes:
+    screen_width, screen_height, pixels = ppm_image(path)
+    if (
+        x < 0 or y < 0 or width <= 0 or height <= 0
+        or x + width > screen_width or y + height > screen_height
+    ):
+        raise RuntimeError(
+            f"screen region ({x}, {y}, {width}, {height}) is outside "
+            f"{screen_width}x{screen_height}"
+        )
+    stride = screen_width * 3
+    return b"".join(
+        pixels[(y + row) * stride + x * 3:(y + row) * stride + (x + width) * 3]
+        for row in range(height)
+    )
+
+
+def wait_for_screen_region_change(
+    stream,
+    path: Path,
+    baseline_path: Path,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    timeout: float,
+) -> None:
+    baseline = screen_region_pixels(baseline_path, x, y, width, height)
+    deadline = time.monotonic() + timeout
+    last = baseline
+    while True:
+        capture_screen(stream, path)
+        last = screen_region_pixels(path, x, y, width, height)
+        if last != baseline:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"framebuffer region ({x}, {y}, {width}, {height}) "
+                f"did not change within {timeout:.1f}s"
+            )
+        time.sleep(min(0.05, remaining))
+
+
 def normalize_qmp_key(key: str) -> str:
     # QEMU's QKeyCode enum calls the space bar "spc", not "space".
     return {"space": "spc"}.get(key, key)
@@ -339,6 +385,7 @@ def wait_for_perf_report(
     last_report_host_time: float,
     stream,
     timeout: float,
+    allow_missing_wake_ack: bool = False,
 ) -> float:
     def perf_count() -> int:
         try:
@@ -369,7 +416,10 @@ def wait_for_perf_report(
                 current_log = ""
             if current_log.count("SHINU_PERF ") >= expected_count:
                 return time.monotonic()
-            if current_log.count(wake_marker) > wake_count:
+            if (
+                not allow_missing_wake_ack
+                and current_log.count(wake_marker) > wake_count
+            ):
                 # The guest consumed this no-render wake. Give the same event
                 # loop turn time to emit its due report before retrying.
                 while perf_count() < expected_count and time.monotonic() < poll_deadline:
@@ -553,8 +603,6 @@ def run_desktop_perf_suite(
     timeout: float,
     guest_commit: str | None = None,
     harness_commit: str | None = None,
-    baseline_artifact_run: int | None = None,
-    baseline_artifact_id: int | None = None,
     allow_visual_mismatch: bool = False,
 ) -> None:
     """Run the bounded nine-workload compositor sample on the 4-vCPU guest."""
@@ -589,7 +637,8 @@ def run_desktop_perf_suite(
     def wait_for_next_perf_report(expected_count: int, context: str) -> None:
         nonlocal last_report_host_time
         last_report_host_time = wait_for_perf_report(
-            log_path, expected_count, context, last_report_host_time, stream, timeout
+            log_path, expected_count, context, last_report_host_time, stream, timeout,
+            allow_missing_wake_ack=allow_visual_mismatch,
         )
 
     def move_pointer_to(
@@ -696,9 +745,14 @@ def run_desktop_perf_suite(
         drag_marker = "SHINU_DESK03_WINDOW_DRAG_STARTED"
         drag_marker_count = log_path.read_text(errors="replace").count(drag_marker)
         button("left", True)
-        wait_for_occurrences(
-            log_path, drag_marker, drag_marker_count + 1, min(timeout, 5.0)
-        )
+        if allow_visual_mismatch:
+            # The pinned pre-instrumentation guest has no drag-start marker.
+            # Its first moved-frame pixel is the observable acknowledgement.
+            time.sleep(0.1)
+        else:
+            wait_for_occurrences(
+                log_path, drag_marker, drag_marker_count + 1, min(timeout, 5.0)
+            )
         current_x, current_y = start_x, start_y
         pending_ids: list[int] = []
         drag_move_marker = "SHINU_DESK03_WINDOW_DRAG_MOVED "
@@ -724,13 +778,26 @@ def run_desktop_perf_suite(
                     qmp_wait_for_responses(stream, pending_ids)
                     pending_ids.clear()
                     if expect_window_move:
-                        wait_for_occurrences(
-                            log_path,
-                            drag_move_marker,
-                            drag_move_count + 1,
-                            min(timeout, 5.0),
-                        )
-                        drag_move_count += 1
+                        if allow_visual_mismatch:
+                            first_move_screen = log_path.with_name(
+                                f"{artifact_prefix}-drag-first-{drag_start_index}.ppm"
+                            )
+                            wait_for_screen_pixel(
+                                stream,
+                                first_move_screen,
+                                target_x + 240,
+                                target_y + 4,
+                                (230, 181, 102),
+                                min(timeout, 5.0),
+                            )
+                        else:
+                            wait_for_occurrences(
+                                log_path,
+                                drag_move_marker,
+                                drag_move_count + 1,
+                                min(timeout, 5.0),
+                            )
+                            drag_move_count += 1
                     first_motion_sent = True
                 # Drive at the 60 FPS target; the first event is acknowledged
                 # before continuing so a fast host cannot outrun guest input.
@@ -740,12 +807,25 @@ def run_desktop_perf_suite(
         if first_motion_sent and expect_window_move:
             expected_left = demo_left + current_x - start_x
             expected_top = demo_top + current_y - start_y
-            final_drag_marker = (
-                f"{drag_move_marker}X={expected_left} Y={expected_top}"
-            )
-            wait_for_occurrences(
-                log_path, final_drag_marker, 1, min(timeout, 5.0)
-            )
+            if allow_visual_mismatch:
+                final_move_screen = log_path.with_name(
+                    f"{artifact_prefix}-drag-final-{drag_start_index}.ppm"
+                )
+                wait_for_screen_pixel(
+                    stream,
+                    final_move_screen,
+                    expected_left + 340,
+                    expected_top + 10,
+                    (230, 181, 102),
+                    min(timeout, 5.0),
+                )
+            else:
+                final_drag_marker = (
+                    f"{drag_move_marker}X={expected_left} Y={expected_top}"
+                )
+                wait_for_occurrences(
+                    log_path, final_drag_marker, 1, min(timeout, 5.0)
+                )
         button("left", False)
         time.sleep(0.05)
         print(
@@ -959,7 +1039,16 @@ def run_desktop_perf_suite(
     move_pointer_to(min(760, screen_width - 40), screen_height - 20)
     button("left", True)
     button("left", False)
-    wait_for_occurrences(log_path, "SHINU_DESK03_DEMO_FOCUS_OK", before_focus + 1, timeout)
+    if allow_visual_mismatch:
+        focus_screen = log_path.with_name(f"{artifact_prefix}-demo-raised.ppm")
+        wait_for_screen_pixel(
+            stream, focus_screen, min(700, screen_width - 20), demo_top + 10,
+            (230, 181, 102), min(timeout, 5.0),
+        )
+    else:
+        wait_for_occurrences(
+            log_path, "SHINU_DESK03_DEMO_FOCUS_OK", before_focus + 1, timeout
+        )
 
     # 3. Continuous movement over both the static desktop and overlapping terminal.
     initial_demo_left, initial_demo_top = demo_left, demo_top
@@ -1133,10 +1222,21 @@ def run_desktop_perf_suite(
     )
     demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
     demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
+    if allow_visual_mismatch:
+        demo_key_before = log_path.with_name(f"{artifact_prefix}-demo-key-before.ppm")
+        demo_key_after = log_path.with_name(f"{artifact_prefix}-demo-key-after.ppm")
+        capture_screen(stream, demo_key_before)
     press_key(stream, "a")
-    wait_for_occurrences(
-        log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
-    )
+    if allow_visual_mismatch:
+        wait_for_screen_region_change(
+            stream, demo_key_after, demo_key_before,
+            demo_left + 12, demo_top + title_height + 12, 100, 40,
+            min(timeout, 5.0),
+        )
+    else:
+        wait_for_occurrences(
+            log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
+        )
     record_workload("05-resize-changing-content", before)
 
     resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
@@ -1364,15 +1464,6 @@ def run_desktop_perf_suite(
     result = {
         "commit": guest_commit or harness_commit,
         "harness_commit": harness_commit,
-        "baseline_artifact": (
-            {
-                "run_id": baseline_artifact_run,
-                "artifact_id": baseline_artifact_id,
-                "sha256": "fbe611f599c485b707cf81ea60cf5ce5a2d24e5635620d7039aefba0b9aa97d2",
-            }
-            if baseline_artifact_run is not None and baseline_artifact_id is not None
-            else None
-        ),
         "qemu_version": qemu_version,
         "performance_clock_source": (
             re.search(r"SHINU_PERF_CLOCK_SOURCE=([A-Z0-9_]+)", log_text).group(1)
@@ -1441,8 +1532,6 @@ def main() -> int:
     parser.add_argument("--desktop-perf", action="store_true", help="run the nine-workload desktop compositor performance suite (requires four CPUs)")
     parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
     parser.add_argument("--harness-commit", help="commit SHA of the host-side QEMU test harness")
-    parser.add_argument("--baseline-artifact-run", type=int)
-    parser.add_argument("--baseline-artifact-id", type=int)
     parser.add_argument("--allow-baseline-visual-mismatch", action="store_true")
     args = parser.parse_args()
 
@@ -1591,21 +1680,20 @@ def main() -> int:
             # before measuring an idle interval.
             type_text(stream, "test 'hello world' 42")
             press_key(stream, "ret")
-            wait_for_log(
-                args.log,
-                (
-                    "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
-                    "SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY",
-                ),
-                args.timeout,
+            external_command_markers = (
+                "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
             )
+            if not args.allow_baseline_visual_mismatch:
+                external_command_markers += (
+                    "SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY",
+                )
+            wait_for_log(args.log, external_command_markers, args.timeout)
             if args.desktop_perf:
                 if args.cpus != 4:
                     raise RuntimeError("--desktop-perf requires --cpus 4")
                 run_desktop_perf_suite(
                     stream, args.log, args.timeout, args.guest_commit,
-                    args.harness_commit, args.baseline_artifact_run, args.baseline_artifact_id,
-                    args.allow_baseline_visual_mismatch,
+                    args.harness_commit, args.allow_baseline_visual_mismatch,
                 )
             return 0
 
