@@ -1366,10 +1366,11 @@ mod tests {
         assert_eq!(plan.elements[1].visible_count, 1);
 
         let upper_bounds = manager.rect(upper).unwrap().outer_rect().unwrap();
+        let lower_visible_count = plan.elements[0].visible_count;
         let lower_fragments = plan.elements[0].visible_fragments;
         drop(plan);
         assert!(
-            lower_fragments[..plan.elements[0].visible_count]
+            lower_fragments[..lower_visible_count]
                 .iter()
                 .all(|fragment| intersect_rect(*fragment, upper_bounds).is_none()),
             "cached lower-window fragments must exclude the opaque upper window"
