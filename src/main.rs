@@ -251,7 +251,13 @@ pub(crate) fn serial_write(message: &[u8]) {
         serial_write_byte(byte);
     }
 
-    terminal::write_bytes(message);
+    // The graphical desktop server owns the visible session. Mirroring its
+    // periodic diagnostics into the kernel console would synchronously
+    // recompose and present the console over the desktop on every report.
+    // Keep diagnostics on COM1, but leave scanout exclusively to the server.
+    if !scheduler::current_user_has_display_capability() {
+        terminal::write_bytes(message);
+    }
 }
 
 pub(crate) fn serial_write_u64(mut value: u64) {
