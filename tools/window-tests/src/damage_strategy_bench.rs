@@ -466,6 +466,7 @@ fn metrics(output: &[Rect], actual: &[u8]) -> (usize, usize, usize) {
 }
 
 #[test]
+#[ignore = "explicit benchmark report"]
 fn report_region_tile_scanline_and_hybrid_damage_costs() {
     let strategies = [
         Strategy::Region,
@@ -479,8 +480,8 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
         WIDTH, HEIGHT, TILE, TILE, FRAMES, REPEATS
     );
     println!(
-        "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10}",
-        "workload", "strategy", "ns/frame", "pixels/frame", "overdraw", "rects", "state"
+        "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10}",
+        "workload", "strategy", "ns/frame", "pixels/frame", "overdraw", "rects", "rows", "state"
     );
 
     for trace in traces() {
@@ -527,13 +528,14 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
                     / actual_per_frame as f64
             };
             println!(
-                "{:<22} {:<9} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10}",
+                "{:<22} {:<9} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10.2} {:>10}",
                 trace.name,
                 strategy.name(),
                 ns_per_frame,
                 output_per_frame,
                 overdraw,
                 output_rects as f64 / frame_count as f64,
+                rows as f64 / frame_count as f64,
                 strategy.state_bytes()
             );
             black_box(rows);
