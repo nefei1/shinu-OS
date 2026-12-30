@@ -623,7 +623,7 @@ def run_desktop_perf_suite(
     timeout: float,
     guest_commit: str | None = None,
     harness_commit: str | None = None,
-    allow_visual_mismatch: bool = False,
+    baseline_compat: bool = False,
 ) -> None:
     """Run the bounded nine-workload compositor sample on the 4-vCPU guest."""
     log_text = log_path.read_text(errors="replace")
@@ -660,7 +660,7 @@ def run_desktop_perf_suite(
         nonlocal last_report_host_time
         last_report_host_time = wait_for_perf_report(
             log_path, expected_count, context, last_report_host_time, stream, timeout,
-            allow_missing_wake_ack=allow_visual_mismatch,
+            allow_missing_wake_ack=baseline_compat,
             legacy_release_key="scroll_lock" if release_legacy_wake else None,
         )
 
@@ -668,7 +668,7 @@ def run_desktop_perf_suite(
 
     def begin_workload() -> int:
         nonlocal legacy_wake_armed
-        if allow_visual_mismatch:
+        if baseline_compat:
             if legacy_wake_armed:
                 raise RuntimeError("legacy performance wake key was not released")
             send_key_event(stream, "scroll_lock", True)
@@ -784,7 +784,7 @@ def run_desktop_perf_suite(
         drag_marker = "SHINU_DESK03_WINDOW_DRAG_STARTED"
         drag_marker_count = log_path.read_text(errors="replace").count(drag_marker)
         button("left", True)
-        if allow_visual_mismatch:
+        if baseline_compat:
             # The pinned pre-instrumentation guest has no drag-start marker.
             # Its first moved-frame pixel is the observable acknowledgement.
             time.sleep(0.1)
@@ -817,7 +817,7 @@ def run_desktop_perf_suite(
                     qmp_wait_for_responses(stream, pending_ids)
                     pending_ids.clear()
                     if expect_window_move:
-                        if allow_visual_mismatch:
+                        if baseline_compat:
                             first_move_screen = log_path.with_name(
                                 f"{artifact_prefix}-drag-first-{drag_start_index}.ppm"
                             )
@@ -846,7 +846,7 @@ def run_desktop_perf_suite(
         if first_motion_sent and expect_window_move:
             expected_left = demo_left + current_x - start_x
             expected_top = demo_top + current_y - start_y
-            if allow_visual_mismatch:
+            if baseline_compat:
                 final_move_screen = log_path.with_name(
                     f"{artifact_prefix}-drag-final-{drag_start_index}.ppm"
                 )
@@ -886,7 +886,7 @@ def run_desktop_perf_suite(
 
     def record_workload(label: str, before_count: int) -> None:
         nonlocal legacy_wake_armed
-        if allow_visual_mismatch:
+        if baseline_compat:
             if not legacy_wake_armed:
                 raise RuntimeError(f"{label}: legacy performance wake key was not armed")
             wait_for_next_perf_report(
@@ -907,7 +907,7 @@ def run_desktop_perf_suite(
                 log_path, "SHINU_PERF_LATENCY", complete_report_count,
                 min(timeout, 5.0),
             )
-            if not allow_visual_mismatch:
+            if not baseline_compat:
                 wait_for_occurrences(
                     log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
                     min(timeout, 5.0),
@@ -941,7 +941,7 @@ def run_desktop_perf_suite(
         if not legacy_metrics and clock_resolution_us > 1_000:
             raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
         kernel_perf_available = int(latest.get("available", "0"))
-        if not allow_visual_mismatch and not legacy_metrics and kernel_perf_available != 1:
+        if not baseline_compat and not legacy_metrics and kernel_perf_available != 1:
             raise RuntimeError(f"kernel display-path counters unavailable during {label}: {latest}")
         if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
             raise RuntimeError(f"display presentation failed during {label}: {parsed}")
@@ -963,10 +963,10 @@ def run_desktop_perf_suite(
             "present_bytes": total("present_bytes"),
             "ipc": total("ipc"),
             "input": max(
-                0, total("input") - (2 if allow_visual_mismatch else 0)
+                0, total("input") - (2 if baseline_compat else 0)
             ),
             "synthetic_wake_input_events_excluded": (
-                2 if allow_visual_mismatch else 0
+                2 if baseline_compat else 0
             ),
             "interval_ms": total("interval_ms"),
             "wait_us": total("wait_us", "wait_ms", 1_000),
@@ -1091,7 +1091,7 @@ def run_desktop_perf_suite(
     move_pointer_to(min(760, screen_width - 40), screen_height - 20)
     button("left", True)
     button("left", False)
-    if allow_visual_mismatch:
+    if baseline_compat:
         focus_screen = log_path.with_name(f"{artifact_prefix}-demo-raised.ppm")
         wait_for_screen_pixel(
             stream, focus_screen, min(700, screen_width - 20), demo_top + 10,
@@ -1176,7 +1176,7 @@ def run_desktop_perf_suite(
         "samples": movement_checks,
         "passed": movement_passed,
     })
-    if not movement_passed and not allow_visual_mismatch:
+    if not movement_passed and not baseline_compat:
         raise RuntimeError(
             "window movement did not restore its previous bounds: "
             f"{movement_checks}"
@@ -1245,7 +1245,7 @@ def run_desktop_perf_suite(
         "samples": long_checks,
         "passed": long_passed,
     })
-    if not long_passed and not allow_visual_mismatch:
+    if not long_passed and not baseline_compat:
         raise RuntimeError(
             "long-distance movement did not restore its previous bounds: "
             f"{long_checks}"
@@ -1266,7 +1266,7 @@ def run_desktop_perf_suite(
     before = begin_workload()
     demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
     demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
-    if allow_visual_mismatch:
+    if baseline_compat:
         # The old demo draws its input counter near the bottom of its original
         # 200-pixel client surface. Send the key before shrinking that surface,
         # then verify the counter pixels changed before the resize begins.
@@ -1348,7 +1348,7 @@ def run_desktop_perf_suite(
         "samples": resize_checks,
         "passed": resize_passed,
     })
-    if not resize_passed and not allow_visual_mismatch:
+    if not resize_passed and not baseline_compat:
         raise RuntimeError(
             "resizing did not restore newly exposed regions: "
             f"{resize_checks}"
@@ -1454,7 +1454,7 @@ def run_desktop_perf_suite(
         "passed": bool(close_checks) and all(item["passed"] for item in close_checks),
     }
     visual_checks.append(visual_check)
-    if not visual_check["passed"] and not allow_visual_mismatch:
+    if not visual_check["passed"] and not baseline_compat:
         raise RuntimeError(
             "closing upper client did not restore terminal underlay: "
             f"{close_checks}"
@@ -1501,7 +1501,7 @@ def run_desktop_perf_suite(
         "samples": cursor_checks,
         "passed": cursor_passed,
     })
-    if not cursor_passed and not allow_visual_mismatch:
+    if not cursor_passed and not baseline_compat:
         raise RuntimeError(
             "cursor movement left stale pixels: "
             f"{cursor_checks}"
@@ -1587,7 +1587,11 @@ def main() -> int:
     parser.add_argument("--desktop-perf", action="store_true", help="run the nine-workload desktop compositor performance suite (requires four CPUs)")
     parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
     parser.add_argument("--harness-commit", help="commit SHA of the host-side QEMU test harness")
-    parser.add_argument("--allow-baseline-visual-mismatch", action="store_true")
+    parser.add_argument(
+        "--baseline-compat", "--allow-baseline-visual-mismatch",
+        dest="baseline_compat", action="store_true",
+        help="enable compatibility with the pinned pre-instrumentation baseline guest",
+    )
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -1688,14 +1692,18 @@ def main() -> int:
             wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
             # Preserve the SMP-sensitive storage and remote process-lifecycle
-            # probes that the full interactive sequence used to repeat.
-            status_count = args.log.read_text(errors="replace").count("exit status: 0")
-            prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
-            type_text(stream, "test virtio-io-stress")
-            press_key(stream, "ret")
-            wait_for_log(args.log, ("SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK",), args.timeout)
-            wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
-            wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
+            # probes that the full interactive sequence used to repeat. The
+            # pinned pre-instrumentation baseline predates the current short-
+            # alias/LFN fixture contract, so its storage self-test is not a
+            # valid compositor prerequisite and is skipped only in baseline mode.
+            if not args.baseline_compat:
+                status_count = args.log.read_text(errors="replace").count("exit status: 0")
+                prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
+                type_text(stream, "test virtio-io-stress")
+                press_key(stream, "ret")
+                wait_for_log(args.log, ("SHINU_VIRTIO_IRQ_TIMER_IO_STRESS_OK",), args.timeout)
+                wait_for_occurrences(args.log, "exit status: 0", status_count + 1, args.timeout)
+                wait_for_occurrences(args.log, "shinu$ ", prompt_count + 1, args.timeout)
 
             status_count = args.log.read_text(errors="replace").count("exit status: 0")
             prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
@@ -1738,7 +1746,7 @@ def main() -> int:
             external_command_markers = (
                 "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
             )
-            if not args.allow_baseline_visual_mismatch:
+            if not args.baseline_compat:
                 external_command_markers += (
                     "SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY",
                 )
@@ -1748,7 +1756,7 @@ def main() -> int:
                     raise RuntimeError("--desktop-perf requires --cpus 4")
                 run_desktop_perf_suite(
                     stream, args.log, args.timeout, args.guest_commit,
-                    args.harness_commit, args.allow_baseline_visual_mismatch,
+                    args.harness_commit, args.baseline_compat,
                 )
             return 0
 
