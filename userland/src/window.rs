@@ -19,6 +19,7 @@ const ACTIVE_BORDER: u32 = 0x00C9_9547;
 const INACTIVE_BORDER: u32 = 0x0041_454C;
 const ACTIVE_TITLE_TEXT: u32 = 0x001B_1A17;
 const INACTIVE_TITLE_TEXT: u32 = 0x00D6_D1C6;
+const MAX_VISIBLE_DAMAGE_FRAGMENTS: usize = 64;
 
 fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     let x0 = (left.x as i64).max(right.x as i64);
@@ -38,6 +39,77 @@ fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
         width: u32::try_from(x1 - x0).ok()?,
         height: u32::try_from(y1 - y0).ok()?,
     })
+}
+
+
+fn append_visible_fragment(
+    output: &mut [WindowRect],
+    count: &mut usize,
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+) -> bool {
+    if right <= left || bottom <= top {
+        return true;
+    }
+    let Ok(x) = i32::try_from(left) else {
+        return false;
+    };
+    let Ok(y) = i32::try_from(top) else {
+        return false;
+    };
+    let Ok(width) = u32::try_from(right - left) else {
+        return false;
+    };
+    let Ok(height) = u32::try_from(bottom - top) else {
+        return false;
+    };
+    let Some(slot) = output.get_mut(*count) else {
+        return false;
+    };
+    *slot = WindowRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    *count += 1;
+    true
+}
+
+/// Subtracts one opaque rectangle from a damage fragment, returning up to
+/// four disjoint rectangles around the covered intersection.
+fn subtract_occluded_rect(
+    region: WindowRect,
+    occluder: WindowRect,
+    output: &mut [WindowRect],
+    count: &mut usize,
+) -> bool {
+    let Some(overlap) = intersect_rect(region, occluder) else {
+        return append_visible_fragment(
+            output,
+            count,
+            region.x as i64,
+            region.y as i64,
+            region.x as i64 + region.width as i64,
+            region.y as i64 + region.height as i64,
+        );
+    };
+
+    let left = region.x as i64;
+    let top = region.y as i64;
+    let right = left + region.width as i64;
+    let bottom = top + region.height as i64;
+    let overlap_left = overlap.x as i64;
+    let overlap_top = overlap.y as i64;
+    let overlap_right = overlap_left + overlap.width as i64;
+    let overlap_bottom = overlap_top + overlap.height as i64;
+
+    append_visible_fragment(output, count, left, top, right, overlap_top)
+        && append_visible_fragment(output, count, left, overlap_bottom, right, bottom)
+        && append_visible_fragment(output, count, left, overlap_top, overlap_left, overlap_bottom)
+        && append_visible_fragment(output, count, overlap_right, overlap_top, right, overlap_bottom)
 }
 
 fn shares_full_edge(left: WindowRect, right: WindowRect) -> bool {
@@ -975,7 +1047,7 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        for &(_, index) in ordered {
+        for (order_index, &(_, index)) in ordered.iter().enumerate() {
             let slot = &self.slots[index];
             if occlusion_floor.is_some_and(|floor| slot.z_order < floor) {
                 continue;
@@ -983,25 +1055,76 @@ impl WindowManager {
             let Some(outer_rect) = slot.rect.outer_rect() else {
                 continue;
             };
-            if intersect_rect(outer_rect, clipped).is_none() {
+            let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
+                continue;
+            };
+
+            // Windows are opaque. Subtract every higher-z window before
+            // copying client pixels, so lower buffers are not copied beneath
+            // content that will immediately cover them.
+            let mut visible_fragments =
+                [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+            visible_fragments[0] = window_damage;
+            let mut visible_count = 1usize;
+            let mut fragment_overflowed = false;
+            for &(_, above_index) in &ordered[order_index + 1..] {
+                let Some(above_rect) = self.slots[above_index].rect.outer_rect() else {
+                    continue;
+                };
+                let mut next_fragments =
+                    [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+                let mut next_count = 0usize;
+                for fragment in visible_fragments[..visible_count].iter().copied() {
+                    if !subtract_occluded_rect(
+                        fragment,
+                        above_rect,
+                        &mut next_fragments,
+                        &mut next_count,
+                    ) {
+                        fragment_overflowed = true;
+                        break;
+                    }
+                }
+                if fragment_overflowed {
+                    break;
+                }
+                visible_fragments = next_fragments;
+                visible_count = next_count;
+                if visible_count == 0 {
+                    break;
+                }
+            }
+            if fragment_overflowed {
+                // Correctness-first fallback: higher windows are composed
+                // afterwards and overwrite this complete lower intersection.
+                visible_fragments[0] = window_damage;
+                visible_count = 1;
+            }
+            if visible_count == 0 {
                 continue;
             }
+
             if let Some(client_rect) = slot.rect.client_rect() {
-                if let Some(window_damage) = intersect_rect(client_rect, clipped) {
-                    let source_x = (window_damage.x as i64 - client_rect.x as i64) as usize;
-                    let source_y = (window_damage.y as i64 - client_rect.y as i64) as usize;
-                    let destination_x = window_damage.x.saturating_sub(origin_x) as usize;
-                    let destination_y = window_damage.y.saturating_sub(origin_y) as usize;
-                    let _ = output.copy_rect_from_slice(
-                        destination_x,
-                        destination_y,
-                        &slot.pixels,
-                        slot.rect.width as usize,
-                        source_x,
-                        source_y,
-                        window_damage.width as usize,
-                        window_damage.height as usize,
-                    );
+                if let Some(client_damage) = intersect_rect(client_rect, window_damage) {
+                    for fragment in visible_fragments[..visible_count].iter().copied() {
+                        let Some(copy_damage) = intersect_rect(client_damage, fragment) else {
+                            continue;
+                        };
+                        let source_x = (copy_damage.x as i64 - client_rect.x as i64) as usize;
+                        let source_y = (copy_damage.y as i64 - client_rect.y as i64) as usize;
+                        let destination_x = copy_damage.x.saturating_sub(origin_x) as usize;
+                        let destination_y = copy_damage.y.saturating_sub(origin_y) as usize;
+                        let _ = output.copy_rect_from_slice(
+                            destination_x,
+                            destination_y,
+                            &slot.pixels,
+                            slot.rect.width as usize,
+                            source_x,
+                            source_y,
+                            copy_damage.width as usize,
+                            copy_damage.height as usize,
+                        );
+                    }
                 }
             }
 
@@ -1099,6 +1222,45 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn opaque_occlusion_subtraction_returns_disjoint_visible_fragments() {
+        let damage = rect(20, 50, 120, 40);
+        let occluder = rect(30, 30, 100, 80);
+        let mut fragments = [WindowRect::default(); 4];
+        let mut count = 0;
+
+        assert!(subtract_occluded_rect(
+            damage,
+            occluder,
+            &mut fragments,
+            &mut count,
+        ));
+        assert_eq!(count, 2);
+        assert_eq!(fragments[0], rect(20, 50, 10, 40));
+        assert_eq!(fragments[1], rect(130, 50, 10, 40));
+        let visible_area: u64 = fragments[..count]
+            .iter()
+            .map(|fragment| fragment.width as u64 * fragment.height as u64)
+            .sum();
+        assert_eq!(visible_area, 800);
+        assert!(fragments[..count]
+            .iter()
+            .all(|fragment| intersect_rect(*fragment, occluder).is_none()));
+        assert!(intersect_rect(fragments[0], fragments[1]).is_none());
+    }
+
+    #[test]
+    fn opaque_occlusion_subtraction_fails_closed_on_fragment_overflow() {
+        let mut fragments = [WindowRect::default(); 1];
+        let mut count = 0;
+        assert!(!subtract_occluded_rect(
+            rect(20, 50, 120, 40),
+            rect(30, 30, 100, 80),
+            &mut fragments,
+            &mut count,
+        ));
     }
 
     #[test]
@@ -1319,6 +1481,32 @@ mod tests {
         assert_eq!(output.pixel(34, 58), Some(0x0000_AA00));
         assert_eq!(output.pixel(20, 58), Some(0x00AA_0000));
         assert_eq!(output.pixel(190, 150), Some(BACKGROUND));
+    }
+
+    #[test]
+    fn partial_occlusion_repaints_exposed_lower_window_strips() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 150, 110), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 30, 100, 80), b"Upper").unwrap();
+        let lower_frame = alloc::vec![0x00AA_0000; 150 * 110];
+        let upper_frame = alloc::vec![0x0000_AA00; 100 * 80];
+        manager.present(lower, 1, &lower_frame).unwrap();
+        manager.present(upper, 1, &upper_frame).unwrap();
+
+        let mut output = Canvas::new(180, 160, 180 * 160 * 4).unwrap();
+        output.clear(0x0000_1111);
+        output.clear_damage();
+        let damage = rect(20, 50, 120, 40);
+        assert_eq!(
+            manager.composite_region_damage(&mut output, 0, 0, damage),
+            Some(damage)
+        );
+
+        assert_eq!(output.pixel(25, 60), Some(0x00AA_0000));
+        assert_eq!(output.pixel(80, 60), Some(0x0000_AA00));
+        assert_eq!(output.pixel(135, 60), Some(0x00AA_0000));
+        assert_eq!(output.pixel(15, 60), Some(0x0000_1111));
+        assert_eq!(output.pixel(145, 60), Some(0x0000_1111));
     }
 
     #[test]

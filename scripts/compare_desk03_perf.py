@@ -95,7 +95,7 @@ def main() -> int:
     for name in names:
         b = base_workloads[name]["aggregate"]
         c = current_workloads[name]["aggregate"]
-        if name == "03-continuous-overlap-movement":
+        if name in {"03-continuous-overlap-movement", "04-long-distance-movement"}:
             b_fps = b.get("active_fps", b["effective_fps"])
             c_fps = c.get("active_fps", c["effective_fps"])
         else:
@@ -154,7 +154,7 @@ def main() -> int:
         "",
         "## Interpretation notes",
         "",
-        "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), except workload 03, which uses the host-measured active drag duration so report-wake idle time does not dilute movement throughput; neither value is a VSync rate.",
+        "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), except movement workloads 03 and 04, which use the host-measured active drag duration so report-wake idle time does not dilute movement throughput; neither value is a VSync rate.",
         "- The 30/60 FPS status also requires the desktop to receive at least 30/60 input events per second during the measured primary drag; otherwise the result is stimulus-limited.",
         "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",

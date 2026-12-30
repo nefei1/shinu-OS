@@ -766,7 +766,8 @@ def run_desktop_perf_suite(
         start_y: int,
         waypoints: list[tuple[int, int]],
         expect_window_move: bool = True,
-    ) -> None:
+        begin_workload_at_start: bool = False,
+    ) -> tuple[float, int | None]:
         nonlocal drag_start_index
         steps_sent = 0
         if not move_pointer_to(start_x, start_y, step_delay_s=0):
@@ -788,11 +789,11 @@ def run_desktop_perf_suite(
             min(timeout, 5.0),
         )
         button("left", True)
-        # Match the baseline input cadence. The first movement acknowledgement
-        # below confirms capture without a separate guest-dependent drag-start wait.
+        # Wait for pointer capture before synchronizing the measured workload.
         time.sleep(0.1)
-        # Exclude pointer positioning, screenshot verification, and the button
-        # capture warmup from active movement throughput.
+        before_count = begin_workload() if begin_workload_at_start else None
+        # Both the counter snapshot and timer start after pointer positioning,
+        # screenshot verification, and the button-capture warmup.
         drag_started = time.monotonic()
         current_x, current_y = start_x, start_y
         pending_ids: list[int] = []
@@ -840,9 +841,9 @@ def run_desktop_perf_suite(
                             )
                             drag_move_count += 1
                     first_motion_sent = True
-                # Drive at the 60 FPS target; the first event is acknowledged
-                # before continuing so a fast host cannot outrun guest input.
-                time.sleep(1 / 60)
+                # Drive above the 60 FPS acceptance target so host-side QMP
+                # scheduling does not cap the measured guest throughput.
+                time.sleep(1 / 75)
             current_x, current_y = end_x, end_y
         qmp_wait_for_responses(stream, pending_ids)
         if first_motion_sent and expect_window_move:
@@ -874,7 +875,7 @@ def run_desktop_perf_suite(
             f"DESK03_HOST_DRAG waypoints={len(waypoints)} steps={steps_sent} "
             f"host_elapsed_ms={drag_elapsed_seconds * 1000:.1f}"
         )
-        return drag_elapsed_seconds
+        return drag_elapsed_seconds, before_count
 
     def drag(
         start_x: int,
@@ -1139,7 +1140,6 @@ def run_desktop_perf_suite(
     # (now focused above the terminal) and make the expected pixels wrong.
     switch_to_terminal()
     press_keys(stream, ["alt", "tab"])
-    before = begin_workload()
     destinations = [
         (max(0, screen_width - demo_width - 16), max(0, screen_height - demo_height - title_height - 16)),
         (16, 24),
@@ -1147,15 +1147,18 @@ def run_desktop_perf_suite(
         (max(0, screen_width - demo_width - 16), max(0, screen_height // 3)),
     ]
     grab_x, grab_y = demo_left + 100, demo_top + 6
-    drag_elapsed_seconds = drag_path(
+    drag_elapsed_seconds, before = drag_path(
         grab_x,
         grab_y,
         [
             (destination_left + 100, destination_top + 6)
             for destination_left, destination_top in destinations
         ],
+        begin_workload_at_start=True,
     )
     demo_left, demo_top = destinations[-1]
+    if before is None:
+        raise RuntimeError("continuous movement workload did not capture its active start")
     record_workload(
         "03-continuous-overlap-movement", before,
         active_duration_s=drag_elapsed_seconds,
@@ -1222,10 +1225,20 @@ def run_desktop_perf_suite(
     press_keys(stream, ["alt", "tab"])
     long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
     long_top = 24
-    before = begin_workload()
-    drag(demo_left + 100, demo_top + 6, long_left + 100, long_top + 6)
+    drag_elapsed_seconds, before = drag_path(
+        demo_left + 100,
+        demo_top + 6,
+        [(long_left + 100, long_top + 6)],
+        begin_workload_at_start=True,
+    )
     demo_left, demo_top = long_left, long_top
-    record_workload("04-long-distance-movement", before)
+    if before is None:
+        raise RuntimeError("long-distance movement workload did not capture its active start")
+    record_workload(
+        "04-long-distance-movement",
+        before,
+        active_duration_s=drag_elapsed_seconds,
+    )
     long_screen = log_path.with_name(f"{artifact_prefix}-long-move-restored.ppm")
     capture_screen(stream, long_screen)
     # The demo starts to the right of the terminal, so its vacated bounds
