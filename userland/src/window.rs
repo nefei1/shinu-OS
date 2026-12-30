@@ -937,7 +937,11 @@ impl WindowManager {
         for (index, damage) in damages.iter().enumerate() {
             if let Some(damage) = damage {
                 clipped[index] = self.composite_region_damage_ordered(
-                    output, origin_x, origin_y, *damage, &ordered[..count]
+                    output,
+                    origin_x,
+                    origin_y,
+                    *damage,
+                    &ordered[..count],
                 );
             }
         }
@@ -959,14 +963,10 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
-        let occlusion_floor =
-            ordered
-                .iter()
-                .rev()
-                .find_map(|&(z_order, index)| {
-                    let bounds = self.slots[index].rect.outer_rect()?;
-                    contains_rect(bounds, clipped).then_some(z_order)
-                });
+        let occlusion_floor = ordered.iter().rev().find_map(|&(z_order, index)| {
+            let bounds = self.slots[index].rect.outer_rect()?;
+            contains_rect(bounds, clipped).then_some(z_order)
+        });
 
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
@@ -1621,8 +1621,12 @@ mod tests {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(12, 18, 180, 130), b"Lower").unwrap();
         let upper = manager.create(rect(70, 55, 150, 110), b"Upper").unwrap();
-        manager.present(lower, 1, &alloc::vec![0x0011_2233; 180 * 130]).unwrap();
-        manager.present(upper, 1, &alloc::vec![0x0044_5566; 150 * 110]).unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 180 * 130])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 150 * 110])
+            .unwrap();
 
         let mut reference = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
         let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
@@ -1643,7 +1647,11 @@ mod tests {
         assert_eq!(clipped[3], None);
         for y in 0..240 {
             for x in 0..320 {
-                assert_eq!(batched.pixel(x, y), reference.pixel(x, y), "pixel mismatch at ({x}, {y})");
+                assert_eq!(
+                    batched.pixel(x, y),
+                    reference.pixel(x, y),
+                    "pixel mismatch at ({x}, {y})"
+                );
             }
         }
     }
