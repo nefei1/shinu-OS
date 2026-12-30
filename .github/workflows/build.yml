@@ -4855,13 +4855,13 @@ jobs:
               "$baseline_perf_json" "$current_perf_json" build/desk03-perf-comparison.md
             else
               echo "::warning::Historical DESK-03 baseline artifact 18109296925 is no longer available; current workload assertions and perf capture ran, but comparative regression analysis is skipped."
-              cat > build/desk03-perf-comparison.md <<'EOF'
-# DESK-03 performance comparison
-
-**Skipped:** the pinned historical baseline artifact (`18109296925`) returned HTTP 404.
-
-The current workload completed and its raw measurements are retained in the integration diagnostics artifact. Do not interpret this run as a baseline-relative performance pass; restore or rebuild the pinned baseline before making comparative performance claims.
-EOF
+              printf '%s\n' \
+                '# DESK-03 performance comparison' \
+                '' \
+                '**Skipped:** the pinned historical baseline artifact (`18109296925`) returned HTTP 404.' \
+                '' \
+                'The current workload completed and its raw measurements are retained in the integration diagnostics artifact. Do not interpret this run as a baseline-relative performance pass; restore or rebuild the pinned baseline before making comparative performance claims.' \
+                > build/desk03-perf-comparison.md
             fi
           fi
 
