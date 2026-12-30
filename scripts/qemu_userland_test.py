@@ -1050,19 +1050,21 @@ def run_desktop_perf_suite(
     move_pointer_to(empty_corner_x, empty_corner_y)
     capture_screen(stream, initial_screen)
 
-    # Discard startup composition and obtain a clean report boundary. The
-    # QEMU-only Insert wake is ignored by the desktop and cannot damage the scene.
+    # Discard startup composition and obtain a clean report boundary.
+    # The newer guest also emits a presentation marker; the pinned baseline
+    # exposes only the legacy SHINU_PERF summary.
     warmup_before = perf_count()
     wait_for_next_perf_report(warmup_before + 1, "performance warmup")
     warmup_report_count = perf_count()
-    wait_for_occurrences(
-        log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
-        min(timeout, 5.0),
-    )
+    if not baseline_compat:
+        wait_for_occurrences(
+            log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
+            min(timeout, 5.0),
+        )
     last_report_host_time = time.monotonic()
 
-    # 1. A true idle interval. The test-only Insert wake completes the
-    # event-driven report without changing the framebuffer or input counters.
+    # 1. A true idle interval. The compatibility wake is a no-render event
+    # for the pinned baseline and remains intercepted by the newer guest.
     before = begin_workload()
     record_workload("01-idle", before)
     idle = samples[-1]["aggregate"]
