@@ -1355,7 +1355,7 @@ mod tests {
     fn render_plan_caches_opaque_visibility_until_scene_mutation() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
-        let upper = manager.create(rect(50, 30, 60, 60), b"Upper").unwrap();
+        let upper = manager.create(rect(30, 30, 100, 60), b"Upper").unwrap();
 
         assert!(manager.prepare_render_plan());
         let plan = manager.render_plan.borrow();
