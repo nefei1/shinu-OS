@@ -561,11 +561,9 @@ impl WindowManager {
         }
 
         let mut fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
-        let Some(fragment_count) = uncovered_close_fragments(
-            outer,
-            &occluders[..occluder_count],
-            &mut fragments,
-        ) else {
+        let Some(fragment_count) =
+            uncovered_close_fragments(outer, &occluders[..occluder_count], &mut fragments)
+        else {
             self.invalidate(outer);
             return;
         };
