@@ -4707,9 +4707,11 @@ jobs:
           fi
           cpu_args=()
           if [ "$variant" = "modern-4cpu" ]; then
-            # The generic qemu64 model hides invariant TSC; DESK-03-PERF
-            # requires a sub-millisecond monotonic source for valid timings.
-            cpu_args=(-cpu qemu64)
+            # Expose invariant TSC to both current and pinned baseline guests.
+            # The baseline predates the calibrated-TSC fallback and otherwise
+            # falls back to a 100 Hz tick clock during its boot self-tests.
+            cpu_args=(-cpu qemu64,+invtsc)
+            test_args+=(--cpu-model "qemu64,+invtsc")
           fi
 
           qemu-system-x86_64 \
@@ -4835,7 +4837,7 @@ jobs:
             }
             qemu-system-x86_64 \
               -machine q35 \
-              -cpu qemu64 \
+              -cpu qemu64,+invtsc \
               -smp "$cpus" \
               -drive "id=blockdisk,file=$baseline_disk,if=none,format=raw" \
               -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
@@ -4863,7 +4865,7 @@ jobs:
             python3 scripts/qemu_userland_test.py \
               --qmp "$baseline_qmp_socket" --log "$baseline_log" --timeout 180 \
               --harness-commit "$GITHUB_SHA" --cpus 4 --smp-only --desktop-perf \
-              --guest-commit "$baseline_commit" \
+              --guest-commit "$baseline_commit" --cpu-model "qemu64,+invtsc" \
               --allow-baseline-visual-mismatch
             cleanup_baseline_qemu
             trap - EXIT
