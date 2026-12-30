@@ -134,6 +134,13 @@ impl RegionDamage {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct TileRun {
+    end: usize,
+    output_index: usize,
+    valid: bool,
+}
+
 struct TileDamage<
     const TILE: usize,
     const TILE_COLUMNS: usize,
@@ -168,27 +175,41 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
         }
     }
 
-    fn push_run(output: &mut Vec<Rect>, tile_y: usize, run_start: usize, run_end: usize) {
+    fn push_run(
+        output: &mut Vec<Rect>,
+        previous_runs: &[TileRun; TILE_COLUMNS],
+        current_runs: &mut [TileRun; TILE_COLUMNS],
+        tile_y: usize,
+        run_start: usize,
+        run_end: usize,
+    ) {
         let current = Rect {
             left: (run_start * TILE) as u16,
             top: (tile_y * TILE) as u16,
             right: (run_end * TILE).min(WIDTH) as u16,
             bottom: ((tile_y + 1) * TILE).min(HEIGHT) as u16,
         };
-        if let Some(previous) = output.iter_mut().rev().find(|previous| {
-            previous.left == current.left
-                && previous.right == current.right
-                && previous.bottom == current.top
-        }) {
-            previous.bottom = current.bottom;
+        let previous = previous_runs[run_start];
+        let output_index = if previous.valid && previous.end == run_end {
+            output[previous.output_index].bottom = current.bottom;
+            previous.output_index
         } else {
             output.push(current);
-        }
+            output.len() - 1
+        };
+        current_runs[run_start] = TileRun {
+            end: run_end,
+            output_index,
+            valid: true,
+        };
     }
 
     fn output(&self) -> Vec<Rect> {
         let mut output: Vec<Rect> = Vec::new();
+        let mut previous_runs = [TileRun::default(); TILE_COLUMNS];
+        let mut current_runs = [TileRun::default(); TILE_COLUMNS];
         for tile_y in 0..TILE_ROWS {
+            current_runs.fill(TileRun::default());
             let row_start = tile_y * TILE_COLUMNS;
             let row_end = row_start + TILE_COLUMNS;
             let first_word = row_start / 64;
@@ -212,7 +233,14 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
                     let tile_x = word_index * 64 + word.trailing_zeros() as usize - row_start;
                     if let Some(start) = run_start {
                         if tile_x != previous_tile + 1 {
-                            Self::push_run(&mut output, tile_y, start, previous_tile + 1);
+                            Self::push_run(
+                                &mut output,
+                                &previous_runs,
+                                &mut current_runs,
+                                tile_y,
+                                start,
+                                previous_tile + 1,
+                            );
                             run_start = Some(tile_x);
                         }
                     } else {
@@ -224,8 +252,16 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
             }
 
             if let Some(start) = run_start {
-                Self::push_run(&mut output, tile_y, start, previous_tile + 1);
+                Self::push_run(
+                    &mut output,
+                    &previous_runs,
+                    &mut current_runs,
+                    tile_y,
+                    start,
+                    previous_tile + 1,
+                );
             }
+            core::mem::swap(&mut previous_runs, &mut current_runs);
         }
         output
     }
@@ -239,6 +275,12 @@ type Tile32Damage = TileDamage<32, TILE_32_COLUMNS, TILE_32_ROWS, TILE_32_WORDS>
 struct Span {
     left: u16,
     right: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SpanOutputRun {
+    span: Span,
+    output_index: usize,
 }
 
 struct RowSpans {
@@ -323,23 +365,49 @@ impl ScanlineDamage {
 
     fn output(&self) -> Vec<Rect> {
         let mut output: Vec<Rect> = Vec::new();
+        let mut previous_runs = [SpanOutputRun::default(); SCANLINE_SPANS];
+        let mut current_runs = [SpanOutputRun::default(); SCANLINE_SPANS];
+        let mut previous_count = 0;
+
         for (y, row) in self.rows.iter().enumerate() {
+            let mut current_count = 0;
+            let mut previous_index = 0;
             for span in row.spans[..row.count].iter().copied() {
-                if let Some(previous) = output.iter_mut().rev().find(|previous| {
-                    previous.left == span.left
-                        && previous.right == span.right
-                        && previous.bottom as usize == y
-                }) {
-                    previous.bottom = (y + 1) as u16;
+                while previous_index < previous_count
+                    && previous_runs[previous_index].span.left < span.left
+                {
+                    previous_index += 1;
+                }
+
+                let output_index = if previous_index < previous_count
+                    && previous_runs[previous_index].span.left == span.left
+                    && previous_runs[previous_index].span.right == span.right
+                {
+                    let output_index = previous_runs[previous_index].output_index;
+                    output[output_index].bottom = (y + 1) as u16;
+                    previous_index += 1;
+                    output_index
                 } else {
+                    if previous_index < previous_count
+                        && previous_runs[previous_index].span.left == span.left
+                    {
+                        previous_index += 1;
+                    }
                     output.push(Rect {
                         left: span.left,
                         top: y as u16,
                         right: span.right,
                         bottom: (y + 1) as u16,
                     });
-                }
+                    output.len() - 1
+                };
+
+                current_runs[current_count] = SpanOutputRun { span, output_index };
+                current_count += 1;
             }
+
+            core::mem::swap(&mut previous_runs, &mut current_runs);
+            previous_count = current_count;
         }
         output
     }
@@ -550,6 +618,42 @@ fn tile_damage_output_covers_word_boundaries_and_partial_screen_edges() {
         let output = strategy.plan(&rects);
         metrics(&output, &actual);
     }
+}
+
+#[test]
+fn tile_damage_checkerboard_coalescing_keeps_output_exact_and_bounded() {
+    let mut damage = Tile8Damage::new();
+    let mut actual_rects = Vec::new();
+
+    for tile_y in (0..TILE_8_ROWS).step_by(2) {
+        for tile_x in (0..TILE_8_COLUMNS).step_by(2) {
+            let rect = rect(tile_x * 8, tile_y * 8, 1, 1);
+            damage.mark(rect);
+            actual_rects.push(rect);
+        }
+    }
+
+    let output = damage.output();
+    assert_eq!(output.len(), 4_000);
+    metrics(&output, &coverage(&actual_rects));
+}
+
+#[test]
+fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
+    let mut damage = ScanlineDamage::new();
+    let mut actual_rects = Vec::new();
+
+    for y in 0..HEIGHT {
+        for span_index in 0..SCANLINE_SPANS {
+            let rect = rect(span_index * 70 + (y % 2) * 5, y, 4, 1);
+            damage.mark(rect);
+            actual_rects.push(rect);
+        }
+    }
+
+    let output = damage.output();
+    assert_eq!(output.len(), HEIGHT * SCANLINE_SPANS);
+    metrics(&output, &coverage(&actual_rects));
 }
 
 #[test]
