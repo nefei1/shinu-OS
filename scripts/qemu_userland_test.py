@@ -322,11 +322,10 @@ def wait_for_screen_region_change(
 ) -> None:
     baseline = screen_region_pixels(baseline_path, x, y, width, height)
     deadline = time.monotonic() + timeout
-    last = baseline
     while True:
         capture_screen(stream, path)
-        last = screen_region_pixels(path, x, y, width, height)
-        if last != baseline:
+        current = screen_region_pixels(path, x, y, width, height)
+        if current != baseline:
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
