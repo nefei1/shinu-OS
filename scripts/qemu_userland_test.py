@@ -768,7 +768,6 @@ def run_desktop_perf_suite(
         expect_window_move: bool = True,
     ) -> None:
         nonlocal drag_start_index
-        drag_started = time.monotonic()
         steps_sent = 0
         if not move_pointer_to(start_x, start_y, step_delay_s=0):
             # A no-op move sends no pointer-position event. Nudge one pixel and
@@ -792,6 +791,9 @@ def run_desktop_perf_suite(
         # Match the baseline input cadence. The first movement acknowledgement
         # below confirms capture without a separate guest-dependent drag-start wait.
         time.sleep(0.1)
+        # Exclude pointer positioning, screenshot verification, and the button
+        # capture warmup from active movement throughput.
+        drag_started = time.monotonic()
         current_x, current_y = start_x, start_y
         pending_ids: list[int] = []
         drag_move_marker = "SHINU_DESK03_WINDOW_DRAG_MOVED "
@@ -865,9 +867,9 @@ def run_desktop_perf_suite(
                 wait_for_occurrences(
                     log_path, final_drag_marker, 1, min(timeout, 5.0)
                 )
+        drag_elapsed_seconds = time.monotonic() - drag_started
         button("left", False)
         time.sleep(0.05)
-        drag_elapsed_seconds = time.monotonic() - drag_started
         print(
             f"DESK03_HOST_DRAG waypoints={len(waypoints)} steps={steps_sent} "
             f"host_elapsed_ms={drag_elapsed_seconds * 1000:.1f}"
