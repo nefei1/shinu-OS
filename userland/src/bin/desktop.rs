@@ -618,15 +618,13 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
             });
         }
-        for damage in tile_damages.iter().flatten().copied() {
-            let Some(clipped) = manager.composite_region_damage(
-                tile.surface.canvas_mut(),
-                origin_x,
-                origin_y,
-                damage,
-            ) else {
-                continue;
-            };
+        let clipped_damages = manager.composite_damage_regions(
+            tile.surface.canvas_mut(),
+            origin_x,
+            origin_y,
+            &tile_damages,
+        );
+        for clipped in clipped_damages.into_iter().flatten() {
             tile_has_damage = true;
 
             let local_x = clipped.x.saturating_sub(origin_x);
