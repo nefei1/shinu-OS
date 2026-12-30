@@ -619,10 +619,7 @@ struct Scanout {
 impl Scanout {
     fn present(&mut self, surface: &Surface, damage: Rect) {
         let row_width = damage.right - damage.left;
-        if damage.left == 0
-            && damage.right == surface.width
-            && self.stride == surface.width
-        {
+        if damage.left == 0 && damage.right == surface.width && self.stride == surface.width {
             // With matching packed strides the entire full-width rectangle is
             // contiguous in scanout as well as in the retained surface.
             let source_start = damage.top * surface.width;
@@ -842,15 +839,13 @@ mod tests {
         let mut scanout = [SENTINEL; 16];
         let info = rgb_info(&mut scanout, 4, 4, 16);
         let mut graphics = Graphics::new(info).unwrap();
-        let source = [
-            1, 2, 3, 4,
-            11, 12, 13, 14,
-            21, 22, 23, 24,
-            31, 32, 33, 34,
-        ];
+        let source = [1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34];
 
         graphics.write_xrgb_region(0, 1, &source, 4, 0, 0, 4, 2);
-        assert_eq!(&graphics.surface.pixels[4..12], &[1, 2, 3, 4, 11, 12, 13, 14]);
+        assert_eq!(
+            &graphics.surface.pixels[4..12],
+            &[1, 2, 3, 4, 11, 12, 13, 14]
+        );
         graphics.present();
         assert_eq!(&scanout[4..12], &[1, 2, 3, 4, 11, 12, 13, 14]);
         assert_eq!(&scanout[..4], &[SENTINEL; 4]);
