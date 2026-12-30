@@ -15,6 +15,7 @@ const TILE_32_ROWS: usize = HEIGHT / 32;
 const TILE_32_WORDS: usize = (TILE_32_COLUMNS * TILE_32_ROWS).div_ceil(64);
 const REGION_CAPACITY: usize = 16;
 const SCANLINE_SPANS: usize = 16;
+const COVERAGE_WORDS: usize = WIDTH.div_ceil(64);
 const REPEATS: usize = 24;
 const FRAMES: usize = 64;
 
@@ -138,7 +139,7 @@ impl RegionDamage {
 struct TileRun {
     end: usize,
     output_index: usize,
-    valid: bool,
+    row: usize,
 }
 
 struct TileDamage<
@@ -177,8 +178,7 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
 
     fn push_run(
         output: &mut Vec<Rect>,
-        previous_runs: &[TileRun; TILE_COLUMNS],
-        current_runs: &mut [TileRun; TILE_COLUMNS],
+        previous_runs: &mut [TileRun; TILE_COLUMNS],
         tile_y: usize,
         run_start: usize,
         run_end: usize,
@@ -190,26 +190,26 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
             bottom: ((tile_y + 1) * TILE).min(HEIGHT) as u16,
         };
         let previous = previous_runs[run_start];
-        let output_index = if previous.valid && previous.end == run_end {
+        let output_index = if previous.row.checked_add(1) == Some(tile_y)
+            && previous.end == run_end
+        {
             output[previous.output_index].bottom = current.bottom;
             previous.output_index
         } else {
             output.push(current);
             output.len() - 1
         };
-        current_runs[run_start] = TileRun {
+        previous_runs[run_start] = TileRun {
             end: run_end,
             output_index,
-            valid: true,
+            row: tile_y,
         };
     }
 
     fn output(&self) -> Vec<Rect> {
         let mut output: Vec<Rect> = Vec::new();
         let mut previous_runs = [TileRun::default(); TILE_COLUMNS];
-        let mut current_runs = [TileRun::default(); TILE_COLUMNS];
         for tile_y in 0..TILE_ROWS {
-            current_runs.fill(TileRun::default());
             let row_start = tile_y * TILE_COLUMNS;
             let row_end = row_start + TILE_COLUMNS;
             let first_word = row_start / 64;
@@ -235,8 +235,7 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
                         if tile_x != previous_tile + 1 {
                             Self::push_run(
                                 &mut output,
-                                &previous_runs,
-                                &mut current_runs,
+                                &mut previous_runs,
                                 tile_y,
                                 start,
                                 previous_tile + 1,
@@ -254,14 +253,12 @@ impl<const TILE: usize, const TILE_COLUMNS: usize, const TILE_ROWS: usize, const
             if let Some(start) = run_start {
                 Self::push_run(
                     &mut output,
-                    &previous_runs,
-                    &mut current_runs,
+                    &mut previous_runs,
                     tile_y,
                     start,
                     previous_tile + 1,
                 );
             }
-            core::mem::swap(&mut previous_runs, &mut current_runs);
         }
         output
     }
@@ -571,37 +568,103 @@ fn traces() -> Vec<Trace> {
     ]
 }
 
-fn mark_grid(grid: &mut [u8], rect: Rect) {
-    for y in rect.top as usize..rect.bottom as usize {
-        let row = y * WIDTH;
-        grid[row + rect.left as usize..row + rect.right as usize].fill(1);
+struct DamageCoverage {
+    rows: Vec<[u64; COVERAGE_WORDS]>,
+}
+
+impl DamageCoverage {
+    fn new() -> Self {
+        Self {
+            rows: vec![[0; COVERAGE_WORDS]; HEIGHT],
+        }
+    }
+
+    fn mark(&mut self, rect: Rect) {
+        let left = rect.left as usize;
+        let right = rect.right as usize;
+        if left >= right || rect.top >= rect.bottom {
+            return;
+        }
+
+        let first_word = left / 64;
+        let last_word = (right - 1) / 64;
+        for y in rect.top as usize..rect.bottom as usize {
+            for word_index in first_word..=last_word {
+                let first_bit = if word_index == first_word {
+                    left % 64
+                } else {
+                    0
+                };
+                let end_bit = if word_index == last_word {
+                    (right - 1) % 64 + 1
+                } else {
+                    64
+                };
+                let lower_mask = u64::MAX << first_bit;
+                let upper_mask = if end_bit == 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << end_bit) - 1
+                };
+                self.rows[y][word_index] |= lower_mask & upper_mask;
+            }
+        }
+    }
+
+    fn pixel_count(&self) -> usize {
+        self.rows
+            .iter()
+            .flat_map(|row| row.iter())
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    fn first_missing(&self, rendered: &Self) -> Option<usize> {
+        for (y, (required_row, rendered_row)) in
+            self.rows.iter().zip(&rendered.rows).enumerate()
+        {
+            for (word_index, (&required, &actual)) in
+                required_row.iter().zip(rendered_row).enumerate()
+            {
+                let missing = required & !actual;
+                if missing != 0 {
+                    return Some(y * WIDTH + word_index * 64 + missing.trailing_zeros() as usize);
+                }
+            }
+        }
+        None
     }
 }
 
-fn coverage(rects: &[Rect]) -> Vec<u8> {
-    let mut grid = vec![0u8; WIDTH * HEIGHT];
+fn coverage(rects: &[Rect]) -> DamageCoverage {
+    let mut grid = DamageCoverage::new();
     for rect in rects {
-        mark_grid(&mut grid, *rect);
+        grid.mark(*rect);
     }
     grid
 }
 
-fn metrics(output: &[Rect], actual: &[u8]) -> (usize, usize, usize) {
+fn metrics(output: &[Rect], actual: &DamageCoverage) -> (usize, usize, usize) {
     let output_grid = coverage(output);
-    for (index, (&required, &rendered)) in actual.iter().zip(&output_grid).enumerate() {
-        assert!(
-            required == 0 || rendered != 0,
-            "damage strategy omitted pixel {}",
-            index
-        );
+    if let Some(index) = actual.first_missing(&output_grid) {
+        panic!("damage strategy omitted pixel {}", index);
     }
-    let actual_pixels = actual.iter().filter(|pixel| **pixel != 0).count();
-    let output_pixels = output_grid.iter().filter(|pixel| **pixel != 0).count();
+    let actual_pixels = actual.pixel_count();
+    let output_pixels = output_grid.pixel_count();
     let rows = output
         .iter()
         .map(|rect| (rect.bottom - rect.top) as usize)
         .sum();
     (actual_pixels, output_pixels, rows)
+}
+
+#[test]
+fn coverage_masks_track_word_boundaries_and_screen_edges() {
+    let required = coverage(&[rect(63, 0, 2, 1), rect(1279, 799, 1, 1)]);
+    assert_eq!(required.pixel_count(), 3);
+
+    let rendered = coverage(&[rect(63, 0, 1, 1), rect(1279, 799, 1, 1)]);
+    assert_eq!(required.first_missing(&rendered), Some(64));
 }
 
 #[test]
@@ -679,7 +742,7 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
     );
 
     for trace in traces() {
-        let actual: Vec<Vec<u8>> = trace.frames.iter().map(|frame| coverage(frame)).collect();
+        let actual: Vec<DamageCoverage> = trace.frames.iter().map(|frame| coverage(frame)).collect();
         for strategy in strategies {
             let start = Instant::now();
             let mut checksum = 0usize;
