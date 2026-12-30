@@ -41,7 +41,6 @@ fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
-
 fn append_visible_fragment(
     output: &mut [WindowRect],
     count: &mut usize,
@@ -108,8 +107,22 @@ fn subtract_occluded_rect(
 
     append_visible_fragment(output, count, left, top, right, overlap_top)
         && append_visible_fragment(output, count, left, overlap_bottom, right, bottom)
-        && append_visible_fragment(output, count, left, overlap_top, overlap_left, overlap_bottom)
-        && append_visible_fragment(output, count, overlap_right, overlap_top, right, overlap_bottom)
+        && append_visible_fragment(
+            output,
+            count,
+            left,
+            overlap_top,
+            overlap_left,
+            overlap_bottom,
+        )
+        && append_visible_fragment(
+            output,
+            count,
+            overlap_right,
+            overlap_top,
+            right,
+            overlap_bottom,
+        )
 }
 
 fn shares_full_edge(left: WindowRect, right: WindowRect) -> bool {
@@ -1062,8 +1075,7 @@ impl WindowManager {
             // Windows are opaque. Subtract every higher-z window before
             // copying client pixels, so lower buffers are not copied beneath
             // content that will immediately cover them.
-            let mut visible_fragments =
-                [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+            let mut visible_fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
             visible_fragments[0] = window_damage;
             let mut visible_count = 1usize;
             let mut fragment_overflowed = false;
@@ -1071,8 +1083,7 @@ impl WindowManager {
                 let Some(above_rect) = self.slots[above_index].rect.outer_rect() else {
                     continue;
                 };
-                let mut next_fragments =
-                    [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+                let mut next_fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
                 let mut next_count = 0usize;
                 for fragment in visible_fragments[..visible_count].iter().copied() {
                     if !subtract_occluded_rect(
@@ -1245,9 +1256,11 @@ mod tests {
             .map(|fragment| fragment.width as u64 * fragment.height as u64)
             .sum();
         assert_eq!(visible_area, 800);
-        assert!(fragments[..count]
-            .iter()
-            .all(|fragment| intersect_rect(*fragment, occluder).is_none()));
+        assert!(
+            fragments[..count]
+                .iter()
+                .all(|fragment| intersect_rect(*fragment, occluder).is_none())
+        );
         assert!(intersect_rect(fragments[0], fragments[1]).is_none());
     }
 
