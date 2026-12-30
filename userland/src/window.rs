@@ -5,6 +5,7 @@
 //! these operations without putting window policy in the kernel.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use crate::{graphics::Canvas, window_abi};
 
@@ -209,6 +210,41 @@ fn union_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct RenderElement {
+    slot_index: usize,
+    z_order: u64,
+    rect: WindowRect,
+}
+
+impl RenderElement {
+    const EMPTY: Self = Self {
+        slot_index: 0,
+        z_order: 0,
+        rect: WindowRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        },
+    };
+}
+
+#[derive(Clone, Copy)]
+struct RenderPlan {
+    elements: [RenderElement; window_abi::MAX_WINDOWS_PER_SESSION],
+    count: usize,
+}
+
+impl RenderPlan {
+    const fn empty() -> Self {
+        Self {
+            elements: [RenderElement::EMPTY; window_abi::MAX_WINDOWS_PER_SESSION],
+            count: 0,
+        }
+    }
+}
+
 struct WindowSlot {
     generation: u32,
     owner_pid: u64,
@@ -268,6 +304,8 @@ pub struct WindowManager {
     damage: Option<WindowRect>,
     damage_regions: [Option<WindowRect>; 16],
     damage_overflowed: bool,
+    render_plan: Cell<RenderPlan>,
+    render_plan_dirty: Cell<bool>,
 }
 
 impl WindowManager {
@@ -285,7 +323,39 @@ impl WindowManager {
             damage: None,
             damage_regions: [None; 16],
             damage_overflowed: false,
+            render_plan: Cell::new(RenderPlan::empty()),
+            render_plan_dirty: Cell::new(true),
         }
+    }
+
+    /// Rebuilds the retained draw-element snapshot only after scene mutations.
+    /// Returns true when a new plan was built; pixel-buffer damage does not
+    /// invalidate geometry or stacking state.
+    pub fn prepare_render_plan(&self) -> bool {
+        if !self.render_plan_dirty.get() {
+            return false;
+        }
+        let mut plan = RenderPlan::empty();
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.active && slot.visible {
+                plan.elements[plan.count] = RenderElement {
+                    slot_index: index,
+                    z_order: slot.z_order,
+                    rect: slot.rect,
+                };
+                plan.count += 1;
+            }
+        }
+        plan.elements[..plan.count]
+            .sort_unstable_by_key(|element| (element.z_order, element.slot_index));
+        self.render_plan.set(plan);
+        self.render_plan_dirty.set(false);
+        true
+    }
+
+    fn cached_render_plan(&self) -> RenderPlan {
+        self.prepare_render_plan();
+        self.render_plan.get()
     }
 
     pub const fn window_count(&self) -> usize {
@@ -533,6 +603,7 @@ impl WindowManager {
         slot.frame_sequence = 0;
         slot.z_order = z_order;
         self.committed_bytes += bytes;
+        self.render_plan_dirty.set(true);
         self.invalidate_window(rect);
         Ok(WindowId::new(index as u32, generation).ok_or(-5i64)?)
     }
@@ -607,6 +678,7 @@ impl WindowManager {
         let remaining_bytes = self.committed_bytes.checked_sub(bytes).ok_or(-5i64)?;
         let was_focused = self.focused == Some(id);
         self.slots[id.slot()].clear();
+        self.render_plan_dirty.set(true);
         self.invalidate_window(old_rect);
         self.committed_bytes = remaining_bytes;
         if was_focused {
@@ -656,6 +728,7 @@ impl WindowManager {
         slot.rect = rect;
         slot.frame_sequence = next_sequence;
         self.committed_bytes = base + new_bytes;
+        self.render_plan_dirty.set(true);
         self.invalidate_window(old_rect);
         self.invalidate_window(rect);
         Ok(())
@@ -668,6 +741,7 @@ impl WindowManager {
             return Err(-22);
         }
         self.slot_mut(id)?.rect = rect;
+        self.render_plan_dirty.set(true);
         self.invalidate_window(old);
         self.invalidate_window(rect);
         Ok(())
@@ -708,6 +782,7 @@ impl WindowManager {
             ..old
         };
         self.slot_mut(id)?.rect = new;
+        self.render_plan_dirty.set(true);
         self.invalidate_window(old);
         self.invalidate_window(new);
         Ok((old, new))
@@ -806,6 +881,7 @@ impl WindowManager {
         let revoke_focus = !visible && self.focused == Some(id);
         let rect = self.slot(id)?.rect;
         self.slot_mut(id)?.visible = visible;
+        self.render_plan_dirty.set(true);
         self.invalidate_window(rect);
         if revoke_focus {
             self.slots[id.slot()].focused = false;
@@ -832,6 +908,7 @@ impl WindowManager {
         slot.focused = true;
         slot.z_order = z_order;
         self.focused = Some(id);
+        self.render_plan_dirty.set(true);
         // Raising a window changes which client pixels are visible throughout
         // both window bounds, not only the title bars. Recompose the complete
         // affected area in the new z-order to avoid stale overlapping content.
@@ -987,16 +1064,14 @@ impl WindowManager {
         origin_y: i32,
         damage: WindowRect,
     ) -> Option<WindowRect> {
-        let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
-        let mut count = 0;
-        for (index, slot) in self.slots.iter().enumerate() {
-            if slot.active && slot.visible {
-                ordered[count] = (slot.z_order, index);
-                count += 1;
-            }
-        }
-        ordered[..count].sort_unstable();
-        self.composite_region_damage_ordered(output, origin_x, origin_y, damage, &ordered[..count])
+        let plan = self.cached_render_plan();
+        self.composite_region_damage_ordered(
+            output,
+            origin_x,
+            origin_y,
+            damage,
+            &plan.elements[..plan.count],
+        )
     }
 
     /// Repaints a set of damage regions while building z-order only once.
@@ -1009,15 +1084,7 @@ impl WindowManager {
         origin_y: i32,
         damages: &[Option<WindowRect>; 16],
     ) -> [Option<WindowRect>; 16] {
-        let mut ordered = [(0u64, 0usize); window_abi::MAX_WINDOWS_PER_SESSION];
-        let mut count = 0;
-        for (index, slot) in self.slots.iter().enumerate() {
-            if slot.active && slot.visible {
-                ordered[count] = (slot.z_order, index);
-                count += 1;
-            }
-        }
-        ordered[..count].sort_unstable();
+        let plan = self.cached_render_plan();
         let mut clipped = [None; 16];
         for (index, damage) in damages.iter().enumerate() {
             if let Some(damage) = damage {
@@ -1026,7 +1093,7 @@ impl WindowManager {
                     origin_x,
                     origin_y,
                     *damage,
-                    &ordered[..count],
+                    &plan.elements[..plan.count],
                 );
             }
         }
@@ -1039,7 +1106,7 @@ impl WindowManager {
         origin_x: i32,
         origin_y: i32,
         damage: WindowRect,
-        ordered: &[(u64, usize)],
+        ordered: &[RenderElement],
     ) -> Option<WindowRect> {
         let tile = WindowRect {
             x: origin_x,
@@ -1048,9 +1115,9 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
-        let occlusion_floor = ordered.iter().rev().find_map(|&(z_order, index)| {
-            let bounds = self.slots[index].rect.outer_rect()?;
-            contains_rect(bounds, clipped).then_some(z_order)
+        let occlusion_floor = ordered.iter().rev().find_map(|element| {
+            let bounds = element.rect.outer_rect()?;
+            contains_rect(bounds, clipped).then_some(element.z_order)
         });
 
         let local_x = clipped.x.saturating_sub(origin_x);
@@ -1060,12 +1127,12 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        for (order_index, &(_, index)) in ordered.iter().enumerate() {
-            let slot = &self.slots[index];
-            if occlusion_floor.is_some_and(|floor| slot.z_order < floor) {
+        for (order_index, element) in ordered.iter().enumerate() {
+            let slot = &self.slots[element.slot_index];
+            if occlusion_floor.is_some_and(|floor| element.z_order < floor) {
                 continue;
             }
-            let Some(outer_rect) = slot.rect.outer_rect() else {
+            let Some(outer_rect) = element.rect.outer_rect() else {
                 continue;
             };
             let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
@@ -1079,8 +1146,8 @@ impl WindowManager {
             visible_fragments[0] = window_damage;
             let mut visible_count = 1usize;
             let mut fragment_overflowed = false;
-            for &(_, above_index) in &ordered[order_index + 1..] {
-                let Some(above_rect) = self.slots[above_index].rect.outer_rect() else {
+            for above_element in &ordered[order_index + 1..] {
+                let Some(above_rect) = above_element.rect.outer_rect() else {
                     continue;
                 };
                 let mut next_fragments = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
@@ -1233,6 +1300,35 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn render_plan_is_retained_until_scene_geometry_or_order_changes() {
+        let mut manager = WindowManager::new();
+        let first = manager.create(rect(10, 10, 80, 60), b"First").unwrap();
+        assert!(manager.prepare_render_plan());
+        assert!(!manager.prepare_render_plan());
+
+        let pixels = alloc::vec![0x0012_3456; 80 * 60];
+        manager.present(first, 1, &pixels).unwrap();
+        assert!(
+            !manager.prepare_render_plan(),
+            "surface pixel damage must not rebuild scene geometry"
+        );
+
+        manager.move_to(first, 20, 20).unwrap();
+        assert!(manager.prepare_render_plan());
+        assert!(!manager.prepare_render_plan());
+
+        let second = manager.create(rect(30, 30, 80, 60), b"Second").unwrap();
+        assert!(manager.prepare_render_plan());
+        manager.focus(first).unwrap();
+        assert!(manager.prepare_render_plan());
+
+        manager.set_visible(second, false).unwrap();
+        assert!(manager.prepare_render_plan());
+        manager.close(first).unwrap();
+        assert!(manager.prepare_render_plan());
     }
 
     #[test]
