@@ -171,9 +171,7 @@ impl TileDamage {
                     continue;
                 }
                 let run_start = tile_x;
-                while tile_x < TILE_COLUMNS
-                    && self.contains(tile_y * TILE_COLUMNS + tile_x)
-                {
+                while tile_x < TILE_COLUMNS && self.contains(tile_y * TILE_COLUMNS + tile_x) {
                     tile_x += 1;
                 }
                 let current = Rect {
@@ -419,14 +417,7 @@ fn traces() -> Vec<Trace> {
         trace("resize-restore", |_| vec![rect(300, 200, 150, 150)]),
         trace("fragmented-overflow", |_| {
             (0..20)
-                .map(|index| {
-                    rect(
-                        50 + (index % 5) * 220,
-                        40 + (index / 5) * 170,
-                        12,
-                        12,
-                    )
-                })
+                .map(|index| rect(50 + (index % 5) * 220, 40 + (index / 5) * 170, 12, 12))
                 .collect()
         }),
     ]
@@ -502,8 +493,7 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
                 }
             }
             black_box(checksum);
-            let ns_per_frame = start.elapsed().as_nanos()
-                / (REPEATS * trace.frames.len()) as u128;
+            let ns_per_frame = start.elapsed().as_nanos() / (REPEATS * trace.frames.len()) as u128;
 
             let mut actual_pixels = 0usize;
             let mut output_pixels = 0usize;
@@ -523,8 +513,7 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
             let overdraw = if actual_per_frame == 0 {
                 0.0
             } else {
-                (output_per_frame.saturating_sub(actual_per_frame) as f64
-                    * 100.0)
+                (output_per_frame.saturating_sub(actual_per_frame) as f64 * 100.0)
                     / actual_per_frame as f64
             };
             println!(
