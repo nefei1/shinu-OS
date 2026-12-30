@@ -1609,6 +1609,40 @@ mod tests {
     }
 
     #[test]
+    fn batched_damage_composition_matches_individual_region_composition() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(12, 18, 180, 130), b"Lower").unwrap();
+        let upper = manager.create(rect(70, 55, 150, 110), b"Upper").unwrap();
+        manager.present(lower, 1, &alloc::vec![0x0011_2233; 180 * 130]).unwrap();
+        manager.present(upper, 1, &alloc::vec![0x0044_5566; 150 * 110]).unwrap();
+
+        let mut reference = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        manager.composite(&mut reference);
+        manager.composite(&mut batched);
+        manager.clear_damage();
+        reference.clear_damage();
+        batched.clear_damage();
+
+        let damages = [
+            Some(rect(4, 8, 35, 40)),
+            Some(rect(110, 75, 50, 45)),
+            Some(rect(250, 180, 30, 25)),
+            None,
+        ];
+        for damage in damages.into_iter().flatten() {
+            manager.composite_region_damage(&mut reference, 0, 0, damage);
+        }
+        let clipped = manager.composite_damage_regions(&mut batched, 0, 0, &damages);
+        assert_eq!(clipped[3], None);
+        for y in 0..240 {
+            for x in 0..320 {
+                assert_eq!(batched.pixel(x, y), reference.pixel(x, y), "pixel mismatch at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
     fn overlapping_damage_regions_are_coalesced() {
         let mut manager = WindowManager::new();
         manager.invalidate(rect(10, 10, 100, 80));
