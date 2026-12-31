@@ -267,8 +267,8 @@ impl Damage {
 
         // The selected bounding box can now overlap or touch a third region
         // even though all regions were disjoint before the capacity merge.
-        // Fold every zero-overdraw neighbor into it so the stored list keeps
-        // the same non-overlap invariant as the normal insertion path.
+        // Fold only neighbors whose union adds no pixels; otherwise retain the
+        // overlap rather than expanding the repaint into an empty corner.
         let mut count = MAX_DAMAGE_REGIONS;
         let mut merged_index = left;
         let mut changed = true;
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_merge_recoalesces_regions_touched_by_the_new_union() {
+    fn overflow_merge_keeps_positive_overdraw_neighbors_separate() {
         let mut scanout = [SENTINEL; 128 * 128];
         let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
         let mut graphics = Graphics::new(info).unwrap();
@@ -1319,8 +1319,8 @@ mod tests {
         let regions = graphics.surface.damage.regions();
         assert_eq!(
             regions.len(),
-            MAX_DAMAGE_REGIONS - 1,
-            "overflow union should absorb the third region it now overlaps"
+            MAX_DAMAGE_REGIONS,
+            "positive-overdraw overlap should remain separate instead of expanding the repaint"
         );
         for &(x, y, width, height) in &rectangles {
             for row in y..y + height {
