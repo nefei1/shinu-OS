@@ -1011,6 +1011,57 @@ mod tests {
     }
 
     #[test]
+    fn line_damage_covers_every_clipped_pixel_across_all_octants() {
+        let endpoints = [
+            (1, 1, 14, 5),
+            (1, 1, 5, 14),
+            (14, 1, 1, 5),
+            (14, 1, 10, 14),
+            (1, 14, 14, 10),
+            (1, 14, 5, 1),
+            (14, 14, 1, 10),
+            (14, 14, 10, 1),
+            (2, 8, 13, 8),
+            (8, 2, 8, 13),
+            (13, 8, 2, 8),
+            (8, 13, 8, 2),
+        ];
+
+        for (case, (x0, y0, x1, y1)) in endpoints.into_iter().enumerate() {
+            let mut canvas = Canvas::new(16, 16, 16 * 16 * 4).unwrap();
+            let clip_left = case % 4;
+            let clip_top = (case / 2) % 4;
+            let clip_width = 8;
+            let clip_height = 9;
+            canvas.set_clip_rect(clip_left, clip_top, clip_width, clip_height);
+            canvas.line(x0, y0, x1, y1, 0x0012_3456);
+            canvas.reset_clip();
+
+            for y in 0..16 {
+                for x in 0..16 {
+                    if canvas.pixel(x, y) != Some(0) {
+                        assert!(
+                            canvas.damage_regions[..canvas.damage_count]
+                                .iter()
+                                .any(|&(left, top, right, bottom)| {
+                                    left <= x && x < right && top <= y && y < bottom
+                                }),
+                            "case {case}: changed pixel ({x}, {y}) is outside registered damage"
+                        );
+                        assert!(
+                            x >= clip_left
+                                && x < clip_left + clip_width
+                                && y >= clip_top
+                                && y < clip_top + clip_height,
+                            "case {case}: line wrote outside its active clip at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn line_clips_extreme_endpoints_without_overflow() {
         let mut canvas = Canvas::new(10, 10, 400).unwrap();
         canvas.line(i32::MIN, i32::MIN, i32::MAX, i32::MAX, 0x00FF_0000);
