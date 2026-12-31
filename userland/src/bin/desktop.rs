@@ -135,14 +135,14 @@ fn write_i32(value: i32) {
 }
 
 struct PerfLine {
-    bytes: [u8; 512],
+    bytes: [u8; 768],
     len: usize,
 }
 
 impl PerfLine {
     fn new() -> Self {
         Self {
-            bytes: [0; 512],
+            bytes: [0; 768],
             len: 0,
         }
     }
