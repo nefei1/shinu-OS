@@ -1664,8 +1664,8 @@ def run_desktop_perf_suite(
             demo_top + title_height + 8,
         ),
         (
-            "restored-client-lower-right",
-            demo_left + demo_width - 8,
+            "restored-client-lower-left",
+            demo_left + 8,
             demo_top + title_height + demo_height - 8,
         ),
     ]:
