@@ -735,7 +735,12 @@ def run_desktop_perf_suite(
     samples: list[dict] = []
     visual_checks: list[dict] = []
     last_report_host_time = time.monotonic()
-    last_terminal_report_count = len(parse_terminal_perf_reports(log_path.read_text(errors="replace")))
+    try:
+        last_terminal_report_count = len(
+            parse_terminal_perf_reports(log_path.read_text(errors="replace"))
+        )
+    except FileNotFoundError:
+        last_terminal_report_count = 0
 
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
