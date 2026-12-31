@@ -36,6 +36,7 @@ static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_INPUT_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_TILES: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_FULL_TILE: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_US: AtomicU64 = AtomicU64::new(0);
@@ -656,6 +657,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             // The planner uses exact clipped union coverage and fixed storage.
             let planner_started = performance_counter_micros();
             let plan = manager.plan_output_damage(&tile_damages, tile_bounds);
+            PERF_DAMAGE_PLAN_TILES.fetch_add(1, Ordering::Relaxed);
             PERF_DAMAGE_INPUT_PIXELS.fetch_add(plan.input_pixels, Ordering::Relaxed);
             let planned_pixels = if plan.promoted_to_full_tile {
                 u64::from(tile_bounds.width) * u64::from(tile_bounds.height)
@@ -1515,6 +1517,7 @@ fn run() -> i64 {
     PERF_PRESENT_ERRORS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_INPUT_PIXELS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_TILES.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_FULL_TILE.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_REGIONS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_US.store(0, Ordering::Relaxed);
@@ -2104,6 +2107,7 @@ fn run() -> i64 {
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_input_regions = PERF_DAMAGE_INPUT_REGIONS.swap(0, Ordering::Relaxed);
             let damage_overflows = PERF_DAMAGE_OVERFLOWS.swap(0, Ordering::Relaxed);
+            let damage_plan_tiles = PERF_DAMAGE_PLAN_TILES.swap(0, Ordering::Relaxed);
             let damage_plan_full_tile = PERF_DAMAGE_PLAN_FULL_TILE.swap(0, Ordering::Relaxed);
             let damage_plan_regions = PERF_DAMAGE_PLAN_REGIONS.swap(0, Ordering::Relaxed);
             let damage_plan_us = PERF_DAMAGE_PLAN_US.swap(0, Ordering::Relaxed);
@@ -2184,6 +2188,8 @@ fn run() -> i64 {
             line.push_u64(damage_input_regions);
             line.push(b" overflow_fallbacks=");
             line.push_u64(damage_overflows);
+            line.push(b" planner_tiles=");
+            line.push_u64(damage_plan_tiles);
             line.push(b" planner_full_tile=");
             line.push_u64(damage_plan_full_tile);
             line.push(b" planner_regions=");
