@@ -2665,10 +2665,10 @@ mod tests {
         let manager = WindowManager::new();
         let tile = rect(0, 0, 100, 100);
         let at_threshold = [
-            Some(rect(0, 0, 75, 100)),
-            Some(rect(75, 0, 0, 100)),
-            Some(rect(0, 0, 0, 0)),
-            Some(rect(0, 0, 0, 0)),
+            Some(rect(0, 0, 25, 100)),
+            Some(rect(25, 0, 25, 100)),
+            Some(rect(50, 0, 15, 100)),
+            Some(rect(65, 0, 10, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let (_, promoted_at_threshold) =
@@ -2676,10 +2676,10 @@ mod tests {
         assert!(promoted_at_threshold);
 
         let below_threshold = [
-            Some(rect(0, 0, 74, 100)),
-            Some(rect(74, 0, 0, 100)),
-            Some(rect(0, 0, 0, 0)),
-            Some(rect(0, 0, 0, 0)),
+            Some(rect(0, 0, 25, 100)),
+            Some(rect(25, 0, 25, 100)),
+            Some(rect(50, 0, 15, 100)),
+            Some(rect(65, 0, 9, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let (_, promoted_below_threshold) =
