@@ -59,6 +59,8 @@ def make_report(
             "active_fps": 65.0 if name == "03-continuous-overlap-movement" else float(frames),
             "active_input_hz": 66.0 if name == "03-continuous-overlap-movement" else float(input_events),
             "average_render_us": 800.0,
+            "average_compositor_us_per_frame": 120.0,
+            "average_cursor_us_per_frame": 8.0,
             "average_present_us": 400.0,
             "average_present_bytes": float(damage_pixels * 4 / max(frames, 1)),
             "active_time_percent": 1.0,
@@ -220,6 +222,8 @@ class Desk03ComparisonTests(unittest.TestCase):
 
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
+            self.assertIn("## Current-only userland composition cost", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 120.00 | 8.00 |", report)
             self.assertIn("Skipped empty tiles", report)
             self.assertIn("Planner full-tile promotions", report)
             self.assertIn(
