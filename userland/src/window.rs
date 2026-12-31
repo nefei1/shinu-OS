@@ -1797,8 +1797,8 @@ impl WindowManager {
                 continue;
             }
             let client_rect = element.client_rect;
-            let client_damage =
-                client_rect.and_then(|client_rect| intersect_rect(client_rect, window_damage));
+            let mut client_damage = None;
+            let mut client_damage_computed = false;
             let mut visible_damage = false;
             for fragment in element.visible_fragments[..element.visible_count]
                 .iter()
@@ -1811,6 +1811,14 @@ impl WindowManager {
                     continue;
                 }
                 visible_damage = true;
+                // Delay client clipping until a visible fragment actually
+                // reaches this damage. Fully occluded candidates then avoid
+                // client-bound intersection work altogether.
+                if !client_damage_computed {
+                    client_damage =
+                        client_rect.and_then(|client| intersect_rect(client, clipped));
+                    client_damage_computed = true;
+                }
                 let (Some(client_rect), Some(client_damage)) = (client_rect, client_damage) else {
                     continue;
                 };
