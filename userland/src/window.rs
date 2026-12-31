@@ -593,23 +593,29 @@ impl WindowManager {
                             index += 1;
                             continue;
                         }
-                        let existing = coalesced[index].expect("active damage region");
-                        let current = coalesced[merged_index].expect("merged damage region");
-                        if (intersect_rect(existing, current).is_some()
-                            || shares_full_edge(existing, current))
-                            && let Some(combined) = union_rect(existing, current)
-                        {
-                            coalesced[merged_index] = Some(combined);
-                            output_count -= 1;
-                            coalesced[index] = coalesced[output_count];
-                            coalesced[output_count] = None;
-                            if merged_index == output_count {
-                                merged_index = index;
-                            }
-                            changed = true;
-                        } else {
+                        let Some(existing) = coalesced[index] else {
                             index += 1;
+                            continue;
+                        };
+                        let Some(current) = coalesced[merged_index] else {
+                            break;
+                        };
+                        if intersect_rect(existing, current).is_some()
+                            || shares_full_edge(existing, current)
+                        {
+                            if let Some(combined) = union_rect(existing, current) {
+                                coalesced[merged_index] = Some(combined);
+                                output_count -= 1;
+                                coalesced[index] = coalesced[output_count];
+                                coalesced[output_count] = None;
+                                if merged_index == output_count {
+                                    merged_index = index;
+                                }
+                                changed = true;
+                                continue;
+                            }
                         }
+                        index += 1;
                     }
                 }
                 self.damage_regions = coalesced;
