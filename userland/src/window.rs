@@ -2477,19 +2477,20 @@ mod tests {
         let collected: alloc::vec::Vec<_> = regions.into_iter().flatten().collect();
         assert_eq!(collected, alloc::vec![rect(10, 10, 180, 120)]);
     }
+
     #[test]
     fn client_updates_to_fully_occluded_windows_do_not_create_output_damage() {
         let mut manager = WindowManager::new();
         let lower = manager
             .create(rect(20, 20, 120, 90), b"Lower")
             .unwrap();
-        let _upper = manager
+        let upper = manager
             .create(rect(20, 20, 120, 90), b"Upper")
             .unwrap();
         let lower_frame = alloc::vec![0x0011_2233; 120 * 90];
         let upper_frame = alloc::vec![0x0044_5566; 120 * 90];
         manager.present(lower, 1, &lower_frame).unwrap();
-        manager.present(_upper, 1, &upper_frame).unwrap();
+        manager.present(upper, 1, &upper_frame).unwrap();
         manager.prepare_render_plan();
         manager.clear_damage();
 
