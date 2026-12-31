@@ -1321,6 +1321,32 @@ mod tests {
     }
 
     #[test]
+    fn render_stats_count_only_visible_text_glyph_pixels_when_enabled() {
+        let mut canvas = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        canvas.draw_text(0, 0, "A", 0x00FF_FFFF);
+        let disabled = canvas.take_render_stats();
+        assert_eq!(disabled.text_glyphs, 0);
+        assert_eq!(disabled.text_pixels, 0);
+
+        canvas.reset_render_stats();
+        canvas.draw_text(0, 0, "A ", 0x00FF_FFFF);
+        let stats = canvas.take_render_stats();
+        let expected_pixels = glyph('A')
+            .iter()
+            .map(|row| u64::from(row.count_ones()))
+            .sum::<u64>();
+        assert_eq!(stats.text_glyphs, 1);
+        assert_eq!(stats.text_pixels, expected_pixels);
+
+        canvas.reset_clip();
+        canvas.set_clip_rect(0, 0, 0, 0);
+        canvas.draw_text(0, 0, "A", 0x0000_0000);
+        let clipped = canvas.take_render_stats();
+        assert_eq!(clipped.text_glyphs, 0);
+        assert_eq!(clipped.text_pixels, 0);
+    }
+
+    #[test]
     fn render_stats_count_only_clipped_bulk_copy_and_fill_work() {
         let mut canvas = Canvas::new(8, 6, 8 * 6 * 4).unwrap();
         let source = [0x0011_2233; 4 * 3];
