@@ -2187,6 +2187,11 @@ fn run() -> i64 {
             let (frame_interval_buckets, frame_samples) = PERF_FRAME_INTERVALS.take_counts();
             let (render_duration_buckets, render_samples) = PERF_FRAME_LATENCIES.take_counts();
             let (input_latency_buckets, input_samples) = PERF_INPUT_LATENCIES.take_counts();
+            // A frame interval must not bridge report/workload boundaries.
+            // Likewise, an input event not presented in this interval must not
+            // be attributed to an unrelated frame in the next interval.
+            PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
+            PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
             let (frame_p50_bucket_us, frame_p50_over_1s) =
                 PerfHistogram::percentile_bucket(&frame_interval_buckets, frame_samples, 50);
             let (frame_p95_bucket_us, frame_p95_over_1s) =
