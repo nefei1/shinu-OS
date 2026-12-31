@@ -617,7 +617,11 @@ impl Strategy {
         match self {
             Self::Region => size_of::<RegionDamage>(),
             Self::GreedyRegion => size_of::<GreedyRegionDamage>(),
-            Self::Adaptive => size_of::<GreedyRegionDamage>() + REGION_CAPACITY * 2 * size_of::<u16>() + REGION_CAPACITY * size_of::<Span>(),
+            Self::Adaptive => {
+                size_of::<GreedyRegionDamage>()
+                    + REGION_CAPACITY * 2 * size_of::<u16>()
+                    + REGION_CAPACITY * size_of::<Span>()
+            },
             Self::Tile8 => size_of::<Tile8Damage>(),
             Self::Tile16 => size_of::<Tile16Damage>(),
             Self::Tile32 => size_of::<Tile32Damage>(),
@@ -877,10 +881,10 @@ fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
 #[test]
 fn adaptive_damage_promotes_dense_regions_but_preserves_sparse_damage() {
     let dense = [
-        rect(0, 0, WIDTH / 2, HEIGHT),
-        rect(WIDTH / 2, 0, WIDTH / 4, HEIGHT),
-        rect(WIDTH * 3 / 4, 0, WIDTH / 4, HEIGHT / 2),
-        rect(WIDTH * 3 / 4, HEIGHT / 2, WIDTH / 4, HEIGHT / 4),
+        rect(0, 0, WIDTH * 3 / 16, HEIGHT),
+        rect(WIDTH / 4, 0, WIDTH * 3 / 16, HEIGHT),
+        rect(WIDTH / 2, 0, WIDTH * 3 / 16, HEIGHT),
+        rect(WIDTH * 3 / 4, 0, WIDTH * 3 / 16, HEIGHT),
     ];
     let dense_output = adaptive_output(&dense);
     assert_eq!(dense_output, vec![Rect::FULL]);
