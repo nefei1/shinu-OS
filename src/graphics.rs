@@ -642,11 +642,7 @@ unsafe fn copy_scanout_pixels(destination: *mut u32, source: *const u32, count: 
 
     if index < count {
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                source.add(index),
-                destination.add(index),
-                count - index,
-            )
+            core::ptr::copy_nonoverlapping(source.add(index), destination.add(index), count - index)
         };
     }
     true
@@ -913,7 +909,12 @@ mod tests {
         const WIDTH: usize = 80;
         const HEIGHT: usize = 3;
         let mut scanout = [SENTINEL; WIDTH * HEIGHT];
-        let info = rgb_info(&mut scanout, WIDTH as u64, HEIGHT as u64, (WIDTH * 4) as u64);
+        let info = rgb_info(
+            &mut scanout,
+            WIDTH as u64,
+            HEIGHT as u64,
+            (WIDTH * 4) as u64,
+        );
         let mut graphics = Graphics::new(info).unwrap();
 
         graphics.fill_rect(3, 0, 70, 2, (0x12, 0x34, 0x56));
