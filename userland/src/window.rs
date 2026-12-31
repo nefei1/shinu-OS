@@ -831,22 +831,15 @@ impl WindowManager {
                 input_pixels: covered_area as u64,
             }
         } else {
-            // Return only tile-local intersections. The compositor consumes
-            // this plan once per output tile, so carrying unrelated global
-            // damage rectangles would repeat the same clipping work for every
-            // tile and inflate its fixed region traversal.
-            let mut planned = [None; 16];
-            let mut planned_count = 0usize;
-            for damage in damages.iter().flatten().copied() {
-                if let Some(clipped) = intersect_rect(damage, tile) {
-                    planned[planned_count] = Some(clipped);
-                    planned_count += 1;
-                }
-            }
+            // Clip and coalesce once in the planner. The desktop compositor
+            // consumes this prepared list directly for each output tile,
+            // avoiding a second normalization pass immediately before scene
+            // traversal.
+            let (planned, _) = normalize_composition_damage(damages, tile);
             OutputDamagePlan {
                 regions: planned,
                 promoted_to_full_tile: false,
-                input_region_count: planned_count,
+                input_region_count: region_count,
                 input_pixels: covered_area as u64,
             }
         }
@@ -1752,9 +1745,8 @@ impl WindowManager {
         )
     }
 
-    /// Repaints a set of damage regions while building z-order only once.
-    /// This mirrors a compositor render-element snapshot: all regions in one
-    /// frame observe the same bounded ordering and window state.
+    /// Repaints arbitrary damage regions, normalizing them before scene
+    /// traversal. All regions observe one retained z-order snapshot.
     pub fn composite_damage_regions(
         &self,
         output: &mut Canvas,
@@ -1762,16 +1754,29 @@ impl WindowManager {
         origin_y: i32,
         damages: &[Option<WindowRect>; 16],
     ) -> [Option<WindowRect>; 16] {
-        let plan = self.cached_render_plan();
         let tile = WindowRect {
             x: origin_x,
             y: origin_y,
             width: output.width().min(u32::MAX as usize) as u32,
             height: output.height().min(u32::MAX as usize) as u32,
         };
-        let (normalized, count) = normalize_composition_damage(damages, tile);
+        let (normalized, _) = normalize_composition_damage(damages, tile);
+        self.composite_prepared_damage_regions(output, origin_x, origin_y, &normalized)
+    }
+
+    /// Repaints a tile-clipped damage plan already normalized by the output
+    /// planner (or a single conservative full-tile fallback). This avoids
+    /// repeating clipping/coalescing immediately before scene traversal.
+    pub fn composite_prepared_damage_regions(
+        &self,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        damages: &[Option<WindowRect>; 16],
+    ) -> [Option<WindowRect>; 16] {
+        let plan = self.cached_render_plan();
         let mut clipped = [None; 16];
-        for (index, damage) in normalized[..count].iter().flatten().enumerate() {
+        for (index, damage) in damages.iter().flatten().enumerate() {
             clipped[index] = self.composite_region_damage_ordered(
                 output,
                 origin_x,
