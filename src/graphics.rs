@@ -221,16 +221,24 @@ impl Damage {
         });
 
         let mut merged = rect;
-        let mut index = 0;
-        while index < self.count {
-            let existing = self.regions[index];
-            let (extra_area, union) = Self::merge_cost(existing, merged);
-            if extra_area == 0 {
-                merged = union;
-                self.count -= 1;
-                self.regions[index] = self.regions[self.count];
-            } else {
-                index += 1;
+        // A later merge can expand the candidate enough to merge exactly
+        // with an earlier region already examined. Revisit the bounded list
+        // until stable so the kernel damage set stays normalized.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < self.count {
+                let existing = self.regions[index];
+                let (extra_area, union) = Self::merge_cost(existing, merged);
+                if extra_area == 0 {
+                    merged = union;
+                    self.count -= 1;
+                    self.regions[index] = self.regions[self.count];
+                    changed = true;
+                } else {
+                    index += 1;
+                }
             }
         }
 
@@ -1210,6 +1218,51 @@ mod tests {
                 assert_eq!(scanout[base + column], SENTINEL);
             }
         }
+    }
+
+    #[test]
+    fn damage_merging_revisits_regions_after_a_later_merge_expands_the_union() {
+        let mut damage = Damage::default();
+
+        // The third rectangle first joins the second one. That expanded
+        // rectangle then becomes exactly adjacent to the first one.
+        damage.mark(Rect {
+            left: 0,
+            top: 0,
+            right: 4,
+            bottom: 4,
+        });
+        damage.mark(Rect {
+            left: 4,
+            top: 0,
+            right: 8,
+            bottom: 2,
+        });
+        damage.mark(Rect {
+            left: 4,
+            top: 2,
+            right: 8,
+            bottom: 4,
+        });
+
+        assert_eq!(
+            damage.regions(),
+            &[Rect {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 4,
+            }]
+        );
+        assert_eq!(
+            damage.bounds,
+            Some(Rect {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 4,
+            })
+        );
     }
 
     #[test]
