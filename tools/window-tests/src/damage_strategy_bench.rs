@@ -581,16 +581,16 @@ fn adaptive_output(rects: &[Rect]) -> Vec<Rect> {
     // Mirror the production planner's bounded exact-union y-sweep. The
     // benchmark candidate first reduces arbitrary traces to the same 16
     // rectangle budget used by the compositor.
-    let mut y_edges = [0u16; REGION_CAPACITY * 2];
+    let mut y_edges = [0i64; REGION_CAPACITY * 2];
     let mut y_count = 0usize;
     for rect in regions.rects[..regions.count].iter().copied() {
-        y_edges[y_count] = rect.top;
-        y_edges[y_count + 1] = rect.bottom;
+        y_edges[y_count] = i64::from(rect.top);
+        y_edges[y_count + 1] = i64::from(rect.bottom);
         y_count += 2;
     }
     y_edges[..y_count].sort_unstable();
     let mut covered = 0usize;
-    let mut intervals = [(0u16, 0u16); REGION_CAPACITY];
+    let mut intervals = [(0i64, 0i64); REGION_CAPACITY];
     for band in y_edges[..y_count].windows(2) {
         let (top, bottom) = (band[0], band[1]);
         if top >= bottom {
@@ -599,7 +599,7 @@ fn adaptive_output(rects: &[Rect]) -> Vec<Rect> {
         let mut count = 0usize;
         for rect in regions.rects[..regions.count].iter().copied() {
             if rect.top < bottom && top < rect.bottom {
-                intervals[count] = (rect.left, rect.right);
+                intervals[count] = (i64::from(rect.left), i64::from(rect.right));
                 count += 1;
             }
         }
@@ -664,8 +664,9 @@ impl Strategy {
             Self::GreedyRegion => size_of::<GreedyRegionDamage>(),
             Self::Adaptive => {
                 size_of::<GreedyRegionDamage>()
-                    + REGION_CAPACITY * 2 * size_of::<u16>()
-                    + REGION_CAPACITY * size_of::<Span>()
+                    + size_of::<[(i64, i64, i64, i64); REGION_CAPACITY]>()
+                    + size_of::<[i64; REGION_CAPACITY * 2]>()
+                    + size_of::<[(i64, i64); REGION_CAPACITY]>()
             },
             Self::Tile8 => size_of::<Tile8Damage>(),
             Self::Tile16 => size_of::<Tile16Damage>(),
