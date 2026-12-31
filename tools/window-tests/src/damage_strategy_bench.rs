@@ -135,6 +135,22 @@ impl RegionDamage {
     }
 }
 
+fn intersection_area(left: Rect, right: Rect) -> u128 {
+    let width = left.right.min(right.right).saturating_sub(left.left.max(right.left)) as u128;
+    let height = left.bottom.min(right.bottom).saturating_sub(left.top.max(right.top)) as u128;
+    width * height
+}
+
+fn exact_merge_cost(left: Rect, right: Rect) -> (u128, Rect) {
+    let combined = union(left, right);
+    let exact_coverage = left.area() as u128 + right.area() as u128
+        - intersection_area(left, right);
+    (
+        (combined.area() as u128).saturating_sub(exact_coverage),
+        combined,
+    )
+}
+
 /// Bounded region candidate that coalesces the least expensive pair when
 /// the fixed region capacity is reached, instead of repainting the full output.
 struct GreedyRegionDamage {
@@ -162,8 +178,9 @@ impl GreedyRegionDamage {
             let mut index = 0;
             while index < self.count {
                 let existing = self.rects[index];
-                if intersects(existing, merged) || shares_full_edge(existing, merged) {
-                    merged = union(existing, merged);
+                let (extra_area, combined) = exact_merge_cost(existing, merged);
+                if extra_area == 0 {
+                    merged = combined;
                     self.count -= 1;
                     self.rects[index] = self.rects[self.count];
                     changed = true;
@@ -179,38 +196,66 @@ impl GreedyRegionDamage {
             return;
         }
 
-        // There are REGION_CAPACITY + 1 disjoint candidates. Merge the pair
-        // with the smallest bounding-box overdraw so every dirty pixel remains
-        // covered while keeping the request within the fixed region budget.
+        // Match the production planner's fixed-capacity minimum-overdraw
+        // policy, using exact union area rather than subtracting raw areas.
         let mut candidates = [Rect::EMPTY; REGION_CAPACITY + 1];
         candidates[..REGION_CAPACITY].copy_from_slice(&self.rects);
         candidates[REGION_CAPACITY] = merged;
-        let mut best = (usize::MAX, 0usize, 1usize, Rect::EMPTY);
+        let mut best = (u128::MAX, 0usize, 1usize, Rect::EMPTY);
         for left in 0..candidates.len() {
             for right in left + 1..candidates.len() {
-                let combined = union(candidates[left], candidates[right]);
-                let input_area = candidates[left].area() + candidates[right].area();
-                let added_area = combined.area().saturating_sub(input_area);
-                if added_area < best.0 {
-                    best = (added_area, left, right, combined);
+                let (extra_area, combined) =
+                    exact_merge_cost(candidates[left], candidates[right]);
+                if extra_area < best.0 {
+                    best = (extra_area, left, right, combined);
                 }
             }
         }
 
         let (_, keep, remove, combined) = best;
-        let mut output_index = 0;
+        let mut output = [Rect::EMPTY; REGION_CAPACITY];
+        let mut output_count = 0usize;
+        let mut merged_index = 0usize;
         for index in 0..candidates.len() {
             if index == remove {
                 continue;
             }
-            self.rects[output_index] = if index == keep {
-                combined
+            if index == keep {
+                merged_index = output_count;
+                output[output_count] = combined;
             } else {
-                candidates[index]
-            };
-            output_index += 1;
+                output[output_count] = candidates[index];
+            }
+            output_count += 1;
         }
-        self.count = REGION_CAPACITY;
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0usize;
+            while index < output_count {
+                if index == merged_index {
+                    index += 1;
+                    continue;
+                }
+                let (extra_area, neighbor_union) =
+                    exact_merge_cost(output[merged_index], output[index]);
+                if extra_area == 0 {
+                    output[merged_index] = neighbor_union;
+                    output_count -= 1;
+                    output[index] = output[output_count];
+                    if merged_index == output_count {
+                        merged_index = index;
+                    }
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        self.rects = output;
+        self.count = output_count;
     }
 
     fn output(&self) -> Vec<Rect> {
@@ -907,6 +952,18 @@ fn adaptive_damage_promotes_dense_regions_but_preserves_sparse_damage() {
     let sparse_output = adaptive_output(&sparse);
     assert_eq!(sparse_output.len(), 4);
     metrics(&sparse_output, &coverage(&sparse));
+}
+
+#[test]
+fn greedy_region_keeps_positive_overdraw_l_shaped_intersections_separate() {
+    let mut damage = GreedyRegionDamage::new();
+    let rects = [rect(0, 0, 10, 4), rect(0, 0, 4, 10)];
+    for rect in rects {
+        damage.add(rect);
+    }
+    let output = damage.output();
+    assert_eq!(output.len(), 2);
+    metrics(&output, &coverage(&rects));
 }
 
 #[test]
