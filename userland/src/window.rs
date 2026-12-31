@@ -3102,11 +3102,12 @@ mod tests {
 
         let mut output = Canvas::new(160, 120, 160 * 120 * 4).unwrap();
         manager.composite_region_damage(&mut output, 0, 0, rect(10, 10, 100, 80));
+        manager.composite_region_damage(&mut output, 0, 0, rect(10, 10, 100, 80));
 
         let stats = manager.take_composition_stats();
-        assert_eq!(stats.windows_examined, 3);
-        assert_eq!(stats.damage_candidates, 2);
-        assert_eq!(stats.occluded_candidates, 1);
+        assert_eq!(stats.windows_examined, 6);
+        assert_eq!(stats.damage_candidates, 4);
+        assert_eq!(stats.occluded_candidates, 2);
         assert!(stats.visible_fragments_tested > 0);
         assert!(stats.copied_pixels > 0);
         assert_eq!(
