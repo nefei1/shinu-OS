@@ -216,7 +216,10 @@ def main() -> int:
     for name in names:
         aggregate = current_workloads[name]["aggregate"]
         composition_rows.append(
-            f"| {name} | {aggregate.get('average_compositor_us_per_frame', 0.0):.2f} | "
+            f"| {name} | {aggregate.get('average_damage_us_per_render', 0.0):.2f} | "
+            f"{aggregate.get('average_plan_us', 0.0):.2f} | "
+            f"{aggregate.get('average_compose_us_per_render', 0.0):.2f} | "
+            f"{aggregate.get('average_compositor_us_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_cursor_us_per_frame', 0.0):.2f} |"
         )
 
@@ -276,10 +279,10 @@ def main() -> int:
         "",
         "## Current-only userland composition cost",
         "",
-        "These timings are directly accumulated around WindowManager damage composition and cursor drawing. They exclude planner setup and kernel presentation; cursor time is reported separately from the compositor loop.",
+        "Damage bookkeeping, retained-plan preparation, and the remaining composition phase are reported as non-overlapping portions of render time. Compositor and cursor timings are nested detail within the composition phase; kernel presentation is excluded.",
         "",
-        "| Workload | Compositor µs/rendered frame | Cursor µs/rendered frame |",
-        "|---|---:|---:|",
+        "| Workload | Damage µs/render call | Plan µs/render call | Compose µs/render call | Compositor µs/frame | Cursor µs/frame |",
+        "|---|---:|---:|---:|---:|---:|",
         *composition_rows,
     ])
 
