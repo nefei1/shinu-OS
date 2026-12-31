@@ -1514,6 +1514,10 @@ fn run() -> i64 {
     PERF_PRESENT_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_ERRORS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_INPUT_PIXELS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_FULL_TILE.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_REGIONS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_US.store(0, Ordering::Relaxed);
     PERF_IPC_MESSAGES.store(0, Ordering::Relaxed);
     PERF_INPUT_EVENTS.store(0, Ordering::Relaxed);
     PERF_POINTER_MOTION_COALESCED.store(0, Ordering::Relaxed);
