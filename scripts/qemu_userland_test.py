@@ -1648,6 +1648,49 @@ def run_desktop_perf_suite(
     wait_for_occurrences(
         log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
     )
+    reverse_resize_screen = log_path.with_name(
+        f"{artifact_prefix}-resize-reverse-restored.ppm"
+    )
+    capture_screen(stream, reverse_resize_screen)
+    # The demo redraws its new client surface from a known opaque background.
+    # Check pixels near both far edges of the restored size, outside its text
+    # and decoration, so stale pixels from the smaller/larger surface cannot
+    # pass merely because the resize acknowledgement was received.
+    reverse_resize_checks = []
+    for label, x, y in [
+        (
+            "restored-client-upper-right",
+            demo_left + demo_width - 8,
+            demo_top + title_height + 8,
+        ),
+        (
+            "restored-client-lower-right",
+            demo_left + demo_width - 8,
+            demo_top + title_height + demo_height - 8,
+        ),
+    ]:
+        actual = screen_pixel(reverse_resize_screen, x, y)
+        reverse_resize_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "expected": (16, 17, 19),
+            "actual": actual,
+            "passed": actual == (16, 17, 19),
+        })
+    reverse_resize_passed = all(
+        item["passed"] for item in reverse_resize_checks
+    )
+    visual_checks.append({
+        "workload": "resize-reverse-restoration",
+        "samples": reverse_resize_checks,
+        "passed": reverse_resize_passed,
+    })
+    if not reverse_resize_passed and not baseline_compat:
+        raise RuntimeError(
+            "reverse resize did not restore the demo client surface: "
+            f"{reverse_resize_checks}"
+        )
     record_workload("09-resize-restore-original-size", before_expand)
 
     # 8. Interleave updates from both clients while both remain alive.
