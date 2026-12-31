@@ -219,6 +219,7 @@ class Desk03ComparisonTests(unittest.TestCase):
                 "average_compositor_occluded_candidates_per_frame",
                 "average_compositor_visible_fragments_tested_per_frame",
                 "average_compositor_client_copied_pixels_per_frame",
+                "average_compositor_client_copied_bytes_per_frame",
             ):
                 aggregate.pop(key)
 
