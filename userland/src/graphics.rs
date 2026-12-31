@@ -519,8 +519,29 @@ impl Canvas {
         let dy = -(y1 - y).abs();
         let sy = if y < y1 { 1 } else { -1 };
         let mut error = dx + dy;
+        let (clip_left, clip_top, clip_right, clip_bottom) =
+            self.clip.unwrap_or((0, 0, self.width, self.height));
+        let color = color & 0x00FF_FFFF;
+        let mut damage_left = self.width;
+        let mut damage_top = self.height;
+        let mut damage_right = 0usize;
+        let mut damage_bottom = 0usize;
+
         loop {
-            self.put_pixel(x as i32, y as i32, color);
+            let pixel_x = x as usize;
+            let pixel_y = y as usize;
+            if pixel_x >= clip_left
+                && pixel_x < clip_right
+                && pixel_y >= clip_top
+                && pixel_y < clip_bottom
+            {
+                self.pixels[pixel_y * self.width + pixel_x] = color;
+                damage_left = damage_left.min(pixel_x);
+                damage_top = damage_top.min(pixel_y);
+                damage_right = damage_right.max(pixel_x + 1);
+                damage_bottom = damage_bottom.max(pixel_y + 1);
+            }
+
             if x == x1 && y == y1 {
                 break;
             }
@@ -533,6 +554,10 @@ impl Canvas {
                 error += dx;
                 y += sy;
             }
+        }
+
+        if damage_left < damage_right && damage_top < damage_bottom {
+            self.mark(damage_left, damage_top, damage_right, damage_bottom);
         }
     }
 
@@ -944,6 +969,25 @@ mod tests {
         canvas.fill_rect(-2, -1, u32::MAX, u32::MAX, 0x12AB_CDEF);
         assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x00AB_CDEF));
         assert_eq!(canvas.damage, Some((0, 0, 4, 3)));
+    }
+
+    #[test]
+    fn line_applies_clip_and_registers_damage_once_for_visible_pixels() {
+        let mut canvas = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        canvas.set_clip_rect(3, 2, 3, 4);
+        canvas.line(0, 0, 7, 7, 0x12AB_CDEF);
+        canvas.reset_clip();
+
+        assert_eq!(canvas.damage, Some((3, 3, 6, 6)));
+        assert_eq!(canvas.damage_count, 1);
+        for coordinate in 0..8 {
+            let expected = if (3..6).contains(&coordinate) {
+                0x00AB_CDEF
+            } else {
+                0
+            };
+            assert_eq!(canvas.pixel(coordinate, coordinate), Some(expected));
+        }
     }
 
     #[test]
