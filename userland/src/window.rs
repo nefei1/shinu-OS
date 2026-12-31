@@ -468,7 +468,6 @@ fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u128, Windo
 struct RenderElement {
     slot_index: usize,
     z_order: u64,
-    rect: WindowRect,
     outer_rect: Option<WindowRect>,
     client_rect: Option<WindowRect>,
     visible_fragments: [WindowRect; MAX_VISIBLE_DAMAGE_FRAGMENTS],
@@ -486,7 +485,6 @@ impl RenderElement {
     const EMPTY: Self = Self {
         slot_index: 0,
         z_order: 0,
-        rect: Self::EMPTY_RECT,
         outer_rect: None,
         client_rect: None,
         visible_fragments: [Self::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS],
@@ -607,7 +605,6 @@ impl WindowManager {
                 plan.elements[plan.count] = RenderElement {
                     slot_index: index,
                     z_order: slot.z_order,
-                    rect: slot.rect,
                     outer_rect: slot.rect.outer_rect(),
                     client_rect: slot.rect.client_rect(),
                     visible_fragments: [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS],
