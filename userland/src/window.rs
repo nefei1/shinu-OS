@@ -469,6 +469,8 @@ struct RenderElement {
     slot_index: usize,
     z_order: u64,
     rect: WindowRect,
+    outer_rect: Option<WindowRect>,
+    client_rect: Option<WindowRect>,
     visible_fragments: [WindowRect; MAX_VISIBLE_DAMAGE_FRAGMENTS],
     visible_count: usize,
 }
@@ -485,6 +487,8 @@ impl RenderElement {
         slot_index: 0,
         z_order: 0,
         rect: Self::EMPTY_RECT,
+        outer_rect: None,
+        client_rect: None,
         visible_fragments: [Self::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS],
         visible_count: 0,
     };
@@ -604,6 +608,8 @@ impl WindowManager {
                     slot_index: index,
                     z_order: slot.z_order,
                     rect: slot.rect,
+                    outer_rect: slot.rect.outer_rect(),
+                    client_rect: slot.rect.client_rect(),
                     visible_fragments: [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS],
                     visible_count: 0,
                 };
@@ -617,7 +623,7 @@ impl WindowManager {
         // mutation. Resolve opaque occlusion once here rather than repeating
         // rectangle subtraction for every damage region on every frame.
         for index in 0..plan.count {
-            let Some(bounds) = plan.elements[index].rect.outer_rect() else {
+            let Some(bounds) = plan.elements[index].outer_rect else {
                 continue;
             };
             let mut fragments = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
@@ -626,7 +632,7 @@ impl WindowManager {
             let mut overflowed = false;
 
             for above in &plan.elements[index + 1..plan.count] {
-                let Some(occluder) = above.rect.outer_rect() else {
+                let Some(occluder) = above.outer_rect else {
                     continue;
                 };
                 let mut next = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
@@ -1751,7 +1757,7 @@ impl WindowManager {
         let mut candidate_count = 0usize;
         let mut occlusion_floor = None;
         for (order_index, element) in ordered.iter().enumerate() {
-            let Some(outer_rect) = element.rect.outer_rect() else {
+            let Some(outer_rect) = element.outer_rect else {
                 continue;
             };
             let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
@@ -1793,7 +1799,7 @@ impl WindowManager {
             if element.visible_count == 0 {
                 continue;
             }
-            let client_rect = slot.rect.client_rect();
+            let client_rect = element.client_rect;
             let client_damage =
                 client_rect.and_then(|client_rect| intersect_rect(client_rect, window_damage));
             let mut visible_damage = false;
@@ -1977,6 +1983,8 @@ mod tests {
         assert_eq!(plan.count, 2);
         assert_eq!(plan.elements[0].slot_index, lower.slot());
         assert_eq!(plan.elements[1].slot_index, upper.slot());
+        assert_eq!(plan.elements[0].outer_rect, manager.rect(lower).unwrap().outer_rect());
+        assert_eq!(plan.elements[0].client_rect, manager.rect(lower).unwrap().client_rect());
         assert_eq!(plan.elements[0].visible_count, 2);
         assert_eq!(plan.elements[1].visible_count, 1);
 
