@@ -815,8 +815,17 @@ impl WindowManager {
         damages: &[Option<WindowRect>; 16],
         tile: WindowRect,
     ) -> OutputDamagePlan {
-        let (covered_area, input_region_count) = damage_union_area_within(damages, tile);
+        // Normalize exact-union inputs before the y-sweep. Duplicate,
+        // contained, and zero-overdraw adjacent regions otherwise add repeated
+        // bands and interval sorting without changing covered pixels. Keep the
+        // raw clipped input count separately for diagnostics and policy tests.
         let (normalized, normalized_count) = normalize_composition_damage(damages, tile);
+        let input_region_count = damages
+            .iter()
+            .flatten()
+            .filter(|damage| intersect_rect(**damage, tile).is_some())
+            .count();
+        let (covered_area, _) = damage_union_area_within(&normalized, tile);
         let tile_area = u128::from(tile.width).saturating_mul(u128::from(tile.height));
         let dense = normalized_count >= DENSE_DAMAGE_MIN_REGIONS
             && tile_area != 0
