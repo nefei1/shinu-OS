@@ -61,6 +61,11 @@ def make_report(
             "average_render_us": 800.0,
             "average_compositor_us_per_frame": 120.0,
             "average_cursor_us_per_frame": 8.0,
+            "average_compositor_windows_examined_per_frame": 6.0,
+            "average_compositor_damage_candidates_per_frame": 2.0,
+            "average_compositor_occluded_candidates_per_frame": 1.0,
+            "average_compositor_visible_fragments_tested_per_frame": 3.0,
+            "average_compositor_client_copied_pixels_per_frame": 4_000.0,
             "average_bulk_copy_ops_per_frame": 3.0,
             "average_bulk_copy_pixels_per_frame": 5_000.0,
             "average_bulk_fill_ops_per_frame": 8.0,
@@ -228,6 +233,11 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("## Current-only userland composition cost", report)
             self.assertIn("| 06-close-and-underlay-restoration | 120.00 | 8.00 |", report)
+            self.assertIn("## Current-only scene candidate and client-copy work", report)
+            self.assertIn(
+                "| 06-close-and-underlay-restoration | 6.00 | 2.00 | 1.00 | 3.00 | 4000 |",
+                report,
+            )
             self.assertIn("Skipped empty tiles", report)
             self.assertIn("Planner full-tile promotions", report)
             self.assertIn(
