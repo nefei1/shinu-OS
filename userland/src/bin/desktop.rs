@@ -804,7 +804,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     }
     let input_started_us = PERF_LAST_INPUT_US.swap(0, Ordering::Relaxed);
     let input_latency_us = frame_completed_us.saturating_sub(input_started_us);
-    if input_started_us != 0 && input_latency_us <= 1_000_000 {
+    if input_started_us != 0 {
+        // Keep slow samples in the open-ended bucket; report-boundary and
+        // no-damage resets prevent stale input timestamps from leaking here.
         PERF_INPUT_LATENCIES.record(input_latency_us);
     }
     true
