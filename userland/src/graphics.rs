@@ -650,8 +650,8 @@ impl Canvas {
         let color = color & 0x00FF_FFFF;
         // Accumulate the actual rasterized bounds for one text line and
         // normalize damage once per line, not once per glyph. Glyphs advance
-        // six pixels in a five-pixel cell, so this introduces at most the
-        // one-pixel inter-glyph gaps while avoiding repeated region scans.
+        // six pixels in a five-pixel cell. Spaces terminate a batch so the
+        // conservative bounds never span blank words or large whitespace runs.
         let mut line_damage_left = self.width;
         let mut line_damage_top = self.height;
         let mut line_damage_right = 0usize;
@@ -692,6 +692,13 @@ impl Canvas {
             // The space glyph is the only all-zero entry in the built-in
             // table. Handle it before lookup instead of scanning seven rows.
             if character == ' ' {
+                if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
+                    self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
+                }
+                line_damage_left = self.width;
+                line_damage_top = self.height;
+                line_damage_right = 0;
+                line_damage_bottom = 0;
                 x = x.saturating_add(6);
                 if x >= self.width as i32 {
                     break;
