@@ -83,6 +83,7 @@ impl Canvas {
 
     /// Enables only text-raster counters, avoiding fill/copy accounting overhead.
     pub fn reset_text_render_stats(&mut self) {
+        self.render_stats_enabled = false;
         self.render_stats.text_glyphs = 0;
         self.render_stats.text_pixels = 0;
         self.text_render_stats_enabled = true;
@@ -1371,6 +1372,7 @@ mod tests {
     #[test]
     fn text_only_render_stats_do_not_enable_bulk_operation_counters() {
         let mut canvas = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        canvas.reset_render_stats();
         canvas.reset_text_render_stats();
         canvas.fill_rect(0, 0, 4, 4, 0x0011_2233);
         canvas.draw_text(0, 0, "A", 0x00FF_FFFF);
