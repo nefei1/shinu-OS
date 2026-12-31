@@ -845,8 +845,17 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
         WIDTH, HEIGHT, FRAMES, REPEATS
     );
     println!(
-        "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10}",
-        "workload", "strategy", "ns/frame", "pixels/frame", "overdraw", "rects", "rows", "state"
+        "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "workload",
+        "strategy",
+        "ns/frame",
+        "pixels/frame",
+        "overdraw",
+        "avg rects",
+        "max rects",
+        "max out KiB",
+        "rows",
+        "state",
     );
 
     for trace in traces() {
@@ -873,6 +882,8 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
             let mut actual_pixels = 0usize;
             let mut output_pixels = 0usize;
             let mut output_rects = 0usize;
+            let mut max_output_rects = 0usize;
+            let mut max_output_capacity = 0usize;
             let mut rows = 0usize;
             for (frame, actual_grid) in trace.frames.iter().zip(&actual) {
                 let output = strategy.plan(frame);
@@ -880,6 +891,8 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
                 actual_pixels += actual_count;
                 output_pixels += output_count;
                 output_rects += output.len();
+                max_output_rects = max_output_rects.max(output.len());
+                max_output_capacity = max_output_capacity.max(output.capacity());
                 rows += row_count;
             }
             let frame_count = trace.frames.len();
@@ -891,14 +904,17 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
                 (output_per_frame.saturating_sub(actual_per_frame) as f64 * 100.0)
                     / actual_per_frame as f64
             };
+            let peak_output_bytes = max_output_capacity.saturating_mul(size_of::<Rect>());
             println!(
-                "{:<22} {:<9} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10.2} {:>10}",
+                "{:<22} {:<9} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10} {:>10.2} {:>10.2} {:>10}",
                 trace.name,
                 strategy.name(),
                 ns_per_frame,
                 output_per_frame,
                 overdraw,
                 output_rects as f64 / frame_count as f64,
+                max_output_rects,
+                peak_output_bytes as f64 / 1024.0,
                 rows as f64 / frame_count as f64,
                 strategy.state_bytes()
             );
