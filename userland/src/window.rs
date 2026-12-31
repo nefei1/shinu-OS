@@ -1765,7 +1765,14 @@ impl WindowManager {
             // Opaque visibility was resolved when the retained scene plan
             // was built. Intersect its fragments with this frame's damage;
             // no per-frame window-by-window occlusion subtraction is needed.
-            if element.visible_count == 0 {
+            if element.visible_count == 0
+                || !element.visible_fragments[..element.visible_count]
+                    .iter()
+                    .any(|fragment| intersect_rect(*fragment, clipped).is_some())
+            {
+                // A window can intersect the damage bounds while all of that
+                // intersection is hidden by the union of multiple higher
+                // windows. Avoid client/decorative raster work in that case.
                 continue;
             }
 
@@ -3341,6 +3348,28 @@ mod tests {
             .unwrap();
 
         assert!(manager.pending_damage_regions().iter().any(Option::is_some));
+    }
+
+    #[test]
+    fn composition_skips_windows_whose_visible_fragments_miss_damage() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 120, 100), b"Lower").unwrap();
+        manager.create(rect(20, 42, 30, 30), b"Left cover").unwrap();
+        manager.create(rect(50, 42, 30, 30), b"Right cover").unwrap();
+
+        let lower_frame = vec![0x0011_2233; 120 * 100];
+        manager.present(lower, 1, &lower_frame).unwrap();
+        manager.prepare_render_plan();
+
+        // Both cover windows together occlude this damage, but neither one
+        // contains the complete damage rectangle on its own.
+        let damage = rect(20, 60, 60, 30);
+        let mut output = Canvas::new(160, 140, 160 * 140 * 4).unwrap();
+        manager.composite_region_damage(&mut output, 0, 0, damage);
+
+        let stats = manager.take_composition_stats();
+        assert_eq!(stats.copied_pixels, 0);
+        assert_eq!(output.pixel(25, 65), Some(BACKGROUND));
     }
 
     #[test]
