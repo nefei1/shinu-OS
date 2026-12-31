@@ -192,13 +192,13 @@ impl Damage {
         }
     }
 
-    fn merge_cost(left: Rect, right: Rect) -> Option<(usize, Rect)> {
+    fn merge_cost(left: Rect, right: Rect) -> (usize, Rect) {
         let union = Self::rect_union(left, right);
         let combined = Self::rect_area(left).saturating_add(Self::rect_area(right));
-        Some((Self::rect_area(union).saturating_sub(combined), union))
+        (Self::rect_area(union).saturating_sub(combined), union)
     }
 
-    fn mark(&mut self, rect: Rect, full: Rect) {
+    fn mark(&mut self, rect: Rect, _full: Rect) {
         self.bounds = Some(match self.bounds {
             Some(current) => Self::rect_union(current, rect),
             None => rect,
@@ -208,7 +208,7 @@ impl Damage {
         let mut index = 0;
         while index < self.count {
             let existing = self.regions[index];
-            let (extra_area, union) = Self::merge_cost(existing, merged).unwrap();
+            let (extra_area, union) = Self::merge_cost(existing, merged);
             if extra_area == 0 {
                 merged = union;
                 self.count -= 1;
@@ -235,7 +235,7 @@ impl Damage {
         for left in 0..candidates.len() {
             for right in left + 1..candidates.len() {
                 let (cost, union) =
-                    Self::merge_cost(candidates[left], candidates[right]).unwrap();
+                    Self::merge_cost(candidates[left], candidates[right]);
                 if cost < best.0 {
                     best = (cost, left, right, union);
                 }
@@ -250,7 +250,6 @@ impl Damage {
         }
         self.regions.copy_from_slice(&candidates[..MAX_DAMAGE_REGIONS]);
         self.count = MAX_DAMAGE_REGIONS;
-        let _ = full;
     }
 
     pub(crate) fn regions(&self) -> &[Rect] {
@@ -1207,25 +1206,39 @@ mod tests {
     }
 
     #[test]
-    fn damage_region_capacity_overflow_falls_back_to_full_surface() {
+    fn damage_region_capacity_overflow_merges_the_least_overdraw_pair() {
         let mut scanout = [SENTINEL; 128 * 128];
         let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
         let mut graphics = Graphics::new(info).unwrap();
+        let mut invalidated = [(0usize, 0usize); MAX_DAMAGE_REGIONS + 1];
 
-        for index in 0..=MAX_DAMAGE_REGIONS {
+        for (index, point) in invalidated.iter_mut().enumerate() {
             let offset = index * 7;
+            *point = (offset, offset);
             graphics.fill_rect(offset, offset, 1, 1, (255, 0, 0));
         }
 
-        assert_eq!(graphics.surface.damage.regions().len(), 1);
-        assert_eq!(
-            graphics.surface.damage.regions()[0],
-            Rect {
-                left: 0,
-                top: 0,
-                right: 128,
-                bottom: 128
-            }
+        let regions = graphics.surface.damage.regions();
+        assert_eq!(regions.len(), MAX_DAMAGE_REGIONS);
+        for (x, y) in invalidated {
+            assert!(
+                regions.iter().any(|region| {
+                    region.left <= x
+                        && x < region.right
+                        && region.top <= y
+                        && y < region.bottom
+                }),
+                "overflow coalescing dropped invalidated pixel ({x}, {y})"
+            );
+        }
+        assert!(
+            regions.iter().all(|region| {
+                region.left != 0
+                    || region.top != 0
+                    || region.right != 128
+                    || region.bottom != 128
+            }),
+            "sparse overflow should not force a full-surface repaint"
         );
     }
 
