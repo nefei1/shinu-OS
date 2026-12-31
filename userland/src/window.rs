@@ -2917,6 +2917,54 @@ mod tests {
     }
 
     #[test]
+    fn damage_union_area_small_region_fast_path_matches_pixel_coverage() {
+        let bounds = rect(0, 0, 8, 8);
+        let mut seed = 0x91e1_0da5u32;
+
+        for _case in 0..512 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let rectangle_count = (seed % 4) as usize;
+            let mut damages = [None; 16];
+
+            for damage in damages.iter_mut().take(rectangle_count) {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let x = (seed % 15) as i32 - 3;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let y = (seed % 15) as i32 - 3;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let width = seed % 10;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let height = seed % 10;
+                *damage = Some(rect(x, y, width, height));
+            }
+
+            let (covered_area, covered_count) = damage_union_area_within(&damages, bounds);
+            let mut pixels = [[false; 8]; 8];
+            let mut expected_count = 0usize;
+
+            for damage in damages.iter().flatten().copied() {
+                let Some(clipped) = intersect_rect(damage, bounds) else {
+                    continue;
+                };
+                expected_count += 1;
+                for y in clipped.y as usize..(clipped.y as usize + clipped.height as usize) {
+                    for x in clipped.x as usize..(clipped.x as usize + clipped.width as usize) {
+                        pixels[y][x] = true;
+                    }
+                }
+            }
+
+            let expected_area = pixels
+                .iter()
+                .flat_map(|row| row.iter())
+                .filter(|covered| **covered)
+                .count() as u128;
+            assert_eq!(covered_area, expected_area, "case {_case}");
+            assert_eq!(covered_count, expected_count, "case {_case}");
+        }
+    }
+
+    #[test]
     fn damage_union_area_y_sweep_matches_pixel_coverage_for_bounded_rectangles() {
         let bounds = rect(0, 0, 8, 8);
         let mut seed = 0x6d2b_79f5u32;
