@@ -66,6 +66,7 @@ def make_report(
             "average_compositor_occluded_candidates_per_frame": 1.0,
             "average_compositor_visible_fragments_tested_per_frame": 3.0,
             "average_compositor_client_copied_pixels_per_frame": 4_000.0,
+            "average_compositor_client_copied_bytes_per_frame": 16_000.0,
             "average_bulk_copy_ops_per_frame": 3.0,
             "average_bulk_copy_pixels_per_frame": 5_000.0,
             "average_bulk_fill_ops_per_frame": 8.0,
@@ -287,7 +288,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("| 06-close-and-underlay-restoration | 120.00 | 8.00 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 6.00 | 2.00 | 1.00 | 3.00 | 4000 |",
+                "| 06-close-and-underlay-restoration | 6.00 | 2.00 | 1.00 | 3.00 | 4000 | 16000 |",
                 report,
             )
             self.assertIn("Skipped empty tiles", report)
