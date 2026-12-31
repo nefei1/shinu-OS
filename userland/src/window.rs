@@ -464,6 +464,52 @@ fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u128, Windo
     Some((damage_rect_area(merged).saturating_sub(covered), merged))
 }
 
+
+/// Clips and coalesces a bounded damage batch before composition. Only merges
+/// pairs whose bounding rectangle adds no pixels beyond their exact union;
+/// overlapping L-shapes remain separate to avoid introducing overdraw.
+fn normalize_composition_damage(
+    damages: &[Option<WindowRect>; 16],
+    tile: WindowRect,
+) -> ([Option<WindowRect>; 16], usize) {
+    let mut output = [None; 16];
+    let mut count = 0usize;
+
+    for damage in damages.iter().flatten().copied() {
+        let Some(mut merged) = intersect_rect(damage, tile) else {
+            continue;
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0usize;
+            while index < count {
+                let Some(existing) = output[index] else {
+                    index += 1;
+                    continue;
+                };
+                if let Some((extra_area, combined)) = damage_merge_cost(existing, merged) {
+                    if extra_area == 0 {
+                        merged = combined;
+                        count -= 1;
+                        output[index] = output[count];
+                        output[count] = None;
+                        changed = true;
+                    } else {
+                        index += 1;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+        }
+        output[count] = Some(merged);
+        count += 1;
+    }
+
+    (output, count)
+}
+
 #[derive(Clone, Copy)]
 struct RenderElement {
     slot_index: usize,
@@ -1717,17 +1763,22 @@ impl WindowManager {
         damages: &[Option<WindowRect>; 16],
     ) -> [Option<WindowRect>; 16] {
         let plan = self.cached_render_plan();
+        let tile = WindowRect {
+            x: origin_x,
+            y: origin_y,
+            width: output.width().min(u32::MAX as usize) as u32,
+            height: output.height().min(u32::MAX as usize) as u32,
+        };
+        let (normalized, count) = normalize_composition_damage(damages, tile);
         let mut clipped = [None; 16];
-        for (index, damage) in damages.iter().enumerate() {
-            if let Some(damage) = damage {
-                clipped[index] = self.composite_region_damage_ordered(
-                    output,
-                    origin_x,
-                    origin_y,
-                    *damage,
-                    &plan.elements[..plan.count],
-                );
-            }
+        for (index, damage) in normalized[..count].iter().flatten().enumerate() {
+            clipped[index] = self.composite_region_damage_ordered(
+                output,
+                origin_x,
+                origin_y,
+                *damage,
+                &plan.elements[..plan.count],
+            );
         }
         clipped
     }
@@ -1951,6 +2002,49 @@ mod tests {
             width,
             height,
         }
+    }
+
+
+    #[test]
+    fn composition_damage_normalization_removes_redundant_traversals_without_overdraw() {
+        let tile = rect(0, 0, 100, 100);
+        let mut damages = [None; 16];
+        damages[0] = Some(rect(10, 10, 20, 20));
+        damages[1] = Some(rect(10, 10, 20, 20));
+        damages[2] = Some(rect(15, 15, 5, 5));
+        damages[3] = Some(rect(30, 10, 10, 20));
+        damages[4] = Some(rect(60, 60, 20, 10));
+        damages[5] = Some(rect(50, 60, 10, 10));
+        damages[6] = Some(rect(-20, 0, 10, 10));
+
+        let (normalized, count) = normalize_composition_damage(&damages, tile);
+        let mut actual: alloc::vec::Vec<_> = normalized[..count].iter().flatten().copied().collect();
+        actual.sort_unstable_by_key(|region| (region.y, region.x, region.width, region.height));
+        assert_eq!(
+            actual,
+            alloc::vec![
+                rect(10, 10, 30, 20),
+                rect(50, 60, 30, 10),
+            ]
+        );
+    }
+
+    #[test]
+    fn composition_damage_normalization_preserves_l_shaped_union_without_overdraw() {
+        let tile = rect(0, 0, 100, 100);
+        let mut damages = [None; 16];
+        damages[0] = Some(rect(10, 10, 30, 10));
+        damages[1] = Some(rect(10, 10, 10, 30));
+
+        let (normalized, count) = normalize_composition_damage(&damages, tile);
+        assert_eq!(count, 2);
+        let exact_area: u128 = normalized[..count]
+            .iter()
+            .flatten()
+            .copied()
+            .map(damage_rect_area)
+            .sum();
+        assert_eq!(exact_area, 600);
     }
 
     #[test]
