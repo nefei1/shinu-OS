@@ -2185,6 +2185,10 @@ fn run() -> i64 {
                     .saturating_sub(present_us)
                     .saturating_sub(damage_us),
             );
+            line.push(b" compositor_us=");
+            line.push_u64(compositor_us);
+            line.push(b" cursor_us=");
+            line.push_u64(cursor_us);
             line.push(b" present_calls=");
             line.push_u64(present_calls);
             line.push(b" present_us=");
