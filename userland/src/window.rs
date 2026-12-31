@@ -487,8 +487,8 @@ impl WindowManager {
         self.damage_regions
     }
 
-    /// True when the bounded region list overflowed and the compositor must
-    /// conservatively repaint the complete output before acknowledging damage.
+    /// True only when the aggregate damage bounds cannot be represented;
+    /// the compositor must conservatively repaint the complete output tile.
     pub const fn pending_damage_overflowed(&self) -> bool {
         self.damage_overflowed
     }
