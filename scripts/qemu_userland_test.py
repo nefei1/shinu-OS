@@ -1109,6 +1109,7 @@ def run_desktop_perf_suite(
             "kernel_composition_us": total("composition_us"),
             "kernel_scanout_write_us": total("scanout_write_us"),
             "kernel_perf_available": kernel_perf_available,
+            "terminal_perf_samples": len(terminal_parsed),
             "terminal_interval_ms": sum_perf_counter(terminal_parsed, "interval_ms"),
             "terminal_render_calls": sum_perf_counter(terminal_parsed, "render_calls"),
             "terminal_render_us": sum_perf_counter(terminal_parsed, "render_us"),
