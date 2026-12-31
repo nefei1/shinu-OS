@@ -1077,6 +1077,30 @@ mod tests {
     }
 
     #[test]
+    fn full_width_clipped_fills_cover_only_selected_rows() {
+        let mut canvas = Canvas::new(5, 6, 5 * 6 * 4).unwrap();
+        canvas.reset_render_stats();
+        canvas.set_clip_rect(0, 2, 5, 3);
+        canvas.fill_rect(0, 0, 5, 6, 0x0011_2233);
+        canvas.clear(0x0044_5566);
+        canvas.reset_clip();
+
+        for y in 0..6 {
+            for x in 0..5 {
+                let expected = if (2..5).contains(&y) {
+                    0x0044_5566
+                } else {
+                    0
+                };
+                assert_eq!(canvas.pixel(x, y), Some(expected));
+            }
+        }
+        let stats = canvas.take_render_stats();
+        assert_eq!(stats.fill_ops, 2);
+        assert_eq!(stats.fill_pixels, 30);
+    }
+
+    #[test]
     fn axis_aligned_lines_use_clipped_span_fills() {
         let mut canvas = Canvas::new(12, 10, 12 * 10 * 4).unwrap();
         canvas.reset_render_stats();
