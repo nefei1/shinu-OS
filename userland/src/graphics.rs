@@ -383,24 +383,40 @@ impl Canvas {
         }
 
         let copied_width = right - left;
+        let copied_height = bottom - top;
         if self.render_stats_enabled {
             self.render_stats.copy_ops = self.render_stats.copy_ops.saturating_add(1);
             self.render_stats.copy_pixels = self
                 .render_stats
                 .copy_pixels
-                .saturating_add(copied_width.saturating_mul(bottom - top) as u64);
+                .saturating_add(copied_width.saturating_mul(copied_height) as u64);
         }
         let source_left = source_x + (left - dest_x);
-        for destination_y in top..bottom {
-            let source_row = source_y + (destination_y - dest_y);
-            let source_start = source_row * source_width + source_left;
-            let destination_start = destination_y * self.width + left;
-            let source_pixels = &source[source_start..source_start + copied_width];
-            let destination_pixels =
-                &mut self.pixels[destination_start..destination_start + copied_width];
-            // WindowManager sanitizes client XRGB pixels at ingestion, so this
-            // hot composition path can use the optimized contiguous row copy.
-            destination_pixels.copy_from_slice(source_pixels);
+        if left == 0
+            && copied_width == self.width
+            && source_left == 0
+            && source_width == self.width
+        {
+            // A full-width rectangle is contiguous in both tightly packed
+            // buffers. Copy all clipped rows in one slice operation rather
+            // than rebuilding row offsets and issuing one copy per scanline.
+            let source_start = (source_y + (top - dest_y)) * source_width;
+            let destination_start = top * self.width;
+            let copied_pixels = copied_width * copied_height;
+            self.pixels[destination_start..destination_start + copied_pixels]
+                .copy_from_slice(&source[source_start..source_start + copied_pixels]);
+        } else {
+            for destination_y in top..bottom {
+                let source_row = source_y + (destination_y - dest_y);
+                let source_start = source_row * source_width + source_left;
+                let destination_start = destination_y * self.width + left;
+                let source_pixels = &source[source_start..source_start + copied_width];
+                let destination_pixels =
+                    &mut self.pixels[destination_start..destination_start + copied_width];
+                // WindowManager sanitizes client XRGB pixels at ingestion, so
+                // this path can use the optimized contiguous row copy.
+                destination_pixels.copy_from_slice(source_pixels);
+            }
         }
         self.mark(left, top, right, bottom);
         true
