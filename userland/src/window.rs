@@ -1304,12 +1304,16 @@ impl WindowManager {
         slot.frame_sequence = sequence;
         let slot_index = id.slot();
         // Surface-local damage is committed even when the window is hidden or
-        // fully occluded. It becomes output damage only where the retained
-        // visibility plan says the client can affect the final image.
-        self.prepare_render_plan();
+        // fully occluded. When the retained scene is current, propagate only
+        // fragments that can affect the final output. If scene geometry is
+        // dirty, defer plan construction to the measured render boundary and
+        // conservatively retain the submitted rectangle for this frame.
         let mut output_damage = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
         let mut output_damage_count = 0usize;
-        {
+        if self.render_plan_dirty.get() {
+            output_damage[0] = damage_rect;
+            output_damage_count = 1;
+        } else {
             let plan = self.render_plan.borrow();
             if let Some(element) = plan.elements[..plan.count]
                 .iter()
