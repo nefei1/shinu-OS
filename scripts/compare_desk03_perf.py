@@ -153,6 +153,7 @@ def main() -> int:
         volume_rows.append(
             f"| {name} | {b.get('frames', 0)} / {c.get('frames', 0)} | "
             f"{b.get('input', 0)} / {c.get('input', 0)} | "
+            f"{c.get('pointer_motion_coalesced', 0)} | "
             f"{b.get('damage_pixels', 0)} / {c.get('damage_pixels', 0)} |"
         )
 
@@ -162,8 +163,8 @@ def main() -> int:
         "",
         "Frame counts and total damage are shown alongside per-frame rates so event-driven, low-frame workloads are not misread as throughput regressions.",
         "",
-        "| Workload | Frames baseline/current | Input events baseline/current | Total damage pixels baseline/current |",
-        "|---|---:|---:|---:|",
+        "| Workload | Frames baseline/current | Input events baseline/current | Coalesced pointer motions current | Total damage pixels baseline/current |",
+        "|---|---:|---:|---:|---:|",
         *volume_rows,
     ])
 
