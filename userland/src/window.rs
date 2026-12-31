@@ -2644,6 +2644,48 @@ mod tests {
     }
 
     #[test]
+    fn damage_union_area_y_sweep_matches_pixel_coverage_for_bounded_rectangles() {
+        let bounds = rect(0, 0, 8, 8);
+        let mut seed = 0x6d2b_79f5u32;
+        for _case in 0..256 {
+            let mut damages = [None; 16];
+            for slot in &mut damages {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let x = (seed % 13) as i32 - 2;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let y = (seed % 13) as i32 - 2;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let width = seed % 9;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let height = seed % 9;
+                *slot = Some(rect(x, y, width, height));
+            }
+
+            let (swept_area, swept_count) = damage_union_area_within(&damages, bounds);
+            let mut pixels = [[false; 8]; 8];
+            let mut clipped_count = 0usize;
+            for damage in damages.iter().flatten().copied() {
+                let Some(clipped) = intersect_rect(damage, bounds) else {
+                    continue;
+                };
+                clipped_count += 1;
+                for y in clipped.y as usize..(clipped.y as usize + clipped.height as usize) {
+                    for x in clipped.x as usize..(clipped.x as usize + clipped.width as usize) {
+                        pixels[y][x] = true;
+                    }
+                }
+            }
+            let pixel_area = pixels
+                .iter()
+                .flat_map(|row| row.iter())
+                .filter(|covered| **covered)
+                .count() as u128;
+            assert_eq!(swept_area, pixel_area);
+            assert_eq!(swept_count, clipped_count);
+        }
+    }
+
+    #[test]
     fn output_damage_planner_promotes_dense_multi_region_damage_to_one_tile() {
         let manager = WindowManager::new();
         let tile = rect(0, 0, 100, 100);
