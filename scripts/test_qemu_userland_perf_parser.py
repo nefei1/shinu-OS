@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from qemu_userland_test import (
+    aggregate_perf_histogram,
     has_compositor_work_counters,
     parse_perf_report_chunk,
     sum_perf_counter,
@@ -52,6 +53,33 @@ class GuestPerfReportParserTests(unittest.TestCase):
     def test_xrgb8888_pixel_count_converts_to_exact_byte_volume(self) -> None:
         self.assertEqual(xrgb8888_copy_bytes(0), 0)
         self.assertEqual(xrgb8888_copy_bytes(17), 68)
+
+    def test_histogram_buckets_are_merged_before_workload_percentiles(self) -> None:
+        samples = [
+            {"fi0": "2", "fi4": "1", "fi15": "0"},
+            {"fi0": "1", "fi4": "2", "fi15": "1"},
+        ]
+
+        result = aggregate_perf_histogram(samples, "fi")
+
+        self.assertEqual(result, {
+            "samples": 7,
+            "p50_bucket_us": 1_000,
+            "p50_over_1s": 0,
+            "p95_bucket_us": 1_000_000,
+            "p95_over_1s": 1,
+        })
+
+    def test_empty_or_legacy_histogram_is_explicitly_unavailable(self) -> None:
+        result = aggregate_perf_histogram([{"frames": "5"}], "fi")
+
+        self.assertEqual(result, {
+            "samples": 0,
+            "p50_bucket_us": 0,
+            "p50_over_1s": 0,
+            "p95_bucket_us": 0,
+            "p95_over_1s": 0,
+        })
 
     def test_missing_counters_default_to_zero_and_legacy_fallback_is_preserved(self) -> None:
         samples = [{"frames": "2"}, {"frames": "3", "render_ms": "4"}]
