@@ -791,6 +791,36 @@ pub fn inspect_kernel_mapping_from_root(root_physical: u64, virtual_address: u64
     entries
 }
 
+/// Returns the PAT index selected by the leaf mapping for a virtual address.
+/// The result accounts for the distinct PAT bit position in 4 KiB and large pages.
+fn mapping_pat_index(entries: [u64; 4]) -> Option<u8> {
+    if entries[0] & PAGE_PRESENT == 0 {
+        return None;
+    }
+
+    let (leaf, pat_mask) = if entries[1] & (PAGE_PRESENT | PAGE_LARGE)
+        == (PAGE_PRESENT | PAGE_LARGE)
+    {
+        (entries[1], PAGE_PAT_LARGE)
+    } else if entries[2] & (PAGE_PRESENT | PAGE_LARGE) == (PAGE_PRESENT | PAGE_LARGE) {
+        (entries[2], PAGE_PAT_LARGE)
+    } else if entries[3] & PAGE_PRESENT != 0 {
+        (entries[3], PAGE_PAT_4K)
+    } else {
+        return None;
+    };
+
+    let pat = u8::from(leaf & pat_mask != 0);
+    let pcd = u8::from(leaf & PAGE_CACHE_DISABLE != 0);
+    let pwt = u8::from(leaf & PAGE_WRITE_THROUGH != 0);
+    Some((pat << 2) | (pcd << 1) | pwt)
+}
+
+/// Inspects the active page-table leaf and returns its IA32_PAT selector.
+pub fn current_mapping_pat_index(virtual_address: u64) -> Option<u8> {
+    mapping_pat_index(inspect_current_mapping(virtual_address))
+}
+
 /// Returns the physical translation for a virtual address in the active root.
 pub fn current_translation(virtual_address: u64) -> Result<Option<u64>, PagingError> {
     PageMapper::current()?.translate(virtual_address)
@@ -2161,6 +2191,30 @@ impl Drop for MappedRange {
 #[cfg(test)]
 mod strided_user_range_tests {
     use super::{strided_range_end_offset, strided_range_pages_accessible, PAGE_SIZE};
+
+    #[test]
+    fn extracts_pat_index_from_4k_and_large_page_leaves() {
+        use super::{mapping_pat_index, PAGE_CACHE_DISABLE, PAGE_LARGE, PAGE_PAT_4K, PAGE_PAT_LARGE, PAGE_PRESENT, PAGE_WRITE_THROUGH};
+
+        let mut entries = [PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT];
+        assert_eq!(mapping_pat_index(entries), Some(0));
+
+        entries[3] |= PAGE_PAT_4K | PAGE_CACHE_DISABLE | PAGE_WRITE_THROUGH;
+        assert_eq!(mapping_pat_index(entries), Some(7));
+
+        entries = [PAGE_PRESENT, PAGE_PRESENT | PAGE_LARGE | PAGE_PAT_LARGE | PAGE_CACHE_DISABLE, 0, 0];
+        assert_eq!(mapping_pat_index(entries), Some(6));
+
+        entries = [PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT | PAGE_LARGE | PAGE_PAT_LARGE | PAGE_WRITE_THROUGH, 0];
+        assert_eq!(mapping_pat_index(entries), Some(5));
+    }
+
+    #[test]
+    fn missing_mapping_has_no_pat_index() {
+        use super::{mapping_pat_index, PAGE_PRESENT};
+        assert_eq!(mapping_pat_index([PAGE_PRESENT, PAGE_PRESENT, 0, 0]), None);
+        assert_eq!(mapping_pat_index([0, PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT]), None);
+    }
 
     #[test]
     fn strided_range_end_is_bounded_to_each_row() {
