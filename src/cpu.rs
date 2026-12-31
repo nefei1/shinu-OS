@@ -248,6 +248,28 @@ pub fn identify() -> CpuInfo {
     }
 }
 
+const IA32_PAT_MSR: u32 = 0x0000_0277;
+
+/// Reads the active IA32_PAT layout when the processor advertises PAT.
+pub fn read_pat(features: CpuFeatures) -> Option<u64> {
+    if !features.msr || !features.pat {
+        return None;
+    }
+
+    let low: u32;
+    let high: u32;
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") IA32_PAT_MSR,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    Some((u64::from(high) << 32) | u64::from(low))
+}
+
 const IA32_EFER_MSR: u32 = 0xC000_0080;
 const EFER_NXE: u64 = 1 << 11;
 
