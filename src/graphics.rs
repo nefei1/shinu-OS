@@ -215,6 +215,17 @@ impl Damage {
     }
 
     fn mark(&mut self, rect: Rect) {
+        // Repeated writes inside an already dirty region cannot expand the
+        // invalidation set. Avoid the merge-cost scan for contained updates.
+        if self.regions[..self.count].iter().any(|existing| {
+            existing.left <= rect.left
+                && existing.top <= rect.top
+                && existing.right >= rect.right
+                && existing.bottom >= rect.bottom
+        }) {
+            return;
+        }
+
         self.bounds = Some(match self.bounds {
             Some(current) => Self::rect_union(current, rect),
             None => rect,
@@ -1218,6 +1229,20 @@ mod tests {
                 assert_eq!(scanout[base + column], SENTINEL);
             }
         }
+    }
+
+    #[test]
+    fn damage_inside_an_existing_region_does_not_change_the_region_set() {
+        let mut damage = Damage::default();
+        damage.mark(Rect { left: 0, top: 0, right: 16, bottom: 12 });
+        let before = damage.regions().to_vec();
+        let bounds = damage.bounds;
+
+        damage.mark(Rect { left: 2, top: 3, right: 8, bottom: 9 });
+        damage.mark(Rect { left: 4, top: 4, right: 5, bottom: 5 });
+
+        assert_eq!(damage.regions(), before);
+        assert_eq!(damage.bounds, bounds);
     }
 
     #[test]
