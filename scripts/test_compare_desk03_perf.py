@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from compare_desk03_perf import main
+
+
+WORKLOADS = (
+    "01-idle",
+    "02-terminal-small-updates",
+    "03-continuous-overlap-movement",
+    "04-long-distance-movement",
+    "05-resize-changing-content",
+    "06-close-and-underlay-restoration",
+    "07-rapid-pointer-and-cursor-overlap",
+    "08-concurrent-client-updates",
+    "09-resize-restore-original-size",
+)
+
+
+def make_report(
+    commit: str,
+    *,
+    clock_resolution_us: int,
+    close_frames: int,
+    close_input: int,
+    close_damage_pixels: int,
+) -> dict[str, object]:
+    workloads = []
+    for name in WORKLOADS:
+        is_close = name == "06-close-and-underlay-restoration"
+        frames = close_frames if is_close else 10
+        input_events = close_input if is_close else 60
+        damage_pixels = close_damage_pixels if is_close else 100_000
+        aggregate = {
+            "frames": frames,
+            "render_calls": frames,
+            "no_damage": 0,
+            "present_calls": frames,
+            "present_errors": 0,
+            "damage_pixels": damage_pixels,
+            "present_bytes": damage_pixels * 4,
+            "ipc": 0,
+            "input": input_events,
+            "interval_ms": 1_000,
+            "effective_fps": 65.0 if name == "03-continuous-overlap-movement" else float(frames),
+            "active_fps": 65.0 if name == "03-continuous-overlap-movement" else float(frames),
+            "active_input_hz": 66.0 if name == "03-continuous-overlap-movement" else float(input_events),
+            "average_render_us": 800.0,
+            "average_present_us": 400.0,
+            "average_present_bytes": float(damage_pixels * 4 / max(frames, 1)),
+            "active_time_percent": 1.0,
+            "average_input_regions_per_render": 1.0,
+            "damage_overflows": 0,
+            "average_output_regions_per_frame": 1.0,
+            "average_damage_pixels_per_frame": damage_pixels / max(frames, 1),
+            "plan_rebuilds": 0,
+            "average_plan_us": 5.0,
+            "average_plan_rebuild_us": 0.0,
+            "kernel_perf_available": 1 if clock_resolution_us == 1 else 0,
+            "kernel_validation_us": 10.0,
+            "kernel_surface_copy_us": 20.0,
+            "kernel_composition_us": 30.0,
+            "kernel_scanout_write_us": 40.0,
+        }
+        workloads.append(
+            {
+                "workload": name,
+                "clock_resolution_us": clock_resolution_us,
+                "latest_percentiles": {},
+                "aggregate": aggregate,
+            }
+        )
+    return {
+        "commit": commit,
+        "harness_commit": commit,
+        "qemu_version": "QEMU test",
+        "performance_clock_source": "test",
+        "qemu_configuration": {
+            "machine": "q35",
+            "cpus": 4,
+            "guest_ram_mb": 512,
+            "firmware": "OVMF",
+            "block_device": "VirtIO",
+            "network_device": "e1000e",
+            "virtio_mode": "modern",
+            "input_cadence": 60,
+            "cpu_model": "qemu64",
+        },
+        "resolution": {"width": 1280, "height": 800},
+        "visual_checks": [{"passed": True}],
+        "workloads": workloads,
+    }
+
+
+class Desk03ComparisonTests(unittest.TestCase):
+    def test_report_includes_frame_counts_and_total_damage(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=608_200,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=2,
+            close_input=4,
+            close_damage_pixels=541_604,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 0)
+            finally:
+                sys.argv = original_argv
+
+            report = output_path.read_text(encoding="utf-8")
+            self.assertIn("## Workload volume and total work", report)
+            self.assertIn(
+                "| 06-close-and-underlay-restoration | 3 / 2 | 4 / 4 | 608200 / 541604 |",
+                report,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
