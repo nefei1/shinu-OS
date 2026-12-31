@@ -614,6 +614,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     );
     if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
+        // No frame was presented, so an input event from this batch must not
+        // leak into the latency sample for a later, unrelated frame.
+        PERF_LAST_INPUT_US.swap(0, Ordering::Relaxed);
         PERF_RENDER_US.fetch_add(
             performance_counter_micros().saturating_sub(render_started),
             Ordering::Relaxed,
@@ -1551,7 +1554,15 @@ fn run() -> i64 {
                     continue;
                 }
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
-                PERF_LAST_INPUT_US.store(performance_counter_micros(), Ordering::Relaxed);
+                // Measure latency from the first event in a drained batch.
+                // Replacing this on every event would hide queue/batch delay
+                // and systematically under-report input-to-present latency.
+                let _ = PERF_LAST_INPUT_US.compare_exchange(
+                    0,
+                    performance_counter_micros(),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 if event.kind == INPUT_EVENT_POINTER {
                     // Button transitions on the desktop background may not
                     // change scene state, but still provide a no-damage render
