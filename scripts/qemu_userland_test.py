@@ -122,6 +122,47 @@ def xrgb8888_copy_bytes(pixel_count: int) -> int:
     """Return the client-buffer byte volume represented by XRGB8888 pixels."""
     return pixel_count * XRGB8888_BYTES_PER_PIXEL
 
+PERF_HISTOGRAM_BUCKET_LIMITS_US = (
+    50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000,
+    16_000, 33_000, 66_000, 100_000, 250_000, 500_000,
+    1_000_000, 1_000_000,
+)
+
+
+def aggregate_perf_histogram(
+    samples: list[dict[str, str]], prefix: str
+) -> dict[str, int]:
+    """Merge guest histogram buckets before calculating workload percentiles."""
+    counts = [
+        sum(int(sample.get(f"{prefix}{index}", "0")) for sample in samples)
+        for index in range(len(PERF_HISTOGRAM_BUCKET_LIMITS_US))
+    ]
+    total = sum(counts)
+
+    def percentile(percent: int) -> tuple[int, int]:
+        if total == 0:
+            return 0, 0
+        rank = (total * percent + 99) // 100
+        cumulative = 0
+        for index, count in enumerate(counts):
+            cumulative += count
+            if cumulative >= max(rank, 1):
+                return (
+                    PERF_HISTOGRAM_BUCKET_LIMITS_US[index],
+                    int(index == len(counts) - 1),
+                )
+        return 1_000_000, 1
+
+    p50, p50_over_1s = percentile(50)
+    p95, p95_over_1s = percentile(95)
+    return {
+        "samples": total,
+        "p50_bucket_us": p50,
+        "p50_over_1s": p50_over_1s,
+        "p95_bucket_us": p95,
+        "p95_over_1s": p95_over_1s,
+    }
+
 
 def normalize_serial_diagnostics(output: str) -> str:
     """Remove asynchronous TTY readiness diagnostics interleaved into shell output."""
@@ -1047,6 +1088,15 @@ def run_desktop_perf_suite(
             "kernel_scanout_write_us": total("scanout_write_us"),
             "kernel_perf_available": kernel_perf_available,
         }
+        for metric, prefix in (
+            ("frame_interval", "fi"),
+            ("render_duration", "rd"),
+            ("input_to_present", "il"),
+        ):
+            histogram = aggregate_perf_histogram(parsed, prefix)
+            for field, value in histogram.items():
+                aggregate[f"{metric}_{field}"] = value
+
         # Client buffers use four-byte XRGB8888 pixels; this is transferred
         # byte volume derived from the exact clipped pixel-copy count.
         aggregate["compositor_client_copied_bytes"] = xrgb8888_copy_bytes(
