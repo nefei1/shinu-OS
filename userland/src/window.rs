@@ -2452,18 +2452,24 @@ mod tests {
         manager.focus(lower).unwrap();
 
         let regions = manager.pending_damage_regions();
-        assert!(regions
-            .iter()
-            .flatten()
-            .any(|region| contains_rect(*region, old_bounds)));
-        assert!(regions
-            .iter()
-            .flatten()
-            .any(|region| contains_rect(*region, new_bounds)));
-        assert!(regions
-            .iter()
-            .flatten()
-            .all(|region| contains_rect(expected, *region)));
+        assert!(
+            regions
+                .iter()
+                .flatten()
+                .any(|region| contains_rect(*region, old_bounds))
+        );
+        assert!(
+            regions
+                .iter()
+                .flatten()
+                .any(|region| contains_rect(*region, new_bounds))
+        );
+        assert!(
+            regions
+                .iter()
+                .flatten()
+                .all(|region| contains_rect(expected, *region))
+        );
         assert_eq!(manager.pending_damage(), Some(expected));
     }
 
