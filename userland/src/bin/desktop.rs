@@ -655,8 +655,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
         };
         tile.pending_present = false;
-        if !damage_overflowed
-            && !manager.output_damage_intersects_tile(&tile_damages, tile_bounds)
+        if !damage_overflowed && !manager.output_damage_intersects_tile(&tile_damages, tile_bounds)
         {
             // No pixels in this output surface can change. Avoid the exact
             // union sweep, scene traversal, cursor work, and present setup.
@@ -746,26 +745,17 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     }
 
     let composition_stats = manager.take_composition_stats();
-    PERF_COMPOSITOR_WINDOWS_EXAMINED.fetch_add(
-        composition_stats.windows_examined,
-        Ordering::Relaxed,
-    );
-    PERF_COMPOSITOR_DAMAGE_CANDIDATES.fetch_add(
-        composition_stats.damage_candidates,
-        Ordering::Relaxed,
-    );
-    PERF_COMPOSITOR_OCCLUDED_CANDIDATES.fetch_add(
-        composition_stats.occluded_candidates,
-        Ordering::Relaxed,
-    );
+    PERF_COMPOSITOR_WINDOWS_EXAMINED
+        .fetch_add(composition_stats.windows_examined, Ordering::Relaxed);
+    PERF_COMPOSITOR_DAMAGE_CANDIDATES
+        .fetch_add(composition_stats.damage_candidates, Ordering::Relaxed);
+    PERF_COMPOSITOR_OCCLUDED_CANDIDATES
+        .fetch_add(composition_stats.occluded_candidates, Ordering::Relaxed);
     PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED.fetch_add(
         composition_stats.visible_fragments_tested,
         Ordering::Relaxed,
     );
-    PERF_COMPOSITOR_COPIED_PIXELS.fetch_add(
-        composition_stats.copied_pixels,
-        Ordering::Relaxed,
-    );
+    PERF_COMPOSITOR_COPIED_PIXELS.fetch_add(composition_stats.copied_pixels, Ordering::Relaxed);
 
     // Presentation is a distinct frame phase. Keep every tile's retained
     // output buffer stable until all composition work for the frame is done.
@@ -1674,11 +1664,7 @@ fn run() -> i64 {
                         // Deliver the last motion that survived before the
                         // dropped prefix, then replace client state from the
                         // authoritative snapshot. Never replay it afterwards.
-                        flush_pointer_motion(
-                            &mut pending_pointer_motion,
-                            &manager,
-                            &mut clients,
-                        );
+                        flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
                         send_focus_notifications_with_input_resync(
                             &manager,
                             &mut clients,
@@ -1688,13 +1674,9 @@ fn run() -> i64 {
                         break;
                     }
                     Err(error) => {
-                        flush_pointer_motion(
-                            &mut pending_pointer_motion,
-                            &manager,
-                            &mut clients,
-                        );
+                        flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
                         return error;
-                    },
+                    }
                 };
                 #[cfg(feature = "qemu-self-test")]
                 if event.kind == INPUT_EVENT_KEY && event.key_code == InputKeyCode::Insert as u16 {
@@ -1702,11 +1684,7 @@ fn run() -> i64 {
                     // wake so event-driven one-second reports can complete
                     // without changing the scene or counting test input.
                     let _ = write_all(STDERR, b"SHINU_DESK03_PERF_WAKE\n");
-                    flush_pointer_motion(
-                        &mut pending_pointer_motion,
-                        &manager,
-                        &mut clients,
-                    );
+                    flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
                     continue;
                 }
                 let is_pointer_motion = event.kind == INPUT_EVENT_POINTER
@@ -2160,15 +2138,15 @@ fn run() -> i64 {
             let damage_input_pixels = PERF_DAMAGE_INPUT_PIXELS.swap(0, Ordering::Relaxed);
             let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
             let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
-            let pointer_motion_coalesced =
-                PERF_POINTER_MOTION_COALESCED.swap(0, Ordering::Relaxed);
+            let pointer_motion_coalesced = PERF_POINTER_MOTION_COALESCED.swap(0, Ordering::Relaxed);
             let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_input_regions = PERF_DAMAGE_INPUT_REGIONS.swap(0, Ordering::Relaxed);
             let damage_overflows = PERF_DAMAGE_OVERFLOWS.swap(0, Ordering::Relaxed);
             let damage_plan_tiles = PERF_DAMAGE_PLAN_TILES.swap(0, Ordering::Relaxed);
-            let damage_plan_skipped_tiles = PERF_DAMAGE_PLAN_SKIPPED_TILES.swap(0, Ordering::Relaxed);
+            let damage_plan_skipped_tiles =
+                PERF_DAMAGE_PLAN_SKIPPED_TILES.swap(0, Ordering::Relaxed);
             let damage_plan_full_tile = PERF_DAMAGE_PLAN_FULL_TILE.swap(0, Ordering::Relaxed);
             let damage_plan_regions = PERF_DAMAGE_PLAN_REGIONS.swap(0, Ordering::Relaxed);
             let damage_plan_us = PERF_DAMAGE_PLAN_US.swap(0, Ordering::Relaxed);
@@ -2186,8 +2164,7 @@ fn run() -> i64 {
                 PERF_COMPOSITOR_OCCLUDED_CANDIDATES.swap(0, Ordering::Relaxed);
             let compositor_visible_fragments =
                 PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED.swap(0, Ordering::Relaxed);
-            let compositor_copied_pixels =
-                PERF_COMPOSITOR_COPIED_PIXELS.swap(0, Ordering::Relaxed);
+            let compositor_copied_pixels = PERF_COMPOSITOR_COPIED_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_copy_ops = PERF_BULK_COPY_OPS.swap(0, Ordering::Relaxed);
             let bulk_copy_pixels = PERF_BULK_COPY_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
