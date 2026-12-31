@@ -2479,6 +2479,24 @@ mod tests {
     }
 
     #[test]
+    fn client_damage_with_dirty_scene_uses_conservative_output_invalidation() {
+        let mut manager = WindowManager::new();
+        let id = manager
+            .create(rect(20, 20, 120, 90), b"Dirty scene")
+            .unwrap();
+        let first_frame = alloc::vec![0x0011_2233; 120 * 90];
+        manager.present(id, 1, &first_frame).unwrap();
+        manager.clear_damage();
+
+        let next_frame = alloc::vec![0x0044_5566; 120 * 90];
+        manager
+            .present_damage(id, 2, &next_frame, (8, 6, 12, 10))
+            .unwrap();
+
+        assert!(manager.pending_damage_regions().iter().any(Option::is_some));
+    }
+
+    #[test]
     fn client_updates_to_fully_occluded_windows_do_not_create_output_damage() {
         let mut manager = WindowManager::new();
         let lower = manager
