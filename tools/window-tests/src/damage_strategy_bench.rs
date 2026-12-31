@@ -726,6 +726,14 @@ fn traces() -> Vec<Trace> {
                 .map(|index| rect(50 + (index % 5) * 220, 40 + (index / 5) * 170, 12, 12))
                 .collect()
         }),
+        trace("dense-fragmented", |_| {
+            vec![
+                rect(0, 0, WIDTH * 3 / 16, HEIGHT),
+                rect(WIDTH / 4, 0, WIDTH * 3 / 16, HEIGHT),
+                rect(WIDTH / 2, 0, WIDTH * 3 / 16, HEIGHT),
+                rect(WIDTH * 3 / 4, 0, WIDTH * 3 / 16, HEIGHT),
+            ]
+        }),
     ]
 }
 
