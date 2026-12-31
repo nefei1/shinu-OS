@@ -177,14 +177,30 @@ impl Default for Damage {
 }
 
 impl Damage {
+    fn rect_area(rect: Rect) -> usize {
+        rect.right
+            .saturating_sub(rect.left)
+            .saturating_mul(rect.bottom.saturating_sub(rect.top))
+    }
+
+    fn rect_union(left: Rect, right: Rect) -> Rect {
+        Rect {
+            left: left.left.min(right.left),
+            top: left.top.min(right.top),
+            right: left.right.max(right.right),
+            bottom: left.bottom.max(right.bottom),
+        }
+    }
+
+    fn merge_cost(left: Rect, right: Rect) -> Option<(usize, Rect)> {
+        let union = Self::rect_union(left, right);
+        let combined = Self::rect_area(left).saturating_add(Self::rect_area(right));
+        Some((Self::rect_area(union).saturating_sub(combined), union))
+    }
+
     fn mark(&mut self, rect: Rect, full: Rect) {
         self.bounds = Some(match self.bounds {
-            Some(current) => Rect {
-                left: current.left.min(rect.left),
-                top: current.top.min(rect.top),
-                right: current.right.max(rect.right),
-                bottom: current.bottom.max(rect.bottom),
-            },
+            Some(current) => Self::rect_union(current, rect),
             None => rect,
         });
 
@@ -192,15 +208,8 @@ impl Damage {
         let mut index = 0;
         while index < self.count {
             let existing = self.regions[index];
-            let union = Rect {
-                left: existing.left.min(merged.left),
-                top: existing.top.min(merged.top),
-                right: existing.right.max(merged.right),
-                bottom: existing.bottom.max(merged.bottom),
-            };
-            let area =
-                |value: Rect| (value.right - value.left).saturating_mul(value.bottom - value.top);
-            if area(union) <= area(existing).saturating_add(area(merged)) {
+            let (extra_area, union) = Self::merge_cost(existing, merged).unwrap();
+            if extra_area == 0 {
                 merged = union;
                 self.count -= 1;
                 self.regions[index] = self.regions[self.count];
@@ -209,14 +218,39 @@ impl Damage {
             }
         }
 
-        if self.count == MAX_DAMAGE_REGIONS {
-            // Fixed-capacity overflow conservatively repaints the complete surface.
-            self.regions[0] = full;
-            self.count = 1;
-        } else {
+        if self.count < MAX_DAMAGE_REGIONS {
             self.regions[self.count] = merged;
             self.count += 1;
+            return;
         }
+
+        // Keep the damage list bounded without turning a seventeenth sparse
+        // update into a full-surface scanout. Select the least expensive pair
+        // among the existing regions and the incoming region; the bounding
+        // union is conservative and therefore cannot lose invalidated pixels.
+        let mut candidates = [Rect::default(); MAX_DAMAGE_REGIONS + 1];
+        candidates[..MAX_DAMAGE_REGIONS].copy_from_slice(&self.regions);
+        candidates[MAX_DAMAGE_REGIONS] = merged;
+        let mut best = (usize::MAX, 0usize, 1usize, Rect::default());
+        for left in 0..candidates.len() {
+            for right in left + 1..candidates.len() {
+                let (cost, union) =
+                    Self::merge_cost(candidates[left], candidates[right]).unwrap();
+                if cost < best.0 {
+                    best = (cost, left, right, union);
+                }
+            }
+        }
+
+        let (_, left, right, union) = best;
+        candidates[left] = union;
+        let last = candidates.len() - 1;
+        if right != last {
+            candidates[right] = candidates[last];
+        }
+        self.regions.copy_from_slice(&candidates[..MAX_DAMAGE_REGIONS]);
+        self.count = MAX_DAMAGE_REGIONS;
+        let _ = full;
     }
 
     pub(crate) fn regions(&self) -> &[Rect] {
