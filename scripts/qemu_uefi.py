@@ -113,6 +113,16 @@ def available_host_cpus() -> int:
     return max(1, min(count, MAX_GUEST_CPUS))
 
 
+def parse_cpu_count(value: str) -> int | str:
+    """Parse the CLI CPU count while preserving the automatic-selection mode."""
+    if value == "auto":
+        return value
+    try:
+        return int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer between 1 and 16, or 'auto'") from error
+
+
 def resolve_cpu_count(cpus: int | str) -> int:
     if cpus == "auto":
         return available_host_cpus()
@@ -172,7 +182,7 @@ def main() -> int:
     parser.add_argument("--vars-template", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--memory", default="512M")
-    parser.add_argument("--cpus", default="auto", help="guest vCPUs (1-16), or auto for host-available CPUs")
+    parser.add_argument("--cpus", type=parse_cpu_count, default="auto", help="guest vCPUs (1-16), or auto for host-available CPUs")
     parser.add_argument(
         "--display", default="none",
         help="QEMU display backend, or 'default' to select the host default",
