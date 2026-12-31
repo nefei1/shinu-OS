@@ -650,7 +650,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             // Dense multi-region damage can cost less as one tile traversal.
             // The planner uses exact clipped union coverage and fixed storage.
             let planner_started = performance_counter_micros();
-            let (planned, promoted_to_tile) =
+            let (planned, promoted_to_tile, tile_region_count) =
                 manager.plan_output_damage(&tile_damages, tile_bounds);
             PERF_DAMAGE_PLAN_US.fetch_add(
                 performance_counter_micros().saturating_sub(planner_started),
@@ -658,7 +658,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             );
             if promoted_to_tile {
                 PERF_DAMAGE_PLAN_FULL_TILE.fetch_add(1, Ordering::Relaxed);
-            } else {
+            } else if tile_region_count != 0 {
                 PERF_DAMAGE_PLAN_REGIONS.fetch_add(1, Ordering::Relaxed);
             }
             tile_damages = planned;
