@@ -193,6 +193,58 @@ class Desk03ComparisonTests(unittest.TestCase):
             finally:
                 sys.argv = original_argv
 
+    def test_older_reports_without_compositor_counters_show_zero(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        for workload in current["workloads"]:
+            aggregate = workload["aggregate"]
+            for key in (
+                "average_compositor_windows_examined_per_frame",
+                "average_compositor_damage_candidates_per_frame",
+                "average_compositor_occluded_candidates_per_frame",
+                "average_compositor_visible_fragments_tested_per_frame",
+                "average_compositor_client_copied_pixels_per_frame",
+            ):
+                aggregate.pop(key)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 0)
+            finally:
+                sys.argv = original_argv
+
+            report = output_path.read_text(encoding="utf-8")
+            self.assertIn(
+                "| 06-close-and-underlay-restoration | 0.00 | 0.00 | 0.00 | 0.00 | 0 |",
+                report,
+            )
+
     def test_report_includes_frame_counts_and_total_damage(self) -> None:
         baseline = make_report(
             "baseline",
