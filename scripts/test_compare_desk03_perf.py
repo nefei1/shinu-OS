@@ -213,6 +213,7 @@ class Desk03ComparisonTests(unittest.TestCase):
         for workload in current["workloads"]:
             aggregate = workload["aggregate"]
             for key in (
+                "compositor_work_counters_available",
                 "average_compositor_windows_examined_per_frame",
                 "average_compositor_damage_candidates_per_frame",
                 "average_compositor_occluded_candidates_per_frame",
