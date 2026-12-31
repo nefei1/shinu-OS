@@ -758,7 +758,8 @@ impl Surface {
         &mut self.canvas
     }
 
-    /// Returns the bytes covered by the disjoint regions in the next present.
+    /// Returns the bytes represented by the next present's damage rectangles.
+    /// Overlapping rectangles are counted independently because each is copied.
     pub fn pending_damage_bytes(&self) -> u64 {
         self.canvas.damage_regions[..self.canvas.damage_count]
             .iter()
