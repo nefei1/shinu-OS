@@ -2767,9 +2767,9 @@ mod tests {
                     assert!(
                         regions.iter().flatten().any(|region| {
                             region.x <= x as i32
-                                && x as i64 < region.x as i64 + i64::from(region.width)
+                                && (x as i64) < region.x as i64 + i64::from(region.width)
                                 && region.y <= y as i32
-                                && y as i64 < region.y as i64 + i64::from(region.height)
+                                && (y as i64) < region.y as i64 + i64::from(region.height)
                         }),
                         "damage coalescing lost pixel ({x}, {y}) in case {case}"
                     );
