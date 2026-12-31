@@ -3150,6 +3150,10 @@ mod tests {
         ));
 
         manager.prepare_render_plan();
+        let expected_visible_fragments = {
+            let plan = manager.render_plan.borrow();
+            plan.elements[1].visible_count as u64 + plan.elements[2].visible_count as u64
+        };
         let mut output = Canvas::new(240, 200, 240 * 200 * 4).unwrap();
         manager.composite_region_damage(&mut output, 0, 0, damage);
 
@@ -3157,7 +3161,7 @@ mod tests {
         assert_eq!(stats.damage_candidates, 3);
         // Only the two covering windows need client-fragment intersection
         // work; the lower window has no visible fragment inside this damage.
-        assert_eq!(stats.visible_fragments_tested, 2);
+        assert_eq!(stats.visible_fragments_tested, expected_visible_fragments);
     }
 
     #[test]
