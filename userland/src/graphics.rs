@@ -1044,6 +1044,23 @@ mod tests {
     }
 
     #[test]
+    fn copy_rect_full_width_uses_contiguous_rows_after_vertical_clipping() {
+        let mut canvas = Canvas::new(4, 5, 4 * 5 * 4).unwrap();
+        let source: alloc::vec::Vec<u32> = (0..24).collect();
+        canvas.reset_render_stats();
+        canvas.set_clip_rect(0, 2, 4, 2);
+        assert!(canvas.copy_rect_from_slice(0, 1, &source, 4, 0, 0, 4, 4));
+        canvas.reset_clip();
+
+        assert_eq!(&canvas.pixels[8..16], &source[4..12]);
+        assert_eq!(canvas.pixel(0, 1), Some(0));
+        assert_eq!(canvas.pixel(0, 4), Some(0));
+        let stats = canvas.take_render_stats();
+        assert_eq!(stats.copy_ops, 1);
+        assert_eq!(stats.copy_pixels, 8);
+    }
+
+    #[test]
     fn fill_rect_clips_negative_origin_and_large_extent() {
         let mut canvas = Canvas::new(4, 3, 48).unwrap();
         canvas.fill_rect(-2, -1, u32::MAX, u32::MAX, 0x12AB_CDEF);
