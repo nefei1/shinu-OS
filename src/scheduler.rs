@@ -7023,15 +7023,21 @@ pub fn on_timer_interrupt(frame: *const u64, saved_fx_state: &FxState) -> TaskSw
     }
 
     let state = unsafe { &mut *SCHEDULER.0.get() };
-    if !state.active || state.task_count < 2 {
+    if !state.active {
         return unchanged();
     }
+    // AP activation must capture its first idle frame before task-count-based
+    // scheduling gates apply. At this point the scheduler may legitimately
+    // have fewer than two tasks, but that must not prevent an AP from joining.
     if !crate::smp::scheduler_online(cpu) {
         if cpu != 0 && crate::smp::scheduler_activation_pending() {
             state.idle_frames[cpu] = frame as usize;
             state.idle_fx_states[cpu] = *saved_fx_state;
             let _ = crate::smp::publish_scheduler_online();
         }
+        return unchanged();
+    }
+    if state.task_count < 2 {
         return unchanged();
     }
 
