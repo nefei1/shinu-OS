@@ -674,16 +674,16 @@ impl Canvas {
                 continue;
             }
 
-            let rows = glyph(character);
-            // Blank glyphs (notably spaces) advance the pen but have no
-            // raster or damage work to perform.
-            if rows.iter().all(|bits| *bits == 0) {
+            // The space glyph is the only all-zero entry in the built-in
+            // table. Handle it before lookup instead of scanning seven rows.
+            if character == ' ' {
                 x = x.saturating_add(6);
                 if x >= self.width as i32 {
                     break;
                 }
                 continue;
             }
+            let rows = glyph(character);
             // Resolve the glyph's horizontal visibility once. Every set-bit
             // run is contained by this interval, so the inner raster loop
             // does not repeat canvas and clip-bound conversions.
