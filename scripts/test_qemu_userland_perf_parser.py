@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import unittest
+
+from qemu_userland_test import parse_perf_report_chunk, sum_perf_counter
+
+
+class GuestPerfReportParserTests(unittest.TestCase):
+    def test_parses_compositor_fields_from_multiline_perf_report(self) -> None:
+        chunk = (
+            "frames=4 render_calls=4 present_calls=4 pixels=128\n"
+            "SHINU_PERF_COMPOSITOR window_us=900 cursor_us=80 "
+            "windows_examined=24 damage_candidates=8 occluded_candidates=4 "
+            "visible_fragments_tested=12 copied_pixels=4096\n"
+            "SHINU_PERF_PRESENTATION present_us=700 present_bytes=512"
+        )
+
+        parsed = parse_perf_report_chunk(chunk)
+
+        self.assertEqual(parsed["frames"], "4")
+        self.assertEqual(parsed["window_us"], "900")
+        self.assertEqual(parsed["windows_examined"], "24")
+        self.assertEqual(parsed["damage_candidates"], "8")
+        self.assertEqual(parsed["occluded_candidates"], "4")
+        self.assertEqual(parsed["visible_fragments_tested"], "12")
+        self.assertEqual(parsed["copied_pixels"], "4096")
+        self.assertEqual(parsed["present_bytes"], "512")
+
+    def test_sums_compositor_counters_across_report_intervals(self) -> None:
+        samples = [
+            {"windows_examined": "12", "copied_pixels": "2048"},
+            {"windows_examined": "8", "copied_pixels": "1024"},
+        ]
+
+        self.assertEqual(sum_perf_counter(samples, "windows_examined"), 20)
+        self.assertEqual(sum_perf_counter(samples, "copied_pixels"), 3072)
+
+    def test_missing_counters_default_to_zero_and_legacy_fallback_is_preserved(self) -> None:
+        samples = [{"frames": "2"}, {"frames": "3", "render_ms": "4"}]
+
+        self.assertEqual(sum_perf_counter(samples, "windows_examined"), 0)
+        self.assertEqual(sum_perf_counter(samples, "render_us", "render_ms", 1000), 4000)
+
+
+if __name__ == "__main__":
+    unittest.main()
