@@ -6,6 +6,7 @@ from qemu_userland_test import (
     aggregate_perf_histogram,
     has_compositor_work_counters,
     parse_perf_report_chunk,
+    parse_terminal_perf_reports,
     sum_perf_counter,
     xrgb8888_copy_bytes,
 )
@@ -37,6 +38,23 @@ class GuestPerfReportParserTests(unittest.TestCase):
         self.assertEqual(parsed["fi0"], "2")
         self.assertEqual(parsed["fi2"], "1")
         self.assertEqual(parsed["fi15"], "0")
+
+    def test_terminal_perf_records_are_parsed_separately_from_compositor_reports(self) -> None:
+        log = (
+            "SHINU_PERF_TERMINAL interval_ms=1200 render_calls=3 render_us=900 "
+            "text_glyphs=80 text_pixels=640\\n"
+            "SHINU_PERF frames=4 render_calls=4\\n"
+            "SHINU_PERF_TERMINAL interval_ms=1000 render_calls=2 render_us=500 "
+            "text_glyphs=20 text_pixels=160\\n"
+        )
+
+        terminal = parse_terminal_perf_reports(log)
+
+        self.assertEqual(len(terminal), 2)
+        self.assertEqual(sum_perf_counter(terminal, "render_calls"), 5)
+        self.assertEqual(sum_perf_counter(terminal, "render_us"), 1400)
+        self.assertEqual(sum_perf_counter(terminal, "text_glyphs"), 100)
+        self.assertEqual(sum_perf_counter(terminal, "text_pixels"), 800)
 
     def test_sums_compositor_counters_across_report_intervals(self) -> None:
         samples = [
