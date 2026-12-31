@@ -61,9 +61,13 @@ def main() -> int:
         workload_items = report.get("workloads")
         if not isinstance(workload_items, list):
             raise SystemExit(f"{label} report has no workload list")
-        workload_names = [item.get("workload") for item in workload_items]
+        workload_names = [
+            item.get("workload") if isinstance(item, dict) else None
+            for item in workload_items
+        ]
         if (
-            len(workload_names) != len(required_workloads)
+            any(not isinstance(name, str) for name in workload_names)
+            or len(workload_names) != len(required_workloads)
             or len(set(workload_names)) != len(required_workloads)
             or set(workload_names) != required_workloads
         ):
