@@ -22,6 +22,19 @@ const ACTIVE_TITLE_TEXT: u32 = 0x001B_1A17;
 const INACTIVE_TITLE_TEXT: u32 = 0x00D6_D1C6;
 const MAX_VISIBLE_DAMAGE_FRAGMENTS: usize = 64;
 
+/// Bounded per-output-tile damage decision consumed by the compositor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputDamagePlan {
+    /// Rectangles to compose in desktop coordinates; at most 16 are present.
+    pub regions: [Option<WindowRect>; 16],
+    /// True when dense input damage was conservatively promoted to the tile.
+    pub promoted_to_full_tile: bool,
+    /// Number of original damage rectangles intersecting this output tile.
+    pub input_region_count: usize,
+    /// Exact union area of original damage clipped to this tile.
+    pub input_pixels: u64,
+}
+
 /// Damage expressed in client-buffer coordinates. Its origin is relative
 /// to the client surface, never to the desktop or an output tile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -621,7 +634,7 @@ impl WindowManager {
         &self,
         damages: &[Option<WindowRect>; 16],
         tile: WindowRect,
-    ) -> ([Option<WindowRect>; 16], bool, usize, u64) {
+    ) -> OutputDamagePlan {
         let (covered_area, region_count) = damage_union_area_within(damages, tile);
         let tile_area = u128::from(tile.width).saturating_mul(u128::from(tile.height));
         let dense = region_count >= DENSE_DAMAGE_MIN_REGIONS
@@ -631,9 +644,19 @@ impl WindowManager {
         if dense {
             let mut planned = [None; 16];
             planned[0] = Some(tile);
-            (planned, true, region_count, covered_area as u64)
+            OutputDamagePlan {
+                regions: planned,
+                promoted_to_full_tile: true,
+                input_region_count: region_count,
+                input_pixels: covered_area as u64,
+            }
         } else {
-            (*damages, false, region_count, covered_area as u64)
+            OutputDamagePlan {
+                regions: *damages,
+                promoted_to_full_tile: false,
+                input_region_count: region_count,
+                input_pixels: covered_area as u64,
+            }
         }
     }
 
@@ -2696,7 +2719,7 @@ mod tests {
             Some(rect(75, 0, 24, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
+        let plan = manager.plan_output_damage(&damages, tile);
         assert!(promoted);
         assert_eq!(planned.iter().flatten().count(), 1);
         assert_eq!(planned[0], Some(tile));
@@ -2713,9 +2736,9 @@ mod tests {
             Some(rect(75, 0, 15, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (_, promoted_at_threshold, _, _) =
-            manager.plan_output_damage(&at_threshold, tile);
-        assert!(promoted_at_threshold);
+        let at_threshold_plan = manager.plan_output_damage(&at_threshold, tile);
+        assert!(at_threshold_plan.promoted_to_full_tile);
+        assert_eq!(at_threshold_plan.input_pixels, 7_500);
 
         let below_threshold = [
             Some(rect(0, 0, 20, 100)),
@@ -2724,9 +2747,9 @@ mod tests {
             Some(rect(75, 0, 14, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (_, promoted_below_threshold, _, _) =
-            manager.plan_output_damage(&below_threshold, tile);
-        assert!(!promoted_below_threshold);
+        let below_threshold_plan = manager.plan_output_damage(&below_threshold, tile);
+        assert!(!below_threshold_plan.promoted_to_full_tile);
+        assert_eq!(below_threshold_plan.input_pixels, 7_400);
     }
 
     #[test]
@@ -2740,9 +2763,9 @@ mod tests {
             Some(rect(90, 90, 10, 10)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
-        assert!(!promoted);
-        assert_eq!(planned, damages);
+        let plan = manager.plan_output_damage(&damages, tile);
+        assert!(!plan.promoted_to_full_tile);
+        assert_eq!(plan.regions, damages);
     }
 
     #[test]
@@ -2756,9 +2779,10 @@ mod tests {
             Some(rect(0, 0, 60, 60)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
-        assert!(!promoted, "duplicate rectangles cover only 36% of the tile");
-        assert_eq!(planned, damages);
+        let plan = manager.plan_output_damage(&damages, tile);
+        assert!(!plan.promoted_to_full_tile, "duplicate rectangles cover only 36% of the tile");
+        assert_eq!(plan.regions, damages);
+        assert_eq!(plan.input_pixels, 3_600);
     }
 
     #[test]
@@ -2772,9 +2796,10 @@ mod tests {
             Some(rect(125, 50, 15, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
-        assert!(promoted);
-        assert_eq!(planned[0], Some(tile));
+        let plan = manager.plan_output_damage(&damages, tile);
+        assert!(plan.promoted_to_full_tile);
+        assert_eq!(plan.regions[0], Some(tile));
+        assert_eq!(plan.input_pixels, 7_500);
     }
 
     #[test]
