@@ -228,6 +228,7 @@ struct OutputTile {
     surface: Surface,
     origin_x: u32,
     origin_y: u32,
+    pending_present: bool,
 }
 
 struct DesktopOutput {
@@ -289,6 +290,7 @@ impl DesktopOutput {
                     surface,
                     origin_x,
                     origin_y,
+                    pending_present: false,
                 });
                 index += 1;
             }
@@ -679,21 +681,28 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             PERF_DAMAGE_REGIONS.fetch_add(1, Ordering::Relaxed);
         }
 
-        // Finish composing every damaged region into the off-screen tile before
-        // committing it. Presenting inside the damage loop exposed intermediate
-        // frames (old window position updated, new position still stale) and
-        // caused multiple scanout writes for one desktop frame.
-        if tile_has_damage {
-            PERF_PRESENT_BYTES.fetch_add(tile.surface.pending_damage_bytes(), Ordering::Relaxed);
-            let present_started = performance_counter_micros();
-            let present_result = tile.surface.present();
-            let present_elapsed = performance_counter_micros().saturating_sub(present_started);
-            PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
-            PERF_PRESENT_US.fetch_add(present_elapsed, Ordering::Relaxed);
-            if present_result.is_err() {
-                PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
-                return false;
-            }
+        // Compose every tile before submitting any of them. The display ABI
+        // still commits each bounded surface synchronously, but no tile is
+        // presented while another tile is still being rendered for this frame.
+        tile.pending_present = tile_has_damage;
+    }
+
+    // Presentation is a distinct frame phase. Keep every tile's retained
+    // output buffer stable until all composition work for the frame is done.
+    for tile in output.tiles.iter_mut().flatten() {
+        if !tile.pending_present {
+            continue;
+        }
+        tile.pending_present = false;
+        PERF_PRESENT_BYTES.fetch_add(tile.surface.pending_damage_bytes(), Ordering::Relaxed);
+        let present_started = performance_counter_micros();
+        let present_result = tile.surface.present();
+        let present_elapsed = performance_counter_micros().saturating_sub(present_started);
+        PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
+        PERF_PRESENT_US.fetch_add(present_elapsed, Ordering::Relaxed);
+        if present_result.is_err() {
+            PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
+            return false;
         }
     }
     manager.clear_damage();
