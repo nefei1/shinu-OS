@@ -1816,6 +1816,12 @@ fn run() -> i64 {
                                 id,
                                 event,
                             );
+                        } else {
+                            flush_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                            );
                         }
                         input_needs_render = true;
                     } else if drag.is_some() || resize_drag.is_some() {
@@ -1831,6 +1837,12 @@ fn run() -> i64 {
                                 &mut clients,
                                 id,
                                 event,
+                            );
+                        } else {
+                            flush_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
                             );
                         }
                         input_needs_render = true;
