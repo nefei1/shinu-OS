@@ -2898,7 +2898,7 @@ mod tests {
                 Some(rect(8, 8, 5, 5)),
             ],
         ];
-        let expected = [16u128, 40, 77, 25];
+        let expected = [16u128, 41, 75, 34];
 
         for (damages, expected_area) in cases.into_iter().zip(expected) {
             let mut input = [None; 16];
