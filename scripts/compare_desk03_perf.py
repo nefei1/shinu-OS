@@ -234,6 +234,16 @@ def main() -> int:
             f"{aggregate.get('average_compositor_text_pixels_per_frame', 0.0):.0f} |"
         )
 
+    terminal_rows = []
+    for name in names:
+        aggregate = current_workloads[name]["aggregate"]
+        terminal_rows.append(
+            f"| {name} | {aggregate.get('terminal_render_calls', 0)} | "
+            f"{aggregate.get('average_terminal_render_us', 0.0):.2f} | "
+            f"{aggregate.get('average_terminal_text_glyphs_per_render', 0.0):.2f} | "
+            f"{aggregate.get('average_terminal_text_pixels_per_render', 0.0):.0f} |"
+        )
+
     raster_rows = []
     for name in names:
         aggregate = current_workloads[name]["aggregate"]
@@ -295,6 +305,17 @@ def main() -> int:
         "| Workload | Damage µs/render call | Plan µs/render call | Compose µs/render call | Compositor µs/frame | Cursor µs/frame | Text glyphs/frame | Text pixels/frame |",
         "|---|---:|---:|---:|---:|---:|",
         *composition_rows,
+    ])
+
+    lines.extend([
+        "",
+        "## Current-only terminal-client text raster cost",
+        "",
+        "Terminal counters are emitted by the separate terminal process. Their reporting intervals are event-driven and can straddle workload boundaries; treat these as attribution signals, not exact per-workload timing comparisons. Render time covers the terminal's complete Canvas render call, while glyph/pixel values count terminal-owned text rasterization.",
+        "",
+        "| Workload | Terminal render calls | Terminal render µs/call | Text glyphs/render | Text pixels/render |",
+        "|---|---:|---:|---:|---:|",
+        *terminal_rows,
     ])
 
     lines.extend([
