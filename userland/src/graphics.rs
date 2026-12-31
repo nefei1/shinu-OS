@@ -636,7 +636,9 @@ impl Canvas {
 
                     let start = pixel_y * self.width + left;
                     self.pixels[start..start + (right - left)].fill(color);
-                    glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
+                    if self.render_stats_enabled {
+                        glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
+                    }
                     damage_left = damage_left.min(left);
                     damage_top = damage_top.min(pixel_y);
                     damage_right = damage_right.max(right);
