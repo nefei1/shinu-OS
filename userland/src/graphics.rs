@@ -648,8 +648,23 @@ impl Canvas {
     pub fn draw_text(&mut self, mut x: i32, mut y: i32, text: &str, color: u32) {
         let origin_x = x;
         let color = color & 0x00FF_FFFF;
+        // Accumulate the actual rasterized bounds for one text line and
+        // normalize damage once per line, not once per glyph. Glyphs advance
+        // six pixels in a five-pixel cell, so this introduces at most the
+        // one-pixel inter-glyph gaps while avoiding repeated region scans.
+        let mut line_damage_left = self.width;
+        let mut line_damage_top = self.height;
+        let mut line_damage_right = 0usize;
+        let mut line_damage_bottom = 0usize;
         for character in text.chars() {
             if character == '\n' {
+                if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
+                    self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
+                }
+                line_damage_left = self.width;
+                line_damage_top = self.height;
+                line_damage_right = 0;
+                line_damage_bottom = 0;
                 x = origin_x;
                 y = y.saturating_add(8);
                 continue;
@@ -689,10 +704,6 @@ impl Canvas {
             // does not repeat canvas and clip-bound conversions.
             let glyph_left = i64::from(x).max(clip_left as i64);
             let glyph_right = (i64::from(x) + 5).min(clip_right as i64);
-            let mut damage_left = self.width;
-            let mut damage_top = self.height;
-            let mut damage_right = 0usize;
-            let mut damage_bottom = 0usize;
             let mut glyph_pixels = 0u64;
 
             if glyph_left < glyph_right {
@@ -726,10 +737,10 @@ impl Canvas {
                         if self.text_render_stats_enabled {
                             glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
                         }
-                        damage_left = damage_left.min(left);
-                        damage_top = damage_top.min(pixel_y);
-                        damage_right = damage_right.max(right);
-                        damage_bottom = damage_bottom.max(pixel_y + 1);
+                        line_damage_left = line_damage_left.min(left);
+                        line_damage_top = line_damage_top.min(pixel_y);
+                        line_damage_right = line_damage_right.max(right);
+                        line_damage_bottom = line_damage_bottom.max(pixel_y + 1);
                     }
                 }
             }
@@ -739,14 +750,13 @@ impl Canvas {
                 self.render_stats.text_pixels = self.render_stats.text_pixels.saturating_add(glyph_pixels);
             }
 
-            if damage_left < damage_right && damage_top < damage_bottom {
-                self.mark(damage_left, damage_top, damage_right, damage_bottom);
-            }
-
             x = x.saturating_add(6);
             if x >= self.width as i32 {
                 break;
             }
+        }
+        if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
+            self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
         }
     }
 }
@@ -1287,6 +1297,30 @@ mod tests {
         assert!(actual.1 <= reference.1);
         assert!(actual.2 >= reference.2);
         assert!(actual.3 >= reference.3);
+    }
+
+    #[test]
+    fn text_batches_damage_per_line_without_losing_pixels_or_coverage() {
+        let mut canvas = Canvas::new(80, 20, 80 * 20 * 4).unwrap();
+        canvas.draw_text(1, 1, "ABCDEFGHIJ\\nKLMNOPQRST", 0x00AB_CDEF);
+
+        // Each line is registered as one damage region rather than one region
+        // per glyph. The one-pixel inter-glyph spacing is intentionally
+        // included in the conservative line bounds.
+        assert_eq!(canvas.damage_count, 2);
+        assert_eq!(canvas.damage_regions[0], (1, 1, 60, 8));
+        assert_eq!(canvas.damage_regions[1], (1, 9, 60, 16));
+        for y in 0..20 {
+            for x in 0..80 {
+                if canvas.pixel(x, y).unwrap() != 0 {
+                    assert!(canvas.damage_regions[..canvas.damage_count]
+                        .iter()
+                        .any(|&(left, top, right, bottom)| {
+                            left <= x && x < right && top <= y && y < bottom
+                        }));
+                }
+            }
+        }
     }
 
     #[test]
