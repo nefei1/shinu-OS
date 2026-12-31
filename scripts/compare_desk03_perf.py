@@ -318,7 +318,7 @@ def main() -> int:
         "Terminal counters are emitted by the separate terminal process. Their reporting intervals are event-driven and can straddle workload boundaries; treat these as attribution signals, not exact per-workload timing comparisons. Render time covers the terminal's complete Canvas render call, while glyph/pixel values count terminal-owned text rasterization.",
         "",
         "| Workload | Samples | Terminal render calls | Terminal render µs/call | Text glyphs/render | Text pixels/render |",
-        "|---|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|",
         *terminal_rows,
     ])
 
