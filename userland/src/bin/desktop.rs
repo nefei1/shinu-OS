@@ -47,6 +47,11 @@ static PERF_PLAN_REBUILD_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_US: AtomicU64 = AtomicU64::new(0);
 static PERF_CURSOR_US: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_WINDOWS_EXAMINED: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_DAMAGE_CANDIDATES: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_OCCLUDED_CANDIDATES: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_VISIBLE_FRAGMENTS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_COPIED_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_OPS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_FILL_OPS: AtomicU64 = AtomicU64::new(0);
@@ -737,6 +742,28 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         // presented while another tile is still being rendered for this frame.
         tile.pending_present = tile_has_damage;
     }
+
+    let composition_stats = manager.take_composition_stats();
+    PERF_COMPOSITOR_WINDOWS_EXAMINED.fetch_add(
+        composition_stats.windows_examined,
+        Ordering::Relaxed,
+    );
+    PERF_COMPOSITOR_DAMAGE_CANDIDATES.fetch_add(
+        composition_stats.damage_candidates,
+        Ordering::Relaxed,
+    );
+    PERF_COMPOSITOR_OCCLUDED_CANDIDATES.fetch_add(
+        composition_stats.occluded_candidates,
+        Ordering::Relaxed,
+    );
+    PERF_COMPOSITOR_VISIBLE_FRAGMENTS.fetch_add(
+        composition_stats.visible_fragments,
+        Ordering::Relaxed,
+    );
+    PERF_COMPOSITOR_COPIED_PIXELS.fetch_add(
+        composition_stats.copied_pixels,
+        Ordering::Relaxed,
+    );
 
     // Presentation is a distinct frame phase. Keep every tile's retained
     // output buffer stable until all composition work for the frame is done.
@@ -2143,6 +2170,16 @@ fn run() -> i64 {
             let plan_rebuilds = PERF_PLAN_REBUILDS.swap(0, Ordering::Relaxed);
             let compositor_us = PERF_COMPOSITOR_US.swap(0, Ordering::Relaxed);
             let cursor_us = PERF_CURSOR_US.swap(0, Ordering::Relaxed);
+            let compositor_windows_examined =
+                PERF_COMPOSITOR_WINDOWS_EXAMINED.swap(0, Ordering::Relaxed);
+            let compositor_damage_candidates =
+                PERF_COMPOSITOR_DAMAGE_CANDIDATES.swap(0, Ordering::Relaxed);
+            let compositor_occluded_candidates =
+                PERF_COMPOSITOR_OCCLUDED_CANDIDATES.swap(0, Ordering::Relaxed);
+            let compositor_visible_fragments =
+                PERF_COMPOSITOR_VISIBLE_FRAGMENTS.swap(0, Ordering::Relaxed);
+            let compositor_copied_pixels =
+                PERF_COMPOSITOR_COPIED_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_copy_ops = PERF_BULK_COPY_OPS.swap(0, Ordering::Relaxed);
             let bulk_copy_pixels = PERF_BULK_COPY_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
@@ -2325,6 +2362,16 @@ fn run() -> i64 {
             line.push_u64(compositor_us);
             line.push(b" cursor_us=");
             line.push_u64(cursor_us);
+            line.push(b" windows_examined=");
+            line.push_u64(compositor_windows_examined);
+            line.push(b" damage_candidates=");
+            line.push_u64(compositor_damage_candidates);
+            line.push(b" occluded_candidates=");
+            line.push_u64(compositor_occluded_candidates);
+            line.push(b" visible_fragments=");
+            line.push_u64(compositor_visible_fragments);
+            line.push(b" copied_pixels=");
+            line.push_u64(compositor_copied_pixels);
             report.push_line(line);
             report.flush();
             // The diagnostic write is outside the next measurement interval.
