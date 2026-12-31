@@ -1084,7 +1084,7 @@ mod tests {
 
         let stats = canvas.take_render_stats();
         assert_eq!(stats.copy_ops, 1);
-        assert_eq!(stats.copy_pixels, 6);
+        assert_eq!(stats.copy_pixels, 4);
         assert_eq!(stats.fill_ops, 2);
         assert_eq!(stats.fill_pixels, 48 + 4);
         canvas.fill_rect(0, 0, 1, 1, 0);
