@@ -113,6 +113,11 @@ def sum_perf_counter(
     return value
 
 
+def has_compositor_work_counters(samples: list[dict[str, str]]) -> bool:
+    """Distinguish a measured zero from a report predating compositor counters."""
+    return any("windows_examined" in sample for sample in samples)
+
+
 def xrgb8888_copy_bytes(pixel_count: int) -> int:
     """Return the client-buffer byte volume represented by XRGB8888 pixels."""
     return pixel_count * XRGB8888_BYTES_PER_PIXEL
@@ -987,7 +992,7 @@ def run_desktop_perf_suite(
 
         aggregate = {
             "compositor_work_counters_available": int(
-                any("windows_examined" in item for item in parsed)
+                has_compositor_work_counters(parsed)
             ),
             "frames": total("frames"),
             "render_calls": total("render_calls"),
