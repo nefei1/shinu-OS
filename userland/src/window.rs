@@ -156,6 +156,55 @@ fn damage_union_area_within(
         y_count += 2;
     }
 
+    // Small damage sets are common (terminal updates and cursor/window
+    // invalidation). For up to three rectangles, exact inclusion-exclusion
+    // avoids sorting y edges and repeatedly sorting x intervals per band.
+    // The general sweep below remains the bounded path for fragmented damage.
+    if rectangle_count <= 3 {
+        let area = |rect: (i64, i64, i64, i64)| -> u128 {
+            ((rect.2 - rect.0) as u128) * ((rect.3 - rect.1) as u128)
+        };
+        let intersection_area = |left: (i64, i64, i64, i64),
+                                 right: (i64, i64, i64, i64)| -> u128 {
+            let intersection = (
+                left.0.max(right.0),
+                left.1.max(right.1),
+                left.2.min(right.2),
+                left.3.min(right.3),
+            );
+            if intersection.0 < intersection.2 && intersection.1 < intersection.3 {
+                area(intersection)
+            } else {
+                0
+            }
+        };
+        let mut covered_area = 0u128;
+        for rectangle in &rectangles[..rectangle_count] {
+            covered_area = covered_area.saturating_add(area(*rectangle));
+        }
+        for left in 0..rectangle_count {
+            for right in left + 1..rectangle_count {
+                covered_area =
+                    covered_area.saturating_sub(intersection_area(rectangles[left], rectangles[right]));
+            }
+        }
+        if rectangle_count == 3 {
+            let first = rectangles[0];
+            let second = rectangles[1];
+            let third = rectangles[2];
+            let triple = (
+                first.0.max(second.0).max(third.0),
+                first.1.max(second.1).max(third.1),
+                first.2.min(second.2).min(third.2),
+                first.3.min(second.3).min(third.3),
+            );
+            if triple.0 < triple.2 && triple.1 < triple.3 {
+                covered_area = covered_area.saturating_add(area(triple));
+            }
+        }
+        return (covered_area, rectangle_count);
+    }
+
     y_edges[..y_count].sort_unstable();
     let mut covered_area = 0u128;
     let mut intervals = [(0i64, 0i64); 16];
@@ -2830,6 +2879,39 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn damage_union_area_small_region_fast_path_counts_overlaps_exactly() {
+        let bounds = rect(0, 0, 10, 10);
+        let cases = [
+            [Some(rect(1, 1, 4, 4)), None, None],
+            [Some(rect(1, 1, 5, 5)), Some(rect(3, 3, 5, 5)), None],
+            [
+                Some(rect(0, 0, 7, 7)),
+                Some(rect(2, 2, 7, 7)),
+                Some(rect(4, 0, 4, 9)),
+            ],
+            [
+                Some(rect(-2, -2, 5, 5)),
+                Some(rect(1, 1, 5, 5)),
+                Some(rect(8, 8, 5, 5)),
+            ],
+        ];
+        let expected = [16u128, 40, 77, 25];
+
+        for (damages, expected_area) in cases.into_iter().zip(expected) {
+            let mut input = [None; 16];
+            input[..3].copy_from_slice(&damages);
+            let (area, count) = damage_union_area_within(&input, bounds);
+            let expected_count = damages
+                .iter()
+                .flatten()
+                .filter(|damage| intersect_rect(**damage, bounds).is_some())
+                .count();
+            assert_eq!(area, expected_area);
+            assert_eq!(count, expected_count);
+        }
     }
 
     #[test]
