@@ -136,17 +136,21 @@ impl RegionDamage {
 }
 
 fn intersection_area(left: Rect, right: Rect) -> u128 {
-    let width =
-        left.right.min(right.right).saturating_sub(left.left.max(right.left)) as u128;
-    let height =
-        left.bottom.min(right.bottom).saturating_sub(left.top.max(right.top)) as u128;
+    let width = left
+        .right
+        .min(right.right)
+        .saturating_sub(left.left.max(right.left)) as u128;
+    let height = left
+        .bottom
+        .min(right.bottom)
+        .saturating_sub(left.top.max(right.top)) as u128;
     width * height
 }
 
 fn exact_merge_cost(left: Rect, right: Rect) -> (u128, Rect) {
     let combined = union(left, right);
-    let exact_coverage = left.area() as u128 + right.area() as u128
-        - intersection_area(left, right);
+    let exact_coverage =
+        left.area() as u128 + right.area() as u128 - intersection_area(left, right);
     (
         (combined.area() as u128).saturating_sub(exact_coverage),
         combined,
@@ -206,8 +210,7 @@ impl GreedyRegionDamage {
         let mut best = (u128::MAX, 0usize, 1usize, Rect::EMPTY);
         for left in 0..candidates.len() {
             for right in left + 1..candidates.len() {
-                let (extra_area, combined) =
-                    exact_merge_cost(candidates[left], candidates[right]);
+                let (extra_area, combined) = exact_merge_cost(candidates[left], candidates[right]);
                 if extra_area < best.0 {
                     best = (extra_area, left, right, combined);
                 }
@@ -677,7 +680,7 @@ impl Strategy {
                     + size_of::<[(i64, i64, i64, i64); REGION_CAPACITY]>()
                     + size_of::<[i64; REGION_CAPACITY * 2]>()
                     + size_of::<[(i64, i64); REGION_CAPACITY]>()
-            },
+            }
             Self::Tile8 => size_of::<Tile8Damage>(),
             Self::Tile16 => size_of::<Tile16Damage>(),
             Self::Tile32 => size_of::<Tile32Damage>(),
