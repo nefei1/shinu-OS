@@ -1004,6 +1004,11 @@ def run_desktop_perf_suite(
             "compose_us": total("compose_us", "compose_ms", 1_000),
             "compositor_us": total("compositor_us"),
             "cursor_us": total("cursor_us"),
+            "compositor_windows_examined": total("windows_examined"),
+            "compositor_damage_candidates": total("damage_candidates"),
+            "compositor_occluded_candidates": total("occluded_candidates"),
+            "compositor_visible_fragments_tested": total("visible_fragments_tested"),
+            "compositor_client_copied_pixels": total("copied_pixels"),
             "bulk_copy_ops": total("bulk_copy_ops"),
             "bulk_copy_pixels": total("bulk_copy_pixels"),
             "bulk_fill_ops": total("bulk_fill_ops"),
@@ -1056,6 +1061,26 @@ def run_desktop_perf_suite(
         )
         aggregate["average_cursor_us_per_frame"] = (
             round(aggregate["cursor_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_windows_examined_per_frame"] = (
+            round(aggregate["compositor_windows_examined"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_damage_candidates_per_frame"] = (
+            round(aggregate["compositor_damage_candidates"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_occluded_candidates_per_frame"] = (
+            round(aggregate["compositor_occluded_candidates"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_visible_fragments_tested_per_frame"] = (
+            round(aggregate["compositor_visible_fragments_tested"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_client_copied_pixels_per_frame"] = (
+            round(aggregate["compositor_client_copied_pixels"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
         )
         aggregate["average_bulk_copy_ops_per_frame"] = (
