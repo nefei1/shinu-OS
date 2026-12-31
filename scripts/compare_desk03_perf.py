@@ -163,7 +163,16 @@ def main() -> int:
                 "kernel_scanout_write_us",
             )
         )
-
+        lines.append(
+            f"| {name} | {b_fps:.2f} | {c_fps:.2f} | {delta_percent(c_fps, b_fps)} | "
+            f"{b['average_render_us']:.1f} / {c['average_render_us']:.1f} | "
+            f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
+            f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
+            f"{c['average_present_bytes']:.1f} | "
+            f"{fmt(effective_present_mbps, 1)} | "
+            f"{kernel_present} | "
+            f"{b.get('active_time_percent', 0.0):.1f}% / {c.get('active_time_percent', 0.0):.1f}% |"
+        )
 
     volume_rows = []
     for name in names:
