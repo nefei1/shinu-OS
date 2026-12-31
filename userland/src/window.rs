@@ -2369,10 +2369,11 @@ mod tests {
         manager.composite(&mut incremental);
         manager.slots[id.slot()].pixels.fill(0x0044_5566);
 
+        let client = manager.rect(id).unwrap().client_rect().unwrap();
         let mut damages = [None; 16];
-        damages[0] = Some(rect(15, 30, 30, 10));
-        damages[1] = Some(rect(35, 30, 25, 10));
-        damages[2] = Some(rect(20, 32, 5, 4));
+        damages[0] = Some(client);
+        damages[1] = Some(rect(client.x, client.y, client.width / 2, client.height));
+        damages[2] = Some(client);
         let clipped = manager.composite_damage_regions(&mut incremental, 0, 0, &damages);
         assert_eq!(clipped.iter().flatten().count(), 1);
 
