@@ -7,6 +7,8 @@ pub struct CanvasRenderStats {
     pub copy_pixels: u64,
     pub fill_ops: u64,
     pub fill_pixels: u64,
+    pub text_glyphs: u64,
+    pub text_pixels: u64,
 }
 
 /// Client-side XRGB8888 pixel buffer with bounded damage tracking.
@@ -594,6 +596,7 @@ impl Canvas {
             let mut damage_top = self.height;
             let mut damage_right = 0usize;
             let mut damage_bottom = 0usize;
+            let mut glyph_pixels = 0u64;
 
             for (row, bits) in rows.iter().copied().enumerate() {
                 let pixel_y = i64::from(y) + row as i64;
@@ -633,11 +636,17 @@ impl Canvas {
 
                     let start = pixel_y * self.width + left;
                     self.pixels[start..start + (right - left)].fill(color);
+                    glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
                     damage_left = damage_left.min(left);
                     damage_top = damage_top.min(pixel_y);
                     damage_right = damage_right.max(right);
                     damage_bottom = damage_bottom.max(pixel_y + 1);
                 }
+            }
+
+            if glyph_pixels != 0 && self.render_stats_enabled {
+                self.render_stats.text_glyphs = self.render_stats.text_glyphs.saturating_add(1);
+                self.render_stats.text_pixels = self.render_stats.text_pixels.saturating_add(glyph_pixels);
             }
 
             if damage_left < damage_right && damage_top < damage_bottom {
