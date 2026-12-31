@@ -1130,9 +1130,9 @@ pub extern "C" fn kernel_main() -> ! {
             } else {
                 serial_write(b"unmapped");
             }
-            serial_write(b"\\r\\n");
+            serial_write(b"\r\n");
         } else {
-            serial_write(b"SHINU_FRAMEBUFFER_PAT=unavailable\\r\\n");
+            serial_write(b"SHINU_FRAMEBUFFER_PAT=unavailable\r\n");
         }
     }
 
