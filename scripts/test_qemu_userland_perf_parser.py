@@ -17,7 +17,7 @@ class GuestPerfReportParserTests(unittest.TestCase):
             "frames=4 render_calls=4 present_calls=4 pixels=128\n"
             "SHINU_PERF_COMPOSITOR window_us=900 cursor_us=80 "
             "windows_examined=24 damage_candidates=8 occluded_candidates=4 "
-            "visible_fragments_tested=12 copied_pixels=4096\n"
+            "visible_fragments_tested=12 copied_pixels=4096 text_glyphs=7 text_pixels=128\n"
             "SHINU_PERF_PRESENTATION present_us=700 present_bytes=512\n"
             "SHINU_PERF_HIST fi0=2 fi1=0 fi2=1 fi15=0"
         )
