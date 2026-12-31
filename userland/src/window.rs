@@ -2740,7 +2740,7 @@ mod tests {
             Some(rect(90, 90, 10, 10)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _) = manager.plan_output_damage(&damages, tile);
+        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
         assert!(!promoted);
         assert_eq!(planned, damages);
     }
@@ -2756,7 +2756,7 @@ mod tests {
             Some(rect(0, 0, 60, 60)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _) = manager.plan_output_damage(&damages, tile);
+        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
         assert!(!promoted, "duplicate rectangles cover only 36% of the tile");
         assert_eq!(planned, damages);
     }
@@ -2772,7 +2772,7 @@ mod tests {
             Some(rect(125, 50, 15, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted, _) = manager.plan_output_damage(&damages, tile);
+        let (planned, promoted, _, _) = manager.plan_output_damage(&damages, tile);
         assert!(promoted);
         assert_eq!(planned[0], Some(tile));
     }
