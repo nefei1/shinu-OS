@@ -91,6 +91,27 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
         f"last output:\n{last}"
     )
 
+PERF_FIELD_PATTERN = re.compile(r"([A-Za-z0-9_]+)=([^\s]+)")
+
+
+def parse_perf_report_chunk(chunk: str) -> dict[str, str]:
+    """Parse all key/value fields in one SHINU_PERF multi-line report."""
+    return {key: value for key, value in PERF_FIELD_PATTERN.findall(chunk)}
+
+
+def sum_perf_counter(
+    samples: list[dict[str, str]],
+    key: str,
+    legacy_key: str | None = None,
+    multiplier: int = 1,
+) -> int:
+    """Sum a report counter, falling back to its legacy name when absent/zero."""
+    value = sum(int(item.get(key, "0")) for item in samples)
+    if value == 0 and legacy_key is not None:
+        value = sum(int(item.get(legacy_key, "0")) for item in samples) * multiplier
+    return value
+
+
 def normalize_serial_diagnostics(output: str) -> str:
     """Remove asynchronous TTY readiness diagnostics interleaved into shell output."""
     return re.sub(r"SHINU_TTY_READER_READY pid=\d+ focus=\d+\r?\n?", "", output)
@@ -931,13 +952,7 @@ def run_desktop_perf_suite(
             current_log = log_path.read_text(errors="replace")
             report_chunks = current_log.split("SHINU_PERF ")[1:]
             new_report_chunks = report_chunks[before_count:]
-        parsed = [
-            {
-                key: value
-                for key, value in re.findall(r"([A-Za-z0-9_]+)=([^\s]+)", chunk)
-            }
-            for chunk in new_report_chunks
-        ]
+        parsed = [parse_perf_report_chunk(chunk) for chunk in new_report_chunks]
         if label != "01-idle":
             # Ignore a trailing boundary interval with no rendered frames;
             # it may contain only the no-damage wake used to close the sample.
@@ -947,12 +962,7 @@ def run_desktop_perf_suite(
         if not parsed:
             raise RuntimeError(f"{label}: no active SHINU_PERF sample was captured")
         new_lines = ["SHINU_PERF " + chunk for chunk in new_report_chunks]
-        latest = {
-            key: value
-            for key, value in re.findall(
-                r"([A-Za-z0-9_]+)=([^\s]+)", new_report_chunks[-1]
-            )
-        }
+        latest = parse_perf_report_chunk(new_report_chunks[-1])
         clock_resolution_us = int(latest.get(
             "clock_resolution_us", "1000" if legacy_metrics else "999999"
         ))
@@ -967,10 +977,7 @@ def run_desktop_perf_suite(
             raise RuntimeError(f"display presentation failed during {label}: {parsed}")
 
         def total(key: str, legacy_key: str | None = None, multiplier: int = 1) -> int:
-            value = sum(int(item.get(key, "0")) for item in parsed)
-            if value == 0 and legacy_key is not None:
-                value = sum(int(item.get(legacy_key, "0")) for item in parsed) * multiplier
-            return value
+            return sum_perf_counter(parsed, key, legacy_key, multiplier)
 
         aggregate = {
             "frames": total("frames"),
