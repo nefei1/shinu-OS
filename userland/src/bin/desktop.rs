@@ -2192,7 +2192,7 @@ fn run() -> i64 {
             line.push_u64(damage_plan_us);
             line.push(b" input_pixels_known=");
             line.push_u64(damage_input_pixels);
-            line.push(b" planned_pixels=");
+            line.push(b" pixels=");
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
             line.push_u64(present_bytes);
