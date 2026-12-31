@@ -35,6 +35,9 @@ static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_INPUT_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_FULL_TILE: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_REBUILD_US: AtomicU64 = AtomicU64::new(0);
@@ -631,17 +634,34 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         let origin_y = tile.origin_y as i32;
         let mut tile_has_damage = false;
         let mut tile_damages = damages;
+        let tile_bounds = WindowRect {
+            x: origin_x,
+            y: origin_y,
+            width: tile.surface.canvas().width().min(u32::MAX as usize) as u32,
+            height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
+        };
         if damage_overflowed {
             // A region-list overflow is represented as a full-tile repaint.
             // This is the only safe fallback when an aggregate rectangle
             // cannot be represented without losing invalidated coordinates.
             tile_damages = [None; 16];
-            tile_damages[0] = Some(WindowRect {
-                x: origin_x,
-                y: origin_y,
-                width: tile.surface.canvas().width().min(u32::MAX as usize) as u32,
-                height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
-            });
+            tile_damages[0] = Some(tile_bounds);
+        } else {
+            // Dense multi-region damage can cost less as one tile traversal.
+            // The planner uses exact clipped union coverage and fixed storage.
+            let planner_started = performance_counter_micros();
+            let (planned, promoted_to_tile) =
+                manager.plan_output_damage(&tile_damages, tile_bounds);
+            PERF_DAMAGE_PLAN_US.fetch_add(
+                performance_counter_micros().saturating_sub(planner_started),
+                Ordering::Relaxed,
+            );
+            if promoted_to_tile {
+                PERF_DAMAGE_PLAN_FULL_TILE.fetch_add(1, Ordering::Relaxed);
+            } else {
+                PERF_DAMAGE_PLAN_REGIONS.fetch_add(1, Ordering::Relaxed);
+            }
+            tile_damages = planned;
         }
         let compositor_started = performance_counter_micros();
         let clipped_damages = manager.composite_damage_regions(
@@ -2070,6 +2090,9 @@ fn run() -> i64 {
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
             let damage_input_regions = PERF_DAMAGE_INPUT_REGIONS.swap(0, Ordering::Relaxed);
             let damage_overflows = PERF_DAMAGE_OVERFLOWS.swap(0, Ordering::Relaxed);
+            let damage_plan_full_tile = PERF_DAMAGE_PLAN_FULL_TILE.swap(0, Ordering::Relaxed);
+            let damage_plan_regions = PERF_DAMAGE_PLAN_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_plan_us = PERF_DAMAGE_PLAN_US.swap(0, Ordering::Relaxed);
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
             let plan_us = PERF_PLAN_US.swap(0, Ordering::Relaxed);
             let plan_rebuild_us = PERF_PLAN_REBUILD_US.swap(0, Ordering::Relaxed);
@@ -2147,6 +2170,12 @@ fn run() -> i64 {
             line.push_u64(damage_input_regions);
             line.push(b" overflow_fallbacks=");
             line.push_u64(damage_overflows);
+            line.push(b" planner_full_tile=");
+            line.push_u64(damage_plan_full_tile);
+            line.push(b" planner_regions=");
+            line.push_u64(damage_plan_regions);
+            line.push(b" planner_us=");
+            line.push_u64(damage_plan_us);
             line.push(b" pixels=");
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
