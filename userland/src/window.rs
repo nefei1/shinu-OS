@@ -2661,6 +2661,33 @@ mod tests {
     }
 
     #[test]
+    fn output_damage_planner_uses_inclusive_coverage_threshold() {
+        let manager = WindowManager::new();
+        let tile = rect(0, 0, 100, 100);
+        let at_threshold = [
+            Some(rect(0, 0, 75, 100)),
+            Some(rect(75, 0, 0, 100)),
+            Some(rect(0, 0, 0, 0)),
+            Some(rect(0, 0, 0, 0)),
+            None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        let (_, promoted_at_threshold) =
+            manager.plan_output_damage(&at_threshold, tile);
+        assert!(promoted_at_threshold);
+
+        let below_threshold = [
+            Some(rect(0, 0, 74, 100)),
+            Some(rect(74, 0, 0, 100)),
+            Some(rect(0, 0, 0, 0)),
+            Some(rect(0, 0, 0, 0)),
+            None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        let (_, promoted_below_threshold) =
+            manager.plan_output_damage(&below_threshold, tile);
+        assert!(!promoted_below_threshold);
+    }
+
+    #[test]
     fn output_damage_planner_does_not_promote_sparse_regions() {
         let manager = WindowManager::new();
         let tile = rect(0, 0, 100, 100);
