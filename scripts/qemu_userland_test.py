@@ -1071,6 +1071,8 @@ def run_desktop_perf_suite(
             "compositor_occluded_candidates": total("occluded_candidates"),
             "compositor_visible_fragments_tested": total("visible_fragments_tested"),
             "compositor_client_copied_pixels": total("copied_pixels"),
+            "compositor_text_glyphs": total("text_glyphs"),
+            "compositor_text_pixels": total("text_pixels"),
             "bulk_copy_ops": total("bulk_copy_ops"),
             "bulk_copy_pixels": total("bulk_copy_pixels"),
             "bulk_fill_ops": total("bulk_fill_ops"),
@@ -1099,6 +1101,14 @@ def run_desktop_perf_suite(
 
         # Client buffers use four-byte XRGB8888 pixels; this is transferred
         # byte volume derived from the exact clipped pixel-copy count.
+        aggregate["average_compositor_text_glyphs_per_frame"] = (
+            round(aggregate["compositor_text_glyphs"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_text_pixels_per_frame"] = (
+            round(aggregate["compositor_text_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
         aggregate["compositor_client_copied_bytes"] = xrgb8888_copy_bytes(
             aggregate["compositor_client_copied_pixels"]
         )
