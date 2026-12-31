@@ -946,6 +946,17 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_l_shaped_damage_keeps_their_exact_regions_separate() {
+        let mut canvas = Canvas::new(32, 32, 32 * 32 * 4).unwrap();
+        canvas.fill_rect(0, 0, 10, 10, 0x11);
+        canvas.fill_rect(5, 5, 10, 10, 0x22);
+
+        assert_eq!(canvas.damage_count, 2);
+        assert!(canvas.damage_regions[..canvas.damage_count].contains(&(0, 0, 10, 10)));
+        assert!(canvas.damage_regions[..canvas.damage_count].contains(&(5, 5, 15, 15)));
+    }
+
+    #[test]
     fn damage_region_overflow_coalesces_the_least_overdraw_pair_and_can_be_cleared() {
         let mut canvas = Canvas::new(128, 128, 128 * 128 * 4).unwrap();
         let mut original = [(0usize, 0usize, 0usize, 0usize);
