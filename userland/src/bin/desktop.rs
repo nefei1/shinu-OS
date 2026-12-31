@@ -84,35 +84,34 @@ impl PerfHistogram {
         self.buckets[index].fetch_add(1, Ordering::Relaxed);
     }
 
-    // The final bucket is open-ended (>1 s); report its finite lower bound
-    // and a separate overflow bit instead of leaking u64::MAX into logs.
-    fn take_percentiles(&self) -> (u64, u64, bool, u64, bool) {
+    fn take_counts(&self) -> ([u64; 16], u64) {
         let mut counts = [0u64; 16];
         let mut total = 0u64;
         for (index, bucket) in self.buckets.iter().enumerate() {
             counts[index] = bucket.swap(0, Ordering::Relaxed);
             total = total.saturating_add(counts[index]);
         }
+        (counts, total)
+    }
+
+    // Return the inclusive upper bound for a percentile bucket. The final
+    // bucket is open-ended (>1 s), represented by its 1 s lower bound.
+    fn percentile_bucket(counts: &[u64; 16], total: u64, percent: u64) -> (u64, bool) {
         if total == 0 {
-            return (0, 0, false, 0, false);
+            return (0, false);
         }
-        let percentile = |percent: u64| {
-            let rank = total.saturating_mul(percent).saturating_add(99) / 100;
-            let mut cumulative = 0u64;
-            for (index, count) in counts.iter().enumerate() {
-                cumulative = cumulative.saturating_add(*count);
-                if cumulative >= rank.max(1) {
-                    return (
-                        PERF_HISTOGRAM_LIMITS_US[index],
-                        index == PERF_HISTOGRAM_LIMITS_US.len() - 1,
-                    );
-                }
+        let rank = total.saturating_mul(percent).saturating_add(99) / 100;
+        let mut cumulative = 0u64;
+        for (index, count) in counts.iter().enumerate() {
+            cumulative = cumulative.saturating_add(*count);
+            if cumulative >= rank.max(1) {
+                return (
+                    PERF_HISTOGRAM_LIMITS_US[index],
+                    index == PERF_HISTOGRAM_LIMITS_US.len() - 1,
+                );
             }
-            (1_000_000, true)
-        };
-        let (p50, p50_overflow) = percentile(50);
-        let (p95, p95_overflow) = percentile(95);
-        (total, p50, p50_overflow, p95, p95_overflow)
+        }
+        (1_000_000, true)
     }
 }
 
@@ -2185,27 +2184,21 @@ fn run() -> i64 {
             let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
             let bulk_fill_pixels = PERF_BULK_FILL_PIXELS.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
-            let (
-                frame_samples,
-                frame_p50_bucket_us,
-                frame_p50_over_1s,
-                frame_p95_bucket_us,
-                frame_p95_over_1s,
-            ) = PERF_FRAME_INTERVALS.take_percentiles();
-            let (
-                render_samples,
-                render_p50_bucket_us,
-                render_p50_over_1s,
-                render_p95_bucket_us,
-                render_p95_over_1s,
-            ) = PERF_FRAME_LATENCIES.take_percentiles();
-            let (
-                input_samples,
-                input_p50_bucket_us,
-                input_p50_over_1s,
-                input_p95_bucket_us,
-                input_p95_over_1s,
-            ) = PERF_INPUT_LATENCIES.take_percentiles();
+            let (frame_interval_buckets, frame_samples) = PERF_FRAME_INTERVALS.take_counts();
+            let (render_duration_buckets, render_samples) = PERF_FRAME_LATENCIES.take_counts();
+            let (input_latency_buckets, input_samples) = PERF_INPUT_LATENCIES.take_counts();
+            let (frame_p50_bucket_us, frame_p50_over_1s) =
+                PerfHistogram::percentile_bucket(&frame_interval_buckets, frame_samples, 50);
+            let (frame_p95_bucket_us, frame_p95_over_1s) =
+                PerfHistogram::percentile_bucket(&frame_interval_buckets, frame_samples, 95);
+            let (render_p50_bucket_us, render_p50_over_1s) =
+                PerfHistogram::percentile_bucket(&render_duration_buckets, render_samples, 50);
+            let (render_p95_bucket_us, render_p95_over_1s) =
+                PerfHistogram::percentile_bucket(&render_duration_buckets, render_samples, 95);
+            let (input_p50_bucket_us, input_p50_over_1s) =
+                PerfHistogram::percentile_bucket(&input_latency_buckets, input_samples, 50);
+            let (input_p95_bucket_us, input_p95_over_1s) =
+                PerfHistogram::percentile_bucket(&input_latency_buckets, input_samples, 95);
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
             let kernel_perf = display_perf_counters().unwrap_or_default();
@@ -2336,6 +2329,36 @@ fn run() -> i64 {
             line.push_u64(input_p95_bucket_us);
             line.push(b" p95_over_1s=");
             line.push_u64(input_p95_over_1s as u64);
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_HIST ");
+            for (index, count) in frame_interval_buckets.iter().enumerate() {
+                line.push(b" fi");
+                line.push_u64(index as u64);
+                line.push(b"=");
+                line.push_u64(*count);
+            }
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_HIST ");
+            for (index, count) in render_duration_buckets.iter().enumerate() {
+                line.push(b" rd");
+                line.push_u64(index as u64);
+                line.push(b"=");
+                line.push_u64(*count);
+            }
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_HIST ");
+            for (index, count) in input_latency_buckets.iter().enumerate() {
+                line.push(b" il");
+                line.push_u64(index as u64);
+                line.push(b"=");
+                line.push_u64(*count);
+            }
             report.push_line(line);
 
             let mut line = PerfLine::new();
