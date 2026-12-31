@@ -212,6 +212,7 @@ def main() -> int:
             f"| {name} | {aggregate.get('average_input_regions_per_render', 0.0):.2f} | "
             f"{aggregate.get('damage_overflows', 0)} | "
             f"{aggregate.get('damage_plan_tiles', 0)} | "
+            f"{aggregate.get('damage_plan_skipped_tiles', 0)} | "
             f"{aggregate.get('damage_plan_full_tile', 0)} | "
             f"{aggregate.get('damage_plan_regions', 0)} | "
             f"{aggregate.get('average_damage_plan_us_per_tile', 0.0):.2f} | "
