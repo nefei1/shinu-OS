@@ -100,6 +100,16 @@ def parse_perf_report_chunk(chunk: str) -> dict[str, str]:
     return {key: value for key, value in PERF_FIELD_PATTERN.findall(chunk)}
 
 
+def parse_terminal_perf_reports(log: str) -> list[dict[str, str]]:
+    """Parse terminal-client intervals independently from desktop compositor reports."""
+    prefix = "SHINU_PERF_TERMINAL "
+    return [
+        parse_perf_report_chunk(line[len(prefix):])
+        for line in log.splitlines()
+        if line.startswith(prefix)
+    ]
+
+
 def sum_perf_counter(
     samples: list[dict[str, str]],
     key: str,
@@ -725,6 +735,7 @@ def run_desktop_perf_suite(
     samples: list[dict] = []
     visual_checks: list[dict] = []
     last_report_host_time = time.monotonic()
+    last_terminal_report_count = len(parse_terminal_perf_reports(log_path.read_text(errors="replace")))
 
     def perf_count() -> int:
         return log_path.read_text(errors="replace").count("SHINU_PERF ")
@@ -965,7 +976,7 @@ def run_desktop_perf_suite(
     def record_workload(
         label: str, before_count: int, active_duration_s: float | None = None
     ) -> None:
-        nonlocal legacy_wake_armed, last_report_host_time
+        nonlocal legacy_wake_armed, last_report_host_time, last_terminal_report_count
         # A report can arrive while a workload is still running. Re-anchor the
         # host-side interval deadline at workload completion so a legacy key-up
         # wake is never sent before the guest's next report interval is due.
@@ -1005,6 +1016,10 @@ def run_desktop_perf_suite(
             report_chunks = current_log.split("SHINU_PERF ")[1:]
             new_report_chunks = report_chunks[before_count:]
         parsed = [parse_perf_report_chunk(chunk) for chunk in new_report_chunks]
+        terminal_reports = parse_terminal_perf_reports(current_log)
+        new_terminal_reports = terminal_reports[last_terminal_report_count:]
+        last_terminal_report_count = len(terminal_reports)
+        terminal_parsed = new_terminal_reports
         if label != "01-idle":
             # Ignore a trailing boundary interval with no rendered frames;
             # it may contain only the no-damage wake used to close the sample.
@@ -1089,6 +1104,11 @@ def run_desktop_perf_suite(
             "kernel_composition_us": total("composition_us"),
             "kernel_scanout_write_us": total("scanout_write_us"),
             "kernel_perf_available": kernel_perf_available,
+            "terminal_interval_ms": sum_perf_counter(terminal_parsed, "interval_ms"),
+            "terminal_render_calls": sum_perf_counter(terminal_parsed, "render_calls"),
+            "terminal_render_us": sum_perf_counter(terminal_parsed, "render_us"),
+            "terminal_text_glyphs": sum_perf_counter(terminal_parsed, "text_glyphs"),
+            "terminal_text_pixels": sum_perf_counter(terminal_parsed, "text_pixels"),
         }
         for metric, prefix in (
             ("frame_interval", "fi"),
@@ -1108,6 +1128,18 @@ def run_desktop_perf_suite(
         aggregate["average_compositor_text_pixels_per_frame"] = (
             round(aggregate["compositor_text_pixels"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
+        )
+        aggregate["average_terminal_render_us"] = (
+            round(aggregate["terminal_render_us"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["average_terminal_text_glyphs_per_render"] = (
+            round(aggregate["terminal_text_glyphs"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["average_terminal_text_pixels_per_render"] = (
+            round(aggregate["terminal_text_pixels"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
         )
         aggregate["compositor_client_copied_bytes"] = xrgb8888_copy_bytes(
             aggregate["compositor_client_copied_pixels"]
