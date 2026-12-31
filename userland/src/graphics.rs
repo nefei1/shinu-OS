@@ -1,5 +1,14 @@
 use alloc::vec::Vec;
 
+/// Bulk raster work observed during one explicitly enabled render interval.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CanvasRenderStats {
+    pub(crate) copy_ops: u64,
+    pub(crate) copy_pixels: u64,
+    pub(crate) fill_ops: u64,
+    pub(crate) fill_pixels: u64,
+}
+
 /// Client-side XRGB8888 pixel buffer with bounded damage tracking.
 pub struct Canvas {
     width: usize,
@@ -9,6 +18,8 @@ pub struct Canvas {
     damage_regions: [(usize, usize, usize, usize); crate::display_abi::MAX_DAMAGE_RECTS],
     damage_count: usize,
     clip: Option<(usize, usize, usize, usize)>,
+    render_stats_enabled: bool,
+    render_stats: CanvasRenderStats,
 }
 
 impl Canvas {
@@ -32,6 +43,8 @@ impl Canvas {
             damage_regions: [(0, 0, 0, 0); crate::display_abi::MAX_DAMAGE_RECTS],
             damage_count: 0,
             clip: None,
+            render_stats_enabled: false,
+            render_stats: CanvasRenderStats::default(),
         })
     }
 
@@ -54,6 +67,19 @@ impl Canvas {
     pub(crate) fn clear_damage(&mut self) {
         self.damage = None;
         self.damage_count = 0;
+    }
+
+    /// Enables bounded bulk-operation counters for the next compositor pass.
+    /// Ordinary client drawing does not pay counter-update costs while disabled.
+    pub(crate) fn reset_render_stats(&mut self) {
+        self.render_stats = CanvasRenderStats::default();
+        self.render_stats_enabled = true;
+    }
+
+    /// Returns and disables the counters collected since reset_render_stats.
+    pub(crate) fn take_render_stats(&mut self) -> CanvasRenderStats {
+        self.render_stats_enabled = false;
+        core::mem::replace(&mut self.render_stats, CanvasRenderStats::default())
     }
 
     pub(crate) fn pixel(&self, x: usize, y: usize) -> Option<u32> {
@@ -250,11 +276,23 @@ impl Canvas {
     pub fn clear(&mut self, color: u32) {
         let color = color & 0x00FF_FFFF;
         if let Some((left, top, right, bottom)) = self.clip {
+            if self.render_stats_enabled && left < right && top < bottom {
+                self.render_stats.fill_ops = self.render_stats.fill_ops.saturating_add(1);
+                self.render_stats.fill_pixels = self.render_stats.fill_pixels.saturating_add(
+                    (right - left).saturating_mul(bottom - top) as u64,
+                );
+            }
             for row in top..bottom {
                 self.pixels[row * self.width + left..row * self.width + right].fill(color);
             }
             self.mark(left, top, right, bottom);
         } else {
+            if self.render_stats_enabled {
+                self.render_stats.fill_ops = self.render_stats.fill_ops.saturating_add(1);
+                self.render_stats.fill_pixels = self.render_stats.fill_pixels.saturating_add(
+                    self.pixels.len() as u64,
+                );
+            }
             self.pixels.fill(color);
             self.mark(0, 0, self.width, self.height);
         }
@@ -312,6 +350,12 @@ impl Canvas {
         }
 
         let copied_width = right - left;
+        if self.render_stats_enabled {
+            self.render_stats.copy_ops = self.render_stats.copy_ops.saturating_add(1);
+            self.render_stats.copy_pixels = self.render_stats.copy_pixels.saturating_add(
+                copied_width.saturating_mul(bottom - top) as u64,
+            );
+        }
         let source_left = source_x + (left - dest_x);
         for destination_y in top..bottom {
             let source_row = source_y + (destination_y - dest_y);
@@ -374,6 +418,12 @@ impl Canvas {
             return;
         }
         let color = color & 0x00FF_FFFF;
+        if self.render_stats_enabled {
+            self.render_stats.fill_ops = self.render_stats.fill_ops.saturating_add(1);
+            self.render_stats.fill_pixels = self.render_stats.fill_pixels.saturating_add(
+                (right - left).saturating_mul(bottom - top) as u64,
+            );
+        }
         for row in top..bottom {
             self.pixels[row * self.width + left..row * self.width + right].fill(color);
         }
@@ -1015,4 +1065,30 @@ mod tests {
         assert_eq!(canvas.damage, Some((0, 0, 12, 8)));
         assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x0012_3456));
     }
+
+    #[test]
+    fn render_stats_count_only_clipped_bulk_copy_and_fill_work() {
+        let mut canvas = Canvas::new(8, 6, 8 * 6 * 4).unwrap();
+        let source = [0x0011_2233; 4 * 3];
+
+        // Counters are opt-in: normal drawing does not accumulate telemetry.
+        canvas.fill_rect(0, 0, 2, 2, 0x0000_0000);
+        assert_eq!(canvas.take_render_stats().fill_pixels, 0);
+
+        canvas.reset_render_stats();
+        canvas.clear(0x0000_0000);
+        canvas.set_clip_rect(2, 1, 2, 2);
+        assert!(canvas.copy_rect_from_slice(1, 1, &source, 4, 0, 0, 4, 3));
+        canvas.fill_rect(0, 0, 8, 6, 0x00FF_FFFF);
+        canvas.reset_clip();
+
+        let stats = canvas.take_render_stats();
+        assert_eq!(stats.copy_ops, 1);
+        assert_eq!(stats.copy_pixels, 6);
+        assert_eq!(stats.fill_ops, 2);
+        assert_eq!(stats.fill_pixels, 48 + 4);
+        canvas.fill_rect(0, 0, 1, 1, 0);
+        assert_eq!(canvas.take_render_stats().fill_ops, 0);
+    }
+
 }
