@@ -2029,6 +2029,65 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn composition_damage_normalization_preserves_exact_pixel_union() {
+        let tile = rect(0, 0, 8, 8);
+        let candidates = [
+            rect(-2, -1, 4, 3),
+            rect(1, 1, 4, 4),
+            rect(3, 0, 5, 5),
+            rect(0, 3, 6, 4),
+            rect(6, 6, 4, 4),
+            rect(2, 2, 2, 2),
+            rect(0, 0, 8, 8),
+            rect(7, 0, 1, 8),
+        ];
+
+        for first in 0..candidates.len() {
+            for second in 0..candidates.len() {
+                for third in 0..candidates.len() {
+                    let mut damages = [None; 16];
+                    damages[0] = Some(candidates[first]);
+                    damages[1] = Some(candidates[second]);
+                    damages[2] = Some(candidates[third]);
+                    let (normalized, count) = normalize_composition_damage(&damages, tile);
+
+                    for y in 0..8 {
+                        for x in 0..8 {
+                            let original_covered = [first, second, third].iter().any(|index| {
+                                let candidate = candidates[*index];
+                                let right =
+                                    i64::from(candidate.x) + i64::from(candidate.width);
+                                let bottom =
+                                    i64::from(candidate.y) + i64::from(candidate.height);
+                                i64::from(candidate.x) <= x
+                                    && i64::from(candidate.y) <= y
+                                    && right > x
+                                    && bottom > y
+                            });
+                            let normalized_covered =
+                                normalized[..count].iter().flatten().any(|candidate| {
+                                    let right =
+                                        i64::from(candidate.x) + i64::from(candidate.width);
+                                    let bottom =
+                                        i64::from(candidate.y) + i64::from(candidate.height);
+                                    i64::from(candidate.x) <= x
+                                        && i64::from(candidate.y) <= y
+                                        && right > x
+                                        && bottom > y
+                                });
+                            assert_eq!(
+                                normalized_covered, original_covered,
+                                "damage normalization changed pixel ({x}, {y}) for triple ({first}, {second}, {third})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn composition_damage_normalization_preserves_l_shaped_union_without_overdraw() {
         let tile = rect(0, 0, 100, 100);
