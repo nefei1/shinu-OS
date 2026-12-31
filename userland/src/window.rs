@@ -1987,7 +1987,7 @@ mod tests {
                                     && right > x
                                     && bottom > y
                             });
-                            reference_pixels += u128::from(covered);
+                            reference_pixels += if covered { 1 } else { 0 };
                         }
                     }
 
