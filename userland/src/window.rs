@@ -32,6 +32,11 @@ struct SurfaceDamage {
     height: u32,
 }
 
+/// A damage rectangle in desktop/output-composition coordinates. This is
+/// intentionally distinct from client-buffer-local SurfaceDamage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DesktopDamage(WindowRect);
+
 /// Converts validated client-local damage into desktop coordinates. Keeping
 /// this conversion at the surface/output boundary prevents accidental mixing
 /// of local offsets with the compositor's desktop-space damage rectangles.
@@ -375,8 +380,8 @@ pub struct WindowManager {
     committed_bytes: usize,
     next_z_order: u64,
     focused: Option<WindowId>,
-    damage: Option<WindowRect>,
-    damage_regions: [Option<WindowRect>; 16],
+    damage: Option<DesktopDamage>,
+    damage_regions: [Option<DesktopDamage>; 16],
     damage_overflowed: bool,
     render_plan: RefCell<RenderPlan>,
     render_plan_dirty: Cell<bool>,
@@ -500,11 +505,23 @@ impl WindowManager {
     }
 
     pub const fn pending_damage(&self) -> Option<WindowRect> {
-        self.damage
+        match self.damage {
+            Some(damage) => Some(damage.0),
+            None => None,
+        }
     }
 
     pub const fn pending_damage_regions(&self) -> [Option<WindowRect>; 16] {
-        self.damage_regions
+        let mut output = [None; 16];
+        let mut index = 0;
+        while index < self.damage_regions.len() {
+            output[index] = match self.damage_regions[index] {
+                Some(damage) => Some(damage.0),
+                None => None,
+            };
+            index += 1;
+        }
+        output
     }
 
     /// True only when the aggregate damage bounds cannot be represented;
@@ -519,8 +536,8 @@ impl WindowManager {
         }
         match self.damage {
             Some(current) => {
-                if let Some(union) = union_rect(current, rect) {
-                    self.damage = Some(union);
+                if let Some(union) = union_rect(current.0, rect) {
+                    self.damage = Some(DesktopDamage(union));
                 } else {
                     // The diagnostic aggregate cannot represent this union.
                     // Preserve the region list, but force a full output repaint
@@ -528,7 +545,7 @@ impl WindowManager {
                     self.damage_overflowed = true;
                 }
             }
-            None => self.damage = Some(rect),
+            None => self.damage = Some(DesktopDamage(rect)),
         }
 
         // Keep damage regions separate unless their bounding union is exact.
@@ -542,7 +559,7 @@ impl WindowManager {
                 let Some(existing) = *region else {
                     continue;
                 };
-                if let Some((extra_area, union)) = damage_merge_cost(existing, merged) {
+                if let Some((extra_area, union)) = damage_merge_cost(existing.0, merged) {
                     if extra_area == 0 {
                         // Merge only when the bounding rectangle adds no pixels
                         // beyond the exact union. L-shaped overlap remains as
@@ -555,7 +572,7 @@ impl WindowManager {
             }
         }
         if let Some(slot) = self.damage_regions.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(merged);
+            *slot = Some(DesktopDamage(merged));
         } else {
             // Keep the fixed region budget without discarding sparse damage.
             // Merge the pair with the least bounding-box overdraw; the
@@ -563,7 +580,7 @@ impl WindowManager {
             let mut candidates = [WindowRect::default(); 17];
             let mut candidate_count = 0;
             for region in self.damage_regions.iter().flatten().copied() {
-                candidates[candidate_count] = region;
+                candidates[candidate_count] = region.0;
                 candidate_count += 1;
             }
             candidates[candidate_count] = merged;
@@ -593,9 +610,9 @@ impl WindowManager {
                     }
                     if index == keep {
                         merged_index = output_count;
-                        coalesced[output_count] = Some(union);
+                        coalesced[output_count] = Some(DesktopDamage(union));
                     } else {
-                        coalesced[output_count] = Some(candidates[index]);
+                        coalesced[output_count] = Some(DesktopDamage(candidates[index]));
                     }
                     output_count += 1;
                 }
@@ -620,10 +637,10 @@ impl WindowManager {
                             break;
                         };
                         if let Some((extra_area, combined)) =
-                            damage_merge_cost(existing, current)
+                            damage_merge_cost(existing.0, current.0)
                         {
                             if extra_area == 0 {
-                                coalesced[merged_index] = Some(combined);
+                                coalesced[merged_index] = Some(DesktopDamage(combined));
                                 output_count -= 1;
                                 coalesced[index] = coalesced[output_count];
                                 coalesced[output_count] = None;
