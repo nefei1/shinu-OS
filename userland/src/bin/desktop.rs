@@ -612,7 +612,8 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
 
     let plan_started = performance_counter_micros();
     let plan_rebuilt = manager.prepare_render_plan();
-    let plan_elapsed = performance_counter_micros().saturating_sub(plan_started);
+    let plan_finished = performance_counter_micros();
+    let plan_elapsed = plan_finished.saturating_sub(plan_started);
     if plan_rebuilt {
         PERF_PLAN_REBUILDS.fetch_add(1, Ordering::Relaxed);
         PERF_PLAN_REBUILD_US.fetch_add(plan_elapsed, Ordering::Relaxed);
@@ -624,11 +625,13 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
     if damage_overflowed {
         PERF_DAMAGE_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
     }
-    let composition_started = performance_counter_micros();
-    PERF_DAMAGE_US.fetch_add(
-        composition_started.saturating_sub(render_started),
-        Ordering::Relaxed,
-    );
+    let damage_finished = performance_counter_micros();
+    // Damage bookkeeping excludes render-plan preparation so the phase
+    // counters are additive rather than overlapping.
+    let damage_elapsed = plan_started
+        .saturating_sub(render_started)
+        .saturating_add(damage_finished.saturating_sub(plan_finished));
+    PERF_DAMAGE_US.fetch_add(damage_elapsed, Ordering::Relaxed);
     if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
         // No frame was presented, so an input event from this batch must not
@@ -2236,7 +2239,8 @@ fn run() -> i64 {
             line.push_u64(
                 render_us
                     .saturating_sub(present_us)
-                    .saturating_sub(damage_us),
+                    .saturating_sub(damage_us)
+                    .saturating_sub(plan_us),
             );
             line.push(b" compositor_us=");
             line.push_u64(compositor_us);
