@@ -524,10 +524,72 @@ fn hybrid8_output(rects: &[Rect]) -> Vec<Rect> {
     }
 }
 
+fn adaptive_output(rects: &[Rect]) -> Vec<Rect> {
+    let mut regions = GreedyRegionDamage::new();
+    for rect in rects {
+        regions.add(*rect);
+    }
+    if regions.count < 4 {
+        return regions.output();
+    }
+
+    // Mirror the production planner's bounded exact-union y-sweep. The
+    // benchmark candidate first reduces arbitrary traces to the same 16
+    // rectangle budget used by the compositor.
+    let mut y_edges = [0u16; REGION_CAPACITY * 2];
+    let mut y_count = 0usize;
+    for rect in regions.rects[..regions.count].iter().copied() {
+        y_edges[y_count] = rect.top;
+        y_edges[y_count + 1] = rect.bottom;
+        y_count += 2;
+    }
+    y_edges[..y_count].sort_unstable();
+    let mut covered = 0usize;
+    let mut intervals = [(0u16, 0u16); REGION_CAPACITY];
+    for band in y_edges[..y_count].windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        if top >= bottom {
+            continue;
+        }
+        let mut count = 0usize;
+        for rect in regions.rects[..regions.count].iter().copied() {
+            if rect.top < bottom && top < rect.bottom {
+                intervals[count] = (rect.left, rect.right);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        intervals[..count].sort_unstable_by_key(|span| span.0);
+        let mut left = intervals[0].0;
+        let mut right = intervals[0].1;
+        let mut width = 0usize;
+        for &(next_left, next_right) in &intervals[1..count] {
+            if next_left <= right {
+                right = right.max(next_right);
+            } else {
+                width += (right - left) as usize;
+                left = next_left;
+                right = next_right;
+            }
+        }
+        width += (right - left) as usize;
+        covered += width * (bottom - top) as usize;
+    }
+
+    if covered.saturating_mul(4) >= WIDTH * HEIGHT * 3 {
+        vec![Rect::FULL]
+    } else {
+        regions.output()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Strategy {
     Region,
     GreedyRegion,
+    Adaptive,
     Tile8,
     Tile16,
     Tile32,
@@ -541,6 +603,7 @@ impl Strategy {
         match self {
             Self::Region => "Region",
             Self::GreedyRegion => "Greedy",
+            Self::Adaptive => "Adaptive",
             Self::Tile8 => "Tile-8",
             Self::Tile16 => "Tile-16",
             Self::Tile32 => "Tile-32",
@@ -554,6 +617,7 @@ impl Strategy {
         match self {
             Self::Region => size_of::<RegionDamage>(),
             Self::GreedyRegion => size_of::<GreedyRegionDamage>(),
+            Self::Adaptive => size_of::<GreedyRegionDamage>() + REGION_CAPACITY * 2 * size_of::<u16>() + REGION_CAPACITY * size_of::<Span>(),
             Self::Tile8 => size_of::<Tile8Damage>(),
             Self::Tile16 => size_of::<Tile16Damage>(),
             Self::Tile32 => size_of::<Tile32Damage>(),
@@ -579,6 +643,7 @@ impl Strategy {
                 }
                 damage.output()
             }
+            Self::Adaptive => adaptive_output(rects),
             Self::Tile8 => {
                 let mut damage = Tile8Damage::new();
                 for rect in rects {
@@ -810,6 +875,29 @@ fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
 }
 
 #[test]
+fn adaptive_damage_promotes_dense_regions_but_preserves_sparse_damage() {
+    let dense = [
+        rect(0, 0, 50, HEIGHT),
+        rect(50, 0, 25, HEIGHT),
+        rect(75, 0, 25, HEIGHT / 2),
+        rect(75, HEIGHT / 2, 25, HEIGHT / 4),
+    ];
+    let dense_output = adaptive_output(&dense);
+    assert_eq!(dense_output, vec![Rect::FULL]);
+    metrics(&dense_output, &coverage(&dense));
+
+    let sparse = [
+        rect(0, 0, 10, 10),
+        rect(100, 100, 10, 10),
+        rect(300, 300, 10, 10),
+        rect(600, 600, 10, 10),
+    ];
+    let sparse_output = adaptive_output(&sparse);
+    assert_eq!(sparse_output.len(), 4);
+    metrics(&sparse_output, &coverage(&sparse));
+}
+
+#[test]
 fn greedy_region_overflow_keeps_all_pixels_within_the_region_budget() {
     let rects: Vec<Rect> = (0..20)
         .map(|index| rect(50 + (index % 5) * 220, 40 + (index / 5) * 170, 12, 12))
@@ -832,6 +920,7 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
     let strategies = [
         Strategy::Region,
         Strategy::GreedyRegion,
+        Strategy::Adaptive,
         Strategy::Tile8,
         Strategy::Tile16,
         Strategy::Tile32,
