@@ -3084,4 +3084,32 @@ mod tests {
         assert_eq!(output.pixel(80, 50), Some(0x0077_8899));
     }
 
+    #[test]
+    fn compositor_work_counters_capture_occlusion_and_reset_on_snapshot() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
+        let upper = manager.create(rect(10, 10, 100, 80), b"Upper").unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 100 * 80])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 100 * 80])
+            .unwrap();
+
+        let mut output = Canvas::new(160, 120, 160 * 120 * 4).unwrap();
+        manager.composite_region_damage(&mut output, 0, 0, rect(10, 10, 100, 80));
+
+        let stats = manager.take_composition_stats();
+        assert_eq!(stats.windows_examined, 2);
+        assert_eq!(stats.damage_candidates, 2);
+        assert_eq!(stats.occluded_candidates, 1);
+        assert!(stats.visible_fragments > 0);
+        assert!(stats.copied_pixels > 0);
+        assert_eq!(
+            manager.take_composition_stats(),
+            CompositionStats::default(),
+            "taking a snapshot must reset the bounded counters"
+        );
+    }
+
 }
