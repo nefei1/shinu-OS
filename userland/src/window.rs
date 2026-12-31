@@ -2534,6 +2534,17 @@ mod tests {
             assert!(region.x >= 10);
             assert!(region.x as i64 + region.width as i64 <= 60);
         }
+
+        // The lower surface update is retained even though its right half was
+        // occluded. Closing the upper window must reveal the newly accepted
+        // client pixels, not the previous frame.
+        manager.clear_damage();
+        manager.close(upper).unwrap();
+        let mut output = Canvas::new(130, 120, 130 * 120 * 4).unwrap();
+        for damage in manager.pending_damage_regions().into_iter().flatten() {
+            manager.composite_region_damage(&mut output, 0, 0, damage);
+        }
+        assert_eq!(output.pixel(80, 50), Some(0x0077_8899));
     }
 
 }
