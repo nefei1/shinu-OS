@@ -997,6 +997,15 @@ fn greedy_region_overflow_keeps_all_pixels_within_the_region_budget() {
     metrics(&output, &actual);
 }
 
+fn percentile_ns(samples: &mut [u128], percentile: usize) -> u128 {
+    if samples.is_empty() {
+        return 0;
+    }
+    samples.sort_unstable();
+    let index = (samples.len() - 1).saturating_mul(percentile.min(100)) / 100;
+    samples[index]
+}
+
 #[test]
 #[ignore = "explicit benchmark report"]
 fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
@@ -1017,10 +1026,12 @@ fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
         WIDTH, HEIGHT, FRAMES, REPEATS
     );
     println!(
-        "{:<22} {:<9} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "{:<22} {:<9} {:>10} {:>10} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
         "workload",
         "strategy",
-        "ns/frame",
+        "avg ns",
+        "p50 ns",
+        "p95 ns",
         "pixels/frame",
         "overdraw",
         "avg rects",
@@ -1034,9 +1045,10 @@ fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
         let actual: Vec<DamageCoverage> =
             trace.frames.iter().map(|frame| coverage(frame)).collect();
         for strategy in strategies {
-            let start = Instant::now();
+            let mut repeat_samples = Vec::with_capacity(REPEATS);
             let mut checksum = 0usize;
             for _ in 0..REPEATS {
+                let start = Instant::now();
                 for frame in &trace.frames {
                     let output = strategy.plan(frame);
                     checksum = checksum.wrapping_add(
@@ -1047,9 +1059,15 @@ fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
                     );
                     black_box(&output);
                 }
+                repeat_samples.push(
+                    start.elapsed().as_nanos() / trace.frames.len().max(1) as u128,
+                );
             }
             black_box(checksum);
-            let ns_per_frame = start.elapsed().as_nanos() / (REPEATS * trace.frames.len()) as u128;
+            let average_ns = repeat_samples.iter().copied().sum::<u128>()
+                / repeat_samples.len().max(1) as u128;
+            let p50_ns = percentile_ns(&mut repeat_samples.clone(), 50);
+            let p95_ns = percentile_ns(&mut repeat_samples.clone(), 95);
 
             let mut actual_pixels = 0usize;
             let mut output_pixels = 0usize;
@@ -1078,10 +1096,12 @@ fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
             };
             let peak_output_bytes = max_output_capacity.saturating_mul(size_of::<Rect>());
             println!(
-                "{:<22} {:<9} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10} {:>10.2} {:>10.2} {:>10}",
+                "{:<22} {:<9} {:>10} {:>10} {:>10} {:>12} {:>9.1}% {:>10.2} {:>10} {:>10.2} {:>10.2} {:>10}",
                 trace.name,
                 strategy.name(),
-                ns_per_frame,
+                average_ns,
+                p50_ns,
+                p95_ns,
                 output_per_frame,
                 overdraw,
                 output_rects as f64 / frame_count as f64,
@@ -1093,4 +1113,15 @@ fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
             black_box(rows);
         }
     }
+}
+
+#[test]
+fn damage_benchmark_percentiles_use_nearest_rank_without_mutating_samples() {
+    let samples = [90, 10, 70, 30, 50];
+    let mut median_samples = samples;
+    let mut tail_samples = samples;
+    assert_eq!(percentile_ns(&mut median_samples, 50), 50);
+    assert_eq!(percentile_ns(&mut tail_samples, 95), 90);
+    assert_eq!(samples, [90, 10, 70, 30, 50]);
+    assert_eq!(percentile_ns(&mut [] , 95), 0);
 }
