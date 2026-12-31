@@ -158,6 +158,12 @@ class QemuUefiTests(unittest.TestCase):
         makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
         self.assertIn("QEMU_CPUS ?= auto", makefile)
 
+    def test_cli_cpu_count_is_parsed_as_an_integer(self):
+        self.assertEqual(qemu_uefi.parse_cpu_count("4"), 4)
+        self.assertEqual(qemu_uefi.parse_cpu_count("auto"), "auto")
+        with self.assertRaises(Exception):
+            qemu_uefi.parse_cpu_count("four")
+
     def test_build_command_accepts_a_bounded_smp_topology(self):
         command = qemu_uefi.build_command(
             "qemu-system-x86_64", Path("disk.img"), Path("OVMF_CODE.fd"),
