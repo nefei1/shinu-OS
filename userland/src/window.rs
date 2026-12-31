@@ -777,10 +777,22 @@ impl WindowManager {
                 input_pixels: covered_area as u64,
             }
         } else {
+            // Return only tile-local intersections. The compositor consumes
+            // this plan once per output tile, so carrying unrelated global
+            // damage rectangles would repeat the same clipping work for every
+            // tile and inflate its fixed region traversal.
+            let mut planned = [None; 16];
+            let mut planned_count = 0usize;
+            for damage in damages.iter().flatten().copied() {
+                if let Some(clipped) = intersect_rect(damage, tile) {
+                    planned[planned_count] = Some(clipped);
+                    planned_count += 1;
+                }
+            }
             OutputDamagePlan {
-                regions: *damages,
+                regions: planned,
                 promoted_to_full_tile: false,
-                input_region_count: region_count,
+                input_region_count: planned_count,
                 input_pixels: covered_area as u64,
             }
         }
