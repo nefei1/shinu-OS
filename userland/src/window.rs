@@ -2690,10 +2690,10 @@ mod tests {
         let manager = WindowManager::new();
         let tile = rect(0, 0, 100, 100);
         let damages = [
-            Some(rect(0, 0, 50, 100)),
-            Some(rect(50, 0, 25, 100)),
-            Some(rect(75, 0, 25, 50)),
-            Some(rect(75, 50, 25, 25)),
+            Some(rect(0, 0, 24, 100)),
+            Some(rect(25, 0, 24, 100)),
+            Some(rect(50, 0, 24, 100)),
+            Some(rect(75, 0, 24, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let (planned, promoted, _) = manager.plan_output_damage(&damages, tile);
@@ -2707,10 +2707,10 @@ mod tests {
         let manager = WindowManager::new();
         let tile = rect(0, 0, 100, 100);
         let at_threshold = [
-            Some(rect(0, 0, 25, 100)),
-            Some(rect(25, 0, 25, 100)),
-            Some(rect(50, 0, 15, 100)),
-            Some(rect(65, 0, 10, 100)),
+            Some(rect(0, 0, 20, 100)),
+            Some(rect(25, 0, 20, 100)),
+            Some(rect(50, 0, 20, 100)),
+            Some(rect(75, 0, 15, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let (_, promoted_at_threshold, _) =
@@ -2718,10 +2718,10 @@ mod tests {
         assert!(promoted_at_threshold);
 
         let below_threshold = [
-            Some(rect(0, 0, 25, 100)),
-            Some(rect(25, 0, 25, 100)),
-            Some(rect(50, 0, 15, 100)),
-            Some(rect(65, 0, 9, 100)),
+            Some(rect(0, 0, 20, 100)),
+            Some(rect(25, 0, 20, 100)),
+            Some(rect(50, 0, 20, 100)),
+            Some(rect(75, 0, 14, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let (_, promoted_below_threshold, _) =
@@ -2766,10 +2766,10 @@ mod tests {
         let manager = WindowManager::new();
         let tile = rect(50, 50, 100, 100);
         let damages = [
-            Some(rect(0, 0, 100, 100)),
-            Some(rect(100, 0, 100, 100)),
-            Some(rect(0, 100, 100, 100)),
-            Some(rect(100, 100, 100, 100)),
+            Some(rect(0, 50, 70, 100)),
+            Some(rect(75, 50, 20, 100)),
+            Some(rect(100, 50, 20, 100)),
+            Some(rect(125, 50, 15, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let (planned, promoted, _) = manager.plan_output_damage(&damages, tile);
