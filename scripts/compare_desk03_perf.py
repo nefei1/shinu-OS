@@ -211,6 +211,7 @@ def main() -> int:
         damage_rows.append(
             f"| {name} | {aggregate.get('average_input_regions_per_render', 0.0):.2f} | "
             f"{aggregate.get('damage_overflows', 0)} | "
+            f"{aggregate.get('damage_plan_tiles', 0)} | "
             f"{aggregate.get('damage_plan_full_tile', 0)} | "
             f"{aggregate.get('damage_plan_regions', 0)} | "
             f"{aggregate.get('average_damage_plan_us_per_tile', 0.0):.2f} | "
@@ -234,8 +235,8 @@ def main() -> int:
         "",
         "The pinned baseline predates input-region and overflow instrumentation. Planner full-tile promotions are separate from overflow fallbacks. Input pixels are exact clipped union area for non-overflow frames; planned pixels include conservative full-tile repaint area and count overlap only once.",
         "",
-        "| Workload | Input regions/render | Overflow fallbacks | Planner full-tile promotions | Planner region tiles | Planner µs/tile | Known input px/frame | Planned px/frame | Output regions/frame |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Workload | Input regions/render | Overflow fallbacks | Planner tiles | Planner full-tile promotions | Planner region tiles | Planner µs/tile | Known input px/frame | Planned px/frame | Output regions/frame |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *damage_rows,
         "",
         "## Current-only retained-plan cost",
