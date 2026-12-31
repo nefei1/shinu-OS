@@ -1302,7 +1302,6 @@ impl WindowManager {
         // Surface-local damage is committed even when the window is hidden or
         // fully occluded. It becomes output damage only where the retained
         // visibility plan says the client can affect the final image.
-        let _ = slot;
         self.prepare_render_plan();
         let mut output_damage = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
         let mut output_damage_count = 0usize;
