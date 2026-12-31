@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from qemu_userland_test import (
+    has_compositor_work_counters,
     parse_perf_report_chunk,
     sum_perf_counter,
     xrgb8888_copy_bytes,
@@ -38,6 +39,15 @@ class GuestPerfReportParserTests(unittest.TestCase):
 
         self.assertEqual(sum_perf_counter(samples, "windows_examined"), 20)
         self.assertEqual(sum_perf_counter(samples, "copied_pixels"), 3072)
+
+    def test_counter_availability_distinguishes_legacy_reports_from_measured_zero(self) -> None:
+        self.assertFalse(has_compositor_work_counters([{"frames": "0"}]))
+        self.assertTrue(has_compositor_work_counters([{"windows_examined": "0"}]))
+        self.assertTrue(
+            has_compositor_work_counters(
+                [{"frames": "0"}, {"windows_examined": "0"}]
+            )
+        )
 
     def test_xrgb8888_pixel_count_converts_to_exact_byte_volume(self) -> None:
         self.assertEqual(xrgb8888_copy_bytes(0), 0)
