@@ -238,6 +238,27 @@ def main() -> int:
             f"{aggregate.get('average_cursor_us_per_frame', 0.0):.2f} |"
         )
 
+    raster_rows = []
+    for name in names:
+        aggregate = current_workloads[name]["aggregate"]
+        raster_rows.append(
+            f"| {name} | {aggregate.get('average_bulk_copy_ops_per_frame', 0.0):.2f} | "
+            f"{aggregate.get('average_bulk_copy_pixels_per_frame', 0.0):.0f} | "
+            f"{aggregate.get('average_bulk_fill_ops_per_frame', 0.0):.2f} | "
+            f"{aggregate.get('average_bulk_fill_pixels_per_frame', 0.0):.0f} |"
+        )
+
+    lines.extend([
+        "",
+        "## Current-only bulk raster work",
+        "",
+        "Counts are collected only while each output tile is being composed and its cursor damage is drawn. They cover Canvas bulk row-copy and fill/clear operations; per-pixel primitives are excluded. Pixel counts are actual clipped destination pixels, not damage-area estimates.",
+        "",
+        "| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame |",
+        "|---|---:|---:|---:|---:|",
+        *raster_rows,
+    ])
+
     lines.extend([
         "",
         "## Current-only userland composition cost",
