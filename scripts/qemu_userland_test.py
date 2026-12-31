@@ -1131,6 +1131,14 @@ def run_desktop_perf_suite(
             round(aggregate["render_us"] / aggregate["render_calls"], 2)
             if aggregate["render_calls"] else 0.0
         )
+        aggregate["average_damage_us_per_render"] = (
+            round(aggregate["damage_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_compose_us_per_render"] = (
+            round(aggregate["compose_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
         aggregate["average_compositor_us_per_frame"] = (
             round(aggregate["compositor_us"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
