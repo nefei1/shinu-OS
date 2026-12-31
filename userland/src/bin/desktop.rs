@@ -50,7 +50,7 @@ static PERF_CURSOR_US: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_WINDOWS_EXAMINED: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_DAMAGE_CANDIDATES: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_OCCLUDED_CANDIDATES: AtomicU64 = AtomicU64::new(0);
-static PERF_COMPOSITOR_VISIBLE_FRAGMENTS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_COPIED_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_OPS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_PIXELS: AtomicU64 = AtomicU64::new(0);
@@ -756,8 +756,8 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         composition_stats.occluded_candidates,
         Ordering::Relaxed,
     );
-    PERF_COMPOSITOR_VISIBLE_FRAGMENTS.fetch_add(
-        composition_stats.visible_fragments,
+    PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED.fetch_add(
+        composition_stats.visible_fragments_tested,
         Ordering::Relaxed,
     );
     PERF_COMPOSITOR_COPIED_PIXELS.fetch_add(
@@ -2177,7 +2177,7 @@ fn run() -> i64 {
             let compositor_occluded_candidates =
                 PERF_COMPOSITOR_OCCLUDED_CANDIDATES.swap(0, Ordering::Relaxed);
             let compositor_visible_fragments =
-                PERF_COMPOSITOR_VISIBLE_FRAGMENTS.swap(0, Ordering::Relaxed);
+                PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED.swap(0, Ordering::Relaxed);
             let compositor_copied_pixels =
                 PERF_COMPOSITOR_COPIED_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_copy_ops = PERF_BULK_COPY_OPS.swap(0, Ordering::Relaxed);
@@ -2368,7 +2368,7 @@ fn run() -> i64 {
             line.push_u64(compositor_damage_candidates);
             line.push(b" occluded_candidates=");
             line.push_u64(compositor_occluded_candidates);
-            line.push(b" visible_fragments=");
+            line.push(b" visible_fragments_tested=");
             line.push_u64(compositor_visible_fragments);
             line.push(b" copied_pixels=");
             line.push_u64(compositor_copied_pixels);
