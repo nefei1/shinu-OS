@@ -2705,6 +2705,48 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_then_restoring_window_size_matches_full_recomposition() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 220, 170), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 30, 160, 120), b"Upper").unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 220 * 170])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 160 * 120])
+            .unwrap();
+
+        let mut incremental = Canvas::new(300, 240, 300 * 240 * 4).unwrap();
+        manager.composite(&mut incremental);
+        manager.clear_damage();
+
+        manager.resize_exact(upper, 100, 70, 300, 240).unwrap();
+        let shrink_damage = manager.pending_damage_regions();
+        manager.composite_damage_regions(&mut incremental, 0, 0, &shrink_damage);
+        manager.clear_damage();
+
+        // Growing allocates a fresh client surface. Its old larger footprint
+        // must not reappear from stale framebuffer pixels after the reverse
+        // resize; the entire affected scene must match a clean composition.
+        manager.resize_exact(upper, 160, 120, 300, 240).unwrap();
+        let restore_damage = manager.pending_damage_regions();
+        manager.composite_damage_regions(&mut incremental, 0, 0, &restore_damage);
+
+        let mut reference = Canvas::new(300, 240, 300 * 240 * 4).unwrap();
+        manager.composite(&mut reference);
+        for y in 0..240 {
+            for x in 0..300 {
+                assert_eq!(
+                    incremental.pixel(x, y),
+                    reference.pixel(x, y),
+                    "reverse-resize damage mismatch at ({x}, {y})"
+                );
+            }
+        }
+        assert_eq!(incremental.pixel(220, 180), Some(BACKGROUND));
+    }
+
+    #[test]
     fn damage_region_capacity_overflow_coalesces_the_least_overdraw_pair() {
         let mut manager = WindowManager::new();
         let mut original = [WindowRect::default(); 17];
