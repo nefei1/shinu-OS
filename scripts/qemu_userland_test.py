@@ -1033,6 +1033,11 @@ def run_desktop_perf_suite(
             "kernel_scanout_write_us": total("scanout_write_us"),
             "kernel_perf_available": kernel_perf_available,
         }
+        # Client buffers use four-byte XRGB8888 pixels; this is transferred
+        # byte volume derived from the exact clipped pixel-copy count.
+        aggregate["compositor_client_copied_bytes"] = (
+            aggregate["compositor_client_copied_pixels"] * 4
+        )
         accounted_elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
         wall_elapsed_us = aggregate["interval_ms"] * 1_000
         elapsed_us = wall_elapsed_us or accounted_elapsed_us
@@ -1088,6 +1093,10 @@ def run_desktop_perf_suite(
         )
         aggregate["average_compositor_client_copied_pixels_per_frame"] = (
             round(aggregate["compositor_client_copied_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_client_copied_bytes_per_frame"] = (
+            round(aggregate["compositor_client_copied_bytes"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
         )
         aggregate["average_bulk_copy_ops_per_frame"] = (
