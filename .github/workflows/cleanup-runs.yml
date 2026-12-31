@@ -1,8 +1,7 @@
 name: Cleanup workflow runs
 
 on:
-  schedule:
-    - cron: "17 3 * * *"
+  # Retention cleanup is destructive; require an explicit manual invocation.
   workflow_dispatch:
 
 permissions:
