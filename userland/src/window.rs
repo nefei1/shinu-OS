@@ -46,7 +46,7 @@ pub struct CompositionStats {
     /// Intersecting candidates skipped below the highest opaque covering window.
     pub occluded_candidates: u64,
     /// Precomputed visible fragments intersected with client damage.
-    pub visible_fragments: u64,
+    pub visible_fragments_tested: u64,
     /// Client-buffer pixels submitted to the row-copy primitive.
     pub copied_pixels: u64,
 }
@@ -609,7 +609,7 @@ impl WindowManager {
         stats.damage_candidates = stats.damage_candidates.saturating_add(delta.damage_candidates);
         stats.occluded_candidates =
             stats.occluded_candidates.saturating_add(delta.occluded_candidates);
-        stats.visible_fragments = stats.visible_fragments.saturating_add(delta.visible_fragments);
+        stats.visible_fragments_tested = stats.visible_fragments_tested.saturating_add(delta.visible_fragments_tested);
         stats.copied_pixels = stats.copied_pixels.saturating_add(delta.copied_pixels);
         self.composition_stats.set(stats);
     }
@@ -1706,8 +1706,8 @@ impl WindowManager {
 
             if let Some(client_rect) = slot.rect.client_rect() {
                 if let Some(client_damage) = intersect_rect(client_rect, window_damage) {
-                    composition_stats.visible_fragments = composition_stats
-                        .visible_fragments
+                    composition_stats.visible_fragments_tested = composition_stats
+                        .visible_fragments_tested
                         .saturating_add(element.visible_count as u64);
                     for fragment in element.visible_fragments[..element.visible_count]
                         .iter()
@@ -3103,7 +3103,7 @@ mod tests {
         assert_eq!(stats.windows_examined, 2);
         assert_eq!(stats.damage_candidates, 2);
         assert_eq!(stats.occluded_candidates, 1);
-        assert!(stats.visible_fragments > 0);
+        assert!(stats.visible_fragments_tested > 0);
         assert!(stats.copied_pixels > 0);
         assert_eq!(
             manager.take_composition_stats(),
