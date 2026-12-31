@@ -136,8 +136,10 @@ impl RegionDamage {
 }
 
 fn intersection_area(left: Rect, right: Rect) -> u128 {
-    let width = left.right.min(right.right).saturating_sub(left.left.max(right.left)) as u128;
-    let height = left.bottom.min(right.bottom).saturating_sub(left.top.max(right.top)) as u128;
+    let width =
+        left.right.min(right.right).saturating_sub(left.left.max(right.left)) as u128;
+    let height =
+        left.bottom.min(right.bottom).saturating_sub(left.top.max(right.top)) as u128;
     width * height
 }
 
@@ -994,7 +996,7 @@ fn greedy_region_overflow_keeps_all_pixels_within_the_region_budget() {
 
 #[test]
 #[ignore = "explicit benchmark report"]
-fn report_region_tile_scanline_and_hybrid_damage_costs() {
+fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
     let strategies = [
         Strategy::Region,
         Strategy::GreedyRegion,
@@ -1008,7 +1010,7 @@ fn report_region_tile_scanline_and_hybrid_damage_costs() {
     ];
 
     println!(
-        "damage benchmark: {}x{}, tile candidates=8/16/32, frames={}, repeats={}",
+        "damage benchmark: {}x{}, adaptive + tile candidates=8/16/32, frames={}, repeats={}",
         WIDTH, HEIGHT, FRAMES, REPEATS
     );
     println!(
