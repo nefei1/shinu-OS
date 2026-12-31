@@ -581,11 +581,19 @@ fn adaptive_output(rects: &[Rect]) -> Vec<Rect> {
     // Mirror the production planner's bounded exact-union y-sweep. The
     // benchmark candidate first reduces arbitrary traces to the same 16
     // rectangle budget used by the compositor.
+    let mut rectangles = [(0i64, 0i64, 0i64, 0i64); REGION_CAPACITY];
     let mut y_edges = [0i64; REGION_CAPACITY * 2];
     let mut y_count = 0usize;
-    for rect in regions.rects[..regions.count].iter().copied() {
-        y_edges[y_count] = i64::from(rect.top);
-        y_edges[y_count + 1] = i64::from(rect.bottom);
+    for (index, rect) in regions.rects[..regions.count].iter().copied().enumerate() {
+        let bounds = (
+            i64::from(rect.left),
+            i64::from(rect.top),
+            i64::from(rect.right),
+            i64::from(rect.bottom),
+        );
+        rectangles[index] = bounds;
+        y_edges[y_count] = bounds.1;
+        y_edges[y_count + 1] = bounds.3;
         y_count += 2;
     }
     y_edges[..y_count].sort_unstable();
@@ -597,9 +605,9 @@ fn adaptive_output(rects: &[Rect]) -> Vec<Rect> {
             continue;
         }
         let mut count = 0usize;
-        for rect in regions.rects[..regions.count].iter().copied() {
-            if rect.top < bottom && top < rect.bottom {
-                intervals[count] = (i64::from(rect.left), i64::from(rect.right));
+        for &(left, rect_top, right, rect_bottom) in &rectangles[..regions.count] {
+            if rect_top < bottom && top < rect_bottom {
+                intervals[count] = (left, right);
                 count += 1;
             }
         }
