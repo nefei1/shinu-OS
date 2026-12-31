@@ -519,27 +519,76 @@ impl Canvas {
         }
     }
 
-    /// Draws printable ASCII using a compact built-in 5x7 bitmap font.
+    /// Draws text from the built-in 5x7 bitmap font using contiguous row spans.
+    ///
+    /// Damage is registered once per glyph rather than once per lit pixel. The
+    /// glyph's clipped bounding box is conservative: transparent pixels inside
+    /// that box may be recomposed, but no changed pixel can escape invalidation.
     pub fn draw_text(&mut self, mut x: i32, mut y: i32, text: &str, color: u32) {
         let origin_x = x;
+        let color = color & 0x00FF_FFFF;
         for character in text.chars() {
             if character == '\n' {
                 x = origin_x;
                 y = y.saturating_add(8);
                 continue;
             }
+
             let rows = glyph(character);
-            for (row, bits) in rows.iter().enumerate() {
-                for column in 0..5 {
-                    if bits & (1 << (4 - column)) != 0 {
-                        self.put_pixel(
-                            x.saturating_add(column as i32),
-                            y.saturating_add(row as i32),
-                            color,
-                        );
+            let mut damage_left = self.width;
+            let mut damage_top = self.height;
+            let mut damage_right = 0usize;
+            let mut damage_bottom = 0usize;
+
+            for (row, bits) in rows.iter().copied().enumerate() {
+                let pixel_y = i64::from(y) + row as i64;
+                if pixel_y < 0 || pixel_y >= self.height as i64 {
+                    continue;
+                }
+                let pixel_y = pixel_y as usize;
+                if self.clip.is_some_and(|(_, top, _, bottom)| {
+                    pixel_y < top || pixel_y >= bottom
+                }) {
+                    continue;
+                }
+
+                let mut column = 0usize;
+                while column < 5 {
+                    if bits & (1 << (4 - column)) == 0 {
+                        column += 1;
+                        continue;
                     }
+
+                    let run_start = column;
+                    while column < 5 && bits & (1 << (4 - column)) != 0 {
+                        column += 1;
+                    }
+
+                    let run_left = i64::from(x) + run_start as i64;
+                    let run_right = i64::from(x) + column as i64;
+                    let mut left = run_left.max(0).min(self.width as i64) as usize;
+                    let mut right = run_right.max(0).min(self.width as i64) as usize;
+                    if let Some((clip_left, _, clip_right, _)) = self.clip {
+                        left = left.max(clip_left);
+                        right = right.min(clip_right);
+                    }
+                    if left >= right {
+                        continue;
+                    }
+
+                    let start = pixel_y * self.width + left;
+                    self.pixels[start..start + (right - left)].fill(color);
+                    damage_left = damage_left.min(left);
+                    damage_top = damage_top.min(pixel_y);
+                    damage_right = damage_right.max(right);
+                    damage_bottom = damage_bottom.max(pixel_y + 1);
                 }
             }
+
+            if damage_left < damage_right && damage_top < damage_bottom {
+                self.mark(damage_left, damage_top, damage_right, damage_bottom);
+            }
+
             x = x.saturating_add(6);
             if x >= self.width as i32 {
                 break;
@@ -888,6 +937,47 @@ mod tests {
             assert_eq!(canvas.pixels[coordinate * 10 + coordinate], 0x00FF_0000);
         }
         assert_eq!(canvas.damage, Some((0, 0, 10, 10)));
+    }
+
+    #[test]
+    fn text_span_rasterization_matches_pixel_reference_and_preserves_clipped_damage() {
+        let mut optimized = Canvas::new(32, 18, 32 * 18 * 4).unwrap();
+        let mut reference = Canvas::new(32, 18, 32 * 18 * 4).unwrap();
+        optimized.set_clip_rect(2, 1, 25, 15);
+        reference.set_clip_rect(2, 1, 25, 15);
+
+        optimized.draw_text(-1, 0, "Aй\nb?", 0x12AB_CDEF);
+        let mut x = -1i32;
+        let mut y = 0i32;
+        for character in "Aй\nb?".chars() {
+            if character == '\n' {
+                x = -1;
+                y = y.saturating_add(8);
+                continue;
+            }
+            for (row, bits) in glyph(character).iter().copied().enumerate() {
+                for column in 0..5 {
+                    if bits & (1 << (4 - column)) != 0 {
+                        reference.put_pixel(
+                            x.saturating_add(column as i32),
+                            y.saturating_add(row as i32),
+                            0x12AB_CDEF,
+                        );
+                    }
+                }
+            }
+            x = x.saturating_add(6);
+        }
+        optimized.reset_clip();
+        reference.reset_clip();
+
+        assert_eq!(optimized.pixels, reference.pixels);
+        let actual = optimized.damage.unwrap();
+        let reference = reference.damage.unwrap();
+        assert!(actual.0 <= reference.0);
+        assert!(actual.1 <= reference.1);
+        assert!(actual.2 >= reference.2);
+        assert!(actual.3 >= reference.3);
     }
 
     #[test]
