@@ -3109,7 +3109,7 @@ mod tests {
         assert_eq!(stats.damage_candidates, 4);
         assert_eq!(stats.occluded_candidates, 2);
         assert!(stats.visible_fragments_tested > 0);
-        assert!(stats.copied_pixels > 0);
+        assert_eq!(stats.copied_pixels, 11_600);
         assert_eq!(
             manager.take_composition_stats(),
             CompositionStats::default(),
