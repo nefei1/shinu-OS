@@ -250,8 +250,7 @@ impl Damage {
         let mut best = (usize::MAX, 0usize, 1usize, Rect::default());
         for left in 0..candidates.len() {
             for right in left + 1..candidates.len() {
-                let (cost, union) =
-                    Self::merge_cost(candidates[left], candidates[right]);
+                let (cost, union) = Self::merge_cost(candidates[left], candidates[right]);
                 if cost < best.0 {
                     best = (cost, left, right, union);
                 }
@@ -1268,20 +1267,14 @@ mod tests {
         for (x, y) in invalidated {
             assert!(
                 regions.iter().any(|region| {
-                    region.left <= x
-                        && x < region.right
-                        && region.top <= y
-                        && y < region.bottom
+                    region.left <= x && x < region.right && region.top <= y && y < region.bottom
                 }),
                 "overflow coalescing dropped invalidated pixel ({x}, {y})"
             );
         }
         assert!(
             regions.iter().all(|region| {
-                region.left != 0
-                    || region.top != 0
-                    || region.right != 128
-                    || region.bottom != 128
+                region.left != 0 || region.top != 0 || region.right != 128 || region.bottom != 128
             }),
             "sparse overflow should not force a full-surface repaint"
         );
