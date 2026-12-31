@@ -29,6 +29,7 @@ static PERF_PRESENT_ERRORS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_IPC_MESSAGES: AtomicU64 = AtomicU64::new(0);
 static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
+static PERF_POINTER_MOTION_COALESCED: AtomicU64 = AtomicU64::new(0);
 static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
@@ -1294,6 +1295,8 @@ fn queue_pointer_motion(
     if let Some((pending_id, pending_event)) = pending.take() {
         if pending_id != id {
             forward_pointer_event(manager, clients, pending_id, pending_event);
+        } else {
+            PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
         }
     }
     *pending = Some((id, event));
@@ -1471,6 +1474,7 @@ fn run() -> i64 {
     PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
     PERF_IPC_MESSAGES.store(0, Ordering::Relaxed);
     PERF_INPUT_EVENTS.store(0, Ordering::Relaxed);
+    PERF_POINTER_MOTION_COALESCED.store(0, Ordering::Relaxed);
     PERF_WAIT_US.store(0, Ordering::Relaxed);
     PERF_ACTIVE_US.store(0, Ordering::Relaxed);
     PERF_DAMAGE_REGIONS.store(0, Ordering::Relaxed);
@@ -2027,6 +2031,8 @@ fn run() -> i64 {
             let damage_pixels = PERF_DAMAGE_PIXELS.swap(0, Ordering::Relaxed);
             let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
             let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
+            let pointer_motion_coalesced =
+                PERF_POINTER_MOTION_COALESCED.swap(0, Ordering::Relaxed);
             let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
             let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
             let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
@@ -2120,6 +2126,8 @@ fn run() -> i64 {
             line.push_u64(ipc_messages);
             line.push(b" input=");
             line.push_u64(input_events);
+            line.push(b" pointer_motion_coalesced=");
+            line.push_u64(pointer_motion_coalesced);
             line.push(b" wait_us=");
             line.push_u64(wait_us);
             line.push(b" active_us=");
