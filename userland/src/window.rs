@@ -3221,8 +3221,8 @@ mod tests {
 
         let stats = manager.take_composition_stats();
         assert_eq!(stats.damage_candidates, 3);
-        // Only the two covering windows need client-fragment intersection
-        // work; the lower window has no visible fragment inside this damage.
+        // Each candidate's retained fragments are intersected exactly once,
+        // including the lower window whose fragments are all outside this damage.
         assert_eq!(stats.visible_fragments_tested, expected_visible_fragments);
     }
 
