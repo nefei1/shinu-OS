@@ -981,6 +981,7 @@ def run_desktop_perf_suite(
             "damage_regions": total("regions"),
             "damage_pixels": total("pixels", "damage_pixels"),
             "damage_input_pixels_known": total("input_pixels_known"),
+            "damage_plan_tiles": total("planner_tiles"),
             "damage_plan_full_tile": total("planner_full_tile"),
             "damage_plan_regions": total("planner_regions"),
             "damage_plan_us": total("planner_us"),
@@ -1057,10 +1058,10 @@ def run_desktop_perf_suite(
         aggregate["average_damage_plan_us_per_tile"] = (
             round(
                 aggregate["damage_plan_us"]
-                / (aggregate["damage_plan_full_tile"] + aggregate["damage_plan_regions"]),
+                / aggregate["damage_plan_tiles"],
                 2,
             )
-            if aggregate["damage_plan_full_tile"] + aggregate["damage_plan_regions"] else 0.0
+            if aggregate["damage_plan_tiles"] else 0.0
         )
         aggregate["average_damage_pixels_per_frame"] = (
             round(aggregate["damage_pixels"] / aggregate["frames"], 2)
