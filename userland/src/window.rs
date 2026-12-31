@@ -3112,4 +3112,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn compositor_work_counters_saturate_without_wrapping() {
+        let manager = WindowManager::new();
+        manager.composition_stats.set(CompositionStats {
+            windows_examined: u64::MAX - 1,
+            damage_candidates: u64::MAX - 1,
+            occluded_candidates: u64::MAX - 1,
+            visible_fragments_tested: u64::MAX - 1,
+            copied_pixels: u64::MAX - 1,
+        });
+        manager.record_composition_stats(CompositionStats {
+            windows_examined: 2,
+            damage_candidates: 2,
+            occluded_candidates: 2,
+            visible_fragments_tested: 2,
+            copied_pixels: 2,
+        });
+
+        assert_eq!(
+            manager.take_composition_stats(),
+            CompositionStats {
+                windows_examined: u64::MAX,
+                damage_candidates: u64::MAX,
+                occluded_candidates: u64::MAX,
+                visible_fragments_tested: u64::MAX,
+                copied_pixels: u64::MAX,
+            }
+        );
+    }
+
 }
