@@ -81,6 +81,88 @@ fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
+const DENSE_DAMAGE_MIN_REGIONS: usize = 4;
+const DENSE_DAMAGE_COVERAGE_NUMERATOR: u128 = 3;
+const DENSE_DAMAGE_COVERAGE_DENOMINATOR: u128 = 4;
+
+/// Computes exact covered area for at most 16 clipped rectangles using a
+/// bounded y-sweep. Overlapping damage is counted once, not once per input.
+fn damage_union_area_within(
+    damages: &[Option<WindowRect>; 16],
+    bounds: WindowRect,
+) -> (u128, usize) {
+    let mut rectangles = [(0i64, 0i64, 0i64, 0i64); 16];
+    let mut rectangle_count = 0usize;
+    let mut y_edges = [0i64; 32];
+    let mut y_count = 0usize;
+
+    for damage in damages.iter().flatten().copied() {
+        let Some(clipped) = intersect_rect(damage, bounds) else {
+            continue;
+        };
+        let left = i64::from(clipped.x);
+        let top = i64::from(clipped.y);
+        let Some(right) = left.checked_add(i64::from(clipped.width)) else {
+            continue;
+        };
+        let Some(bottom) = top.checked_add(i64::from(clipped.height)) else {
+            continue;
+        };
+        rectangles[rectangle_count] = (left, top, right, bottom);
+        rectangle_count += 1;
+        y_edges[y_count] = top;
+        y_edges[y_count + 1] = bottom;
+        y_count += 2;
+    }
+
+    y_edges[..y_count].sort_unstable();
+    let mut covered_area = 0u128;
+    let mut intervals = [(0i64, 0i64); 16];
+
+    for band in y_edges[..y_count].windows(2) {
+        let top = band[0];
+        let bottom = band[1];
+        if top >= bottom {
+            continue;
+        }
+
+        let mut interval_count = 0usize;
+        for &(left, rect_top, right, rect_bottom) in
+            &rectangles[..rectangle_count]
+        {
+            if rect_top < bottom && top < rect_bottom {
+                intervals[interval_count] = (left, right);
+                interval_count += 1;
+            }
+        }
+        if interval_count == 0 {
+            continue;
+        }
+
+        intervals[..interval_count].sort_unstable_by_key(|interval| interval.0);
+        let mut span_left = intervals[0].0;
+        let mut span_right = intervals[0].1;
+        let mut covered_width = 0u128;
+        for &(left, right) in &intervals[1..interval_count] {
+            if left <= span_right {
+                span_right = span_right.max(right);
+            } else {
+                covered_width = covered_width
+                    .saturating_add((span_right - span_left) as u128);
+                span_left = left;
+                span_right = right;
+            }
+        }
+        covered_width =
+            covered_width.saturating_add((span_right - span_left) as u128);
+        covered_area = covered_area.saturating_add(
+            covered_width.saturating_mul((bottom - top) as u128),
+        );
+    }
+
+    (covered_area, rectangle_count)
+}
+
 fn append_visible_fragment(
     output: &mut [WindowRect],
     count: &mut usize,
@@ -528,6 +610,31 @@ impl WindowManager {
     /// the compositor must conservatively repaint the complete output tile.
     pub const fn pending_damage_overflowed(&self) -> bool {
         self.damage_overflowed
+    }
+
+    /// Selects between the exact region list and a full output-tile repaint.
+    /// Dense damage is promoted only when at least four regions cover 75% of
+    /// the tile. The fixed y-sweep computes true union coverage, so overlaps
+    /// cannot spuriously trigger promotion. This is a conservative policy
+    /// knob to calibrate with the Brief's identical end-to-end workloads.
+    pub fn plan_output_damage(
+        &self,
+        damages: &[Option<WindowRect>; 16],
+        tile: WindowRect,
+    ) -> ([Option<WindowRect>; 16], bool) {
+        let (covered_area, region_count) = damage_union_area_within(damages, tile);
+        let tile_area = u128::from(tile.width).saturating_mul(u128::from(tile.height));
+        let dense = region_count >= DENSE_DAMAGE_MIN_REGIONS
+            && tile_area != 0
+            && covered_area.saturating_mul(DENSE_DAMAGE_COVERAGE_DENOMINATOR)
+                >= tile_area.saturating_mul(DENSE_DAMAGE_COVERAGE_NUMERATOR);
+        if dense {
+            let mut planned = [None; 16];
+            planned[0] = Some(tile);
+            (planned, true)
+        } else {
+            (*damages, false)
+        }
     }
 
     pub fn invalidate(&mut self, rect: WindowRect) {
@@ -2534,6 +2641,71 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn output_damage_planner_promotes_dense_multi_region_damage_to_one_tile() {
+        let manager = WindowManager::new();
+        let tile = rect(0, 0, 100, 100);
+        let damages = [
+            Some(rect(0, 0, 50, 100)),
+            Some(rect(50, 0, 25, 100)),
+            Some(rect(75, 0, 25, 50)),
+            Some(rect(75, 50, 25, 25)),
+            None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        let (planned, promoted) = manager.plan_output_damage(&damages, tile);
+        assert!(promoted);
+        assert_eq!(planned.iter().flatten().count(), 1);
+        assert_eq!(planned[0], Some(tile));
+    }
+
+    #[test]
+    fn output_damage_planner_does_not_promote_sparse_regions() {
+        let manager = WindowManager::new();
+        let tile = rect(0, 0, 100, 100);
+        let damages = [
+            Some(rect(0, 0, 10, 10)),
+            Some(rect(30, 30, 10, 10)),
+            Some(rect(60, 60, 10, 10)),
+            Some(rect(90, 90, 10, 10)),
+            None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        let (planned, promoted) = manager.plan_output_damage(&damages, tile);
+        assert!(!promoted);
+        assert_eq!(planned, damages);
+    }
+
+    #[test]
+    fn output_damage_planner_counts_overlapping_regions_once() {
+        let manager = WindowManager::new();
+        let tile = rect(0, 0, 100, 100);
+        let damages = [
+            Some(rect(0, 0, 60, 60)),
+            Some(rect(0, 0, 60, 60)),
+            Some(rect(0, 0, 60, 60)),
+            Some(rect(0, 0, 60, 60)),
+            None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        let (planned, promoted) = manager.plan_output_damage(&damages, tile);
+        assert!(!promoted, "duplicate rectangles cover only 36% of the tile");
+        assert_eq!(planned, damages);
+    }
+
+    #[test]
+    fn output_damage_planner_clips_coverage_to_each_output_tile() {
+        let manager = WindowManager::new();
+        let tile = rect(50, 50, 100, 100);
+        let damages = [
+            Some(rect(0, 0, 100, 100)),
+            Some(rect(100, 0, 100, 100)),
+            Some(rect(0, 100, 100, 100)),
+            Some(rect(100, 100, 100, 100)),
+            None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        let (planned, promoted) = manager.plan_output_damage(&damages, tile);
+        assert!(promoted);
+        assert_eq!(planned[0], Some(tile));
     }
 
     #[test]
