@@ -871,7 +871,16 @@ def run_bios_unsupported_scenario(
         log.count("SHINU_POWER_REQUESTER_ON_AP=1") < 2
         or log.count("SHINU_POWER_REQUESTER_ON_BSP=1") < 2
     ):
-        raise AssertionError("BIOS user shell must request from an AP and recovery shell from the BSP")
+        smp_diagnostics = [
+            line for line in log.splitlines()
+            if line.startswith(("SMP ", "SHINU_SMP_", "SHINU_POWER_REQUESTER_"))
+        ]
+        raise AssertionError(
+            "BIOS user shell must request from an AP and recovery shell from the BSP; "
+            f"observed AP requests={log.count('SHINU_POWER_REQUESTER_ON_AP=1')}, "
+            f"BSP requests={log.count('SHINU_POWER_REQUESTER_ON_BSP=1')}; "
+            f"SMP diagnostics={smp_diagnostics}"
+        )
     qemu_disk.validate_existing_image(image)
     return log
 
