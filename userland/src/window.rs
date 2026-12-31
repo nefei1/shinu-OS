@@ -1827,10 +1827,10 @@ mod tests {
     #[test]
     fn closing_focused_topmost_window_restores_pixels_without_full_lower_repaint() {
         let mut manager = WindowManager::new();
-        let lower = manager.create(rect(10, 10, 150, 110), b"Lower").unwrap();
-        let upper = manager.create(rect(30, 30, 100, 80), b"Upper").unwrap();
+        let lower = manager.create(rect(10, 10, 150, 150), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 50, 100, 80), b"Upper").unwrap();
         manager
-            .present(lower, 1, &alloc::vec![0x0011_2233; 150 * 110])
+            .present(lower, 1, &alloc::vec![0x0011_2233; 150 * 150])
             .unwrap();
         manager
             .present(upper, 1, &alloc::vec![0x0044_5566; 100 * 80])
@@ -1870,7 +1870,7 @@ mod tests {
         let full_lower_area = u64::from(lower_outer.width) * u64::from(lower_outer.height);
         assert!(
             invalidated_area < full_lower_area,
-            "closing a topmost window should repaint its exposed footprint and the newly focused titlebar, not the complete lower window"
+            "closing a topmost window should repaint its exposed footprint and the newly focused focus decorations, not the complete lower window"
         );
     }
 
