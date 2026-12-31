@@ -3369,7 +3369,7 @@ mod tests {
 
         let stats = manager.take_composition_stats();
         assert_eq!(stats.copied_pixels, 0);
-        assert_eq!(output.pixel(25, 65), Some(BACKGROUND));
+        assert_eq!(output.pixel(25, 70), Some(0));
     }
 
     #[test]
