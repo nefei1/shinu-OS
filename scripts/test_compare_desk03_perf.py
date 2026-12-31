@@ -59,6 +59,21 @@ def make_report(
             "effective_fps": 65.0 if name == "03-continuous-overlap-movement" else float(frames),
             "active_fps": 65.0 if name == "03-continuous-overlap-movement" else float(frames),
             "active_input_hz": 66.0 if name == "03-continuous-overlap-movement" else float(input_events),
+            "frame_interval_samples": 10,
+            "frame_interval_p50_bucket_us": 16_000,
+            "frame_interval_p50_over_1s": 0,
+            "frame_interval_p95_bucket_us": 33_000,
+            "frame_interval_p95_over_1s": 0,
+            "render_duration_samples": 10,
+            "render_duration_p50_bucket_us": 1_000,
+            "render_duration_p50_over_1s": 0,
+            "render_duration_p95_bucket_us": 2_000,
+            "render_duration_p95_over_1s": 0,
+            "input_to_present_samples": 8,
+            "input_to_present_p50_bucket_us": 4_000,
+            "input_to_present_p50_over_1s": 0,
+            "input_to_present_p95_bucket_us": 8_000,
+            "input_to_present_p95_over_1s": 0,
             "average_render_us": 800.0,
             "average_compositor_us_per_frame": 120.0,
             "average_cursor_us_per_frame": 8.0,
@@ -246,6 +261,53 @@ class Desk03ComparisonTests(unittest.TestCase):
             report = output_path.read_text(encoding="utf-8")
             self.assertIn(
                 "| 06-close-and-underlay-restoration | unavailable | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 0 |",
+                report,
+            )
+
+    def test_report_uses_merged_histogram_percentiles_and_marks_missing_data(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current["workloads"][0]["aggregate"]["input_to_present_samples"] = 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 0)
+            finally:
+                sys.argv = original_argv
+
+            report = output_path.read_text(encoding="utf-8")
+            self.assertIn(
+                "| 01-idle | 10 | ≤16,000 / ≤33,000 | ≤1,000 / ≤2,000 | ≤4,000 / ≤8,000 |",
+                report,
+            )
+            self.assertIn(
+                "| 01-idle | 10 | ≤16,000 / ≤33,000 | ≤1,000 / ≤2,000 | unavailable / unavailable |",
                 report,
             )
 
