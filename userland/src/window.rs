@@ -1757,16 +1757,16 @@ impl WindowManager {
             let Some(outer_rect) = element.outer_rect else {
                 continue;
             };
-            if intersect_rect(outer_rect, clipped).is_none() {
+            let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
                 continue;
-            }
+            };
             if contains_rect(outer_rect, clipped) {
                 // Elements are sorted by (z_order, slot_index), so the last
                 // covering element is the same highest-z occluder as before.
                 // Keep the z-order comparison below for equal-z compatibility.
                 occlusion_floor = Some(element.z_order);
             }
-            candidates[candidate_count] = Some((order_index, outer_rect));
+            candidates[candidate_count] = Some((order_index, outer_rect, window_damage));
             candidate_count += 1;
         }
         composition_stats.damage_candidates = candidate_count as u64;
@@ -1778,7 +1778,7 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        for (order_index, outer_rect) in
+        for (order_index, outer_rect, window_damage) in
             candidates[..candidate_count].iter().flatten().copied()
         {
             let element = &ordered[order_index];
@@ -1816,7 +1816,7 @@ impl WindowManager {
                 // client-bound intersection work altogether.
                 if !client_damage_computed {
                     client_damage =
-                        client_rect.and_then(|client| intersect_rect(client, clipped));
+                        client_rect.and_then(|client| intersect_rect(client, window_damage));
                     client_damage_computed = true;
                 }
                 let (Some(client_rect), Some(client_damage)) = (client_rect, client_damage) else {
