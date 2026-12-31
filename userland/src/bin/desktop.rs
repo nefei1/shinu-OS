@@ -37,6 +37,7 @@ static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_INPUT_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_TILES: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_SKIPPED_TILES: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_FULL_TILE: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_US: AtomicU64 = AtomicU64::new(0);
@@ -642,6 +643,15 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             width: tile.surface.canvas().width().min(u32::MAX as usize) as u32,
             height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
         };
+        tile.pending_present = false;
+        if !damage_overflowed
+            && !manager.output_damage_intersects_tile(&tile_damages, tile_bounds)
+        {
+            // No pixels in this output surface can change. Avoid the exact
+            // union sweep, scene traversal, cursor work, and present setup.
+            PERF_DAMAGE_PLAN_SKIPPED_TILES.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         if damage_overflowed {
             // A region-list overflow is represented as a full-tile repaint.
             // This is the only safe fallback when an aggregate rectangle
@@ -1518,6 +1528,7 @@ fn run() -> i64 {
     PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_INPUT_PIXELS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_TILES.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_SKIPPED_TILES.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_FULL_TILE.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_REGIONS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_US.store(0, Ordering::Relaxed);
@@ -2108,6 +2119,7 @@ fn run() -> i64 {
             let damage_input_regions = PERF_DAMAGE_INPUT_REGIONS.swap(0, Ordering::Relaxed);
             let damage_overflows = PERF_DAMAGE_OVERFLOWS.swap(0, Ordering::Relaxed);
             let damage_plan_tiles = PERF_DAMAGE_PLAN_TILES.swap(0, Ordering::Relaxed);
+            let damage_plan_skipped_tiles = PERF_DAMAGE_PLAN_SKIPPED_TILES.swap(0, Ordering::Relaxed);
             let damage_plan_full_tile = PERF_DAMAGE_PLAN_FULL_TILE.swap(0, Ordering::Relaxed);
             let damage_plan_regions = PERF_DAMAGE_PLAN_REGIONS.swap(0, Ordering::Relaxed);
             let damage_plan_us = PERF_DAMAGE_PLAN_US.swap(0, Ordering::Relaxed);
@@ -2190,6 +2202,8 @@ fn run() -> i64 {
             line.push_u64(damage_overflows);
             line.push(b" planner_tiles=");
             line.push_u64(damage_plan_tiles);
+            line.push(b" planner_skipped_tiles=");
+            line.push_u64(damage_plan_skipped_tiles);
             line.push(b" planner_full_tile=");
             line.push_u64(damage_plan_full_tile);
             line.push(b" planner_regions=");
