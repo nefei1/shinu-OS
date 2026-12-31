@@ -1789,6 +1789,17 @@ pub extern "C" fn kernel_main() -> ! {
         }
     }
 
+    // AP timer calibration measures against BSP-owned clock ticks, so the
+    // BSP must accept its timer interrupt while APs perform calibration.
+    interrupts::enable();
+    let scheduler_timer_ready_cpus = smp::prepare_scheduler_aps();
+    interrupts::disable();
+    serial_write(b"SMP scheduler timer-ready CPUs: ");
+    serial_write_u64(scheduler_timer_ready_cpus as u64);
+    serial_write(b"\r\nSHINU_SMP_SCHEDULER_TIMER_READY_CPUS=");
+    serial_write_u64(scheduler_timer_ready_cpus as u64);
+    serial_write(b"\r\n");
+
     if scheduler::initialize().is_err() {
         fail(b"kernel scheduler initialization failed");
     }
@@ -1798,6 +1809,12 @@ pub extern "C" fn kernel_main() -> ! {
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");
     }
+    let scheduler_online_cpus = smp::start_scheduler_aps();
+    serial_write(b"SMP scheduler-online CPUs: ");
+    serial_write_u64(scheduler_online_cpus as u64);
+    serial_write(b"\r\nSHINU_SMP_SCHEDULER_ONLINE_CPUS=");
+    serial_write_u64(scheduler_online_cpus as u64);
+    serial_write(b"\r\n");
 
     #[cfg(feature = "smp-test-hooks")]
     {
