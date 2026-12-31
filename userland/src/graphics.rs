@@ -1302,7 +1302,7 @@ mod tests {
     #[test]
     fn text_batches_damage_per_line_without_losing_pixels_or_coverage() {
         let mut canvas = Canvas::new(80, 20, 80 * 20 * 4).unwrap();
-        canvas.draw_text(1, 1, "ABCDEFGHIJ\\nKLMNOPQRST", 0x00AB_CDEF);
+        canvas.draw_text(1, 1, "ABCDEFGHIJ\nKLMNOPQRST", 0x00AB_CDEF);
 
         // Each line is registered as one damage region rather than one region
         // per glyph. The one-pixel inter-glyph spacing is intentionally
