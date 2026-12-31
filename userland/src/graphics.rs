@@ -2,11 +2,11 @@ use alloc::vec::Vec;
 
 /// Bulk raster work observed during one explicitly enabled render interval.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct CanvasRenderStats {
-    pub(crate) copy_ops: u64,
-    pub(crate) copy_pixels: u64,
-    pub(crate) fill_ops: u64,
-    pub(crate) fill_pixels: u64,
+pub struct CanvasRenderStats {
+    pub copy_ops: u64,
+    pub copy_pixels: u64,
+    pub fill_ops: u64,
+    pub fill_pixels: u64,
 }
 
 /// Client-side XRGB8888 pixel buffer with bounded damage tracking.
@@ -71,13 +71,13 @@ impl Canvas {
 
     /// Enables bounded bulk-operation counters for the next compositor pass.
     /// Ordinary client drawing does not pay counter-update costs while disabled.
-    pub(crate) fn reset_render_stats(&mut self) {
+    pub fn reset_render_stats(&mut self) {
         self.render_stats = CanvasRenderStats::default();
         self.render_stats_enabled = true;
     }
 
     /// Returns and disables the counters collected since reset_render_stats.
-    pub(crate) fn take_render_stats(&mut self) -> CanvasRenderStats {
+    pub fn take_render_stats(&mut self) -> CanvasRenderStats {
         self.render_stats_enabled = false;
         core::mem::replace(&mut self.render_stats, CanvasRenderStats::default())
     }
