@@ -211,8 +211,12 @@ def main() -> int:
         damage_rows.append(
             f"| {name} | {aggregate.get('average_input_regions_per_render', 0.0):.2f} | "
             f"{aggregate.get('damage_overflows', 0)} | "
-            f"{aggregate.get('average_output_regions_per_frame', 0.0):.2f} | "
-            f"{aggregate.get('average_damage_pixels_per_frame', 0.0):.0f} |"
+            f"{aggregate.get('damage_plan_full_tile', 0)} | "
+            f"{aggregate.get('damage_plan_regions', 0)} | "
+            f"{aggregate.get('average_damage_plan_us_per_tile', 0.0):.2f} | "
+            f"{aggregate.get('average_damage_input_pixels_known_per_frame', 0.0):.0f} | "
+            f"{aggregate.get('average_damage_pixels_per_frame', 0.0):.0f} | "
+            f"{aggregate.get('average_output_regions_per_frame', 0.0):.2f} |"
         )
 
     plan_rows = []
@@ -228,10 +232,10 @@ def main() -> int:
         "",
         "## Current-only damage representation",
         "",
-        "The pinned baseline predates input-region and overflow instrumentation. An overflow fallback means the bounded region representation requested a conservative full-tile repaint.",
+        "The pinned baseline predates input-region and overflow instrumentation. Planner full-tile promotions are separate from overflow fallbacks. Input pixels are exact clipped union area for non-overflow frames; planned pixels include conservative full-tile repaint area and count overlap only once.",
         "",
-        "| Workload | Input regions/render current | Full-tile fallbacks current | Output regions/frame current | Damage pixels/frame current |",
-        "|---|---:|---:|---:|---:|",
+        "| Workload | Input regions/render | Overflow fallbacks | Planner full-tile promotions | Planner region tiles | Planner µs/tile | Known input px/frame | Planned px/frame | Output regions/frame |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *damage_rows,
         "",
         "## Current-only retained-plan cost",
@@ -252,7 +256,7 @@ def main() -> int:
         "- The 30/60 FPS status also requires the desktop to receive at least 30/60 input events per second during the measured primary drag; otherwise the result is stimulus-limited.",
         "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
-        "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the accumulated clipped output damage area.",
+        "- `Presents/frame` is useful for detecting repeated output submissions. `Damage px/frame` is the exact planned union area after per-tile damage planning; `Known input px/frame` excludes frames that required the conservative overflow fallback.",
         "- `Present bytes/call` is available only in the current high-resolution instrumentation and measures the sum of submitted damage-region bytes before the kernel copy/scanout path.",
         "- Effective present MB/s is submitted damage bytes divided by synchronous present time; it is an end-to-end throughput indicator, not a standalone scanout bandwidth measurement.",
         "- Kernel validation, surface copy, composition, and scanout-write times are measured inside the synchronous display path. Physical scanout completion remains unobservable.",
