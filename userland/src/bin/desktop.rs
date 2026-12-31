@@ -1292,10 +1292,14 @@ fn queue_pointer_motion(
     id: WindowId,
     event: InputEvent,
 ) {
-    if let Some((pending_id, pending_event)) = pending.take() {
+    if let Some((pending_id, mut pending_event)) = pending.take() {
         if pending_id != id {
             forward_pointer_event(manager, clients, pending_id, pending_event);
         } else {
+            // Preserve accumulated relative motion while retaining the final
+            // absolute position, buttons, modifiers, and sequence number.
+            event.delta_x = pending_event.delta_x.saturating_add(event.delta_x);
+            event.delta_y = pending_event.delta_y.saturating_add(event.delta_y);
             PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
         }
     }
