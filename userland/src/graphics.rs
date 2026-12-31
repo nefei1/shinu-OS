@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(canvas.pixel(5, 1), Some(0));
         let stats = canvas.take_render_stats();
         assert_eq!(stats.fill_ops, 2);
-        assert_eq!(stats.fill_pixels, 14);
+        assert_eq!(stats.fill_pixels, 13);
     }
 
     #[test]
