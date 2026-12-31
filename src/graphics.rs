@@ -198,7 +198,7 @@ impl Damage {
         (Self::rect_area(union).saturating_sub(combined), union)
     }
 
-    fn mark(&mut self, rect: Rect, _full: Rect) {
+    fn mark(&mut self, rect: Rect) {
         self.bounds = Some(match self.bounds {
             Some(current) => Self::rect_union(current, rect),
             None => rect,
@@ -324,20 +324,12 @@ impl Surface {
 
         let index = y * self.width + x;
         self.pixels[index] = pixel & 0x00FF_FFFF;
-        self.damage.mark(
-            Rect {
-                left: x,
-                top: y,
-                right: x + 1,
-                bottom: y + 1,
-            },
-            Rect {
-                left: 0,
-                top: 0,
-                right: self.width,
-                bottom: self.height,
-            },
-        );
+        self.damage.mark(Rect {
+            left: x,
+            top: y,
+            right: x + 1,
+            bottom: y + 1,
+        });
     }
 
     pub(crate) fn fill_rect(
@@ -359,15 +351,7 @@ impl Surface {
             self.pixels[start..end].fill(pixel);
         }
 
-        self.damage.mark(
-            rect,
-            Rect {
-                left: 0,
-                top: 0,
-                right: self.width,
-                bottom: self.height,
-            },
-        );
+        self.damage.mark(rect);
     }
 
     pub(crate) fn pixel(&self, x: usize, y: usize) -> u32 {
@@ -404,20 +388,12 @@ impl Surface {
 
         self.pixels
             .copy_within(source_start..source_end, destination_start);
-        self.damage.mark(
-            Rect {
-                left: 0,
-                top: destination_y,
-                right: self.width,
-                bottom: destination_y + rows,
-            },
-            Rect {
-                left: 0,
-                top: 0,
-                right: self.width,
-                bottom: self.height,
-            },
-        );
+        self.damage.mark(Rect {
+            left: 0,
+            top: destination_y,
+            right: self.width,
+            bottom: destination_y + rows,
+        });
     }
 }
 
@@ -530,20 +506,12 @@ impl Graphics {
             }
         }
 
-        self.surface.damage.mark(
-            Rect {
-                left: x,
-                top: y,
-                right: x + count,
-                bottom: y + 1,
-            },
-            Rect {
-                left: 0,
-                top: 0,
-                right: self.surface.width,
-                bottom: self.surface.height,
-            },
-        );
+        self.surface.damage.mark(Rect {
+            left: x,
+            top: y,
+            right: x + count,
+            bottom: y + 1,
+        });
     }
 
     /// Copies an XRGB8888 rectangle and records its damage once.
@@ -626,20 +594,12 @@ impl Graphics {
             }
         }
 
-        self.surface.damage.mark(
-            Rect {
-                left: x,
-                top: y,
-                right: destination_right,
-                bottom: destination_bottom,
-            },
-            Rect {
-                left: 0,
-                top: 0,
-                right: self.surface.width,
-                bottom: self.surface.height,
-            },
-        );
+        self.surface.damage.mark(Rect {
+            left: x,
+            top: y,
+            right: destination_right,
+            bottom: destination_bottom,
+        });
     }
 
     /// Copies rows within the off-screen surface using memmove semantics.
