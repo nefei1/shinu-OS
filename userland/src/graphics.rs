@@ -118,7 +118,24 @@ impl Canvas {
             let area = |rect: (usize, usize, usize, usize)| {
                 (rect.2 - rect.0).saturating_mul(rect.3 - rect.1)
             };
-            if area(union) <= area(existing).saturating_add(area(merged)) {
+            let overlap_left = existing.0.max(merged.0);
+            let overlap_top = existing.1.max(merged.1);
+            let overlap_right = existing.2.min(merged.2);
+            let overlap_bottom = existing.3.min(merged.3);
+            let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
+                area((
+                    overlap_left,
+                    overlap_top,
+                    overlap_right,
+                    overlap_bottom,
+                ))
+            } else {
+                0
+            };
+            let exact_coverage = area(existing)
+                .saturating_add(area(merged))
+                .saturating_sub(overlap);
+            if area(union) <= exact_coverage {
                 merged = union;
                 self.damage_count -= 1;
                 self.damage_regions[index] = self.damage_regions[self.damage_count];
