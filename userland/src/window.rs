@@ -2426,6 +2426,7 @@ mod tests {
             .unwrap();
         let mut incremental = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
         manager.composite(&mut incremental);
+        let _ = manager.take_composition_stats();
         manager.slots[id.slot()].pixels.fill(0x0044_5566);
 
         let client = manager.rect(id).unwrap().client_rect().unwrap();
@@ -2435,6 +2436,9 @@ mod tests {
         damages[2] = Some(client);
         let clipped = manager.composite_damage_regions(&mut incremental, 0, 0, &damages);
         assert_eq!(clipped.iter().flatten().count(), 1);
+        let stats = manager.take_composition_stats();
+        assert_eq!(stats.windows_examined, 1);
+        assert_eq!(stats.damage_candidates, 1);
 
         let mut reference = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
         manager.composite(&mut reference);
