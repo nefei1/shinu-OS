@@ -194,8 +194,24 @@ impl Damage {
 
     fn merge_cost(left: Rect, right: Rect) -> (usize, Rect) {
         let union = Self::rect_union(left, right);
-        let combined = Self::rect_area(left).saturating_add(Self::rect_area(right));
-        (Self::rect_area(union).saturating_sub(combined), union)
+        let overlap_left = left.left.max(right.left);
+        let overlap_top = left.top.max(right.top);
+        let overlap_right = left.right.min(right.right);
+        let overlap_bottom = left.bottom.min(right.bottom);
+        let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
+            Self::rect_area(Rect {
+                left: overlap_left,
+                top: overlap_top,
+                right: overlap_right,
+                bottom: overlap_bottom,
+            })
+        } else {
+            0
+        };
+        let exact_coverage = Self::rect_area(left)
+            .saturating_add(Self::rect_area(right))
+            .saturating_sub(overlap);
+        (Self::rect_area(union).saturating_sub(exact_coverage), union)
     }
 
     fn mark(&mut self, rect: Rect) {
@@ -1195,6 +1211,31 @@ mod tests {
                 assert_eq!(scanout[base + column], SENTINEL);
             }
         }
+    }
+
+    #[test]
+    fn overlapping_l_shaped_damage_keeps_the_bounding_box_overdraw_out() {
+        let mut scanout = [SENTINEL; 32 * 32];
+        let info = rgb_info(&mut scanout, 32, 32, 32 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 0, 10, 10, (255, 0, 0));
+        graphics.fill_rect(5, 5, 10, 10, (0, 0, 255));
+
+        let regions = graphics.surface.damage.regions();
+        assert_eq!(regions.len(), 2);
+        assert!(regions.contains(&Rect {
+            left: 0,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        }));
+        assert!(regions.contains(&Rect {
+            left: 5,
+            top: 5,
+            right: 15,
+            bottom: 15,
+        }));
     }
 
     #[test]
