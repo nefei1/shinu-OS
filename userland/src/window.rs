@@ -1786,54 +1786,60 @@ impl WindowManager {
                 continue;
             }
 
-            // Opaque visibility was resolved when the retained scene plan
-            // was built. Intersect its fragments with this frame's damage;
-            // no per-frame window-by-window occlusion subtraction is needed.
-            if element.visible_count == 0
-                || !element.visible_fragments[..element.visible_count]
-                    .iter()
-                    .any(|fragment| intersect_rect(*fragment, clipped).is_some())
-            {
-                // The window's outer bounds can intersect damage even when
-                // the union of higher opaque windows covers that intersection.
-                // Skip client and decoration rasterization when no precomputed
-                // visible fragment reaches this damage region.
+            // Resolve visibility and client copy intersections in one pass.
+            // The previous preflight `any()` scan repeated the same fragment
+            // intersections immediately before the copy loop, especially costly
+            // for windows split into many visible fragments by overlapping peers.
+            if element.visible_count == 0 {
                 continue;
             }
-
-            if let Some(client_rect) = slot.rect.client_rect() {
-                if let Some(client_damage) = intersect_rect(client_rect, window_damage) {
-                    composition_stats.visible_fragments_tested = composition_stats
-                        .visible_fragments_tested
-                        .saturating_add(element.visible_count as u64);
-                    for fragment in element.visible_fragments[..element.visible_count]
-                        .iter()
-                        .copied()
-                    {
-                        let Some(copy_damage) = intersect_rect(client_damage, fragment) else {
-                            continue;
-                        };
-                        let source_x = (copy_damage.x as i64 - client_rect.x as i64) as usize;
-                        let source_y = (copy_damage.y as i64 - client_rect.y as i64) as usize;
-                        let destination_x = copy_damage.x.saturating_sub(origin_x) as usize;
-                        let destination_y = copy_damage.y.saturating_sub(origin_y) as usize;
-                        let _ = output.copy_rect_from_slice(
-                            destination_x,
-                            destination_y,
-                            &slot.pixels,
-                            slot.rect.width as usize,
-                            source_x,
-                            source_y,
-                            copy_damage.width as usize,
-                            copy_damage.height as usize,
-                        );
-                        composition_stats.copied_pixels =
-                            composition_stats.copied_pixels.saturating_add(
-                                u64::from(copy_damage.width)
-                                    .saturating_mul(u64::from(copy_damage.height)),
-                            );
-                    }
+            let client_damage = slot
+                .rect
+                .client_rect()
+                .and_then(|client_rect| intersect_rect(client_rect, window_damage));
+            let client_rect = slot.rect.client_rect();
+            let mut visible_damage = false;
+            for fragment in element.visible_fragments[..element.visible_count]
+                .iter()
+                .copied()
+            {
+                composition_stats.visible_fragments_tested = composition_stats
+                    .visible_fragments_tested
+                    .saturating_add(1);
+                if intersect_rect(fragment, clipped).is_none() {
+                    continue;
                 }
+                visible_damage = true;
+                let (Some(client_rect), Some(client_damage)) = (client_rect, client_damage) else {
+                    continue;
+                };
+                let Some(copy_damage) = intersect_rect(client_damage, fragment) else {
+                    continue;
+                };
+                let source_x = (copy_damage.x as i64 - client_rect.x as i64) as usize;
+                let source_y = (copy_damage.y as i64 - client_rect.y as i64) as usize;
+                let destination_x = copy_damage.x.saturating_sub(origin_x) as usize;
+                let destination_y = copy_damage.y.saturating_sub(origin_y) as usize;
+                let _ = output.copy_rect_from_slice(
+                    destination_x,
+                    destination_y,
+                    &slot.pixels,
+                    slot.rect.width as usize,
+                    source_x,
+                    source_y,
+                    copy_damage.width as usize,
+                    copy_damage.height as usize,
+                );
+                composition_stats.copied_pixels =
+                    composition_stats.copied_pixels.saturating_add(
+                        u64::from(copy_damage.width)
+                            .saturating_mul(u64::from(copy_damage.height)),
+                    );
+            }
+            if !visible_damage {
+                // The window's outer bounds can intersect damage even when
+                // higher opaque windows cover the complete intersection.
+                continue;
             }
 
             // Client pixels begin below the server-owned title bar. The same
@@ -3207,7 +3213,10 @@ mod tests {
         manager.prepare_render_plan();
         let expected_visible_fragments = {
             let plan = manager.render_plan.borrow();
-            plan.elements[1].visible_count as u64 + plan.elements[2].visible_count as u64
+            plan.elements[..plan.count]
+                .iter()
+                .map(|element| element.visible_count as u64)
+                .sum::<u64>()
         };
         let mut output = Canvas::new(240, 200, 240 * 200 * 4).unwrap();
         manager.composite_region_damage(&mut output, 0, 0, damage);
