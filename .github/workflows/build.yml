@@ -1,7 +1,6 @@
 name: Build
 
 on:
-  push:
   # Manual diagnostic runs remain available for selecting a narrower CI group.
   workflow_dispatch:
     inputs:
