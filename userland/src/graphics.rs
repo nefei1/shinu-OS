@@ -655,6 +655,25 @@ impl Canvas {
                 continue;
             }
 
+            let (clip_left, clip_top, clip_right, clip_bottom) =
+                self.clip.unwrap_or((0, 0, self.width, self.height));
+            let glyph_x = i64::from(x);
+            let glyph_y = i64::from(y);
+            // Entirely clipped glyphs only advance the pen. Avoid glyph
+            // lookup and all seven bitmap-row scans when the 5x7 cell is
+            // outside the visible canvas/clip rectangle.
+            if glyph_x + 5 <= clip_left as i64
+                || glyph_x >= clip_right as i64
+                || glyph_y + 7 <= clip_top as i64
+                || glyph_y >= clip_bottom as i64
+            {
+                x = x.saturating_add(6);
+                if x >= self.width as i32 {
+                    break;
+                }
+                continue;
+            }
+
             let rows = glyph(character);
             // Blank glyphs (notably spaces) advance the pen but have no
             // raster or damage work to perform.
@@ -665,8 +684,6 @@ impl Canvas {
                 }
                 continue;
             }
-            let (clip_left, clip_top, clip_right, clip_bottom) =
-                self.clip.unwrap_or((0, 0, self.width, self.height));
             // Resolve the glyph's horizontal visibility once. Every set-bit
             // run is contained by this interval, so the inner raster loop
             // does not repeat canvas and clip-bound conversions.
