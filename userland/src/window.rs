@@ -638,6 +638,54 @@ impl WindowManager {
         });
     }
 
+    fn invalidate_focus_decorations(&mut self, rect: WindowRect) {
+        let Some(outer) = rect.outer_rect() else {
+            return;
+        };
+        const BORDER: u32 = 2;
+        let border_width = BORDER.min(outer.width);
+        let border_height = BORDER.min(outer.height);
+        let inner_width = outer.width.saturating_sub(border_width.saturating_mul(2));
+        if inner_width != 0 {
+            let inner_x = outer.x.saturating_add(border_width as i32);
+            // Keep the titlebar interior disjoint from the side borders. The
+            // bounded damage accumulator can then preserve these narrow strips
+            // instead of coalescing them into a full-window bounding box.
+            self.invalidate(WindowRect {
+                x: inner_x,
+                y: outer.y,
+                width: inner_width,
+                height: outer.height.min(window_abi::WINDOW_TITLEBAR_HEIGHT),
+            });
+            let bottom_y = outer
+                .y
+                .saturating_add(outer.height.min(i32::MAX as u32) as i32)
+                .saturating_sub(border_height as i32);
+            self.invalidate(WindowRect {
+                x: inner_x,
+                y: bottom_y,
+                width: inner_width,
+                height: border_height,
+            });
+        }
+        let right_x = outer
+            .x
+            .saturating_add(outer.width.min(i32::MAX as u32) as i32)
+            .saturating_sub(border_width as i32);
+        self.invalidate(WindowRect {
+            x: outer.x,
+            y: outer.y,
+            width: border_width,
+            height: outer.height,
+        });
+        self.invalidate(WindowRect {
+            x: right_x,
+            y: outer.y,
+            width: border_width,
+            height: outer.height,
+        });
+    }
+
     fn invalidate_window(&mut self, rect: WindowRect) {
         if let Some(outer) = rect.outer_rect() {
             self.invalidate(outer);
@@ -887,7 +935,7 @@ impl WindowManager {
                     slot.rect
                 };
                 self.focused = Some(next);
-                self.invalidate_title(rect);
+                self.invalidate_focus_decorations(rect);
             }
         }
         Ok(())
@@ -1747,10 +1795,10 @@ mod tests {
     #[test]
     fn close_damage_fragments_match_a_full_recomposition() {
         let mut manager = WindowManager::new();
-        let lower = manager.create(rect(10, 10, 150, 110), b"Lower").unwrap();
-        let upper = manager.create(rect(30, 30, 100, 80), b"Upper").unwrap();
+        let lower = manager.create(rect(10, 10, 150, 150), b"Lower").unwrap();
+        let upper = manager.create(rect(30, 50, 100, 80), b"Upper").unwrap();
         manager
-            .present(lower, 1, &alloc::vec![0x0011_2233; 150 * 110])
+            .present(lower, 1, &alloc::vec![0x0011_2233; 150 * 150])
             .unwrap();
         manager
             .present(upper, 1, &alloc::vec![0x0044_5566; 100 * 80])
