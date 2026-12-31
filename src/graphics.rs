@@ -413,6 +413,12 @@ impl Graphics {
     pub(crate) fn new(info: FramebufferInfo) -> Result<Self, VideoError> {
         let surface = Surface::new(info.width, info.height)?;
         let non_temporal = scanout_uses_write_combining(info.address, info.scanout_bytes());
+        #[cfg(target_os = "none")]
+        crate::serial_write(if non_temporal {
+            b"SHINU_SCANOUT_MODE=MOVNTI_WC\r\n"
+        } else {
+            b"SHINU_SCANOUT_MODE=BULK_COPY\r\n"
+        });
         let scanout = Scanout {
             address: info.address.cast::<u32>(),
             stride: info.stride,
@@ -745,26 +751,35 @@ unsafe fn copy_scanout_pixels(
     }
 
     let mut index = prefix;
-    while index + 2 <= count {
-        // SAFETY: two source pixels remain. x86 permits the unaligned qword
-        // load; the destination is eight-byte aligned by the prefix above.
-        let source_pair = unsafe { source.add(index) };
-        let destination_pair = unsafe { destination.add(index) };
+    while index + 8 <= count {
+        // Four GPR loads and four non-temporal stores amortize loop/asm overhead
+        // without borrowing XMM registers or changing the caller's FPU state.
+        let source_block = unsafe { source.add(index) };
+        let destination_block = unsafe { destination.add(index) };
         unsafe {
             core::arch::asm!(
                 "mov rax, qword ptr [{source}]",
+                "mov rdx, qword ptr [{source} + 8]",
+                "mov rcx, qword ptr [{source} + 16]",
+                "mov r8, qword ptr [{source} + 24]",
                 "movnti qword ptr [{destination}], rax",
-                source = in(reg) source_pair,
-                destination = in(reg) destination_pair,
+                "movnti qword ptr [{destination} + 8], rdx",
+                "movnti qword ptr [{destination} + 16], rcx",
+                "movnti qword ptr [{destination} + 24], r8",
+                source = in(reg) source_block,
+                destination = in(reg) destination_block,
                 out("rax") _,
+                out("rdx") _,
+                out("rcx") _,
+                out("r8") _,
                 options(nostack, preserves_flags),
             );
         }
-        index += 2;
+        index += 8;
     }
 
     if index < count {
-        // SAFETY: the tail contains one pixel and remains inside the range.
+        // SAFETY: the tail is shorter than one unrolled block and remains in range.
         unsafe {
             core::ptr::copy_nonoverlapping(source.add(index), destination.add(index), count - index)
         };
