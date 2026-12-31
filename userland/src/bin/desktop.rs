@@ -782,6 +782,10 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         PERF_PRESENT_US.fetch_add(present_elapsed, Ordering::Relaxed);
         if present_result.is_err() {
             PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
+            PERF_RENDER_US.fetch_add(
+                performance_counter_micros().saturating_sub(render_started),
+                Ordering::Relaxed,
+            );
             return false;
         }
     }
