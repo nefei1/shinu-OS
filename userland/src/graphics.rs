@@ -659,7 +659,12 @@ impl Canvas {
         for character in text.chars() {
             if character == '\n' {
                 if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
-                    self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
+                    self.mark(
+                        line_damage_left,
+                        line_damage_top,
+                        line_damage_right,
+                        line_damage_bottom,
+                    );
                 }
                 line_damage_left = self.width;
                 line_damage_top = self.height;
@@ -693,7 +698,12 @@ impl Canvas {
             // table. Handle it before lookup instead of scanning seven rows.
             if character == ' ' {
                 if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
-                    self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
+                    self.mark(
+                        line_damage_left,
+                        line_damage_top,
+                        line_damage_right,
+                        line_damage_bottom,
+                    );
                 }
                 line_damage_left = self.width;
                 line_damage_top = self.height;
