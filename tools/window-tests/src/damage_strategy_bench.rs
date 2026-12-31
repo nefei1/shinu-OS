@@ -135,6 +135,89 @@ impl RegionDamage {
     }
 }
 
+/// Bounded region candidate that coalesces the least expensive pair when
+/// the fixed region capacity is reached, instead of repainting the full output.
+struct GreedyRegionDamage {
+    rects: [Rect; REGION_CAPACITY],
+    count: usize,
+}
+
+impl GreedyRegionDamage {
+    fn new() -> Self {
+        Self {
+            rects: [Rect::EMPTY; REGION_CAPACITY],
+            count: 0,
+        }
+    }
+
+    fn add(&mut self, rect: Rect) {
+        if rect.area() == 0 {
+            return;
+        }
+
+        let mut merged = rect;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < self.count {
+                let existing = self.rects[index];
+                if intersects(existing, merged) || shares_full_edge(existing, merged) {
+                    merged = union(existing, merged);
+                    self.count -= 1;
+                    self.rects[index] = self.rects[self.count];
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        if self.count < REGION_CAPACITY {
+            self.rects[self.count] = merged;
+            self.count += 1;
+            return;
+        }
+
+        // There are REGION_CAPACITY + 1 disjoint candidates. Merge the pair
+        // with the smallest bounding-box overdraw so every dirty pixel remains
+        // covered while keeping the request within the fixed region budget.
+        let mut candidates = [Rect::EMPTY; REGION_CAPACITY + 1];
+        candidates[..REGION_CAPACITY].copy_from_slice(&self.rects);
+        candidates[REGION_CAPACITY] = merged;
+        let mut best = (usize::MAX, 0usize, 1usize, Rect::EMPTY);
+        for left in 0..candidates.len() {
+            for right in left + 1..candidates.len() {
+                let combined = union(candidates[left], candidates[right]);
+                let input_area = candidates[left].area() + candidates[right].area();
+                let added_area = combined.area().saturating_sub(input_area);
+                if added_area < best.0 {
+                    best = (added_area, left, right, combined);
+                }
+            }
+        }
+
+        let (_, keep, remove, combined) = best;
+        let mut output_index = 0;
+        for index in 0..candidates.len() {
+            if index == remove {
+                continue;
+            }
+            self.rects[output_index] = if index == keep {
+                combined
+            } else {
+                candidates[index]
+            };
+            output_index += 1;
+        }
+        self.count = REGION_CAPACITY;
+    }
+
+    fn output(&self) -> Vec<Rect> {
+        self.rects[..self.count].to_vec()
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct TileRun {
     end: usize,
@@ -444,6 +527,7 @@ fn hybrid8_output(rects: &[Rect]) -> Vec<Rect> {
 #[derive(Clone, Copy)]
 enum Strategy {
     Region,
+    GreedyRegion,
     Tile8,
     Tile16,
     Tile32,
@@ -456,6 +540,7 @@ impl Strategy {
     fn name(self) -> &'static str {
         match self {
             Self::Region => "Region",
+            Self::GreedyRegion => "Greedy",
             Self::Tile8 => "Tile-8",
             Self::Tile16 => "Tile-16",
             Self::Tile32 => "Tile-32",
@@ -468,6 +553,7 @@ impl Strategy {
     fn state_bytes(self) -> usize {
         match self {
             Self::Region => size_of::<RegionDamage>(),
+            Self::GreedyRegion => size_of::<GreedyRegionDamage>(),
             Self::Tile8 => size_of::<Tile8Damage>(),
             Self::Tile16 => size_of::<Tile16Damage>(),
             Self::Tile32 => size_of::<Tile32Damage>(),
@@ -481,6 +567,13 @@ impl Strategy {
         match self {
             Self::Region => {
                 let mut damage = RegionDamage::new();
+                for rect in rects {
+                    damage.add(*rect);
+                }
+                damage.output()
+            }
+            Self::GreedyRegion => {
+                let mut damage = GreedyRegionDamage::new();
                 for rect in rects {
                     damage.add(*rect);
                 }
@@ -717,10 +810,28 @@ fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
 }
 
 #[test]
+fn greedy_region_overflow_keeps_all_pixels_within_the_region_budget() {
+    let rects: Vec<Rect> = (0..20)
+        .map(|index| rect(50 + (index % 5) * 220, 40 + (index / 5) * 170, 12, 12))
+        .collect();
+    let actual = coverage(&rects);
+    let mut damage = GreedyRegionDamage::new();
+
+    for rect in &rects {
+        damage.add(*rect);
+    }
+
+    let output = damage.output();
+    assert_eq!(output.len(), REGION_CAPACITY);
+    metrics(&output, &actual);
+}
+
+#[test]
 #[ignore = "explicit benchmark report"]
 fn report_region_tile_scanline_and_hybrid_damage_costs() {
     let strategies = [
         Strategy::Region,
+        Strategy::GreedyRegion,
         Strategy::Tile8,
         Strategy::Tile16,
         Strategy::Tile32,
