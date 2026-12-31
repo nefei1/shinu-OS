@@ -1964,6 +1964,10 @@ mod tests {
 
         manager.move_to(first, 20, 20).unwrap();
         assert!(manager.prepare_render_plan());
+        assert_eq!(
+            manager.render_plan.borrow().elements[0].outer_rect,
+            manager.rect(first).unwrap().outer_rect()
+        );
         assert!(!manager.prepare_render_plan());
 
         let second = manager.create(rect(30, 30, 100, 80), b"Second").unwrap();
