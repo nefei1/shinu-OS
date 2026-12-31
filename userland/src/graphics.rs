@@ -1364,6 +1364,85 @@ mod tests {
     }
 
     #[test]
+    fn text_damage_coverage_and_pixels_hold_across_clip_and_utf8_matrix() {
+        let cases = [
+            ("", 0, 0),
+            ("A B", -2, 1),
+            ("AB\\nCD", 1, 0),
+            ("Жё й", 0, 2),
+            ("A\\n\\nB", 3, 1),
+            ("🛰Z", -1, 0),
+        ];
+        let clips = [
+            (0, 0, 24, 24),
+            (2, 3, 13, 9),
+            (8, 0, 8, 24),
+            (0, 8, 24, 7),
+            (-3, -2, 10, 12),
+            (24, 0, 4, 24),
+        ];
+
+        for (case_index, (text, origin_x, origin_y)) in cases.into_iter().enumerate() {
+            for (clip_index, (clip_x, clip_y, clip_width, clip_height)) in
+                clips.into_iter().enumerate()
+            {
+                let mut optimized = Canvas::new(24, 24, 24 * 24 * 4).unwrap();
+                let mut reference = Canvas::new(24, 24, 24 * 24 * 4).unwrap();
+                optimized.set_clip_rect(clip_x, clip_y, clip_width, clip_height);
+                reference.set_clip_rect(clip_x, clip_y, clip_width, clip_height);
+
+                optimized.draw_text(origin_x, origin_y, text, 0x0012_3456);
+                let mut x = origin_x;
+                let mut y = origin_y;
+                for character in text.chars() {
+                    if character == '\\n' {
+                        x = origin_x;
+                        y = y.saturating_add(8);
+                        continue;
+                    }
+                    for (row, bits) in glyph(character).iter().copied().enumerate() {
+                        for column in 0..5 {
+                            if bits & (1 << (4 - column)) != 0 {
+                                reference.put_pixel(
+                                    x.saturating_add(column as i32),
+                                    y.saturating_add(row as i32),
+                                    0x0012_3456,
+                                );
+                            }
+                        }
+                    }
+                    x = x.saturating_add(6);
+                }
+                optimized.reset_clip();
+                reference.reset_clip();
+
+                assert_eq!(
+                    optimized.pixels,
+                    reference.pixels,
+                    "pixel mismatch for text case {case_index}, clip {clip_index}"
+                );
+                for pixel_y in 0..24 {
+                    for pixel_x in 0..24 {
+                        if optimized.pixel(pixel_x, pixel_y) != Some(0) {
+                            assert!(
+                                optimized.damage_regions[..optimized.damage_count]
+                                    .iter()
+                                    .any(|&(left, top, right, bottom)| {
+                                        left <= pixel_x
+                                            && pixel_x < right
+                                            && top <= pixel_y
+                                            && pixel_y < bottom
+                                    }),
+                                "uncovered text pixel ({pixel_x}, {pixel_y}) for text case {case_index}, clip {clip_index}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn text_draws_ascii_and_tracks_damage() {
         let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
         canvas.draw_text(1, 1, "A\nB", 0x00FF_FFFF);
