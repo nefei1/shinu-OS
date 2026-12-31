@@ -2153,12 +2153,15 @@ mod tests {
         for dirty in original {
             for y in dirty.y..dirty.y + dirty.height as i32 {
                 for x in dirty.x..dirty.x + dirty.width as i32 {
-                    assert!(regions.iter().flatten().any(|region| {
-                        x >= region.x
-                            && y >= region.y
-                            && (x as i64) < region.x as i64 + region.width as i64
-                            && (y as i64) < region.y as i64 + region.height as i64
-                    }), "lost invalidation at ({x}, {y})");
+                    assert!(
+                        regions.iter().flatten().any(|region| {
+                            x >= region.x
+                                && y >= region.y
+                                && (x as i64) < region.x as i64 + region.width as i64
+                                && (y as i64) < region.y as i64 + region.height as i64
+                        }),
+                        "lost invalidation at ({x}, {y})"
+                    );
                 }
             }
         }
