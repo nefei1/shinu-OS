@@ -47,6 +47,10 @@ static PERF_PLAN_REBUILD_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_US: AtomicU64 = AtomicU64::new(0);
 static PERF_CURSOR_US: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_COPY_OPS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_COPY_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_FILL_OPS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_FILL_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
@@ -686,6 +690,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             }
             tile_damages = plan.regions;
         }
+        tile.surface.canvas_mut().reset_render_stats();
         let compositor_started = performance_counter_micros();
         let clipped_damages = manager.composite_damage_regions(
             tile.surface.canvas_mut(),
@@ -721,6 +726,11 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             tile.surface.canvas_mut().reset_clip();
             PERF_DAMAGE_REGIONS.fetch_add(1, Ordering::Relaxed);
         }
+        let raster_stats = tile.surface.canvas_mut().take_render_stats();
+        PERF_BULK_COPY_OPS.fetch_add(raster_stats.copy_ops, Ordering::Relaxed);
+        PERF_BULK_COPY_PIXELS.fetch_add(raster_stats.copy_pixels, Ordering::Relaxed);
+        PERF_BULK_FILL_OPS.fetch_add(raster_stats.fill_ops, Ordering::Relaxed);
+        PERF_BULK_FILL_PIXELS.fetch_add(raster_stats.fill_pixels, Ordering::Relaxed);
 
         // Compose every tile before submitting any of them. The display ABI
         // still commits each bounded surface synchronously, but no tile is
@@ -1541,6 +1551,10 @@ fn run() -> i64 {
     PERF_DAMAGE_US.store(0, Ordering::Relaxed);
     PERF_COMPOSITOR_US.store(0, Ordering::Relaxed);
     PERF_CURSOR_US.store(0, Ordering::Relaxed);
+    PERF_BULK_COPY_OPS.store(0, Ordering::Relaxed);
+    PERF_BULK_COPY_PIXELS.store(0, Ordering::Relaxed);
+    PERF_BULK_FILL_OPS.store(0, Ordering::Relaxed);
+    PERF_BULK_FILL_PIXELS.store(0, Ordering::Relaxed);
     PERF_PRESENT_BYTES.store(0, Ordering::Relaxed);
     PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
     PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
@@ -2129,6 +2143,10 @@ fn run() -> i64 {
             let plan_rebuilds = PERF_PLAN_REBUILDS.swap(0, Ordering::Relaxed);
             let compositor_us = PERF_COMPOSITOR_US.swap(0, Ordering::Relaxed);
             let cursor_us = PERF_CURSOR_US.swap(0, Ordering::Relaxed);
+            let bulk_copy_ops = PERF_BULK_COPY_OPS.swap(0, Ordering::Relaxed);
+            let bulk_copy_pixels = PERF_BULK_COPY_PIXELS.swap(0, Ordering::Relaxed);
+            let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
+            let bulk_fill_pixels = PERF_BULK_FILL_PIXELS.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
             let (
                 frame_samples,
@@ -2189,6 +2207,14 @@ fn run() -> i64 {
             line.push_u64(compositor_us);
             line.push(b" cursor_us=");
             line.push_u64(cursor_us);
+            line.push(b" bulk_copy_ops=");
+            line.push_u64(bulk_copy_ops);
+            line.push(b" bulk_copy_pixels=");
+            line.push_u64(bulk_copy_pixels);
+            line.push(b" bulk_fill_ops=");
+            line.push_u64(bulk_fill_ops);
+            line.push(b" bulk_fill_pixels=");
+            line.push_u64(bulk_fill_pixels);
             line.push(b" present_calls=");
             line.push_u64(present_calls);
             line.push(b" present_us=");
