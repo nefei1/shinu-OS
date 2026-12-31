@@ -619,14 +619,11 @@ impl Graphics {
 // available. Streaming stores avoid polluting the CPU cache with write-only
 // scanout data; short spans retain memcpy's lower setup cost.
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse2")]
 unsafe fn copy_scanout_pixels(destination: *mut u32, source: *const u32, count: usize) -> bool {
     if count < 64 {
         unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
         return false;
     }
-
-    use core::arch::x86_64::{_mm_loadu_si128, _mm_stream_si128};
 
     let prefix = ((16 - (destination as usize & 15)) & 15) / size_of::<u32>();
     if prefix != 0 {
@@ -635,8 +632,19 @@ unsafe fn copy_scanout_pixels(destination: *mut u32, source: *const u32, count: 
 
     let mut index = prefix;
     while index + 4 <= count {
-        let pixels = unsafe { _mm_loadu_si128(source.add(index).cast()) };
-        unsafe { _mm_stream_si128(destination.add(index).cast(), pixels) };
+        // SAFETY: SSE2 is verified during CPU initialization; destination is
+        // 16-byte aligned, source is readable for four pixels, and the two
+        // buffers are distinct. The XMM clobber is explicit for the compiler.
+        unsafe {
+            core::arch::asm!(
+                "movdqu xmm0, xmmword ptr [{source}]",
+                "movntdq xmmword ptr [{destination}], xmm0",
+                source = in(reg) source.add(index),
+                destination = in(reg) destination.add(index),
+                out("xmm0") _,
+                options(nostack, preserves_flags),
+            );
+        }
         index += 4;
     }
 
@@ -657,8 +665,8 @@ unsafe fn copy_scanout_pixels(destination: *mut u32, source: *const u32, count: 
 #[cfg(target_arch = "x86_64")]
 #[inline]
 fn finish_scanout_writes() {
-    // SAFETY: SSE2 is mandatory on x86-64; this orders prior streaming stores.
-    unsafe { core::arch::x86_64::_mm_sfence() };
+    // SAFETY: SFENCE is available with the SSE2 feature verified at boot.
+    unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
 }
 
 #[cfg(not(target_arch = "x86_64"))]
