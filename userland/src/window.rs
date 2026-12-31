@@ -567,16 +567,50 @@ impl WindowManager {
             if let Some((_, keep, remove, union)) = best {
                 let mut coalesced = [None; 16];
                 let mut output_count = 0;
+                let mut merged_index = 0;
                 for index in 0..candidate_count {
                     if index == remove {
                         continue;
                     }
-                    coalesced[output_count] = Some(if index == keep {
-                        union
+                    if index == keep {
+                        merged_index = output_count;
+                        coalesced[output_count] = Some(union);
                     } else {
-                        candidates[index]
-                    });
+                        coalesced[output_count] = Some(candidates[index]);
+                    }
                     output_count += 1;
+                }
+
+                // The selected bounding box may now touch or overlap another
+                // region. Fold every representable zero-overdraw neighbor into
+                // it so the fixed list remains normalized after overflow.
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    let mut index = 0;
+                    while index < output_count {
+                        if index == merged_index {
+                            index += 1;
+                            continue;
+                        }
+                        let existing = coalesced[index].expect("active damage region");
+                        let current = coalesced[merged_index].expect("merged damage region");
+                        if (intersect_rect(existing, current).is_some()
+                            || shares_full_edge(existing, current))
+                            && let Some(combined) = union_rect(existing, current)
+                        {
+                            coalesced[merged_index] = Some(combined);
+                            output_count -= 1;
+                            coalesced[index] = coalesced[output_count];
+                            coalesced[output_count] = None;
+                            if merged_index == output_count {
+                                merged_index = index;
+                            }
+                            changed = true;
+                        } else {
+                            index += 1;
+                        }
+                    }
                 }
                 self.damage_regions = coalesced;
             } else {
