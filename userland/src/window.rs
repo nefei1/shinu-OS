@@ -2331,6 +2331,55 @@ mod tests {
     }
 
     #[test]
+    fn overflow_union_recoalesces_a_newly_overlapping_region() {
+        let mut manager = WindowManager::new();
+        let original = [
+            rect(20, 0, 3, 1),
+            rect(27, 35, 3, 1),
+            rect(16, 29, 3, 1),
+            rect(15, 6, 1, 4),
+            rect(1, 36, 4, 4),
+            rect(20, 4, 2, 2),
+            rect(23, 14, 3, 2),
+            rect(2, 15, 1, 3),
+            rect(30, 17, 2, 3),
+            rect(9, 27, 2, 3),
+            rect(26, 0, 2, 2),
+            rect(37, 34, 4, 2),
+            rect(27, 8, 4, 3),
+            rect(17, 31, 2, 1),
+            rect(23, 28, 2, 3),
+            rect(22, 37, 2, 2),
+            rect(16, 30, 1, 4),
+        ];
+        for region in original {
+            manager.invalidate(region);
+        }
+
+        let regions = manager.pending_damage_regions();
+        assert_eq!(
+            regions.iter().flatten().count(),
+            15,
+            "overflow union should absorb the third region it now overlaps"
+        );
+        for dirty in original {
+            for y in dirty.y..dirty.y + dirty.height as i32 {
+                for x in dirty.x..dirty.x + dirty.width as i32 {
+                    assert!(
+                        regions.iter().flatten().any(|region| {
+                            region.x <= x
+                                && x < region.x + region.width as i32
+                                && region.y <= y
+                                && y < region.y + region.height as i32
+                        }),
+                        "overflow normalization dropped pixel ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn disjoint_damage_regions_do_not_expand_into_the_corridor_between_them() {
         let mut manager = WindowManager::new();
         manager.invalidate(rect(10, 10, 100, 80));
