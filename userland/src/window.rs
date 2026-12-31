@@ -22,6 +22,40 @@ const ACTIVE_TITLE_TEXT: u32 = 0x001B_1A17;
 const INACTIVE_TITLE_TEXT: u32 = 0x00D6_D1C6;
 const MAX_VISIBLE_DAMAGE_FRAGMENTS: usize = 64;
 
+/// Damage expressed in client-buffer coordinates. Its origin is relative
+/// to the client surface, never to the desktop or an output tile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SurfaceDamage {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+/// Converts validated client-local damage into desktop coordinates. Keeping
+/// this conversion at the surface/output boundary prevents accidental mixing
+/// of local offsets with the compositor's desktop-space damage rectangles.
+fn surface_damage_to_desktop(
+    client_bounds: WindowRect,
+    damage: SurfaceDamage,
+) -> Option<WindowRect> {
+    if damage.width == 0 || damage.height == 0 {
+        return None;
+    }
+    let right = damage.x.checked_add(damage.width)?;
+    let bottom = damage.y.checked_add(damage.height)?;
+    if right > client_bounds.width || bottom > client_bounds.height {
+        return None;
+    }
+
+    Some(WindowRect {
+        x: i32::try_from(client_bounds.x as i64 + i64::from(damage.x)).ok()?,
+        y: i32::try_from(client_bounds.y as i64 + i64::from(damage.y)).ok()?,
+        width: damage.width,
+        height: damage.height,
+    })
+}
+
 fn intersect_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     let x0 = (left.x as i64).max(right.x as i64);
     let y0 = (left.y as i64).max(right.y as i64);
@@ -1260,12 +1294,16 @@ impl WindowManager {
         // surface or advancing its frame sequence. An unrepresentable
         // desktop-space rectangle must leave the previously accepted frame
         // completely intact.
-        let damage_rect = WindowRect {
-            x: i32::try_from(client_rect.x as i64 + x as i64).map_err(|_| -22i64)?,
-            y: i32::try_from(client_rect.y as i64 + y as i64).map_err(|_| -22i64)?,
-            width: width as u32,
-            height: height as u32,
-        };
+        let damage_rect = surface_damage_to_desktop(
+            client_rect,
+            SurfaceDamage {
+                x: x as u32,
+                y: y as u32,
+                width: width as u32,
+                height: height as u32,
+            },
+        )
+        .ok_or(-22i64)?;
         if x == 0 && width == stride {
             let start = y * stride;
             let count = height * stride;
@@ -2418,6 +2456,66 @@ mod tests {
             manager.pending_damage_regions().iter().flatten().count(),
             2,
             "a positive-overdraw merge must not be mistaken for zero after area addition"
+        );
+    }
+
+    #[test]
+    fn surface_damage_conversion_preserves_client_to_desktop_origin() {
+        let client = rect(120, 80, 200, 140);
+        assert_eq!(
+            surface_damage_to_desktop(
+                client,
+                SurfaceDamage {
+                    x: 7,
+                    y: 9,
+                    width: 30,
+                    height: 20,
+                },
+            ),
+            Some(rect(127, 89, 30, 20))
+        );
+    }
+
+    #[test]
+    fn surface_damage_conversion_rejects_empty_or_out_of_bounds_regions() {
+        let client = rect(120, 80, 200, 140);
+        assert_eq!(
+            surface_damage_to_desktop(
+                client,
+                SurfaceDamage { x: 0, y: 0, width: 0, height: 1 },
+            ),
+            None
+        );
+        assert_eq!(
+            surface_damage_to_desktop(
+                client,
+                SurfaceDamage { x: 199, y: 0, width: 2, height: 1 },
+            ),
+            None
+        );
+        assert_eq!(
+            surface_damage_to_desktop(
+                client,
+                SurfaceDamage { x: u32::MAX, y: 0, width: 1, height: 1 },
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn surface_damage_conversion_rejects_unrepresentable_desktop_coordinates() {
+        let client = WindowRect {
+            x: i32::MAX - 2,
+            y: 10,
+            width: 10,
+            height: 10,
+        };
+        assert_eq!(
+            surface_damage_to_desktop(
+                client,
+                SurfaceDamage { x: 3, y: 0, width: 1, height: 1 },
+            ),
+            None
         );
     }
 
