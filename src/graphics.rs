@@ -133,6 +133,14 @@ impl FramebufferInfo {
         })
     }
 
+    pub(crate) fn address(&self) -> *mut u8 {
+        self.address
+    }
+
+    pub(crate) fn scanout_bytes(&self) -> usize {
+        self.stride * self.height * BYTES_PER_PIXEL
+    }
+
     fn pixel_format(self) -> PixelFormat {
         PixelFormat {
             red: self.red,
