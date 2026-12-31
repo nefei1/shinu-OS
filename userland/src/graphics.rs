@@ -132,36 +132,45 @@ impl Canvas {
         });
 
         let mut merged = (left, top, right, bottom);
-        let mut index = 0;
-        while index < self.damage_count {
-            let existing = self.damage_regions[index];
-            let union = (
-                existing.0.min(merged.0),
-                existing.1.min(merged.1),
-                existing.2.max(merged.2),
-                existing.3.max(merged.3),
-            );
-            let area = |rect: (usize, usize, usize, usize)| {
-                (rect.2 - rect.0).saturating_mul(rect.3 - rect.1)
-            };
-            let overlap_left = existing.0.max(merged.0);
-            let overlap_top = existing.1.max(merged.1);
-            let overlap_right = existing.2.min(merged.2);
-            let overlap_bottom = existing.3.min(merged.3);
-            let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
-                area((overlap_left, overlap_top, overlap_right, overlap_bottom))
-            } else {
-                0
-            };
-            let exact_coverage = area(existing)
-                .saturating_add(area(merged))
-                .saturating_sub(overlap);
-            if area(union) <= exact_coverage {
-                merged = union;
-                self.damage_count -= 1;
-                self.damage_regions[index] = self.damage_regions[self.damage_count];
-            } else {
-                index += 1;
+        // A merge can expand the candidate so that it becomes exactly
+        // mergeable with a region already examined in this pass. Restart
+        // until stable; otherwise overlapping regions survive and cause
+        // duplicate compositor work on the same output pixels.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < self.damage_count {
+                let existing = self.damage_regions[index];
+                let union = (
+                    existing.0.min(merged.0),
+                    existing.1.min(merged.1),
+                    existing.2.max(merged.2),
+                    existing.3.max(merged.3),
+                );
+                let area = |rect: (usize, usize, usize, usize)| {
+                    (rect.2 - rect.0).saturating_mul(rect.3 - rect.1)
+                };
+                let overlap_left = existing.0.max(merged.0);
+                let overlap_top = existing.1.max(merged.1);
+                let overlap_right = existing.2.min(merged.2);
+                let overlap_bottom = existing.3.min(merged.3);
+                let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
+                    area((overlap_left, overlap_top, overlap_right, overlap_bottom))
+                } else {
+                    0
+                };
+                let exact_coverage = area(existing)
+                    .saturating_add(area(merged))
+                    .saturating_sub(overlap);
+                if area(union) <= exact_coverage {
+                    merged = union;
+                    self.damage_count -= 1;
+                    self.damage_regions[index] = self.damage_regions[self.damage_count];
+                    changed = true;
+                } else {
+                    index += 1;
+                }
             }
         }
         if self.damage_count < crate::display_abi::MAX_DAMAGE_RECTS {
@@ -979,6 +988,21 @@ mod tests {
 
         assert_eq!(canvas.damage_count, 1);
         assert_eq!(canvas.damage_regions[0], (4, 5, 22, 15));
+    }
+
+    #[test]
+    fn damage_merging_revisits_regions_after_a_later_merge_expands_the_union() {
+        let mut canvas = Canvas::new(16, 8, 16 * 8 * 4).unwrap();
+
+        // The new lower-right rectangle cannot merge exactly with the first
+        // region. It does merge with the second region, and that expanded
+        // rectangle then becomes exactly adjacent to the first one.
+        canvas.mark(0, 0, 4, 4);
+        canvas.mark(4, 0, 8, 2);
+        canvas.mark(4, 2, 8, 4);
+
+        assert_eq!(canvas.damage_count, 1);
+        assert_eq!(canvas.damage_regions[0], (0, 0, 8, 4));
     }
 
     #[test]
