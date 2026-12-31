@@ -2740,8 +2740,12 @@ mod tests {
                 let height = seed % 13 + 1;
                 let damage = rect(x, y, width, height);
 
-                if let Some(clipped) = intersect_rect(damage, rect(0, 0, SIZE as u32, SIZE as u32)) {
-                    for row in clipped.y as usize..(clipped.y as usize + clipped.height as usize) {
+                if let Some(clipped) =
+                    intersect_rect(damage, rect(0, 0, SIZE as u32, SIZE as u32))
+                {
+                    for row in
+                        clipped.y as usize..(clipped.y as usize + clipped.height as usize)
+                    {
                         for column in clipped.x as usize
                             ..(clipped.x as usize + clipped.width as usize)
                         {
