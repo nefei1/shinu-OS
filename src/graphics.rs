@@ -603,75 +603,13 @@ impl Graphics {
     /// provide VSync or tear-free guarantees.
     pub(crate) fn present(&mut self) {
         if self.surface.damage.bounds.is_some() {
-            let mut streamed = false;
             for &damage in self.surface.damage.regions() {
-                streamed |= self.scanout.present(&self.surface, damage);
-            }
-            if streamed {
-                finish_scanout_writes();
+                self.scanout.present(&self.surface, damage);
             }
             self.surface.damage.clear();
         }
     }
 }
-
-// Limine maps x86-64 framebuffer regions as write-combining when PAT is
-// available. Streaming stores avoid polluting the CPU cache with write-only
-// scanout data; short spans retain memcpy's lower setup cost.
-#[cfg(target_arch = "x86_64")]
-unsafe fn copy_scanout_pixels(destination: *mut u32, source: *const u32, count: usize) -> bool {
-    if count < 64 {
-        unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
-        return false;
-    }
-
-    let prefix = ((16 - (destination as usize & 15)) & 15) / size_of::<u32>();
-    if prefix != 0 {
-        unsafe { core::ptr::copy_nonoverlapping(source, destination, prefix) };
-    }
-
-    let mut index = prefix;
-    while index + 4 <= count {
-        // SAFETY: SSE2 is verified during CPU initialization; destination is
-        // 16-byte aligned, source is readable for four pixels, and the two
-        // buffers are distinct. The XMM clobber is explicit for the compiler.
-        unsafe {
-            core::arch::asm!(
-                "movdqu xmm0, xmmword ptr [{source}]",
-                "movntdq xmmword ptr [{destination}], xmm0",
-                source = in(reg) source.add(index),
-                destination = in(reg) destination.add(index),
-                out("xmm0") _,
-                options(nostack, preserves_flags),
-            );
-        }
-        index += 4;
-    }
-
-    if index < count {
-        unsafe {
-            core::ptr::copy_nonoverlapping(source.add(index), destination.add(index), count - index)
-        };
-    }
-    true
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-unsafe fn copy_scanout_pixels(destination: *mut u32, source: *const u32, count: usize) -> bool {
-    unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
-    false
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn finish_scanout_writes() {
-    // SAFETY: SFENCE is available with the SSE2 feature verified at boot.
-    unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-#[inline]
-fn finish_scanout_writes() {}
 
 struct Scanout {
     address: *mut u32,
@@ -679,9 +617,8 @@ struct Scanout {
 }
 
 impl Scanout {
-    fn present(&mut self, surface: &Surface, damage: Rect) -> bool {
+    fn present(&mut self, surface: &Surface, damage: Rect) {
         let row_width = damage.right - damage.left;
-        let mut streamed = false;
         if damage.left == 0 && damage.right == surface.width && self.stride == surface.width {
             // With matching packed strides the entire full-width rectangle is
             // contiguous in scanout as well as in the retained surface.
@@ -691,34 +628,37 @@ impl Scanout {
             // FramebufferInfo validated the mapped writable range and stride;
             // source belongs to the distinct kernel-owned surface allocation,
             // so the source and destination ranges cannot overlap.
-            streamed = unsafe {
-                copy_scanout_pixels(
-                    self.address.add(damage.top * self.stride),
+            unsafe {
+                core::ptr::copy_nonoverlapping(
                     surface.pixels.as_ptr().add(source_start),
+                    self.address.add(damage.top * self.stride).cast::<u32>(),
                     pixel_count,
-                )
-            };
-        } else {
-            for row in damage.top..damage.bottom {
-                let source_start = row * surface.width + damage.left;
-                let destination_start = row * self.stride + damage.left;
-                let source = &surface.pixels[source_start..source_start + row_width];
-
-                // SAFETY: damage is clipped to the framebuffer dimensions;
-                // FramebufferInfo validated the mapped writable range and stride;
-                // source belongs to the distinct kernel-owned surface allocation,
-                // so the source and destination ranges cannot overlap.
-                streamed |= unsafe {
-                    copy_scanout_pixels(
-                        self.address.add(destination_start),
-                        source.as_ptr(),
-                        row_width,
-                    )
-                };
+                );
             }
+            return;
         }
 
-        streamed
+        for row in damage.top..damage.bottom {
+            let source_start = row * surface.width + damage.left;
+            let destination_start = row * self.stride + damage.left;
+            let source = &surface.pixels[source_start..source_start + row_width];
+
+            // GOP framebuffer memory is a pixel-storage aperture, not a
+            // side-effecting device-register window. Copy each contiguous row
+            // as ordinary memory so LLVM can select an optimized bulk-copy
+            // sequence instead of emitting one volatile store per pixel.
+            // SAFETY: damage is clipped to the framebuffer dimensions;
+            // FramebufferInfo validated the mapped writable range and stride;
+            // source belongs to the distinct kernel-owned surface allocation,
+            // so the source and destination ranges cannot overlap.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.as_ptr(),
+                    self.address.add(destination_start).cast::<u32>(),
+                    row_width,
+                );
+            }
+        }
     }
 }
 
@@ -910,34 +850,6 @@ mod tests {
         assert_eq!(&scanout[4..12], &[1, 2, 3, 4, 11, 12, 13, 14]);
         assert_eq!(&scanout[..4], &[SENTINEL; 4]);
         assert_eq!(&scanout[12..], &[SENTINEL; 4]);
-    }
-
-    #[test]
-    fn partial_scanout_streaming_copy_handles_unaligned_edges_and_row_tails() {
-        const WIDTH: usize = 80;
-        const HEIGHT: usize = 3;
-        let mut scanout = [SENTINEL; WIDTH * HEIGHT];
-        let info = rgb_info(
-            &mut scanout,
-            WIDTH as u64,
-            HEIGHT as u64,
-            (WIDTH * 4) as u64,
-        );
-        let mut graphics = Graphics::new(info).unwrap();
-
-        graphics.fill_rect(3, 0, 70, 2, (0x12, 0x34, 0x56));
-        graphics.present();
-
-        for row in 0..HEIGHT {
-            for column in 0..WIDTH {
-                let expected = if row < 2 && (3..73).contains(&column) {
-                    0x0012_3456
-                } else {
-                    SENTINEL
-                };
-                assert_eq!(scanout[row * WIDTH + column], expected);
-            }
-        }
     }
 
     #[test]
