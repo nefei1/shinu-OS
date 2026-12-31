@@ -3176,7 +3176,7 @@ mod tests {
         let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
         let upper = manager.create(rect(60, 10, 96, 80), b"Upper").unwrap();
         let lower_frame = alloc::vec![0x0011_2233; 100 * 80];
-        let upper_frame = alloc::vec![0x0044_5566; 50 * 80];
+        let upper_frame = alloc::vec![0x0044_5566; 96 * 80];
         manager.present(lower, 1, &lower_frame).unwrap();
         manager.present(upper, 1, &upper_frame).unwrap();
         manager.prepare_render_plan();
@@ -3223,7 +3223,7 @@ mod tests {
             .present(upper, 1, &alloc::vec![0x0044_5566; 100 * 80])
             .unwrap();
         manager
-            .present(unrelated, 1, &alloc::vec![0x0077_8899; 20 * 20])
+            .present(unrelated, 1, &alloc::vec![0x0077_8899; 96 * 64])
             .unwrap();
 
         let mut output = Canvas::new(160, 120, 160 * 120 * 4).unwrap();
