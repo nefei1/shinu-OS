@@ -411,7 +411,7 @@ class Desk03ComparisonTests(unittest.TestCase):
                 report,
             )
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 3 / 2 | 4 / 4 | 608200 / 541604 |",
+                "| 06-close-and-underlay-restoration | 3 / 2 | 4 / 4 | 0 | 608200 / 541604 |",
                 report,
             )
 
