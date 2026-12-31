@@ -27,6 +27,7 @@ static PERF_PRESENT_CALLS: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_ERRORS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_INPUT_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_IPC_MESSAGES: AtomicU64 = AtomicU64::new(0);
 static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
 static PERF_POINTER_MOTION_COALESCED: AtomicU64 = AtomicU64::new(0);
@@ -646,12 +647,23 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             // cannot be represented without losing invalidated coordinates.
             tile_damages = [None; 16];
             tile_damages[0] = Some(tile_bounds);
+            PERF_DAMAGE_PIXELS.fetch_add(
+                u64::from(tile_bounds.width) * u64::from(tile_bounds.height),
+                Ordering::Relaxed,
+            );
         } else {
             // Dense multi-region damage can cost less as one tile traversal.
             // The planner uses exact clipped union coverage and fixed storage.
             let planner_started = performance_counter_micros();
-            let (planned, promoted_to_tile, tile_region_count) =
+            let (planned, promoted_to_tile, tile_region_count, input_pixels) =
                 manager.plan_output_damage(&tile_damages, tile_bounds);
+            PERF_DAMAGE_INPUT_PIXELS.fetch_add(input_pixels, Ordering::Relaxed);
+            let planned_pixels = if promoted_to_tile {
+                u64::from(tile_bounds.width) * u64::from(tile_bounds.height)
+            } else {
+                input_pixels
+            };
+            PERF_DAMAGE_PIXELS.fetch_add(planned_pixels, Ordering::Relaxed);
             PERF_DAMAGE_PLAN_US.fetch_add(
                 performance_counter_micros().saturating_sub(planner_started),
                 Ordering::Relaxed,
@@ -696,8 +708,6 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 Ordering::Relaxed,
             );
             tile.surface.canvas_mut().reset_clip();
-            let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
-            PERF_DAMAGE_PIXELS.fetch_add(clipped_pixels, Ordering::Relaxed);
             PERF_DAMAGE_REGIONS.fetch_add(1, Ordering::Relaxed);
         }
 
@@ -2081,6 +2091,7 @@ fn run() -> i64 {
             let present_us = PERF_PRESENT_US.swap(0, Ordering::Relaxed);
             let present_errors = PERF_PRESENT_ERRORS.swap(0, Ordering::Relaxed);
             let damage_pixels = PERF_DAMAGE_PIXELS.swap(0, Ordering::Relaxed);
+            let damage_input_pixels = PERF_DAMAGE_INPUT_PIXELS.swap(0, Ordering::Relaxed);
             let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
             let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
             let pointer_motion_coalesced =
@@ -2176,7 +2187,9 @@ fn run() -> i64 {
             line.push_u64(damage_plan_regions);
             line.push(b" planner_us=");
             line.push_u64(damage_plan_us);
-            line.push(b" pixels=");
+            line.push(b" input_pixels_known=");
+            line.push_u64(damage_input_pixels);
+            line.push(b" planned_pixels=");
             line.push_u64(damage_pixels);
             line.push(b" present_bytes=");
             line.push_u64(present_bytes);
