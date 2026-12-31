@@ -1747,8 +1747,8 @@ impl WindowManager {
             ..CompositionStats::default()
         };
         // Discover intersecting draw candidates and the highest opaque
-        // occluder in one bounded pass. Cache each clipped window rectangle so
-        // the draw pass does not repeat bounds conversion/intersection.
+        // occluder in one bounded pass. Outer/client bounds are retained in the
+        // render plan, avoiding repeated geometry conversion for each damage.
         // The plan is fixed-capacity, so this scratch list stays on the stack.
         let mut candidates = [None; window_abi::MAX_WINDOWS_PER_SESSION];
         let mut candidate_count = 0usize;
