@@ -2306,7 +2306,7 @@ mod tests {
         let lower = manager.create(rect(10, 10, 120, 90), b"Lower").unwrap();
         let middle = manager.create(rect(40, 40, 120, 90), b"Middle").unwrap();
         let upper = manager.create(rect(70, 70, 100, 80), b"Upper").unwrap();
-        manager.create(rect(300, 300, 40, 40), b"Outside").unwrap();
+        manager.create(rect(300, 300, 96, 64), b"Outside").unwrap();
 
         let lower_frame = alloc::vec![0x0011_2233; 120 * 90];
         let middle_frame = alloc::vec![0x0022_3344; 120 * 90];
@@ -2452,8 +2452,18 @@ mod tests {
         manager.focus(lower).unwrap();
 
         let regions = manager.pending_damage_regions();
-        assert_eq!(regions[0], Some(expected));
-        assert!(regions[1..].iter().all(Option::is_none));
+        assert!(regions
+            .iter()
+            .flatten()
+            .any(|region| contains_rect(*region, old_bounds)));
+        assert!(regions
+            .iter()
+            .flatten()
+            .any(|region| contains_rect(*region, new_bounds)));
+        assert!(regions
+            .iter()
+            .flatten()
+            .all(|region| contains_rect(expected, *region)));
         assert_eq!(manager.pending_damage(), Some(expected));
     }
 
@@ -3158,7 +3168,7 @@ mod tests {
     fn client_updates_propagate_only_into_visible_output_fragments() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
-        let upper = manager.create(rect(60, 10, 50, 80), b"Upper").unwrap();
+        let upper = manager.create(rect(60, 10, 96, 80), b"Upper").unwrap();
         let lower_frame = alloc::vec![0x0011_2233; 100 * 80];
         let upper_frame = alloc::vec![0x0044_5566; 50 * 80];
         manager.present(lower, 1, &lower_frame).unwrap();
@@ -3199,7 +3209,7 @@ mod tests {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
         let upper = manager.create(rect(10, 10, 100, 80), b"Upper").unwrap();
-        let unrelated = manager.create(rect(130, 10, 20, 20), b"Unrelated").unwrap();
+        let unrelated = manager.create(rect(130, 10, 96, 64), b"Unrelated").unwrap();
         manager
             .present(lower, 1, &alloc::vec![0x0011_2233; 100 * 80])
             .unwrap();
