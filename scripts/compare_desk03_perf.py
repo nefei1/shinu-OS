@@ -286,7 +286,7 @@ def main() -> int:
         "",
         "## Current-only scene candidate and client-copy work",
         "",
-        "Candidate counters are accumulated during damage composition. Windows examined counts retained render-plan elements visited during candidate discovery; damage candidates counts outer bounds intersecting the clipped damage; occluded candidates counts intersecting candidates skipped below the opaque z-order floor; visible fragments tested counts precomputed fragments considered for each intersecting client damage; client copied pixels counts clipped client-buffer pixels submitted to row-copy operations. These are operation/work counters, not elapsed time. Missing fields in older guest reports are shown as zero.",
+        "Candidate counters are accumulated during damage composition. Windows examined counts retained render-plan elements visited during candidate discovery; damage candidates counts outer bounds intersecting the clipped damage; occluded candidates counts intersecting candidates skipped below the opaque z-order floor; visible fragments tested counts precomputed fragments considered for each intersecting client damage; client copied pixels counts clipped client-buffer pixels submitted to row-copy operations. These are operation/work counters, not elapsed time. Client copied bytes are derived from copied pixels using the XRGB8888 four-byte pixel width. Missing fields in older guest reports are shown as zero.",
         "",
         "| Workload | Windows examined/frame | Damage candidates/frame | Occluded candidates/frame | Visible fragments tested/frame | Client copied pixels/frame | Client copied bytes/frame (XRGB8888) |",
         "|---|---:|---:|---:|---:|---:|---:|",
