@@ -18,7 +18,8 @@ class GuestPerfReportParserTests(unittest.TestCase):
             "SHINU_PERF_COMPOSITOR window_us=900 cursor_us=80 "
             "windows_examined=24 damage_candidates=8 occluded_candidates=4 "
             "visible_fragments_tested=12 copied_pixels=4096\n"
-            "SHINU_PERF_PRESENTATION present_us=700 present_bytes=512"
+            "SHINU_PERF_PRESENTATION present_us=700 present_bytes=512\n"
+            "SHINU_PERF_HIST fi0=2 fi1=0 fi2=1 fi15=0"
         )
 
         parsed = parse_perf_report_chunk(chunk)
@@ -31,6 +32,9 @@ class GuestPerfReportParserTests(unittest.TestCase):
         self.assertEqual(parsed["visible_fragments_tested"], "12")
         self.assertEqual(parsed["copied_pixels"], "4096")
         self.assertEqual(parsed["present_bytes"], "512")
+        self.assertEqual(parsed["fi0"], "2")
+        self.assertEqual(parsed["fi2"], "1")
+        self.assertEqual(parsed["fi15"], "0")
 
     def test_sums_compositor_counters_across_report_intervals(self) -> None:
         samples = [
