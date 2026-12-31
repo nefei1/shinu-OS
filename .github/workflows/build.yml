@@ -324,6 +324,9 @@ jobs:
       - name: Test DESK-03 performance comparison reporting
         run: python3 -m unittest discover -s scripts -p 'test_compare_desk03_perf.py' -v
 
+      - name: Test guest performance report parsing
+        run: python3 -m unittest discover -s scripts -p 'test_qemu_userland_perf_parser.py' -v
+
   userland-build:
     name: Build and validate freestanding userland
     needs: [changes, ci-image]
