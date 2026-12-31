@@ -100,6 +100,80 @@ def make_report(
 
 
 class Desk03ComparisonTests(unittest.TestCase):
+    def test_empty_current_visual_checks_cannot_pass_acceptance(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current["visual_checks"] = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with self.assertRaisesRegex(SystemExit, "missing or failed framebuffer"):
+                    main()
+            finally:
+                sys.argv = original_argv
+
+    def test_missing_required_workload_cannot_be_omitted_from_comparison(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current["workloads"] = current["workloads"][:-1]
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with self.assertRaisesRegex(SystemExit, "each of the 9 required workloads"):
+                    main()
+            finally:
+                sys.argv = original_argv
+
     def test_report_includes_frame_counts_and_total_damage(self) -> None:
         baseline = make_report(
             "baseline",
