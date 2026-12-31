@@ -2743,7 +2743,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(incremental.pixel(220, 180), Some(BACKGROUND));
+        assert_eq!(incremental.pixel(100, 100), Some(BACKGROUND));
+        assert_eq!(incremental.pixel(220, 180), Some(0x0011_2233));
     }
 
     #[test]
