@@ -2140,7 +2140,7 @@ mod tests {
         let mut manager = WindowManager::new();
         let mut original = [WindowRect::default(); 17];
         for (index, region) in original.iter_mut().enumerate() {
-            *region = rect(index * 20, 0, 5, 5);
+            *region = rect(index as i32 * 20, 0, 5, 5);
             manager.invalidate(*region);
         }
 
