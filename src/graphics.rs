@@ -412,9 +412,11 @@ pub(crate) struct Graphics {
 impl Graphics {
     pub(crate) fn new(info: FramebufferInfo) -> Result<Self, VideoError> {
         let surface = Surface::new(info.width, info.height)?;
+        let non_temporal = scanout_uses_write_combining(info.address, info.scanout_bytes());
         let scanout = Scanout {
             address: info.address.cast::<u32>(),
             stride: info.stride,
+            non_temporal,
         };
         let format = info.pixel_format();
 
@@ -611,21 +613,73 @@ impl Graphics {
     /// provide VSync or tear-free guarantees.
     pub(crate) fn present(&mut self) {
         if self.surface.damage.bounds.is_some() {
+            let mut used_non_temporal = false;
             for &damage in self.surface.damage.regions() {
-                self.scanout.present(&self.surface, damage);
+                used_non_temporal |= self.scanout.present(&self.surface, damage);
+            }
+            if used_non_temporal {
+                // MOVNTI stores are weakly ordered; drain WC buffers before
+                // the synchronous present syscall returns to user space.
+                finish_scanout_writes();
             }
             self.surface.damage.clear();
         }
     }
 }
 
+#[cfg(all(not(test), target_arch = "x86_64"))]
+fn scanout_uses_write_combining(address: *mut u8, byte_len: usize) -> bool {
+    let features = crate::cpu::identify().features;
+    if !features.sse2 || byte_len == 0 {
+        return false;
+    }
+
+    let Some(pat) = crate::cpu::read_pat(features) else {
+        return false;
+    };
+    let start = address as u64;
+    let Some(end) = start.checked_add(byte_len as u64 - 1) else {
+        return false;
+    };
+    let mut page = start & !0xFFF;
+    let last_page = end & !0xFFF;
+
+    // Limine supplies a contiguous framebuffer aperture. Verify every page,
+    // not only the endpoints, before using non-temporal writes on the range.
+    loop {
+        let Some(index) = crate::paging::current_mapping_pat_index(page) else {
+            return false;
+        };
+        let memory_type = ((pat >> (u32::from(index) * 8)) & 0xFF) as u8 & 0x7;
+        if memory_type != 1 {
+            return false;
+        }
+        if page == last_page {
+            break;
+        }
+        let Some(next_page) = page.checked_add(4096) else {
+            return false;
+        };
+        page = next_page;
+    }
+
+    true
+}
+
+#[cfg(any(test, not(target_arch = "x86_64")))]
+fn scanout_uses_write_combining(_address: *mut u8, _byte_len: usize) -> bool {
+    // Host tests must not inspect privileged page tables or read IA32_PAT.
+    false
+}
+
 struct Scanout {
     address: *mut u32,
     stride: usize,
+    non_temporal: bool,
 }
 
 impl Scanout {
-    fn present(&mut self, surface: &Surface, damage: Rect) {
+    fn present(&mut self, surface: &Surface, damage: Rect) -> bool {
         let row_width = damage.right - damage.left;
         if damage.left == 0 && damage.right == surface.width && self.stride == surface.width {
             // With matching packed strides the entire full-width rectangle is
@@ -636,39 +690,112 @@ impl Scanout {
             // FramebufferInfo validated the mapped writable range and stride;
             // source belongs to the distinct kernel-owned surface allocation,
             // so the source and destination ranges cannot overlap.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
+            return unsafe {
+                copy_scanout_pixels(
+                    self.address.add(damage.top * self.stride),
                     surface.pixels.as_ptr().add(source_start),
-                    self.address.add(damage.top * self.stride).cast::<u32>(),
                     pixel_count,
-                );
-            }
-            return;
+                    self.non_temporal,
+                )
+            };
         }
 
+        let mut used_non_temporal = false;
         for row in damage.top..damage.bottom {
             let source_start = row * surface.width + damage.left;
             let destination_start = row * self.stride + damage.left;
             let source = &surface.pixels[source_start..source_start + row_width];
 
-            // GOP framebuffer memory is a pixel-storage aperture, not a
-            // side-effecting device-register window. Copy each contiguous row
-            // as ordinary memory so LLVM can select an optimized bulk-copy
-            // sequence instead of emitting one volatile store per pixel.
             // SAFETY: damage is clipped to the framebuffer dimensions;
             // FramebufferInfo validated the mapped writable range and stride;
             // source belongs to the distinct kernel-owned surface allocation,
             // so the source and destination ranges cannot overlap.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
+            used_non_temporal |= unsafe {
+                copy_scanout_pixels(
+                    self.address.add(destination_start),
                     source.as_ptr(),
-                    self.address.add(destination_start).cast::<u32>(),
                     row_width,
-                );
-            }
+                    self.non_temporal,
+                )
+            };
         }
+        used_non_temporal
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn copy_scanout_pixels(
+    destination: *mut u32,
+    source: *const u32,
+    count: usize,
+    non_temporal: bool,
+) -> bool {
+    if !non_temporal || count < 64 {
+        // SAFETY: callers provide distinct, valid ranges of count pixels.
+        unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
+        return false;
+    }
+
+    // MOVNTI writes a 64-bit GPR value and does not touch XMM/FPU state. Align
+    // the destination to eight bytes with at most one ordinary pixel store.
+    let prefix = ((8 - (destination as usize & 7)) & 7) / 4;
+    if prefix != 0 {
+        // SAFETY: the prefix is within the caller-validated range.
+        unsafe { core::ptr::copy_nonoverlapping(source, destination, prefix) };
+    }
+
+    let mut index = prefix;
+    while index + 2 <= count {
+        // SAFETY: two source pixels remain; read_unaligned handles the source
+        // alignment while the destination is eight-byte aligned by prefix.
+        let pair = unsafe { source.add(index).cast::<u64>().read_unaligned() };
+        unsafe {
+            core::arch::asm!(
+                "movnti qword ptr [{destination}], {pair}",
+                destination = in(reg) destination.add(index),
+                pair = in(reg) pair,
+                options(nostack, preserves_flags),
+            );
+        }
+        index += 2;
+    }
+
+    if index < count {
+        // SAFETY: the tail contains one pixel and remains inside the range.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                source.add(index),
+                destination.add(index),
+                count - index,
+            )
+        };
+    }
+
+    true
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn copy_scanout_pixels(
+    destination: *mut u32,
+    source: *const u32,
+    count: usize,
+    _non_temporal: bool,
+) -> bool {
+    // SAFETY: callers provide distinct, valid ranges of count pixels.
+    unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn finish_scanout_writes() {
+    // SAFETY: SFENCE orders the preceding MOVNTI stores without using XMM state.
+    unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[inline]
+fn finish_scanout_writes() {}
 
 #[cfg(test)]
 mod tests {
@@ -702,6 +829,50 @@ mod tests {
 
     fn rgb_info(scanout: &mut [u32], width: u64, height: u64, pitch: u64) -> FramebufferInfo {
         info(scanout, width, height, pitch, [(8, 16), (8, 8), (8, 0)])
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn non_temporal_copy_handles_alignment_prefix_and_tail_without_xmm_state() {
+        #[repr(align(8))]
+        struct AlignedPixels([u32; 70]);
+
+        let source: [u32; 68] = core::array::from_fn(|index| {
+            (index as u32).wrapping_mul(0x0101_0101).wrapping_add(0x1020_3040)
+        });
+        let mut destination = AlignedPixels([SENTINEL; 70]);
+
+        // The one-pixel offset makes the destination four-byte but not
+        // eight-byte aligned; the 64-pixel span exercises both prefix and tail.
+        let used = unsafe {
+            copy_scanout_pixels(
+                destination.0.as_mut_ptr().add(1),
+                source.as_ptr().add(2),
+                64,
+                true,
+            )
+        };
+        finish_scanout_writes();
+
+        assert!(used);
+        assert_eq!(&destination.0[1..65], &source[2..66]);
+        assert_eq!(destination.0[0], SENTINEL);
+        assert_eq!(destination.0[65], SENTINEL);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn short_scanout_spans_keep_the_bulk_copy_path() {
+        let source: [u32; 64] = core::array::from_fn(|index| index as u32 + 1);
+        let mut destination = [SENTINEL; 64];
+
+        let used = unsafe {
+            copy_scanout_pixels(destination.as_mut_ptr(), source.as_ptr(), 63, true)
+        };
+
+        assert!(!used);
+        assert_eq!(&destination[..63], &source[..63]);
+        assert_eq!(destination[63], SENTINEL);
     }
 
     #[test]
