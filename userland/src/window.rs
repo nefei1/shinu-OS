@@ -2490,6 +2490,7 @@ mod tests {
         let upper_frame = alloc::vec![0x0044_5566; 120 * 90];
         manager.present(lower, 1, &lower_frame).unwrap();
         manager.present(_upper, 1, &upper_frame).unwrap();
+        manager.prepare_render_plan();
         manager.clear_damage();
 
         let updated_frame = alloc::vec![0x0077_8899; 120 * 90];
@@ -2514,6 +2515,7 @@ mod tests {
         let upper_frame = alloc::vec![0x0044_5566; 50 * 80];
         manager.present(lower, 1, &lower_frame).unwrap();
         manager.present(upper, 1, &upper_frame).unwrap();
+        manager.prepare_render_plan();
         manager.clear_damage();
 
         let updated_frame = alloc::vec![0x0077_8899; 100 * 80];
