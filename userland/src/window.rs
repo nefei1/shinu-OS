@@ -3089,18 +3089,22 @@ mod tests {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
         let upper = manager.create(rect(10, 10, 100, 80), b"Upper").unwrap();
+        let unrelated = manager.create(rect(130, 10, 20, 20), b"Unrelated").unwrap();
         manager
             .present(lower, 1, &alloc::vec![0x0011_2233; 100 * 80])
             .unwrap();
         manager
             .present(upper, 1, &alloc::vec![0x0044_5566; 100 * 80])
             .unwrap();
+        manager
+            .present(unrelated, 1, &alloc::vec![0x0077_8899; 20 * 20])
+            .unwrap();
 
         let mut output = Canvas::new(160, 120, 160 * 120 * 4).unwrap();
         manager.composite_region_damage(&mut output, 0, 0, rect(10, 10, 100, 80));
 
         let stats = manager.take_composition_stats();
-        assert_eq!(stats.windows_examined, 2);
+        assert_eq!(stats.windows_examined, 3);
         assert_eq!(stats.damage_candidates, 2);
         assert_eq!(stats.occluded_candidates, 1);
         assert!(stats.visible_fragments_tested > 0);
