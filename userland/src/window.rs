@@ -806,10 +806,10 @@ impl WindowManager {
     }
 
     /// Selects between the exact region list and a full output-tile repaint.
-    /// Dense damage is promoted only when at least four regions cover 75% of
-    /// the tile. The fixed y-sweep computes true union coverage, so overlaps
-    /// cannot spuriously trigger promotion. This is a conservative policy
-    /// knob to calibrate with the Brief's identical end-to-end workloads.
+    /// Dense damage is promoted only when at least four distinct normalized
+    /// regions cover 75% of the tile. Duplicate or exactly mergeable inputs
+    /// cannot spuriously trigger promotion. The fixed y-sweep computes true
+    /// union coverage; the policy remains subject to end-to-end calibration.
     pub fn plan_output_damage(
         &self,
         damages: &[Option<WindowRect>; 16],
