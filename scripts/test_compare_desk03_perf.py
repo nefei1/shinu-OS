@@ -46,6 +46,7 @@ def make_report(
             "present_errors": 0,
             "damage_pixels": damage_pixels,
             "damage_input_pixels_known": damage_pixels // 2,
+            "damage_plan_tiles": 6,
             "damage_plan_full_tile": 2,
             "damage_plan_regions": 4,
             "damage_plan_us": 30,
@@ -220,7 +221,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("Planner full-tile promotions", report)
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 1.00 | 0 | 2 | 4 | 5.00 | 135401 | 270802 | 1.00 |",
+                "| 06-close-and-underlay-restoration | 1.00 | 0 | 6 | 2 | 4 | 5.00 | 135401 | 270802 | 1.00 |",
                 report,
             )
             self.assertIn(
