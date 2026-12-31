@@ -877,10 +877,10 @@ fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
 #[test]
 fn adaptive_damage_promotes_dense_regions_but_preserves_sparse_damage() {
     let dense = [
-        rect(0, 0, 50, HEIGHT),
-        rect(50, 0, 25, HEIGHT),
-        rect(75, 0, 25, HEIGHT / 2),
-        rect(75, HEIGHT / 2, 25, HEIGHT / 4),
+        rect(0, 0, WIDTH / 2, HEIGHT),
+        rect(WIDTH / 2, 0, WIDTH / 4, HEIGHT),
+        rect(WIDTH * 3 / 4, 0, WIDTH / 4, HEIGHT / 2),
+        rect(WIDTH * 3 / 4, HEIGHT / 2, WIDTH / 4, HEIGHT / 4),
     ];
     let dense_output = adaptive_output(&dense);
     assert_eq!(dense_output, vec![Rect::FULL]);
