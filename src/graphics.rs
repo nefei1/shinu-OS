@@ -1173,13 +1173,25 @@ mod tests {
         let mut invalidated = [(0usize, 0usize); MAX_DAMAGE_REGIONS + 1];
 
         for (index, point) in invalidated.iter_mut().enumerate() {
-            let offset = index * 7;
+            let offset = if index == 0 {
+                0
+            } else if index == 1 {
+                3
+            } else {
+                12 + (index - 2) * 7
+            };
             *point = (offset, offset);
             graphics.fill_rect(offset, offset, 1, 1, (255, 0, 0));
         }
 
         let regions = graphics.surface.damage.regions();
         assert_eq!(regions.len(), MAX_DAMAGE_REGIONS);
+        assert!(
+            regions.iter().any(|region| {
+                region.left == 0 && region.top == 0 && region.right == 4 && region.bottom == 4
+            }),
+            "the closest pair should be merged before more distant damage"
+        );
         for (x, y) in invalidated {
             assert!(
                 regions.iter().any(|region| {
