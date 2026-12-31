@@ -986,6 +986,9 @@ def run_desktop_perf_suite(
             return sum_perf_counter(parsed, key, legacy_key, multiplier)
 
         aggregate = {
+            "compositor_work_counters_available": int(
+                any("windows_examined" in item for item in parsed)
+            ),
             "frames": total("frames"),
             "render_calls": total("render_calls"),
             "no_damage": total("no_damage"),
