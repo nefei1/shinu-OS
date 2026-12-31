@@ -1794,13 +1794,20 @@ fn run() -> i64 {
                                 shinu_userland::window_abi::MIN_WINDOW_HEIGHT,
                                 max_height.max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT),
                             );
-                            resize_target = Some((id, width, height));
+                            if resize_target.replace((id, width, height)).is_some() {
+                                PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
+                            }
                         } else if let Some((id, offset_x, offset_y)) = drag {
-                            pending_drag = Some((
-                                id,
-                                event.pointer_x.saturating_add(offset_x),
-                                event.pointer_y.saturating_add(offset_y),
-                            ));
+                            if pending_drag
+                                .replace((
+                                    id,
+                                    event.pointer_x.saturating_add(offset_x),
+                                    event.pointer_y.saturating_add(offset_y),
+                                ))
+                                .is_some()
+                            {
+                                PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
+                            }
                         } else if let Some(id) = pointer_capture {
                             queue_pointer_motion(
                                 &mut pending_pointer_motion,
