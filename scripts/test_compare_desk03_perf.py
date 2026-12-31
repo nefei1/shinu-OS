@@ -39,6 +39,7 @@ def make_report(
         input_events = close_input if is_close else 60
         damage_pixels = close_damage_pixels if is_close else 100_000
         aggregate = {
+            "compositor_work_counters_available": 1,
             "frames": frames,
             "render_calls": frames,
             "no_damage": 0,
@@ -242,7 +243,7 @@ class Desk03ComparisonTests(unittest.TestCase):
 
             report = output_path.read_text(encoding="utf-8")
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 0 |",
+                "| 06-close-and-underlay-restoration | unavailable | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 0 |",
                 report,
             )
 
@@ -288,7 +289,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("| 06-close-and-underlay-restoration | 120.00 | 8.00 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 6.00 | 2.00 | 1.00 | 3.00 | 4000 | 16000 |",
+                "| 06-close-and-underlay-restoration | measured | 6.00 | 2.00 | 1.00 | 3.00 | 4000 | 16000 |",
                 report,
             )
             self.assertIn("Skipped empty tiles", report)
