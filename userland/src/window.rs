@@ -621,7 +621,7 @@ impl WindowManager {
         &self,
         damages: &[Option<WindowRect>; 16],
         tile: WindowRect,
-    ) -> ([Option<WindowRect>; 16], bool) {
+    ) -> ([Option<WindowRect>; 16], bool, usize) {
         let (covered_area, region_count) = damage_union_area_within(damages, tile);
         let tile_area = u128::from(tile.width).saturating_mul(u128::from(tile.height));
         let dense = region_count >= DENSE_DAMAGE_MIN_REGIONS
@@ -631,9 +631,9 @@ impl WindowManager {
         if dense {
             let mut planned = [None; 16];
             planned[0] = Some(tile);
-            (planned, true)
+            (planned, true, region_count)
         } else {
-            (*damages, false)
+            (*damages, false, region_count)
         }
     }
 
@@ -2654,7 +2654,7 @@ mod tests {
             Some(rect(75, 50, 25, 25)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (planned, promoted) = manager.plan_output_damage(&damages, tile);
+        let (planned, promoted, _) = manager.plan_output_damage(&damages, tile);
         assert!(promoted);
         assert_eq!(planned.iter().flatten().count(), 1);
         assert_eq!(planned[0], Some(tile));
@@ -2671,7 +2671,7 @@ mod tests {
             Some(rect(65, 0, 10, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (_, promoted_at_threshold) =
+        let (_, promoted_at_threshold, _) =
             manager.plan_output_damage(&at_threshold, tile);
         assert!(promoted_at_threshold);
 
@@ -2682,7 +2682,7 @@ mod tests {
             Some(rect(65, 0, 9, 100)),
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
-        let (_, promoted_below_threshold) =
+        let (_, promoted_below_threshold, _) =
             manager.plan_output_damage(&below_threshold, tile);
         assert!(!promoted_below_threshold);
     }
