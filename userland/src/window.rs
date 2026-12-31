@@ -1635,7 +1635,7 @@ impl WindowManager {
                 // Keep the z-order comparison below for equal-z compatibility.
                 occlusion_floor = Some(element.z_order);
             }
-            candidates[candidate_count] = Some((order_index, window_damage));
+            candidates[candidate_count] = Some((order_index, outer_rect, window_damage));
             candidate_count += 1;
         }
 
@@ -1646,7 +1646,9 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        for (order_index, window_damage) in candidates[..candidate_count].iter().flatten().copied() {
+        for (order_index, outer_rect, window_damage) in
+            candidates[..candidate_count].iter().flatten().copied()
+        {
             let element = &ordered[order_index];
             let slot = &self.slots[element.slot_index];
             if occlusion_floor.is_some_and(|floor| element.z_order < floor) {
@@ -2231,6 +2233,41 @@ mod tests {
         assert_eq!(output.pixel(34, 58), Some(0x0000_AA00));
         assert_eq!(output.pixel(20, 58), Some(0x00AA_0000));
         assert_eq!(output.pixel(190, 150), Some(BACKGROUND));
+    }
+
+    #[test]
+    fn compositor_candidate_cache_preserves_occlusion_and_skips_unrelated_windows() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 120, 90), b"Lower").unwrap();
+        let middle = manager.create(rect(40, 40, 120, 90), b"Middle").unwrap();
+        let upper = manager.create(rect(70, 70, 100, 80), b"Upper").unwrap();
+        manager.create(rect(300, 300, 40, 40), b"Outside").unwrap();
+
+        let lower_frame = alloc::vec![0x0011_2233; 120 * 90];
+        let middle_frame = alloc::vec![0x0022_3344; 120 * 90];
+        let upper_frame = alloc::vec![0x0033_4455; 100 * 80];
+        manager.present(lower, 1, &lower_frame).unwrap();
+        manager.present(middle, 1, &middle_frame).unwrap();
+        manager.present(upper, 1, &upper_frame).unwrap();
+
+        let mut output = Canvas::new(240, 220, 240 * 220 * 4).unwrap();
+        manager.composite(&mut output);
+        manager.clear_damage();
+        output.clear_damage();
+
+        let mut updated_upper = upper_frame;
+        updated_upper[10 * 100 + 10] = 0x0066_7788;
+        manager
+            .present_damage(upper, 2, &updated_upper, (10, 10, 1, 1))
+            .unwrap();
+        let damage = manager.pending_damage_regions()[0].unwrap();
+        manager.composite_region_damage(&mut output, 0, 0, damage);
+
+        // The topmost covering window supplies the damaged pixel. Lower
+        // intersecting windows remain visible only outside its opaque bounds.
+        assert_eq!(output.pixel(80, 102), Some(0x0066_7788));
+        assert_eq!(output.pixel(60, 102), Some(0x0022_3344));
+        assert_eq!(output.pixel(20, 102), Some(0x0011_2233));
     }
 
     #[test]
