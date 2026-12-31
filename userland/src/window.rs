@@ -51,6 +51,18 @@ pub struct CompositionStats {
     pub copied_pixels: u64,
 }
 
+impl CompositionStats {
+    const fn zeroed() -> Self {
+        Self {
+            windows_examined: 0,
+            damage_candidates: 0,
+            occluded_candidates: 0,
+            visible_fragments_tested: 0,
+            copied_pixels: 0,
+        }
+    }
+}
+
 /// Damage expressed in client-buffer coordinates. Its origin is relative
 /// to the client surface, never to the desktop or an output tile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,9 +168,7 @@ fn damage_union_area_within(
         }
 
         let mut interval_count = 0usize;
-        for &(left, rect_top, right, rect_bottom) in
-            &rectangles[..rectangle_count]
-        {
+        for &(left, rect_top, right, rect_bottom) in &rectangles[..rectangle_count] {
             if rect_top < bottom && top < rect_bottom {
                 intervals[interval_count] = (left, right);
                 interval_count += 1;
@@ -176,17 +186,14 @@ fn damage_union_area_within(
             if left <= span_right {
                 span_right = span_right.max(right);
             } else {
-                covered_width = covered_width
-                    .saturating_add((span_right - span_left) as u128);
+                covered_width = covered_width.saturating_add((span_right - span_left) as u128);
                 span_left = left;
                 span_right = right;
             }
         }
-        covered_width =
-            covered_width.saturating_add((span_right - span_left) as u128);
-        covered_area = covered_area.saturating_add(
-            covered_width.saturating_mul((bottom - top) as u128),
-        );
+        covered_width = covered_width.saturating_add((span_right - span_left) as u128);
+        covered_area =
+            covered_area.saturating_add(covered_width.saturating_mul((bottom - top) as u128));
     }
 
     (covered_area, rectangle_count)
@@ -516,7 +523,7 @@ impl WindowManager {
             damage_overflowed: false,
             render_plan: RefCell::new(RenderPlan::empty()),
             render_plan_dirty: Cell::new(true),
-            composition_stats: Cell::new(CompositionStats::default()),
+            composition_stats: Cell::new(CompositionStats::zeroed()),
         }
     }
 
@@ -605,11 +612,18 @@ impl WindowManager {
 
     fn record_composition_stats(&self, delta: CompositionStats) {
         let mut stats = self.composition_stats.get();
-        stats.windows_examined = stats.windows_examined.saturating_add(delta.windows_examined);
-        stats.damage_candidates = stats.damage_candidates.saturating_add(delta.damage_candidates);
-        stats.occluded_candidates =
-            stats.occluded_candidates.saturating_add(delta.occluded_candidates);
-        stats.visible_fragments_tested = stats.visible_fragments_tested.saturating_add(delta.visible_fragments_tested);
+        stats.windows_examined = stats
+            .windows_examined
+            .saturating_add(delta.windows_examined);
+        stats.damage_candidates = stats
+            .damage_candidates
+            .saturating_add(delta.damage_candidates);
+        stats.occluded_candidates = stats
+            .occluded_candidates
+            .saturating_add(delta.occluded_candidates);
+        stats.visible_fragments_tested = stats
+            .visible_fragments_tested
+            .saturating_add(delta.visible_fragments_tested);
         stats.copied_pixels = stats.copied_pixels.saturating_add(delta.copied_pixels);
         self.composition_stats.set(stats);
     }
@@ -1730,9 +1744,11 @@ impl WindowManager {
                             copy_damage.width as usize,
                             copy_damage.height as usize,
                         );
-                        composition_stats.copied_pixels = composition_stats.copied_pixels
-                            .saturating_add(u64::from(copy_damage.width)
-                                .saturating_mul(u64::from(copy_damage.height)));
+                        composition_stats.copied_pixels =
+                            composition_stats.copied_pixels.saturating_add(
+                                u64::from(copy_damage.width)
+                                    .saturating_mul(u64::from(copy_damage.height)),
+                            );
                     }
                 }
             }
@@ -2743,21 +2759,36 @@ mod tests {
         assert_eq!(
             surface_damage_to_desktop(
                 client,
-                SurfaceDamage { x: 0, y: 0, width: 0, height: 1 },
+                SurfaceDamage {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 1
+                },
             ),
             None
         );
         assert_eq!(
             surface_damage_to_desktop(
                 client,
-                SurfaceDamage { x: 199, y: 0, width: 2, height: 1 },
+                SurfaceDamage {
+                    x: 199,
+                    y: 0,
+                    width: 2,
+                    height: 1
+                },
             ),
             None
         );
         assert_eq!(
             surface_damage_to_desktop(
                 client,
-                SurfaceDamage { x: u32::MAX, y: 0, width: 1, height: 1 },
+                SurfaceDamage {
+                    x: u32::MAX,
+                    y: 0,
+                    width: 1,
+                    height: 1
+                },
             ),
             None
         );
@@ -2774,7 +2805,12 @@ mod tests {
         assert_eq!(
             surface_damage_to_desktop(
                 client,
-                SurfaceDamage { x: 3, y: 0, width: 1, height: 1 },
+                SurfaceDamage {
+                    x: 3,
+                    y: 0,
+                    width: 1,
+                    height: 1
+                },
             ),
             None
         );
@@ -2828,7 +2864,20 @@ mod tests {
         let damages = [
             Some(rect(0, 0, 20, 20)),
             Some(rect(40, 40, 10, 10)),
-            None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         assert!(manager.output_damage_intersects_tile(&damages, rect(10, 10, 20, 20)));
         assert!(!manager.output_damage_intersects_tile(&damages, rect(100, 100, 20, 20)));
@@ -2844,7 +2893,18 @@ mod tests {
             Some(rect(25, 0, 24, 100)),
             Some(rect(50, 0, 24, 100)),
             Some(rect(75, 0, 24, 100)),
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         let plan = manager.plan_output_damage(&damages, tile);
         assert!(plan.promoted_to_full_tile);
@@ -2862,7 +2922,18 @@ mod tests {
             Some(rect(25, 0, 20, 100)),
             Some(rect(50, 0, 20, 100)),
             Some(rect(75, 0, 15, 100)),
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         let at_threshold_plan = manager.plan_output_damage(&at_threshold, tile);
         assert!(at_threshold_plan.promoted_to_full_tile);
@@ -2873,7 +2944,18 @@ mod tests {
             Some(rect(25, 0, 20, 100)),
             Some(rect(50, 0, 20, 100)),
             Some(rect(75, 0, 14, 100)),
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         let below_threshold_plan = manager.plan_output_damage(&below_threshold, tile);
         assert!(!below_threshold_plan.promoted_to_full_tile);
@@ -2889,7 +2971,18 @@ mod tests {
             Some(rect(30, 30, 10, 10)),
             Some(rect(60, 60, 10, 10)),
             Some(rect(90, 90, 10, 10)),
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         let plan = manager.plan_output_damage(&damages, tile);
         assert!(!plan.promoted_to_full_tile);
@@ -2905,10 +2998,24 @@ mod tests {
             Some(rect(0, 0, 60, 60)),
             Some(rect(0, 0, 60, 60)),
             Some(rect(0, 0, 60, 60)),
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         let plan = manager.plan_output_damage(&damages, tile);
-        assert!(!plan.promoted_to_full_tile, "duplicate rectangles cover only 36% of the tile");
+        assert!(
+            !plan.promoted_to_full_tile,
+            "duplicate rectangles cover only 36% of the tile"
+        );
         assert_eq!(plan.regions, damages);
         assert_eq!(plan.input_pixels, 3_600);
     }
@@ -2922,7 +3029,18 @@ mod tests {
             Some(rect(75, 50, 20, 100)),
             Some(rect(100, 50, 20, 100)),
             Some(rect(125, 50, 15, 100)),
-            None, None, None, None, None, None, None, None, None, None, None, None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         ];
         let plan = manager.plan_output_damage(&damages, tile);
         assert!(plan.promoted_to_full_tile);
@@ -3018,12 +3136,8 @@ mod tests {
     #[test]
     fn client_updates_to_fully_occluded_windows_do_not_create_output_damage() {
         let mut manager = WindowManager::new();
-        let lower = manager
-            .create(rect(20, 20, 120, 90), b"Lower")
-            .unwrap();
-        let upper = manager
-            .create(rect(20, 20, 120, 90), b"Upper")
-            .unwrap();
+        let lower = manager.create(rect(20, 20, 120, 90), b"Lower").unwrap();
+        let upper = manager.create(rect(20, 20, 120, 90), b"Upper").unwrap();
         let lower_frame = alloc::vec![0x0011_2233; 120 * 90];
         let upper_frame = alloc::vec![0x0044_5566; 120 * 90];
         manager.present(lower, 1, &lower_frame).unwrap();
@@ -3043,12 +3157,8 @@ mod tests {
     #[test]
     fn client_updates_propagate_only_into_visible_output_fragments() {
         let mut manager = WindowManager::new();
-        let lower = manager
-            .create(rect(10, 10, 100, 80), b"Lower")
-            .unwrap();
-        let upper = manager
-            .create(rect(60, 10, 50, 80), b"Upper")
-            .unwrap();
+        let lower = manager.create(rect(10, 10, 100, 80), b"Lower").unwrap();
+        let upper = manager.create(rect(60, 10, 50, 80), b"Upper").unwrap();
         let lower_frame = alloc::vec![0x0011_2233; 100 * 80];
         let upper_frame = alloc::vec![0x0044_5566; 50 * 80];
         manager.present(lower, 1, &lower_frame).unwrap();
@@ -3146,5 +3256,4 @@ mod tests {
             }
         );
     }
-
 }
