@@ -157,20 +157,6 @@ fn uncovered_close_fragments(
     Some(count)
 }
 
-fn shares_full_edge(left: WindowRect, right: WindowRect) -> bool {
-    let left_right = left.x as i64 + left.width as i64;
-    let right_right = right.x as i64 + right.width as i64;
-    let left_bottom = left.y as i64 + left.height as i64;
-    let right_bottom = right.y as i64 + right.height as i64;
-
-    (left.y == right.y
-        && left.height == right.height
-        && (left_right == right.x as i64 || right_right == left.x as i64))
-        || (left.x == right.x
-            && left.width == right.width
-            && (left_bottom == right.y as i64 || right_bottom == left.y as i64))
-}
-
 fn decoration_damage(outer: WindowRect, damage: WindowRect) -> (bool, bool) {
     let titlebar = WindowRect {
         x: outer.x,
@@ -522,12 +508,11 @@ impl WindowManager {
                 let Some(existing) = *region else {
                     continue;
                 };
-                if intersect_rect(existing, merged).is_some() || shares_full_edge(existing, merged)
-                {
-                    // If the exact union cannot be represented by WindowRect,
-                    // retain both regions. Dropping either one would leave stale
-                    // pixels; the bounded-list fallback below is conservative.
-                    if let Some(union) = union_rect(existing, merged) {
+                if let Some((extra_area, union)) = damage_merge_cost(existing, merged) {
+                    if extra_area == 0 {
+                        // Merge only when the bounding rectangle adds no pixels
+                        // beyond the exact union. L-shaped overlap remains as
+                        // separate damage to avoid repainting its empty corner.
                         merged = union;
                         *region = None;
                         changed = true;
@@ -600,10 +585,10 @@ impl WindowManager {
                         let Some(current) = coalesced[merged_index] else {
                             break;
                         };
-                        if intersect_rect(existing, current).is_some()
-                            || shares_full_edge(existing, current)
+                        if let Some((extra_area, combined)) =
+                            damage_merge_cost(existing, current)
                         {
-                            if let Some(combined) = union_rect(existing, current) {
+                            if extra_area == 0 {
                                 coalesced[merged_index] = Some(combined);
                                 output_count -= 1;
                                 coalesced[index] = coalesced[output_count];
@@ -2365,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_union_recoalesces_a_newly_overlapping_region() {
+    fn overflow_union_preserves_a_neighbor_when_merging_it_adds_overdraw() {
         let mut manager = WindowManager::new();
         let original = [
             rect(20, 0, 3, 1),
@@ -2393,8 +2378,8 @@ mod tests {
         let regions = manager.pending_damage_regions();
         assert_eq!(
             regions.iter().flatten().count(),
-            15,
-            "overflow union should absorb the third region it now overlaps"
+            16,
+            "positive-overdraw overlap should remain separate instead of expanding the repaint"
         );
         for dirty in original {
             for y in dirty.y..dirty.y + dirty.height as i32 {
