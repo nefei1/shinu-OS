@@ -184,8 +184,10 @@ fn damage_union_area_within(
         }
         for left in 0..rectangle_count {
             for right in left + 1..rectangle_count {
-                covered_area =
-                    covered_area.saturating_sub(intersection_area(rectangles[left], rectangles[right]));
+                covered_area = covered_area.saturating_sub(intersection_area(
+                    rectangles[left],
+                    rectangles[right],
+                ));
             }
         }
         if rectangle_count == 3 {
