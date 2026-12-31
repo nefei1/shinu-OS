@@ -624,6 +624,7 @@ impl WindowManager {
                 continue;
             };
             let mut fragments = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
+            let mut scratch = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
             fragments[0] = bounds;
             let mut fragment_count = 1usize;
             let mut overflowed = false;
@@ -632,10 +633,14 @@ impl WindowManager {
                 let Some(occluder) = above.outer_rect else {
                     continue;
                 };
-                let mut next = [RenderElement::EMPTY_RECT; MAX_VISIBLE_DAMAGE_FRAGMENTS];
-                let mut next_count = 0usize;
+                let mut scratch_count = 0usize;
                 for fragment in fragments[..fragment_count].iter().copied() {
-                    if !subtract_occluded_rect(fragment, occluder, &mut next, &mut next_count) {
+                    if !subtract_occluded_rect(
+                        fragment,
+                        occluder,
+                        &mut scratch,
+                        &mut scratch_count,
+                    ) {
                         overflowed = true;
                         break;
                     }
@@ -643,8 +648,8 @@ impl WindowManager {
                 if overflowed {
                     break;
                 }
-                fragments = next;
-                fragment_count = next_count;
+                core::mem::swap(&mut fragments, &mut scratch);
+                fragment_count = scratch_count;
                 if fragment_count == 0 {
                     break;
                 }
