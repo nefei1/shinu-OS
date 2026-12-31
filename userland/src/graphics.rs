@@ -21,6 +21,7 @@ pub struct Canvas {
     damage_count: usize,
     clip: Option<(usize, usize, usize, usize)>,
     render_stats_enabled: bool,
+    text_render_stats_enabled: bool,
     render_stats: CanvasRenderStats,
 }
 
@@ -46,6 +47,7 @@ impl Canvas {
             damage_count: 0,
             clip: None,
             render_stats_enabled: false,
+            text_render_stats_enabled: false,
             render_stats: CanvasRenderStats::default(),
         })
     }
@@ -76,11 +78,29 @@ impl Canvas {
     pub fn reset_render_stats(&mut self) {
         self.render_stats = CanvasRenderStats::default();
         self.render_stats_enabled = true;
+        self.text_render_stats_enabled = true;
+    }
+
+    /// Enables only text-raster counters, avoiding fill/copy accounting overhead.
+    pub fn reset_text_render_stats(&mut self) {
+        self.render_stats.text_glyphs = 0;
+        self.render_stats.text_pixels = 0;
+        self.text_render_stats_enabled = true;
+    }
+
+    /// Returns and disables text-raster counters without touching other counters.
+    pub fn take_text_render_stats(&mut self) -> (u64, u64) {
+        self.text_render_stats_enabled = false;
+        (
+            core::mem::replace(&mut self.render_stats.text_glyphs, 0),
+            core::mem::replace(&mut self.render_stats.text_pixels, 0),
+        )
     }
 
     /// Returns and disables the counters collected since reset_render_stats.
     pub fn take_render_stats(&mut self) -> CanvasRenderStats {
         self.render_stats_enabled = false;
+        self.text_render_stats_enabled = false;
         core::mem::replace(&mut self.render_stats, CanvasRenderStats::default())
     }
 
@@ -636,7 +656,7 @@ impl Canvas {
 
                     let start = pixel_y * self.width + left;
                     self.pixels[start..start + (right - left)].fill(color);
-                    if self.render_stats_enabled {
+                    if self.text_render_stats_enabled {
                         glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
                     }
                     damage_left = damage_left.min(left);
@@ -646,7 +666,7 @@ impl Canvas {
                 }
             }
 
-            if glyph_pixels != 0 && self.render_stats_enabled {
+            if glyph_pixels != 0 && self.text_render_stats_enabled {
                 self.render_stats.text_glyphs = self.render_stats.text_glyphs.saturating_add(1);
                 self.render_stats.text_pixels = self.render_stats.text_pixels.saturating_add(glyph_pixels);
             }
@@ -1346,6 +1366,30 @@ mod tests {
         let clipped = canvas.take_render_stats();
         assert_eq!(clipped.text_glyphs, 0);
         assert_eq!(clipped.text_pixels, 0);
+    }
+
+    #[test]
+    fn text_only_render_stats_do_not_enable_bulk_operation_counters() {
+        let mut canvas = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        canvas.reset_text_render_stats();
+        canvas.fill_rect(0, 0, 4, 4, 0x0011_2233);
+        canvas.draw_text(0, 0, "A", 0x00FF_FFFF);
+
+        let (glyphs, pixels) = canvas.take_text_render_stats();
+        assert_eq!(glyphs, 1);
+        assert_eq!(
+            pixels,
+            glyph('A')
+                .iter()
+                .map(|row| u64::from(row.count_ones()))
+                .sum::<u64>()
+        );
+
+        let stats = canvas.take_render_stats();
+        assert_eq!(stats.fill_ops, 0);
+        assert_eq!(stats.fill_pixels, 0);
+        assert_eq!(stats.text_glyphs, 0);
+        assert_eq!(stats.text_pixels, 0);
     }
 
     #[test]
