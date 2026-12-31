@@ -1247,6 +1247,58 @@ mod tests {
     }
 
     #[test]
+    fn overflow_merge_recoalesces_regions_touched_by_the_new_union() {
+        let mut scanout = [SENTINEL; 128 * 128];
+        let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+        let rectangles = [
+            (20, 0, 3, 1),
+            (27, 35, 3, 1),
+            (16, 29, 3, 1),
+            (15, 6, 1, 4),
+            (1, 36, 4, 4),
+            (20, 4, 2, 2),
+            (23, 14, 3, 2),
+            (2, 15, 1, 3),
+            (30, 17, 2, 3),
+            (9, 27, 2, 3),
+            (26, 0, 2, 2),
+            (37, 34, 4, 2),
+            (27, 8, 4, 3),
+            (17, 31, 2, 1),
+            (23, 28, 2, 3),
+            (22, 37, 2, 2),
+            (16, 30, 1, 4),
+        ];
+
+        for &(x, y, width, height) in &rectangles {
+            graphics.fill_rect(x, y, width, height, (255, 0, 0));
+        }
+
+        let regions = graphics.surface.damage.regions();
+        assert_eq!(
+            regions.len(),
+            MAX_DAMAGE_REGIONS - 1,
+            "overflow union should absorb the third region it now overlaps"
+        );
+        for &(x, y, width, height) in &rectangles {
+            for row in y..y + height {
+                for column in x..x + width {
+                    assert!(
+                        regions.iter().any(|region| {
+                            region.left <= column
+                                && column < region.right
+                                && region.top <= row
+                                && row < region.bottom
+                        }),
+                        "overflow normalization dropped pixel ({column}, {row})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn disjoint_damage_regions_present_without_copying_the_corridor() {
         let mut scanout = [SENTINEL; 32];
         let info = rgb_info(&mut scanout, 8, 4, 32);
