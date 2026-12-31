@@ -81,6 +81,10 @@ def make_report(
             "average_cursor_us_per_frame": 8.0,
             "average_compositor_text_glyphs_per_frame": 2.0,
             "average_compositor_text_pixels_per_frame": 30.0,
+            "terminal_render_calls": 2,
+            "average_terminal_render_us": 250.0,
+            "average_terminal_text_glyphs_per_render": 12.0,
+            "average_terminal_text_pixels_per_render": 100.0,
             "average_compositor_windows_examined_per_frame": 6.0,
             "average_compositor_damage_candidates_per_frame": 2.0,
             "average_compositor_occluded_candidates_per_frame": 1.0,
@@ -177,6 +181,48 @@ class Desk03ComparisonTests(unittest.TestCase):
             finally:
                 sys.argv = original_argv
 
+    def test_terminal_text_cost_table_is_present_in_comparison(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    main()
+            finally:
+                sys.argv = original_argv
+
+            report = output_path.read_text(encoding="utf-8")
+            self.assertIn("Current-only terminal-client text raster cost", report)
+            self.assertIn("250.00", report)
+            self.assertIn("12.00", report)
+            self.assertIn("100", report)
+
     def test_missing_required_workload_cannot_be_omitted_from_comparison(self) -> None:
         baseline = make_report(
             "baseline",
@@ -241,6 +287,10 @@ class Desk03ComparisonTests(unittest.TestCase):
                 "average_compositor_client_copied_bytes_per_frame",
                 "average_compositor_text_glyphs_per_frame",
                 "average_compositor_text_pixels_per_frame",
+                "terminal_render_calls",
+                "average_terminal_render_us",
+                "average_terminal_text_glyphs_per_render",
+                "average_terminal_text_pixels_per_render",
             ):
                 aggregate.pop(key)
 
