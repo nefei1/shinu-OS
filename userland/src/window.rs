@@ -45,7 +45,7 @@ pub struct CompositionStats {
     pub damage_candidates: u64,
     /// Intersecting candidates skipped below the highest opaque covering window.
     pub occluded_candidates: u64,
-    /// Precomputed visible fragments intersected with client damage.
+    /// Precomputed visible fragments tested against client damage.
     pub visible_fragments_tested: u64,
     /// Client-buffer pixels submitted to the row-copy primitive.
     pub copied_pixels: u64,
