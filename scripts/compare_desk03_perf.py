@@ -45,15 +45,48 @@ def main() -> int:
             f"baseline/current QEMU CPU model differs: {baseline_cpu_model!r} != {current_cpu_model!r}"
         )
 
-    base_workloads = {item["workload"]: item for item in baseline["workloads"]}
-    current_workloads = {item["workload"]: item for item in current["workloads"]}
-    names = sorted(set(base_workloads) & set(current_workloads))
-    if len(names) != 9:
-        raise SystemExit(f"expected 9 matching workloads, found {len(names)}")
-    baseline_visual_ok = all(item["passed"] for item in baseline.get("visual_checks", []))
-    current_visual_ok = all(item["passed"] for item in current.get("visual_checks", []))
+    required_workloads = {
+        "01-idle",
+        "02-terminal-small-updates",
+        "03-continuous-overlap-movement",
+        "04-long-distance-movement",
+        "05-resize-changing-content",
+        "06-close-and-underlay-restoration",
+        "07-rapid-pointer-and-cursor-overlap",
+        "08-concurrent-client-updates",
+        "09-resize-restore-original-size",
+    }
+
+    def workload_index(report: dict[str, object], label: str) -> dict[str, dict[str, object]]:
+        workload_items = report.get("workloads")
+        if not isinstance(workload_items, list):
+            raise SystemExit(f"{label} report has no workload list")
+        workload_names = [item.get("workload") for item in workload_items]
+        if (
+            len(workload_names) != len(required_workloads)
+            or len(set(workload_names)) != len(required_workloads)
+            or set(workload_names) != required_workloads
+        ):
+            raise SystemExit(
+                f"{label} report must contain each of the 9 required workloads exactly once"
+            )
+        return {item["workload"]: item for item in workload_items}
+
+    base_workloads = workload_index(baseline, "baseline")
+    current_workloads = workload_index(current, "current")
+    names = sorted(required_workloads)
+    baseline_visual_checks = baseline.get("visual_checks")
+    current_visual_checks = current.get("visual_checks")
+    baseline_visual_ok = bool(baseline_visual_checks) and all(
+        item.get("passed") is True for item in baseline_visual_checks
+    )
+    current_visual_ok = bool(current_visual_checks) and all(
+        item.get("passed") is True for item in current_visual_checks
+    )
     if not current_visual_ok:
-        raise SystemExit("current compositor failed one or more framebuffer restoration checks")
+        raise SystemExit(
+            "current compositor has missing or failed framebuffer restoration checks"
+        )
 
     primary = current_workloads["03-continuous-overlap-movement"]["aggregate"]
     primary_fps = primary.get("active_fps", primary["effective_fps"])
