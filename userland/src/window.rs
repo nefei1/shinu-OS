@@ -1777,7 +1777,7 @@ impl WindowManager {
         let plan = self.cached_render_plan();
         let mut clipped = [None; 16];
         for (index, damage) in damages.iter().flatten().enumerate() {
-            clipped[index] = self.composite_region_damage_ordered(
+            clipped[index] = self.composite_clipped_region_damage_ordered(
                 output,
                 origin_x,
                 origin_y,
@@ -1803,6 +1803,23 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
+        self.composite_clipped_region_damage_ordered(
+            output,
+            origin_x,
+            origin_y,
+            clipped,
+            ordered,
+        )
+    }
+
+    fn composite_clipped_region_damage_ordered(
+        &self,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        clipped: WindowRect,
+        ordered: &[RenderElement],
+    ) -> Option<WindowRect> {
         let mut composition_stats = CompositionStats {
             windows_examined: ordered.len() as u64,
             ..CompositionStats::default()
