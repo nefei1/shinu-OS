@@ -398,7 +398,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("## Current-only userland composition cost", report)
-            self.assertIn("| 06-close-and-underlay-restoration | 120.00 | 8.00 |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
                 "| 06-close-and-underlay-restoration | measured | 6.00 | 2.00 | 1.00 | 3.00 | 4000 | 16000 |",
