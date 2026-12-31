@@ -113,6 +113,11 @@ def sum_perf_counter(
     return value
 
 
+def xrgb8888_copy_bytes(pixel_count: int) -> int:
+    """Return the client-buffer byte volume represented by XRGB8888 pixels."""
+    return pixel_count * XRGB8888_BYTES_PER_PIXEL
+
+
 def normalize_serial_diagnostics(output: str) -> str:
     """Remove asynchronous TTY readiness diagnostics interleaved into shell output."""
     return re.sub(r"SHINU_TTY_READER_READY pid=\d+ focus=\d+\r?\n?", "", output)
@@ -1036,8 +1041,8 @@ def run_desktop_perf_suite(
         }
         # Client buffers use four-byte XRGB8888 pixels; this is transferred
         # byte volume derived from the exact clipped pixel-copy count.
-        aggregate["compositor_client_copied_bytes"] = (
-            aggregate["compositor_client_copied_pixels"] * XRGB8888_BYTES_PER_PIXEL
+        aggregate["compositor_client_copied_bytes"] = xrgb8888_copy_bytes(
+            aggregate["compositor_client_copied_pixels"]
         )
         accounted_elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
         wall_elapsed_us = aggregate["interval_ms"] * 1_000
