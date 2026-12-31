@@ -2453,14 +2453,16 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_damage_regions_are_coalesced() {
+    fn overlapping_l_shaped_damage_keeps_their_exact_regions_separate() {
         let mut manager = WindowManager::new();
         manager.invalidate(rect(10, 10, 100, 80));
         manager.invalidate(rect(90, 50, 100, 80));
 
         let regions = manager.pending_damage_regions();
         let collected: alloc::vec::Vec<_> = regions.into_iter().flatten().collect();
-        assert_eq!(collected, alloc::vec![rect(10, 10, 180, 120)]);
+        assert_eq!(collected.len(), 2);
+        assert!(collected.contains(&rect(10, 10, 100, 80)));
+        assert!(collected.contains(&rect(90, 50, 100, 80)));
     }
 
     #[test]
