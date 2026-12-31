@@ -766,11 +766,7 @@ unsafe fn copy_scanout_pixels(
     if index < count {
         // SAFETY: the tail contains one pixel and remains inside the range.
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                source.add(index),
-                destination.add(index),
-                count - index,
-            )
+            core::ptr::copy_nonoverlapping(source.add(index), destination.add(index), count - index)
         };
     }
 
@@ -841,7 +837,9 @@ mod tests {
         struct AlignedPixels([u32; 70]);
 
         let source: [u32; 68] = core::array::from_fn(|index| {
-            (index as u32).wrapping_mul(0x0101_0101).wrapping_add(0x1020_3040)
+            (index as u32)
+                .wrapping_mul(0x0101_0101)
+                .wrapping_add(0x1020_3040)
         });
         let mut destination = AlignedPixels([SENTINEL; 70]);
 
@@ -869,9 +867,8 @@ mod tests {
         let source: [u32; 64] = core::array::from_fn(|index| index as u32 + 1);
         let mut destination = [SENTINEL; 64];
 
-        let used = unsafe {
-            copy_scanout_pixels(destination.as_mut_ptr(), source.as_ptr(), 63, true)
-        };
+        let used =
+            unsafe { copy_scanout_pixels(destination.as_mut_ptr(), source.as_ptr(), 63, true) };
 
         assert!(!used);
         assert_eq!(&destination[..63], &source[..63]);
