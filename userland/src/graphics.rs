@@ -656,57 +656,55 @@ impl Canvas {
             }
 
             let rows = glyph(character);
+            let (clip_left, clip_top, clip_right, clip_bottom) =
+                self.clip.unwrap_or((0, 0, self.width, self.height));
+            // Resolve the glyph's horizontal visibility once. Every set-bit
+            // run is contained by this interval, so the inner raster loop
+            // does not repeat canvas and clip-bound conversions.
+            let glyph_left = i64::from(x).max(clip_left as i64);
+            let glyph_right = (i64::from(x) + 5).min(clip_right as i64);
             let mut damage_left = self.width;
             let mut damage_top = self.height;
             let mut damage_right = 0usize;
             let mut damage_bottom = 0usize;
             let mut glyph_pixels = 0u64;
 
-            for (row, bits) in rows.iter().copied().enumerate() {
-                let pixel_y = i64::from(y) + row as i64;
-                if pixel_y < 0 || pixel_y >= self.height as i64 {
-                    continue;
-                }
-                let pixel_y = pixel_y as usize;
-                if self.clip.is_some_and(|(_, top, _, bottom)| {
-                    pixel_y < top || pixel_y >= bottom
-                }) {
-                    continue;
-                }
-
-                let mut column = 0usize;
-                while column < 5 {
-                    if bits & (1 << (4 - column)) == 0 {
-                        column += 1;
+            if glyph_left < glyph_right {
+                for (row, bits) in rows.iter().copied().enumerate() {
+                    let pixel_y = i64::from(y) + row as i64;
+                    if pixel_y < clip_top as i64 || pixel_y >= clip_bottom as i64 {
                         continue;
                     }
+                    let pixel_y = pixel_y as usize;
 
-                    let run_start = column;
-                    while column < 5 && bits & (1 << (4 - column)) != 0 {
-                        column += 1;
-                    }
+                    let mut column = 0usize;
+                    while column < 5 {
+                        if bits & (1 << (4 - column)) == 0 {
+                            column += 1;
+                            continue;
+                        }
 
-                    let run_left = i64::from(x) + run_start as i64;
-                    let run_right = i64::from(x) + column as i64;
-                    let mut left = run_left.max(0).min(self.width as i64) as usize;
-                    let mut right = run_right.max(0).min(self.width as i64) as usize;
-                    if let Some((clip_left, _, clip_right, _)) = self.clip {
-                        left = left.max(clip_left);
-                        right = right.min(clip_right);
-                    }
-                    if left >= right {
-                        continue;
-                    }
+                        let run_start = column;
+                        while column < 5 && bits & (1 << (4 - column)) != 0 {
+                            column += 1;
+                        }
 
-                    let start = pixel_y * self.width + left;
-                    self.pixels[start..start + (right - left)].fill(color);
-                    if self.text_render_stats_enabled {
-                        glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
+                        let left = (i64::from(x) + run_start as i64).max(glyph_left) as usize;
+                        let right = (i64::from(x) + column as i64).min(glyph_right) as usize;
+                        if left >= right {
+                            continue;
+                        }
+
+                        let start = pixel_y * self.width + left;
+                        self.pixels[start..start + (right - left)].fill(color);
+                        if self.text_render_stats_enabled {
+                            glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
+                        }
+                        damage_left = damage_left.min(left);
+                        damage_top = damage_top.min(pixel_y);
+                        damage_right = damage_right.max(right);
+                        damage_bottom = damage_bottom.max(pixel_y + 1);
                     }
-                    damage_left = damage_left.min(left);
-                    damage_top = damage_top.min(pixel_y);
-                    damage_right = damage_right.max(right);
-                    damage_bottom = damage_bottom.max(pixel_y + 1);
                 }
             }
 
