@@ -1298,7 +1298,34 @@ impl WindowManager {
             width: width as u32,
             height: height as u32,
         };
-        self.invalidate(damage_rect);
+        let slot_index = id.slot();
+        // Surface-local damage is committed even when the window is hidden or
+        // fully occluded. It becomes output damage only where the retained
+        // visibility plan says the client can affect the final image.
+        let _ = slot;
+        self.prepare_render_plan();
+        let mut output_damage = [WindowRect::default(); MAX_VISIBLE_DAMAGE_FRAGMENTS];
+        let mut output_damage_count = 0usize;
+        {
+            let plan = self.render_plan.borrow();
+            if let Some(element) = plan.elements[..plan.count]
+                .iter()
+                .find(|element| element.slot_index == slot_index)
+            {
+                for fragment in element.visible_fragments[..element.visible_count]
+                    .iter()
+                    .copied()
+                {
+                    if let Some(visible) = intersect_rect(damage_rect, fragment) {
+                        output_damage[output_damage_count] = visible;
+                        output_damage_count += 1;
+                    }
+                }
+            }
+        }
+        for damage in output_damage[..output_damage_count].iter().copied() {
+            self.invalidate(damage);
+        }
         Ok(())
     }
 
