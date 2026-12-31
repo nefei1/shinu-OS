@@ -627,7 +627,7 @@ impl Graphics {
     }
 }
 
-#[cfg(all(not(test), target_arch = "x86_64"))]
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
 fn scanout_uses_write_combining(address: *mut u8, byte_len: usize) -> bool {
     let features = crate::cpu::identify().features;
     if !features.sse2 || byte_len == 0 {
@@ -666,7 +666,7 @@ fn scanout_uses_write_combining(address: *mut u8, byte_len: usize) -> bool {
     true
 }
 
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 fn scanout_uses_write_combining(_address: *mut u8, _byte_len: usize) -> bool {
     // Host tests must not inspect privileged page tables or read IA32_PAT.
     false
