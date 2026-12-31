@@ -256,7 +256,8 @@ def main() -> int:
             f"{aggregate.get('average_compositor_damage_candidates_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_compositor_occluded_candidates_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_compositor_visible_fragments_tested_per_frame', 0.0):.2f} | "
-            f"{aggregate.get('average_compositor_client_copied_pixels_per_frame', 0.0):.0f} |"
+            f"{aggregate.get('average_compositor_client_copied_pixels_per_frame', 0.0):.0f} | "
+            f"{aggregate.get('average_compositor_client_copied_bytes_per_frame', 0.0):.0f} |"
         )
 
     lines.extend([
@@ -287,8 +288,8 @@ def main() -> int:
         "",
         "Candidate counters are accumulated during damage composition. Windows examined counts retained render-plan elements visited during candidate discovery; damage candidates counts outer bounds intersecting the clipped damage; occluded candidates counts intersecting candidates skipped below the opaque z-order floor; visible fragments tested counts precomputed fragments considered for each intersecting client damage; client copied pixels counts clipped client-buffer pixels submitted to row-copy operations. These are operation/work counters, not elapsed time. Missing fields in older guest reports are shown as zero.",
         "",
-        "| Workload | Windows examined/frame | Damage candidates/frame | Occluded candidates/frame | Visible fragments tested/frame | Client copied pixels/frame |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Workload | Windows examined/frame | Damage candidates/frame | Occluded candidates/frame | Visible fragments tested/frame | Client copied pixels/frame | Client copied bytes/frame (XRGB8888) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
         *candidate_work_rows,
     ])
 
