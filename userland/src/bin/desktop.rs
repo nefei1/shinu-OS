@@ -700,7 +700,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         }
         tile.surface.canvas_mut().reset_render_stats();
         let compositor_started = performance_counter_micros();
-        let clipped_damages = manager.composite_damage_regions(
+        let clipped_damages = manager.composite_prepared_damage_regions(
             tile.surface.canvas_mut(),
             origin_x,
             origin_y,
