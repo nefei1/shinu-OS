@@ -311,7 +311,7 @@ fn render(
     light_palette: bool,
     context_menu: Option<(i32, i32)>,
 ) {
-    canvas.reset_render_stats();
+    canvas.reset_text_render_stats();
     let render_started = performance_counter_micros();
     let width = canvas.width();
     let height = canvas.height();
@@ -499,11 +499,11 @@ fn render(
     }
 
     let render_elapsed_us = performance_counter_micros().saturating_sub(render_started);
-    let stats = canvas.take_render_stats();
+    let (text_glyphs, text_pixels) = canvas.take_text_render_stats();
     TERMINAL_PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
     TERMINAL_PERF_RENDER_US.fetch_add(render_elapsed_us, Ordering::Relaxed);
-    TERMINAL_PERF_TEXT_GLYPHS.fetch_add(stats.text_glyphs, Ordering::Relaxed);
-    TERMINAL_PERF_TEXT_PIXELS.fetch_add(stats.text_pixels, Ordering::Relaxed);
+    TERMINAL_PERF_TEXT_GLYPHS.fetch_add(text_glyphs, Ordering::Relaxed);
+    TERMINAL_PERF_TEXT_PIXELS.fetch_add(text_pixels, Ordering::Relaxed);
     report_terminal_perf_if_due();
 }
 
