@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import tempfile
 import unittest
 from unittest import mock
@@ -161,7 +162,7 @@ class QemuUefiTests(unittest.TestCase):
     def test_cli_cpu_count_is_parsed_as_an_integer(self):
         self.assertEqual(qemu_uefi.parse_cpu_count("4"), 4)
         self.assertEqual(qemu_uefi.parse_cpu_count("auto"), "auto")
-        with self.assertRaises(Exception):
+        with self.assertRaises(argparse.ArgumentTypeError):
             qemu_uefi.parse_cpu_count("four")
 
     def test_build_command_accepts_a_bounded_smp_topology(self):
