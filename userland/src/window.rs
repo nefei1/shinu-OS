@@ -1954,6 +1954,56 @@ mod tests {
     }
 
     #[test]
+    fn small_damage_union_matches_pixel_reference_for_triples_and_clipping() {
+        let bounds = rect(0, 0, 8, 8);
+        let candidates = [
+            rect(-2, -1, 4, 3),
+            rect(1, 1, 4, 4),
+            rect(3, 0, 5, 5),
+            rect(0, 3, 6, 4),
+            rect(6, 6, 4, 4),
+            rect(2, 2, 2, 2),
+            rect(0, 0, 8, 8),
+            rect(7, 0, 1, 8),
+        ];
+
+        for first in 0..candidates.len() {
+            for second in 0..candidates.len() {
+                for third in 0..candidates.len() {
+                    let mut damage = [None; 16];
+                    damage[0] = Some(candidates[first]);
+                    damage[1] = Some(candidates[second]);
+                    damage[2] = Some(candidates[third]);
+
+                    let mut reference_pixels = 0u128;
+                    for y in 0..8 {
+                        for x in 0..8 {
+                            let covered = [first, second, third].iter().any(|index| {
+                                let candidate = candidates[*index];
+                                let right = i64::from(candidate.x) + i64::from(candidate.width);
+                                let bottom = i64::from(candidate.y) + i64::from(candidate.height);
+                                i64::from(candidate.x) <= x
+                                    && i64::from(candidate.y) <= y
+                                    && right > x
+                                    && bottom > y
+                            });
+                            reference_pixels += u128::from(covered);
+                        }
+                    }
+
+                    let (actual_pixels, region_count) =
+                        damage_union_area_within(&damage, bounds);
+                    assert_eq!(
+                        actual_pixels, reference_pixels,
+                        "union mismatch for candidate triple ({first}, {second}, {third})"
+                    );
+                    assert_eq!(region_count, 3);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn render_plan_is_retained_until_scene_geometry_or_order_changes() {
         let mut manager = WindowManager::new();
         let first = manager.create(rect(10, 10, 100, 80), b"First").unwrap();
