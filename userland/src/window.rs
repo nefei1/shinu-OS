@@ -2470,4 +2470,60 @@ mod tests {
         let collected: alloc::vec::Vec<_> = regions.into_iter().flatten().collect();
         assert_eq!(collected, alloc::vec![rect(10, 10, 180, 120)]);
     }
+    #[test]
+    fn client_updates_to_fully_occluded_windows_do_not_create_output_damage() {
+        let mut manager = WindowManager::new();
+        let lower = manager
+            .create(rect(20, 20, 120, 90), b"Lower")
+            .unwrap();
+        let _upper = manager
+            .create(rect(20, 20, 120, 90), b"Upper")
+            .unwrap();
+        let lower_frame = alloc::vec![0x0011_2233; 120 * 90];
+        let upper_frame = alloc::vec![0x0044_5566; 120 * 90];
+        manager.present(lower, 1, &lower_frame).unwrap();
+        manager.present(_upper, 1, &upper_frame).unwrap();
+        manager.clear_damage();
+
+        let updated_frame = alloc::vec![0x0077_8899; 120 * 90];
+        manager
+            .present_damage(lower, 2, &updated_frame, (0, 0, 120, 90))
+            .unwrap();
+
+        assert!(manager.pending_damage_regions().iter().all(Option::is_none));
+        assert_eq!(manager.pending_damage(), None);
+    }
+
+    #[test]
+    fn client_updates_propagate_only_into_visible_output_fragments() {
+        let mut manager = WindowManager::new();
+        let lower = manager
+            .create(rect(10, 10, 100, 80), b"Lower")
+            .unwrap();
+        let upper = manager
+            .create(rect(60, 10, 50, 80), b"Upper")
+            .unwrap();
+        let lower_frame = alloc::vec![0x0011_2233; 100 * 80];
+        let upper_frame = alloc::vec![0x0044_5566; 50 * 80];
+        manager.present(lower, 1, &lower_frame).unwrap();
+        manager.present(upper, 1, &upper_frame).unwrap();
+        manager.clear_damage();
+
+        let updated_frame = alloc::vec![0x0077_8899; 100 * 80];
+        manager
+            .present_damage(lower, 2, &updated_frame, (0, 0, 100, 80))
+            .unwrap();
+
+        let regions: alloc::vec::Vec<_> = manager
+            .pending_damage_regions()
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(!regions.is_empty());
+        for region in regions {
+            assert!(region.x >= 10);
+            assert!(region.x as i64 + region.width as i64 <= 60);
+        }
+    }
+
 }
