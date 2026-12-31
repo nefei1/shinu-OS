@@ -126,6 +126,23 @@ impl Canvas {
         if left >= right || top >= bottom {
             return;
         }
+
+        // A previous invalidation already covers this entire draw. In
+        // particular, terminal redraws commonly clear the full canvas before
+        // issuing thousands of glyph updates; do not rescan/normalize the
+        // bounded region list for each glyph in that case.
+        if self.damage_regions[..self.damage_count]
+            .iter()
+            .any(|&(region_left, region_top, region_right, region_bottom)| {
+                region_left <= left
+                    && region_top <= top
+                    && region_right >= right
+                    && region_bottom >= bottom
+            })
+        {
+            return;
+        }
+
         self.damage = Some(match self.damage {
             Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
             None => (left, top, right, bottom),
@@ -937,6 +954,22 @@ mod tests {
             assert_eq!(canvas.pixels[coordinate * 10 + coordinate], 0x00FF_0000);
         }
         assert_eq!(canvas.damage, Some((0, 0, 10, 10)));
+    }
+
+    #[test]
+    fn contained_draws_do_not_repeat_damage_region_normalization() {
+        let mut canvas = Canvas::new(32, 24, 32 * 24 * 4).unwrap();
+        canvas.fill_rect(0, 0, 32, 24, 0x11);
+        let before = canvas.damage_regions[..canvas.damage_count].to_vec();
+        let bounds = canvas.damage;
+
+        for row in 0..8 {
+            canvas.draw_text(2, row * 8, "Repeated text", 0x22);
+        }
+
+        assert_eq!(canvas.damage_regions[..canvas.damage_count], before);
+        assert_eq!(canvas.damage, bounds);
+        assert_eq!(canvas.damage_count, 1);
     }
 
     #[test]
