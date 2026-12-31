@@ -314,8 +314,12 @@ impl Canvas {
                     .fill_pixels
                     .saturating_add((right - left).saturating_mul(bottom - top) as u64);
             }
-            for row in top..bottom {
-                self.pixels[row * self.width + left..row * self.width + right].fill(color);
+            if left == 0 && right == self.width {
+                self.pixels[top * self.width..bottom * self.width].fill(color);
+            } else {
+                for row in top..bottom {
+                    self.pixels[row * self.width + left..row * self.width + right].fill(color);
+                }
             }
             self.mark(left, top, right, bottom);
         } else {
@@ -475,8 +479,12 @@ impl Canvas {
                 .fill_pixels
                 .saturating_add((right - left).saturating_mul(bottom - top) as u64);
         }
-        for row in top..bottom {
-            self.pixels[row * self.width + left..row * self.width + right].fill(color);
+        if left == 0 && right == self.width {
+            self.pixels[top * self.width..bottom * self.width].fill(color);
+        } else {
+            for row in top..bottom {
+                self.pixels[row * self.width + left..row * self.width + right].fill(color);
+            }
         }
         self.mark(left, top, right, bottom);
     }
