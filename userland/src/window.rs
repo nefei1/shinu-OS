@@ -2038,13 +2038,13 @@ mod tests {
 
         let (normalized, count) = normalize_composition_damage(&damages, tile);
         assert_eq!(count, 2);
-        let exact_area: u128 = normalized[..count]
-            .iter()
-            .flatten()
-            .copied()
-            .map(damage_rect_area)
-            .sum();
-        assert_eq!(exact_area, 600);
+        let mut actual: alloc::vec::Vec<_> =
+            normalized[..count].iter().flatten().copied().collect();
+        actual.sort_unstable_by_key(|region| (region.y, region.x));
+        assert_eq!(
+            actual,
+            alloc::vec![rect(10, 10, 30, 10), rect(10, 10, 10, 30)]
+        );
     }
 
     #[test]
@@ -2355,6 +2355,38 @@ mod tests {
         manager.clear_damage();
         manager.move_to(id, 20, 30).unwrap();
         assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
+    }
+
+
+    #[test]
+    fn normalized_overlapping_damage_matches_full_scene_recomposition() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(10, 10, 60, 40), b"Overlap").unwrap();
+        manager
+            .present(id, 1, &alloc::vec![0x0011_2233; 60 * 40])
+            .unwrap();
+        let mut incremental = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
+        manager.composite(&mut incremental);
+        manager.slots[id.slot()].pixels.fill(0x0044_5566);
+
+        let mut damages = [None; 16];
+        damages[0] = Some(rect(15, 30, 30, 10));
+        damages[1] = Some(rect(35, 30, 25, 10));
+        damages[2] = Some(rect(20, 32, 5, 4));
+        let clipped = manager.composite_damage_regions(&mut incremental, 0, 0, &damages);
+        assert_eq!(clipped.iter().flatten().count(), 1);
+
+        let mut reference = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
+        manager.composite(&mut reference);
+        for y in 0..80 {
+            for x in 0..100 {
+                assert_eq!(
+                    incremental.pixel(x, y),
+                    reference.pixel(x, y),
+                    "normalized damage mismatch at ({x}, {y})"
+                );
+            }
+        }
     }
 
     #[test]
