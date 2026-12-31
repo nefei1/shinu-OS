@@ -146,6 +146,27 @@ def main() -> int:
                 f"{bucket('p95_bucket_us', 'p95_over_1s')} µs."
             )
 
+    volume_rows = []
+    for name in names:
+        b = base_workloads[name]["aggregate"]
+        c = current_workloads[name]["aggregate"]
+        volume_rows.append(
+            f"| {name} | {b.get('frames', 0)} / {c.get('frames', 0)} | "
+            f"{b.get('input', 0)} / {c.get('input', 0)} | "
+            f"{b.get('damage_pixels', 0)} / {c.get('damage_pixels', 0)} |"
+        )
+
+    lines.extend([
+        "",
+        "## Workload volume and total work",
+        "",
+        "Frame counts and total damage are shown alongside per-frame rates so event-driven, low-frame workloads are not misread as throughput regressions.",
+        "",
+        "| Workload | Frames baseline/current | Input events baseline/current | Total damage pixels baseline/current |",
+        "|---|---:|---:|---:|",
+        *volume_rows,
+    ])
+
     damage_rows = []
     for name in names:
         aggregate = current_workloads[name]["aggregate"]
