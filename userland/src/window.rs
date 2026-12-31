@@ -497,9 +497,9 @@ impl WindowManager {
             None => self.damage = Some(rect),
         }
 
-        // Keep disjoint dirty areas separate. A single bounding rectangle makes
-        // a window drag repaint every pixel in the corridor between old/new
-        // window positions, even though neither area changed.
+        // Keep damage regions separate unless their bounding union is exact.
+        // This avoids repainting empty corners between overlapping L-shaped
+        // updates as well as corridors between distant window positions.
         let mut merged = rect;
         let mut changed = true;
         while changed {
