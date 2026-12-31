@@ -126,13 +126,108 @@ impl Canvas {
                 index += 1;
             }
         }
-        if self.damage_count == crate::display_abi::MAX_DAMAGE_RECTS {
-            self.damage_regions[0] = (0, 0, self.width, self.height);
-            self.damage_count = 1;
-        } else {
+        if self.damage_count < crate::display_abi::MAX_DAMAGE_RECTS {
             self.damage_regions[self.damage_count] = merged;
             self.damage_count += 1;
+            return;
         }
+
+        // Preserve sparse damage when the fixed ABI region budget is full.
+        // Merge the pair with the least additional bounding-box area instead
+        // of promoting a seventeenth small update to a full-canvas present.
+        type DamageRect = (usize, usize, usize, usize);
+        let area = |rect: DamageRect| {
+            (rect.2 - rect.0).saturating_mul(rect.3 - rect.1)
+        };
+        let union = |left: DamageRect, right: DamageRect| {
+            (
+                left.0.min(right.0),
+                left.1.min(right.1),
+                left.2.max(right.2),
+                left.3.max(right.3),
+            )
+        };
+        let merge_cost = |left: DamageRect, right: DamageRect| {
+            let combined = union(left, right);
+            let overlap_left = left.0.max(right.0);
+            let overlap_top = left.1.max(right.1);
+            let overlap_right = left.2.min(right.2);
+            let overlap_bottom = left.3.min(right.3);
+            let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
+                area((
+                    overlap_left,
+                    overlap_top,
+                    overlap_right,
+                    overlap_bottom,
+                ))
+            } else {
+                0
+            };
+            let exact_coverage = area(left)
+                .saturating_add(area(right))
+                .saturating_sub(overlap);
+            (area(combined).saturating_sub(exact_coverage), combined)
+        };
+
+        let mut candidates =
+            [(0usize, 0usize, 0usize, 0usize); crate::display_abi::MAX_DAMAGE_RECTS + 1];
+        candidates[..crate::display_abi::MAX_DAMAGE_RECTS]
+            .copy_from_slice(&self.damage_regions);
+        candidates[crate::display_abi::MAX_DAMAGE_RECTS] = merged;
+
+        let mut best = (
+            usize::MAX,
+            0usize,
+            1usize,
+            (0usize, 0usize, 0usize, 0usize),
+        );
+        for left in 0..candidates.len() {
+            for right in left + 1..candidates.len() {
+                let (cost, combined) = merge_cost(candidates[left], candidates[right]);
+                if cost < best.0 {
+                    best = (cost, left, right, combined);
+                }
+            }
+        }
+
+        let (_, left, right, combined) = best;
+        candidates[left] = combined;
+        let last = candidates.len() - 1;
+        if right != last {
+            candidates[right] = candidates[last];
+        }
+
+        // The selected union can newly overlap or touch a third region.
+        // Normalize it before publishing the bounded region array.
+        let mut count = crate::display_abi::MAX_DAMAGE_RECTS;
+        let mut merged_index = left;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < count {
+                if index == merged_index {
+                    index += 1;
+                    continue;
+                }
+                let (extra_area, neighbor_union) =
+                    merge_cost(candidates[merged_index], candidates[index]);
+                if extra_area == 0 {
+                    candidates[merged_index] = neighbor_union;
+                    count -= 1;
+                    candidates[index] = candidates[count];
+                    if merged_index == count {
+                        merged_index = index;
+                    }
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        self.damage_regions[..count].copy_from_slice(&candidates[..count]);
+        self.damage_count = count;
     }
 
     pub fn clear(&mut self, color: u32) {
@@ -834,15 +929,36 @@ mod tests {
     }
 
     #[test]
-    fn damage_region_overflow_falls_back_to_full_canvas_and_can_be_cleared() {
+    fn damage_region_overflow_coalesces_the_least_overdraw_pair_and_can_be_cleared() {
         let mut canvas = Canvas::new(128, 128, 128 * 128 * 4).unwrap();
-        for index in 0..=crate::display_abi::MAX_DAMAGE_RECTS {
+        let mut original = [(0usize, 0usize, 0usize, 0usize);
+            crate::display_abi::MAX_DAMAGE_RECTS + 1];
+        for (index, region) in original.iter_mut().enumerate() {
             let offset = index * 7;
+            *region = (offset, offset, offset + 2, offset + 2);
             canvas.fill_rect(offset as i32, offset as i32, 2, 2, 0x11);
         }
 
-        assert_eq!(canvas.damage_count, 1);
-        assert_eq!(canvas.damage_regions[0], (0, 0, 128, 128));
+        assert_eq!(
+            canvas.damage_count,
+            crate::display_abi::MAX_DAMAGE_RECTS
+        );
+        assert!(canvas.damage_regions[..canvas.damage_count].contains(&(0, 0, 9, 9)));
+        for dirty in original {
+            for y in dirty.1..dirty.3 {
+                for x in dirty.0..dirty.2 {
+                    assert!(
+                        canvas.damage_regions[..canvas.damage_count]
+                            .iter()
+                            .any(|region| {
+                                x >= region.0 && x < region.2 && y >= region.1 && y < region.3
+                            }),
+                        "lost invalidation at ({x}, {y})"
+                    );
+                }
+            }
+        }
+        assert_ne!(canvas.damage_regions[0], (0, 0, 128, 128));
         canvas.clear_damage();
         assert_eq!(canvas.damage, None);
         assert_eq!(canvas.damage_count, 0);
