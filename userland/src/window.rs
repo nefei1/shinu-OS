@@ -241,6 +241,23 @@ fn union_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
+fn damage_rect_area(rect: WindowRect) -> u64 {
+    u64::from(rect.width) * u64::from(rect.height)
+}
+
+/// Returns the conservative bounding rectangle and the number of additional
+/// pixels it introduces beyond the two input regions' exact union.
+fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u64, WindowRect)> {
+    let merged = union_rect(left, right)?;
+    let overlap = intersect_rect(left, right)
+        .map(damage_rect_area)
+        .unwrap_or(0);
+    let covered = damage_rect_area(left)
+        .saturating_add(damage_rect_area(right))
+        .saturating_sub(overlap);
+    Some((damage_rect_area(merged).saturating_sub(covered), merged))
+}
+
 #[derive(Clone, Copy)]
 struct RenderElement {
     slot_index: usize,
@@ -521,11 +538,53 @@ impl WindowManager {
         if let Some(slot) = self.damage_regions.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(merged);
         } else {
-            // Do not collapse to the aggregate rectangle: its union may itself
-            // be unrepresentable. Signal the compositor to repaint each output
-            // tile in full, which is bounded and cannot lose invalidation.
-            self.damage_regions = [None; 16];
-            self.damage_overflowed = true;
+            // Keep the fixed region budget without discarding sparse damage.
+            // Merge the pair with the least bounding-box overdraw; the
+            // resulting rectangle still conservatively covers both regions.
+            let mut candidates = [WindowRect::default(); 17];
+            let mut candidate_count = 0;
+            for region in self.damage_regions.iter().flatten().copied() {
+                candidates[candidate_count] = region;
+                candidate_count += 1;
+            }
+            candidates[candidate_count] = merged;
+            candidate_count += 1;
+
+            let mut best: Option<(u64, usize, usize, WindowRect)> = None;
+            for left in 0..candidate_count {
+                for right in left + 1..candidate_count {
+                    let Some((added_area, union)) =
+                        damage_merge_cost(candidates[left], candidates[right])
+                    else {
+                        continue;
+                    };
+                    if best.is_none_or(|(best_area, _, _, _)| added_area < best_area) {
+                        best = Some((added_area, left, right, union));
+                    }
+                }
+            }
+
+            if let Some((_, keep, remove, union)) = best {
+                let mut coalesced = [None; 16];
+                let mut output_count = 0;
+                for index in 0..candidate_count {
+                    if index == remove {
+                        continue;
+                    }
+                    coalesced[output_count] = Some(if index == keep {
+                        union
+                    } else {
+                        candidates[index]
+                    });
+                    output_count += 1;
+                }
+                self.damage_regions = coalesced;
+            } else {
+                // If no pair has a representable union, preserve correctness
+                // with the existing conservative full-output-tile fallback.
+                self.damage_regions = [None; 16];
+                self.damage_overflowed = true;
+            }
         }
     }
 
@@ -2077,17 +2136,36 @@ mod tests {
     }
 
     #[test]
-    fn damage_region_capacity_overflow_requests_full_repaint() {
+    fn damage_region_capacity_overflow_coalesces_the_least_overdraw_pair() {
         let mut manager = WindowManager::new();
-        for index in 0..16 {
-            manager.invalidate(rect(index * 20, 0, 5, 5));
+        let mut original = [WindowRect::default(); 17];
+        for (index, region) in original.iter_mut().enumerate() {
+            *region = rect(index * 20, 0, 5, 5);
+            manager.invalidate(*region);
         }
+
         assert!(!manager.pending_damage_overflowed());
-        manager.invalidate(rect(400, 0, 5, 5));
-        assert!(manager.pending_damage_overflowed());
-        assert!(manager.pending_damage_regions().iter().all(Option::is_none));
+        let regions = manager.pending_damage_regions();
+        assert_eq!(regions.iter().flatten().count(), 16);
+        assert!(regions.contains(&Some(rect(0, 0, 25, 5))));
+
+        // Every originally invalidated pixel remains covered after coalescing.
+        for dirty in original {
+            for y in dirty.y..dirty.y + dirty.height as i32 {
+                for x in dirty.x..dirty.x + dirty.width as i32 {
+                    assert!(regions.iter().flatten().any(|region| {
+                        x >= region.x
+                            && y >= region.y
+                            && (x as i64) < region.x as i64 + region.width as i64
+                            && (y as i64) < region.y as i64 + region.height as i64
+                    }), "lost invalidation at ({x}, {y})");
+                }
+            }
+        }
+
         manager.clear_damage();
         assert!(!manager.pending_damage_overflowed());
+        assert!(manager.pending_damage_regions().iter().all(Option::is_none));
     }
 
     #[test]
