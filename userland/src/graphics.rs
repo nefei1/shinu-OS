@@ -656,6 +656,15 @@ impl Canvas {
             }
 
             let rows = glyph(character);
+            // Blank glyphs (notably spaces) advance the pen but have no
+            // raster or damage work to perform.
+            if rows.iter().all(|bits| *bits == 0) {
+                x = x.saturating_add(6);
+                if x >= self.width as i32 {
+                    break;
+                }
+                continue;
+            }
             let (clip_left, clip_top, clip_right, clip_bottom) =
                 self.clip.unwrap_or((0, 0, self.width, self.height));
             // Resolve the glyph's horizontal visibility once. Every set-bit
