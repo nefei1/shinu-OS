@@ -751,9 +751,9 @@ unsafe fn copy_scanout_pixels(
     }
 
     let mut index = prefix;
-    while index + 8 <= count {
-        // Four GPR loads and four non-temporal stores amortize loop/asm overhead
-        // without borrowing XMM registers or changing the caller's FPU state.
+    while index + 16 <= count {
+        // Eight GPR loads and eight non-temporal stores reduce loop/asm
+        // overhead without borrowing XMM registers or changing FPU state.
         let source_block = unsafe { source.add(index) };
         let destination_block = unsafe { destination.add(index) };
         unsafe {
@@ -762,20 +762,32 @@ unsafe fn copy_scanout_pixels(
                 "mov rdx, qword ptr [{source} + 8]",
                 "mov rcx, qword ptr [{source} + 16]",
                 "mov r8, qword ptr [{source} + 24]",
+                "mov r9, qword ptr [{source} + 32]",
+                "mov r10, qword ptr [{source} + 40]",
+                "mov r11, qword ptr [{source} + 48]",
+                "mov rsi, qword ptr [{source} + 56]",
                 "movnti qword ptr [{destination}], rax",
                 "movnti qword ptr [{destination} + 8], rdx",
                 "movnti qword ptr [{destination} + 16], rcx",
                 "movnti qword ptr [{destination} + 24], r8",
+                "movnti qword ptr [{destination} + 32], r9",
+                "movnti qword ptr [{destination} + 40], r10",
+                "movnti qword ptr [{destination} + 48], r11",
+                "movnti qword ptr [{destination} + 56], rsi",
                 source = in(reg) source_block,
                 destination = in(reg) destination_block,
                 out("rax") _,
                 out("rdx") _,
                 out("rcx") _,
                 out("r8") _,
+                out("r9") _,
+                out("r10") _,
+                out("r11") _,
+                out("rsi") _,
                 options(nostack, preserves_flags),
             );
         }
-        index += 8;
+        index += 16;
     }
 
     if index < count {
