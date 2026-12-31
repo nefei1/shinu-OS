@@ -321,6 +321,7 @@ class Desk03ComparisonTests(unittest.TestCase):
                 "| 06-close-and-underlay-restoration | unavailable | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 0 |",
                 report,
             )
+            self.assertIn("| 01-idle | 0 | — | — | — | — |", report)
 
     def test_render_phase_table_reports_non_overlapping_phase_columns(self) -> None:
         baseline = make_report(
