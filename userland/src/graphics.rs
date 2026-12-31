@@ -536,6 +536,25 @@ impl Canvas {
             }
         }
 
+        // Axis-aligned lines are common decoration primitives. Route them
+        // through the clipped row/span fill kernel instead of stepping every
+        // pixel through Bresenham and registering damage one row at a time.
+        if y0 == y1 {
+            let left = x0.min(x1);
+            let width = x0.max(x1) - left + 1;
+            if let Ok(width) = u32::try_from(width) {
+                self.fill_rect(left as i32, y0 as i32, width, 1, color);
+                return;
+            }
+        } else if x0 == x1 {
+            let top = y0.min(y1);
+            let height = y0.max(y1) - top + 1;
+            if let Ok(height) = u32::try_from(height) {
+                self.fill_rect(x0 as i32, top as i32, 1, height, color);
+                return;
+            }
+        }
+
         let (mut x, mut y) = (x0, y0);
         let dx = (x1 - x).abs();
         let sx = if x < x1 { 1 } else { -1 };
@@ -1014,6 +1033,26 @@ mod tests {
         canvas.fill_rect(-2, -1, u32::MAX, u32::MAX, 0x12AB_CDEF);
         assert!(canvas.pixels.iter().all(|pixel| *pixel == 0x00AB_CDEF));
         assert_eq!(canvas.damage, Some((0, 0, 4, 3)));
+    }
+
+    #[test]
+    fn axis_aligned_lines_use_clipped_span_fills() {
+        let mut canvas = Canvas::new(12, 10, 12 * 10 * 4).unwrap();
+        canvas.reset_render_stats();
+        canvas.set_clip_rect(2, 2, 7, 6);
+        canvas.line(0, 4, 10, 4, 0x0012_3456);
+        canvas.line(5, 0, 5, 9, 0x0065_4321);
+        canvas.reset_clip();
+
+        assert_eq!(canvas.pixel(2, 4), Some(0x0012_3456));
+        assert_eq!(canvas.pixel(8, 4), Some(0x0012_3456));
+        assert_eq!(canvas.pixel(5, 2), Some(0x0065_4321));
+        assert_eq!(canvas.pixel(5, 7), Some(0x0065_4321));
+        assert_eq!(canvas.pixel(1, 4), Some(0));
+        assert_eq!(canvas.pixel(5, 1), Some(0));
+        let stats = canvas.take_render_stats();
+        assert_eq!(stats.fill_ops, 2);
+        assert_eq!(stats.fill_pixels, 14);
     }
 
     #[test]
