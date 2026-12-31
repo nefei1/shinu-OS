@@ -3081,6 +3081,33 @@ mod tests {
     }
 
     #[test]
+    fn damage_union_area_sweep_handles_repeated_band_edges() {
+        let bounds = rect(0, 0, 8, 8);
+        let damages = [
+            Some(rect(0, 0, 4, 4)),
+            Some(rect(2, 0, 4, 4)),
+            Some(rect(0, 4, 4, 4)),
+            Some(rect(2, 4, 4, 4)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+
+        let (covered_area, region_count) = damage_union_area_within(&damages, bounds);
+        assert_eq!(covered_area, 48);
+        assert_eq!(region_count, 4);
+    }
+
+    #[test]
     fn output_damage_intersection_skips_tiles_without_damage() {
         let manager = WindowManager::new();
         let damages = [
