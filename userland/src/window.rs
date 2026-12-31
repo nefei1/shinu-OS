@@ -3651,8 +3651,58 @@ mod tests {
             !plan.promoted_to_full_tile,
             "duplicate rectangles cover only 36% of the tile"
         );
-        assert_eq!(plan.regions, damages);
+        assert_eq!(plan.regions[0], Some(rect(0, 0, 60, 60)));
+        assert!(plan.regions[1..].iter().all(Option::is_none));
+        assert_eq!(plan.input_region_count, 4);
         assert_eq!(plan.input_pixels, 3_600);
+    }
+
+
+    #[test]
+    fn prepared_damage_composition_matches_general_normalizing_path() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 10, 80, 60), b"Lower").unwrap();
+        let upper = manager.create(rect(35, 25, 50, 40), b"Upper").unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 80 * 60])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 50 * 40])
+            .unwrap();
+
+        let mut prepared_output = Canvas::new(120, 100, 120 * 100 * 4).unwrap();
+        let mut general_output = Canvas::new(120, 100, 120 * 100 * 4).unwrap();
+        manager.composite(&mut prepared_output);
+        manager.composite(&mut general_output);
+        manager.slots[lower.slot()].pixels.fill(0x0077_8899);
+
+        let mut damages = [None; 16];
+        damages[0] = Some(rect(15, 35, 40, 12));
+        damages[1] = Some(rect(35, 35, 35, 12));
+        damages[2] = Some(rect(20, 38, 8, 4));
+        damages[3] = Some(rect(200, 200, 10, 10));
+        let tile = rect(0, 0, 120, 100);
+        let plan = manager.plan_output_damage(&damages, tile);
+        assert!(!plan.promoted_to_full_tile);
+        assert_eq!(plan.input_region_count, 3);
+        assert_eq!(plan.regions.iter().flatten().count(), 2);
+
+        manager.composite_prepared_damage_regions(
+            &mut prepared_output,
+            0,
+            0,
+            &plan.regions,
+        );
+        manager.composite_damage_regions(&mut general_output, 0, 0, &damages);
+        for y in 0..100 {
+            for x in 0..120 {
+                assert_eq!(
+                    prepared_output.pixel(x, y),
+                    general_output.pixel(x, y),
+                    "prepared damage mismatch at ({x}, {y})"
+                );
+            }
+        }
     }
 
     #[test]
