@@ -248,8 +248,40 @@ impl Damage {
         if right != last {
             candidates[right] = candidates[last];
         }
-        self.regions.copy_from_slice(&candidates[..MAX_DAMAGE_REGIONS]);
-        self.count = MAX_DAMAGE_REGIONS;
+
+        // The selected bounding box can now overlap or touch a third region
+        // even though all regions were disjoint before the capacity merge.
+        // Fold every zero-overdraw neighbor into it so the stored list keeps
+        // the same non-overlap invariant as the normal insertion path.
+        let mut count = MAX_DAMAGE_REGIONS;
+        let mut merged_index = left;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < count {
+                if index == merged_index {
+                    index += 1;
+                    continue;
+                }
+                let (extra_area, combined) =
+                    Self::merge_cost(candidates[merged_index], candidates[index]);
+                if extra_area == 0 {
+                    candidates[merged_index] = combined;
+                    count -= 1;
+                    candidates[index] = candidates[count];
+                    if merged_index == count {
+                        merged_index = index;
+                    }
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        self.regions.copy_from_slice(&candidates[..count]);
+        self.count = count;
     }
 
     pub(crate) fn regions(&self) -> &[Rect] {
