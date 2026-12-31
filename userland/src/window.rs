@@ -3610,6 +3610,24 @@ mod tests {
     }
 
     #[test]
+    fn output_damage_planner_normalizes_duplicate_inputs_before_union_sweep() {
+        let manager = WindowManager::new();
+        let tile = rect(0, 0, 100, 100);
+        let mut damages = [None; 16];
+        for damage in &mut damages {
+            *damage = Some(rect(10, 10, 75, 100));
+        }
+
+        let plan = manager.plan_output_damage(&damages, tile);
+
+        assert!(!plan.promoted_to_full_tile);
+        assert_eq!(plan.input_region_count, 16);
+        assert_eq!(plan.input_pixels, 7_500);
+        assert_eq!(plan.regions.iter().flatten().count(), 1);
+        assert_eq!(plan.regions[0], Some(rect(10, 10, 75, 100)));
+    }
+
+    #[test]
     fn output_damage_planner_uses_inclusive_coverage_threshold() {
         let manager = WindowManager::new();
         let tile = rect(0, 0, 100, 100);
