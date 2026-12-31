@@ -79,6 +79,8 @@ def make_report(
             "average_render_us": 800.0,
             "average_compositor_us_per_frame": 120.0,
             "average_cursor_us_per_frame": 8.0,
+            "average_compositor_text_glyphs_per_frame": 2.0,
+            "average_compositor_text_pixels_per_frame": 30.0,
             "average_compositor_windows_examined_per_frame": 6.0,
             "average_compositor_damage_candidates_per_frame": 2.0,
             "average_compositor_occluded_candidates_per_frame": 1.0,
@@ -237,6 +239,8 @@ class Desk03ComparisonTests(unittest.TestCase):
                 "average_compositor_visible_fragments_tested_per_frame",
                 "average_compositor_client_copied_pixels_per_frame",
                 "average_compositor_client_copied_bytes_per_frame",
+                "average_compositor_text_glyphs_per_frame",
+                "average_compositor_text_pixels_per_frame",
             ):
                 aggregate.pop(key)
 
@@ -304,7 +308,7 @@ class Desk03ComparisonTests(unittest.TestCase):
 
             report = output_path.read_text(encoding="utf-8")
             self.assertIn(
-                "| 01-idle | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 |",
+                "| 01-idle | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 |",
                 report,
             )
             self.assertIn(
@@ -398,7 +402,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("## Current-only userland composition cost", report)
-            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
                 "| 06-close-and-underlay-restoration | measured | 6.00 | 2.00 | 1.00 | 3.00 | 4000 | 16000 |",
