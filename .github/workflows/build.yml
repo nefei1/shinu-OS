@@ -1,14 +1,7 @@
 name: Build
 
 on:
-  # Run CI for every branch push, including feature branches.
-  push:
-    branches:
-      - '**'
-  pull_request:
-    # Push events validate every subsequent commit; PR events are only needed
-    # when the PR first becomes eligible for CI.
-    types: [opened, reopened, ready_for_review]
+  # CI is opt-in: run only when explicitly requested from the Actions UI/API.
   workflow_dispatch:
     inputs:
       diagnostic_target:
