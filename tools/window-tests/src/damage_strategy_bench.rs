@@ -1002,7 +1002,12 @@ fn percentile_ns(samples: &mut [u128], percentile: usize) -> u128 {
         return 0;
     }
     samples.sort_unstable();
-    let index = (samples.len() - 1).saturating_mul(percentile.min(100)) / 100;
+    let rank = samples
+        .len()
+        .saturating_mul(percentile.min(100))
+        .saturating_add(99)
+        / 100;
+    let index = rank.saturating_sub(1).min(samples.len() - 1);
     samples[index]
 }
 
