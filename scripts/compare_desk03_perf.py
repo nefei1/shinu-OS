@@ -21,6 +21,16 @@ def delta_percent(current: float, baseline: float) -> str:
 def fmt(value: float | None, digits: int = 2) -> str:
     return "n/a" if value is None else f"{value:.{digits}f}"
 
+def histogram_percentile_label(
+    aggregate: dict[str, object], metric: str, percentile: int
+) -> str:
+    if aggregate.get(f"{metric}_samples", 0) == 0:
+        return "unavailable"
+    if aggregate.get(f"{metric}_p{percentile}_over_1s", 0) == 1:
+        return ">1,000,000"
+    value = aggregate.get(f"{metric}_p{percentile}_bucket_us", 0)
+    return f"≤{value:,}"
+
 
 def main() -> int:
     if len(sys.argv) != 4:
@@ -128,7 +138,6 @@ def main() -> int:
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
-    percentile_notes = []
     for name in names:
         b = base_workloads[name]["aggregate"]
         c = current_workloads[name]["aggregate"]
@@ -154,34 +163,7 @@ def main() -> int:
                 "kernel_scanout_write_us",
             )
         )
-        current_percentiles = current_workloads[name]["latest_percentiles"]
-        lines.append(
-            f"| {name} | {b_fps:.2f} | {c_fps:.2f} | {delta_percent(c_fps, b_fps)} | "
-            f"{b['average_render_us']:.1f} / {c['average_render_us']:.1f} | "
-            f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
-            f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
-            f"{c['average_present_bytes']:.1f} | "
-            f"{fmt(effective_present_mbps, 1)} | "
-            f"{kernel_present} | "
-            f"{b.get('active_time_percent', 0.0):.1f}% / {c.get('active_time_percent', 0.0):.1f}% |"
-        )
-        if current_percentiles:
-            def bucket(value_key: str, overflow_key: str) -> str:
-                value = current_percentiles.get(value_key, "n/a")
-                overflow = current_percentiles.get(overflow_key, "0")
-                return f"{value}{'+' if overflow in ('1', 'true') else ''}"
 
-            percentile_notes.append(
-                f"- {name}: frame interval p50/p95 buckets "
-                f"{bucket('frame_interval_p50_bucket_us', 'frame_interval_p50_over_1s')}/"
-                f"{bucket('frame_interval_p95_bucket_us', 'frame_interval_p95_over_1s')} µs; "
-                f"render p50/p95 "
-                f"{bucket('render_p50_bucket_us', 'render_p50_over_1s')}/"
-                f"{bucket('render_p95_bucket_us', 'render_p95_over_1s')} µs; "
-                f"input-to-present p50/p95 "
-                f"{bucket('p50_bucket_us', 'p50_over_1s')}/"
-                f"{bucket('p95_bucket_us', 'p95_over_1s')} µs."
-            )
 
     volume_rows = []
     for name in names:
@@ -246,6 +228,19 @@ def main() -> int:
             f"{aggregate.get('average_bulk_copy_pixels_per_frame', 0.0):.0f} | "
             f"{aggregate.get('average_bulk_fill_ops_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_bulk_fill_pixels_per_frame', 0.0):.0f} |"
+        )
+
+    latency_rows = []
+    for name in names:
+        aggregate = current_workloads[name]["aggregate"]
+        latency_rows.append(
+            f"| {name} | {aggregate.get('frame_interval_samples', 0)} | "
+            f"{histogram_percentile_label(aggregate, 'frame_interval', 50)} / "
+            f"{histogram_percentile_label(aggregate, 'frame_interval', 95)} | "
+            f"{histogram_percentile_label(aggregate, 'render_duration', 50)} / "
+            f"{histogram_percentile_label(aggregate, 'render_duration', 95)} | "
+            f"{histogram_percentile_label(aggregate, 'input_to_present', 50)} / "
+            f"{histogram_percentile_label(aggregate, 'input_to_present', 95)} |"
         )
 
     candidate_work_rows = []
@@ -317,9 +312,13 @@ def main() -> int:
         "|---|---:|---:|---:|",
         *plan_rows,
         "",
-        "## Current-only latency percentiles",
+        "## Current-only latency distributions",
         "",
-        *percentile_notes,
+        "Percentiles are calculated after merging fixed guest histogram buckets across every captured report interval, rather than averaging interval-level percentiles. Values are inclusive bucket upper bounds; >1,000,000 denotes the open-ended bucket above one second. unavailable means the artifact predates bucket telemetry or contains no samples.",
+        "",
+        "| Workload | Frame interval samples | Frame interval p50/p95 µs | Render duration p50/p95 µs | Input-to-present p50/p95 µs |",
+        "|---|---:|---:|---:|---:|",
+        *latency_rows,
         "",
         "## Interpretation notes",
         "",
