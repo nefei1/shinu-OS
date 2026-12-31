@@ -227,13 +227,13 @@ fn union_rect(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
     })
 }
 
-fn damage_rect_area(rect: WindowRect) -> u64 {
-    u64::from(rect.width) * u64::from(rect.height)
+fn damage_rect_area(rect: WindowRect) -> u128 {
+    u128::from(rect.width) * u128::from(rect.height)
 }
 
 /// Returns the conservative bounding rectangle and the number of additional
 /// pixels it introduces beyond the two input regions' exact union.
-fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u64, WindowRect)> {
+fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u128, WindowRect)> {
     let merged = union_rect(left, right)?;
     let overlap = intersect_rect(left, right)
         .map(damage_rect_area)
@@ -535,7 +535,7 @@ impl WindowManager {
             candidates[candidate_count] = merged;
             candidate_count += 1;
 
-            let mut best: Option<(u64, usize, usize, WindowRect)> = None;
+            let mut best: Option<(u128, usize, usize, WindowRect)> = None;
             for left in 0..candidate_count {
                 for right in left + 1..candidate_count {
                     let Some((added_area, union)) =
