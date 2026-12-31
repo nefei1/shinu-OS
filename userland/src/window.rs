@@ -1777,7 +1777,15 @@ impl WindowManager {
             // Opaque visibility was resolved when the retained scene plan
             // was built. Intersect its fragments with this frame's damage;
             // no per-frame window-by-window occlusion subtraction is needed.
-            if element.visible_count == 0 {
+            if element.visible_count == 0
+                || !element.visible_fragments[..element.visible_count]
+                    .iter()
+                    .any(|fragment| intersect_rect(*fragment, clipped).is_some())
+            {
+                // The window's outer bounds can intersect damage even when
+                // the union of higher opaque windows covers that intersection.
+                // Skip client and decoration rasterization when no precomputed
+                // visible fragment reaches this damage region.
                 continue;
             }
 
@@ -3105,6 +3113,51 @@ mod tests {
         let (covered_area, region_count) = damage_union_area_within(&damages, bounds);
         assert_eq!(covered_area, 48);
         assert_eq!(region_count, 4);
+    }
+
+    #[test]
+    fn composition_skips_damage_outside_all_visible_fragments() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(0, 0, 200, 160), b"Lower").unwrap();
+        let left = manager.create(rect(20, 30, 50, 100), b"Left cover").unwrap();
+        let right = manager.create(rect(65, 30, 50, 100), b"Right cover").unwrap();
+
+        let left_outer = manager.rect(left).unwrap().outer_rect().unwrap();
+        let right_outer = manager.rect(right).unwrap().outer_rect().unwrap();
+        let left_client = manager.rect(left).unwrap().client_rect().unwrap();
+        let right_client = manager.rect(right).unwrap().client_rect().unwrap();
+        let damage_top = left_client.y.max(right_client.y);
+        let damage_bottom = (left_client.y as i64 + left_client.height as i64)
+            .min(right_client.y as i64 + right_client.height as i64);
+        let damage_left = left_outer.x.min(right_outer.x);
+        let damage_right = (left_outer.x as i64 + left_outer.width as i64)
+            .max(right_outer.x as i64 + right_outer.width as i64);
+        let damage = rect(
+            damage_left,
+            damage_top,
+            (damage_right - damage_left as i64) as u32,
+            (damage_bottom - damage_top as i64) as u32,
+        );
+
+        // The two higher windows jointly cover the complete damage rectangle,
+        // while neither one contains it individually (so the occlusion-floor
+        // shortcut cannot discard the lower window on its own).
+        assert!(!contains_rect(left_outer, damage));
+        assert!(!contains_rect(right_outer, damage));
+        assert!(contains_rect(
+            manager.rect(lower).unwrap().outer_rect().unwrap(),
+            damage
+        ));
+
+        manager.prepare_render_plan();
+        let mut output = Canvas::new(240, 200, 240 * 200 * 4).unwrap();
+        manager.composite_region_damage(&mut output, 0, 0, damage);
+
+        let stats = manager.take_composition_stats();
+        assert_eq!(stats.damage_candidates, 3);
+        // Only the two covering windows need client-fragment intersection
+        // work; the lower window has no visible fragment inside this damage.
+        assert_eq!(stats.visible_fragments_tested, 2);
     }
 
     #[test]
