@@ -982,6 +982,7 @@ def run_desktop_perf_suite(
             "damage_pixels": total("pixels", "damage_pixels"),
             "damage_input_pixels_known": total("input_pixels_known"),
             "damage_plan_tiles": total("planner_tiles"),
+            "damage_plan_skipped_tiles": total("planner_skipped_tiles"),
             "damage_plan_full_tile": total("planner_full_tile"),
             "damage_plan_regions": total("planner_regions"),
             "damage_plan_us": total("planner_us"),
