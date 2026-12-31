@@ -815,9 +815,10 @@ impl WindowManager {
         damages: &[Option<WindowRect>; 16],
         tile: WindowRect,
     ) -> OutputDamagePlan {
-        let (covered_area, region_count) = damage_union_area_within(damages, tile);
+        let (covered_area, input_region_count) = damage_union_area_within(damages, tile);
+        let (normalized, normalized_count) = normalize_composition_damage(damages, tile);
         let tile_area = u128::from(tile.width).saturating_mul(u128::from(tile.height));
-        let dense = region_count >= DENSE_DAMAGE_MIN_REGIONS
+        let dense = normalized_count >= DENSE_DAMAGE_MIN_REGIONS
             && tile_area != 0
             && covered_area.saturating_mul(DENSE_DAMAGE_COVERAGE_DENOMINATOR)
                 >= tile_area.saturating_mul(DENSE_DAMAGE_COVERAGE_NUMERATOR);
@@ -827,7 +828,7 @@ impl WindowManager {
             OutputDamagePlan {
                 regions: planned,
                 promoted_to_full_tile: true,
-                input_region_count: region_count,
+                input_region_count,
                 input_pixels: covered_area as u64,
             }
         } else {
@@ -835,11 +836,10 @@ impl WindowManager {
             // consumes this prepared list directly for each output tile,
             // avoiding a second normalization pass immediately before scene
             // traversal.
-            let (planned, _) = normalize_composition_damage(damages, tile);
             OutputDamagePlan {
-                regions: planned,
+                regions: normalized,
                 promoted_to_full_tile: false,
-                input_region_count: region_count,
+                input_region_count,
                 input_pixels: covered_area as u64,
             }
         }
@@ -3546,6 +3546,41 @@ mod tests {
         assert_eq!(plan.regions.iter().flatten().count(), 1);
         assert_eq!(plan.regions[0], Some(tile));
         assert_eq!(plan.input_pixels, 9_600);
+    }
+
+
+    #[test]
+    fn output_damage_planner_does_not_promote_duplicate_dense_regions() {
+        let manager = WindowManager::new();
+        let tile = rect(0, 0, 100, 100);
+        let damages = [
+            Some(rect(0, 0, 75, 100)),
+            Some(rect(0, 0, 75, 100)),
+            Some(rect(0, 0, 75, 100)),
+            Some(rect(0, 0, 75, 100)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+
+        let plan = manager.plan_output_damage(&damages, tile);
+        assert!(
+            !plan.promoted_to_full_tile,
+            "four duplicate regions normalize to one region and should not trigger dense promotion"
+        );
+        assert_eq!(plan.input_region_count, 4);
+        assert_eq!(plan.input_pixels, 7_500);
+        assert_eq!(plan.regions[0], Some(rect(0, 0, 75, 100)));
+        assert!(plan.regions[1..].iter().all(Option::is_none));
     }
 
     #[test]
