@@ -603,8 +603,12 @@ impl Graphics {
     /// provide VSync or tear-free guarantees.
     pub(crate) fn present(&mut self) {
         if self.surface.damage.bounds.is_some() {
+            let mut streamed = false;
             for &damage in self.surface.damage.regions() {
-                self.scanout.present(&self.surface, damage);
+                streamed |= self.scanout.present(&self.surface, damage);
+            }
+            if streamed {
+                finish_scanout_writes();
             }
             self.surface.damage.clear();
         }
@@ -671,7 +675,7 @@ struct Scanout {
 }
 
 impl Scanout {
-    fn present(&mut self, surface: &Surface, damage: Rect) {
+    fn present(&mut self, surface: &Surface, damage: Rect) -> bool {
         let row_width = damage.right - damage.left;
         let mut streamed = false;
         if damage.left == 0 && damage.right == surface.width && self.stride == surface.width {
@@ -710,9 +714,7 @@ impl Scanout {
             }
         }
 
-        if streamed {
-            finish_scanout_writes();
-        }
+        streamed
     }
 }
 
