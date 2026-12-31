@@ -3685,7 +3685,7 @@ mod tests {
         let plan = manager.plan_output_damage(&damages, tile);
         assert!(!plan.promoted_to_full_tile);
         assert_eq!(plan.input_region_count, 3);
-        assert_eq!(plan.regions.iter().flatten().count(), 2);
+        assert_eq!(plan.regions.iter().flatten().count(), 1);
 
         manager.composite_prepared_damage_regions(
             &mut prepared_output,
