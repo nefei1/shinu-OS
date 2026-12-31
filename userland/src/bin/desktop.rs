@@ -1290,9 +1290,9 @@ fn queue_pointer_motion(
     manager: &WindowManager,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     id: WindowId,
-    event: InputEvent,
+    mut event: InputEvent,
 ) {
-    if let Some((pending_id, mut pending_event)) = pending.take() {
+    if let Some((pending_id, pending_event)) = pending.take() {
         if pending_id != id {
             forward_pointer_event(manager, clients, pending_id, pending_event);
         } else {
