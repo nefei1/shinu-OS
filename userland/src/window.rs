@@ -35,6 +35,22 @@ pub struct OutputDamagePlan {
     pub input_pixels: u64,
 }
 
+/// Bounded counters for work performed by the retained-scene compositor.
+/// Counts are accumulated across damage regions and output tiles until taken.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CompositionStats {
+    /// Render-plan elements whose bounds were examined during candidate discovery.
+    pub windows_examined: u64,
+    /// Windows whose outer bounds intersected an output damage region.
+    pub damage_candidates: u64,
+    /// Intersecting candidates skipped below the highest opaque covering window.
+    pub occluded_candidates: u64,
+    /// Precomputed visible fragments intersected with client damage.
+    pub visible_fragments: u64,
+    /// Client-buffer pixels submitted to the row-copy primitive.
+    pub copied_pixels: u64,
+}
+
 /// Damage expressed in client-buffer coordinates. Its origin is relative
 /// to the client surface, never to the desktop or an output tile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -480,6 +496,7 @@ pub struct WindowManager {
     damage_overflowed: bool,
     render_plan: RefCell<RenderPlan>,
     render_plan_dirty: Cell<bool>,
+    composition_stats: Cell<CompositionStats>,
 }
 
 impl WindowManager {
@@ -499,6 +516,7 @@ impl WindowManager {
             damage_overflowed: false,
             render_plan: RefCell::new(RenderPlan::empty()),
             render_plan_dirty: Cell::new(true),
+            composition_stats: Cell::new(CompositionStats::default()),
         }
     }
 
@@ -577,6 +595,23 @@ impl WindowManager {
     fn cached_render_plan(&self) -> Ref<'_, RenderPlan> {
         self.prepare_render_plan();
         self.render_plan.borrow()
+    }
+
+    /// Returns and resets compositor work counters accumulated since the
+    /// previous snapshot. This is diagnostic state, not scene authority.
+    pub fn take_composition_stats(&self) -> CompositionStats {
+        self.composition_stats.replace(CompositionStats::default())
+    }
+
+    fn record_composition_stats(&self, delta: CompositionStats) {
+        let mut stats = self.composition_stats.get();
+        stats.windows_examined = stats.windows_examined.saturating_add(delta.windows_examined);
+        stats.damage_candidates = stats.damage_candidates.saturating_add(delta.damage_candidates);
+        stats.occluded_candidates =
+            stats.occluded_candidates.saturating_add(delta.occluded_candidates);
+        stats.visible_fragments = stats.visible_fragments.saturating_add(delta.visible_fragments);
+        stats.copied_pixels = stats.copied_pixels.saturating_add(delta.copied_pixels);
+        self.composition_stats.set(stats);
     }
 
     pub const fn window_count(&self) -> usize {
@@ -1615,6 +1650,10 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
+        let mut composition_stats = CompositionStats {
+            windows_examined: ordered.len() as u64,
+            ..CompositionStats::default()
+        };
         // Discover intersecting draw candidates and the highest opaque
         // occluder in one bounded pass. Cache each clipped window rectangle so
         // the draw pass does not repeat bounds conversion/intersection.
@@ -1638,6 +1677,7 @@ impl WindowManager {
             candidates[candidate_count] = Some((order_index, outer_rect, window_damage));
             candidate_count += 1;
         }
+        composition_stats.damage_candidates = candidate_count as u64;
 
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
@@ -1652,6 +1692,8 @@ impl WindowManager {
             let element = &ordered[order_index];
             let slot = &self.slots[element.slot_index];
             if occlusion_floor.is_some_and(|floor| element.z_order < floor) {
+                composition_stats.occluded_candidates =
+                    composition_stats.occluded_candidates.saturating_add(1);
                 continue;
             }
 
@@ -1664,6 +1706,9 @@ impl WindowManager {
 
             if let Some(client_rect) = slot.rect.client_rect() {
                 if let Some(client_damage) = intersect_rect(client_rect, window_damage) {
+                    composition_stats.visible_fragments = composition_stats
+                        .visible_fragments
+                        .saturating_add(element.visible_count as u64);
                     for fragment in element.visible_fragments[..element.visible_count]
                         .iter()
                         .copied()
@@ -1685,6 +1730,9 @@ impl WindowManager {
                             copy_damage.width as usize,
                             copy_damage.height as usize,
                         );
+                        composition_stats.copied_pixels = composition_stats.copied_pixels
+                            .saturating_add(u64::from(copy_damage.width)
+                                .saturating_mul(u64::from(copy_damage.height)));
                     }
                 }
             }
@@ -1762,6 +1810,7 @@ impl WindowManager {
             }
         }
         output.reset_clip();
+        self.record_composition_stats(composition_stats);
         Some(clipped)
     }
 }
