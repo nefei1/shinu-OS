@@ -746,14 +746,17 @@ unsafe fn copy_scanout_pixels(
 
     let mut index = prefix;
     while index + 2 <= count {
-        // SAFETY: two source pixels remain; read_unaligned handles the source
-        // alignment while the destination is eight-byte aligned by prefix.
-        let pair = unsafe { source.add(index).cast::<u64>().read_unaligned() };
+        // SAFETY: two source pixels remain. x86 permits the unaligned qword
+        // load; the destination is eight-byte aligned by the prefix above.
+        let source_pair = unsafe { source.add(index) };
+        let destination_pair = unsafe { destination.add(index) };
         unsafe {
             core::arch::asm!(
-                "movnti qword ptr [{destination}], {pair}",
-                destination = in(reg) destination.add(index),
-                pair = in(reg) pair,
+                "mov rax, qword ptr [{source}]",
+                "movnti qword ptr [{destination}], rax",
+                source = in(reg) source_pair,
+                destination = in(reg) destination_pair,
+                out("rax") _,
                 options(nostack, preserves_flags),
             );
         }
