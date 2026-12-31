@@ -31,6 +31,8 @@ class GuestPerfReportParserTests(unittest.TestCase):
         self.assertEqual(parsed["occluded_candidates"], "4")
         self.assertEqual(parsed["visible_fragments_tested"], "12")
         self.assertEqual(parsed["copied_pixels"], "4096")
+        self.assertEqual(parsed["text_glyphs"], "7")
+        self.assertEqual(parsed["text_pixels"], "128")
         self.assertEqual(parsed["present_bytes"], "512")
         self.assertEqual(parsed["fi0"], "2")
         self.assertEqual(parsed["fi2"], "1")
@@ -39,11 +41,13 @@ class GuestPerfReportParserTests(unittest.TestCase):
     def test_sums_compositor_counters_across_report_intervals(self) -> None:
         samples = [
             {"windows_examined": "12", "copied_pixels": "2048"},
-            {"windows_examined": "8", "copied_pixels": "1024"},
+            {"windows_examined": "8", "copied_pixels": "1024", "text_glyphs": "3", "text_pixels": "50"},
         ]
 
         self.assertEqual(sum_perf_counter(samples, "windows_examined"), 20)
         self.assertEqual(sum_perf_counter(samples, "copied_pixels"), 3072)
+        self.assertEqual(sum_perf_counter(samples, "text_glyphs"), 3)
+        self.assertEqual(sum_perf_counter(samples, "text_pixels"), 50)
 
     def test_counter_availability_distinguishes_legacy_reports_from_measured_zero(self) -> None:
         self.assertFalse(has_compositor_work_counters([{"frames": "0"}]))
