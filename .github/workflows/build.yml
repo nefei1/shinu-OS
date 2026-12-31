@@ -1,7 +1,8 @@
 name: Build
 
 on:
-  # CI is opt-in: run only when explicitly requested from the Actions UI/API.
+  push:
+  # Manual diagnostic runs remain available for selecting a narrower CI group.
   workflow_dispatch:
     inputs:
       diagnostic_target:
