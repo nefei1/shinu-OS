@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import unittest
 
-from qemu_userland_test import parse_perf_report_chunk, sum_perf_counter
+from qemu_userland_test import (
+    parse_perf_report_chunk,
+    sum_perf_counter,
+    xrgb8888_copy_bytes,
+)
 
 
 class GuestPerfReportParserTests(unittest.TestCase):
@@ -34,6 +38,10 @@ class GuestPerfReportParserTests(unittest.TestCase):
 
         self.assertEqual(sum_perf_counter(samples, "windows_examined"), 20)
         self.assertEqual(sum_perf_counter(samples, "copied_pixels"), 3072)
+
+    def test_xrgb8888_pixel_count_converts_to_exact_byte_volume(self) -> None:
+        self.assertEqual(xrgb8888_copy_bytes(0), 0)
+        self.assertEqual(xrgb8888_copy_bytes(17), 68)
 
     def test_missing_counters_default_to_zero_and_legacy_fallback_is_preserved(self) -> None:
         samples = [{"frames": "2"}, {"frames": "3", "render_ms": "4"}]
