@@ -993,6 +993,7 @@ def run_desktop_perf_suite(
             "active_us": total("active_us", "active_ms", 1_000),
             "loops": total("loops"),
             "input_to_present_samples": total("input_to_present_samples"),
+            "pointer_motion_coalesced": total("pointer_motion_coalesced"),
             "render_us": total("render_us", "render_ms", 1_000),
             "compose_us": total("compose_us", "compose_ms", 1_000),
             "present_us": total("present_us", "present_ms", 1_000),
