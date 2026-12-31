@@ -279,7 +279,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             close_input=4,
             close_damage_pixels=100,
         )
-        current["workloads"][0]["aggregate"]["input_to_present_samples"] = 0
+        current["workloads"][1]["aggregate"]["input_to_present_samples"] = 0
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -307,7 +307,7 @@ class Desk03ComparisonTests(unittest.TestCase):
                 report,
             )
             self.assertIn(
-                "| 01-idle | 10 | ≤16,000 / ≤33,000 | ≤1,000 / ≤2,000 | unavailable / unavailable |",
+                "| 02-terminal-small-updates | 10 | ≤16,000 / ≤33,000 | ≤1,000 / ≤2,000 | unavailable / unavailable |",
                 report,
             )
 
