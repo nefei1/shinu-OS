@@ -1284,6 +1284,31 @@ fn forward_pointer_event(
     }
 }
 
+fn queue_pointer_motion(
+    pending: &mut Option<(WindowId, InputEvent)>,
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    id: WindowId,
+    event: InputEvent,
+) {
+    if let Some((pending_id, pending_event)) = pending.take() {
+        if pending_id != id {
+            forward_pointer_event(manager, clients, pending_id, pending_event);
+        }
+    }
+    *pending = Some((id, event));
+}
+
+fn flush_pointer_motion(
+    pending: &mut Option<(WindowId, InputEvent)>,
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+) {
+    if let Some((id, event)) = pending.take() {
+        forward_pointer_event(manager, clients, id, event);
+    }
+}
+
 fn send_resize_request(
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     id: WindowId,
@@ -1527,6 +1552,7 @@ fn run() -> i64 {
             // position for this batch so intermediate, never-presented window
             // positions do not accumulate a large damage corridor.
             let mut pending_drag = None;
+            let mut pending_pointer_motion = None;
             loop {
                 let event = match input::read_event(true) {
                     Ok(event) => event,
@@ -1552,6 +1578,13 @@ fn run() -> i64 {
                     // without changing the scene or counting test input.
                     let _ = write_all(STDERR, b"SHINU_DESK03_PERF_WAKE\n");
                     continue;
+                }
+                let is_pointer_motion = event.kind == INPUT_EVENT_POINTER
+                    && event.flags & (INPUT_EVENT_PRESSED | INPUT_EVENT_RELEASED) == 0;
+                if !is_pointer_motion {
+                    // Never move a coalesced motion across a key/button edge:
+                    // clients must observe transitions in their original order.
+                    flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
                 }
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
                 // Measure latency from the first event in a drained batch.
@@ -1744,7 +1777,13 @@ fn run() -> i64 {
                                 event.pointer_y.saturating_add(offset_y),
                             ));
                         } else if let Some(id) = pointer_capture {
-                            forward_pointer_event(&manager, &mut clients, id, event);
+                            queue_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                                id,
+                                event,
+                            );
                         }
                         input_needs_render = true;
                     } else if drag.is_some() || resize_drag.is_some() {
@@ -1754,7 +1793,13 @@ fn run() -> i64 {
                         let target = pointer_capture
                             .or_else(|| manager.hit_test(event.pointer_x, event.pointer_y));
                         if let Some(id) = target {
-                            forward_pointer_event(&manager, &mut clients, id, event);
+                            queue_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                                id,
+                                event,
+                            );
                         }
                         input_needs_render = true;
                     }
@@ -1889,6 +1934,7 @@ fn run() -> i64 {
                     }
                 }
             }
+            flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
             if let Some((id, x, y)) = pending_drag {
                 if manager
                     .move_clamped(id, x, y, info.width, info.height)
