@@ -2399,6 +2399,29 @@ mod tests {
     }
 
     #[test]
+    fn very_large_overlapping_damage_does_not_overflow_merge_cost() {
+        let mut manager = WindowManager::new();
+        manager.invalidate(WindowRect {
+            x: 0,
+            y: 0,
+            width: 4_000_000_000,
+            height: 4_000_000_000,
+        });
+        manager.invalidate(WindowRect {
+            x: 200_000_000,
+            y: 200_000_000,
+            width: 4_000_000_000,
+            height: 4_000_000_000,
+        });
+
+        assert_eq!(
+            manager.pending_damage_regions().iter().flatten().count(),
+            2,
+            "a positive-overdraw merge must not be mistaken for zero after area addition"
+        );
+    }
+
+    #[test]
     fn disjoint_damage_regions_do_not_expand_into_the_corridor_between_them() {
         let mut manager = WindowManager::new();
         manager.invalidate(rect(10, 10, 100, 80));
