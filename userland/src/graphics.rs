@@ -1331,6 +1331,29 @@ mod tests {
     }
 
     #[test]
+    fn text_damage_batches_stop_at_whitespace() {
+        let mut canvas = Canvas::new(40, 10, 40 * 10 * 4).unwrap();
+        canvas.draw_text(1, 1, "AB CD", 0x0012_3456);
+
+        // Adjacent glyphs share one conservative line span, but the blank
+        // space splits the line so damage never covers an entire word gap.
+        assert_eq!(canvas.damage_count, 2);
+        assert_eq!(canvas.damage_regions[0], (1, 1, 12, 8));
+        assert_eq!(canvas.damage_regions[1], (19, 1, 30, 8));
+        for y in 0..10 {
+            for x in 0..40 {
+                if canvas.pixel(x, y).unwrap() != 0 {
+                    assert!(canvas.damage_regions[..canvas.damage_count]
+                        .iter()
+                        .any(|&(left, top, right, bottom)| {
+                            left <= x && x < right && top <= y && y < bottom
+                        }));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn text_draws_ascii_and_tracks_damage() {
         let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
         canvas.draw_text(1, 1, "A\nB", 0x00FF_FFFF);
