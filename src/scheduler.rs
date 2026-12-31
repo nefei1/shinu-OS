@@ -492,6 +492,19 @@ fn choose_owner_cpu(state: &mut SchedulerState, _parent: Option<TaskId>) -> usiz
         }
     }
 
+    // The bootstrap-launched initial shell is the first user-facing process.
+    // Keep it on an AP whenever one is scheduler-online so the BSP remains
+    // responsive for recovery-console and device-interrupt work. The TLB
+    // timeout fixture above deliberately overrides this and stays on the BSP.
+    if _parent.is_none() {
+        if let Some(ap) = (1..crate::smp::MAX_CPUS)
+            .find(|&cpu| crate::smp::scheduler_online(cpu) && !crate::smp::cpu_failed(cpu))
+        {
+            state.next_cpu_assignment = (ap + 1) % crate::smp::MAX_CPUS;
+            return ap;
+        }
+    }
+
     #[cfg(feature = "smp-test-hooks")]
     if let Some(parent_id) = _parent {
         if parent_id.slot < state.task_count
