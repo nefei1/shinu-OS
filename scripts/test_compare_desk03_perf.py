@@ -242,7 +242,7 @@ class Desk03ComparisonTests(unittest.TestCase):
 
             report = output_path.read_text(encoding="utf-8")
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 0.00 | 0.00 | 0.00 | 0.00 | 0 |",
+                "| 06-close-and-underlay-restoration | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 0 |",
                 report,
             )
 
