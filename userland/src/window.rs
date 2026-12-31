@@ -1793,11 +1793,9 @@ impl WindowManager {
             if element.visible_count == 0 {
                 continue;
             }
-            let client_damage = slot
-                .rect
-                .client_rect()
-                .and_then(|client_rect| intersect_rect(client_rect, window_damage));
             let client_rect = slot.rect.client_rect();
+            let client_damage =
+                client_rect.and_then(|client_rect| intersect_rect(client_rect, window_damage));
             let mut visible_damage = false;
             for fragment in element.visible_fragments[..element.visible_count]
                 .iter()
