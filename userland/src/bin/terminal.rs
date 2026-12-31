@@ -5,9 +5,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::slice;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use shinu_userland::{
-    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_CHILD, WAIT_ANY_IPC, WAIT_ANY_PIPE_READ,
+    IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_IPC, WAIT_ANY_PIPE_READ,
     WindowMessage, WindowMessageKind, close,
     graphics::Canvas,
     input::{
@@ -24,7 +25,7 @@ use shinu_userland::{
         TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX, TerminalAction, TerminalEditor, TerminalScreen,
         TextSelection,
     },
-    wait, wait_any, write_all,
+    performance_counter_micros, uptime_millis, wait, wait_any, write_all,
 };
 
 const WIDTH: usize = 800;
@@ -36,6 +37,69 @@ const TOP_MARGIN: i32 = 12;
 // Keep a bounded staging area for two full IPC mailbox windows while a
 // synchronous clipboard/resize handshake temporarily owns the receive path.
 const MAX_DEFERRED_IPC_MESSAGES: usize = 2 * shinu_userland::window_abi::WINDOW_IPC_LIMIT;
+
+static TERMINAL_PERF_LAST_REPORT_MS: AtomicU64 = AtomicU64::new(0);
+static TERMINAL_PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
+static TERMINAL_PERF_RENDER_US: AtomicU64 = AtomicU64::new(0);
+static TERMINAL_PERF_TEXT_GLYPHS: AtomicU64 = AtomicU64::new(0);
+static TERMINAL_PERF_TEXT_PIXELS: AtomicU64 = AtomicU64::new(0);
+
+fn append_perf_bytes(output: &mut [u8; 256], length: &mut usize, value: &[u8]) {
+    let count = value.len().min(output.len().saturating_sub(*length));
+    output[*length..*length + count].copy_from_slice(&value[..count]);
+    *length += count;
+}
+
+fn append_perf_u64(output: &mut [u8; 256], length: &mut usize, value: u64) {
+    let mut digits = [0u8; 20];
+    let mut cursor = digits.len();
+    let mut remaining = value;
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            break;
+        }
+    }
+    append_perf_bytes(output, length, &digits[cursor..]);
+}
+
+fn report_terminal_perf_if_due() {
+    let now = uptime_millis();
+    let previous = TERMINAL_PERF_LAST_REPORT_MS.load(Ordering::Relaxed);
+    if previous == 0 {
+        TERMINAL_PERF_LAST_REPORT_MS.store(now.max(1), Ordering::Relaxed);
+        return;
+    }
+    let interval_ms = now.saturating_sub(previous);
+    if interval_ms < 1_000
+        || TERMINAL_PERF_LAST_REPORT_MS
+            .compare_exchange(previous, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+
+    let render_calls = TERMINAL_PERF_RENDER_CALLS.swap(0, Ordering::Relaxed);
+    let render_us = TERMINAL_PERF_RENDER_US.swap(0, Ordering::Relaxed);
+    let text_glyphs = TERMINAL_PERF_TEXT_GLYPHS.swap(0, Ordering::Relaxed);
+    let text_pixels = TERMINAL_PERF_TEXT_PIXELS.swap(0, Ordering::Relaxed);
+    let mut line = [0u8; 256];
+    let mut length = 0usize;
+    append_perf_bytes(&mut line, &mut length, b"SHINU_PERF terminal_interval_ms=");
+    append_perf_u64(&mut line, &mut length, interval_ms);
+    append_perf_bytes(&mut line, &mut length, b" terminal_render_calls=");
+    append_perf_u64(&mut line, &mut length, render_calls);
+    append_perf_bytes(&mut line, &mut length, b" terminal_render_us=");
+    append_perf_u64(&mut line, &mut length, render_us);
+    append_perf_bytes(&mut line, &mut length, b" terminal_text_glyphs=");
+    append_perf_u64(&mut line, &mut length, text_glyphs);
+    append_perf_bytes(&mut line, &mut length, b" terminal_text_pixels=");
+    append_perf_u64(&mut line, &mut length, text_pixels);
+    append_perf_bytes(&mut line, &mut length, b"\n");
+    let _ = write_all(STDERR, &line[..length]);
+}
 
 #[derive(Clone, Copy)]
 struct DeferredIpcMessage {
@@ -247,6 +311,8 @@ fn render(
     light_palette: bool,
     context_menu: Option<(i32, i32)>,
 ) {
+    canvas.reset_render_stats();
+    let render_started = performance_counter_micros();
     let width = canvas.width();
     let height = canvas.height();
     let background = if light_palette {
@@ -431,6 +497,14 @@ fn render(
             accent,
         );
     }
+
+    let render_elapsed_us = performance_counter_micros().saturating_sub(render_started);
+    let stats = canvas.take_render_stats();
+    TERMINAL_PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
+    TERMINAL_PERF_RENDER_US.fetch_add(render_elapsed_us, Ordering::Relaxed);
+    TERMINAL_PERF_TEXT_GLYPHS.fetch_add(stats.text_glyphs, Ordering::Relaxed);
+    TERMINAL_PERF_TEXT_PIXELS.fetch_add(stats.text_pixels, Ordering::Relaxed);
+    report_terminal_perf_if_due();
 }
 
 fn changed_bounds(
