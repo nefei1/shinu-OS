@@ -2721,6 +2721,64 @@ mod tests {
     }
 
     #[test]
+    fn damage_region_overflow_preserves_every_pixel_across_generated_sequences() {
+        const SIZE: usize = 48;
+        let mut seed = 0x4f1b_bcdd_u32;
+
+        for case in 0..64 {
+            let mut manager = WindowManager::new();
+            let mut expected = [[false; SIZE]; SIZE];
+
+            for _ in 0..48 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let x = (seed as usize % SIZE) as i32;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let y = (seed as usize % SIZE) as i32;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let width = seed % 13 + 1;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let height = seed % 13 + 1;
+                let damage = rect(x, y, width, height);
+
+                if let Some(clipped) = intersect_rect(damage, rect(0, 0, SIZE as u32, SIZE as u32)) {
+                    for row in clipped.y as usize..(clipped.y as usize + clipped.height as usize) {
+                        for column in clipped.x as usize
+                            ..(clipped.x as usize + clipped.width as usize)
+                        {
+                            expected[row][column] = true;
+                        }
+                    }
+                }
+                manager.invalidate(damage);
+            }
+
+            assert!(
+                !manager.pending_damage_overflowed(),
+                "bounded coordinates must keep the aggregate representable in case {case}"
+            );
+            let regions = manager.pending_damage_regions();
+            assert!(regions.iter().flatten().count() <= 16);
+
+            for (y, row) in expected.iter().enumerate() {
+                for (x, dirty) in row.iter().copied().enumerate() {
+                    if !dirty {
+                        continue;
+                    }
+                    assert!(
+                        regions.iter().flatten().any(|region| {
+                            region.x <= x as i32
+                                && x as i64 < region.x as i64 + i64::from(region.width)
+                                && region.y <= y as i32
+                                && y as i64 < region.y as i64 + i64::from(region.height)
+                        }),
+                        "damage coalescing lost pixel ({x}, {y}) in case {case}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unrepresentable_damage_union_forces_full_repaint() {
         let mut manager = WindowManager::new();
         manager.invalidate(rect(-2_000_000_000, 0, 3_000_000_000, 10));
