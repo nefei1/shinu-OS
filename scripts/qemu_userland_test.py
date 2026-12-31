@@ -1004,6 +1004,10 @@ def run_desktop_perf_suite(
             "compose_us": total("compose_us", "compose_ms", 1_000),
             "compositor_us": total("compositor_us"),
             "cursor_us": total("cursor_us"),
+            "bulk_copy_ops": total("bulk_copy_ops"),
+            "bulk_copy_pixels": total("bulk_copy_pixels"),
+            "bulk_fill_ops": total("bulk_fill_ops"),
+            "bulk_fill_pixels": total("bulk_fill_pixels"),
             "present_us": total("present_us", "present_ms", 1_000),
             "damage_us": total("damage_us"),
             "damage_input_regions": total("input_regions"),
@@ -1052,6 +1056,22 @@ def run_desktop_perf_suite(
         )
         aggregate["average_cursor_us_per_frame"] = (
             round(aggregate["cursor_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_copy_ops_per_frame"] = (
+            round(aggregate["bulk_copy_ops"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_copy_pixels_per_frame"] = (
+            round(aggregate["bulk_copy_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_fill_ops_per_frame"] = (
+            round(aggregate["bulk_fill_ops"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_fill_pixels_per_frame"] = (
+            round(aggregate["bulk_fill_pixels"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
         )
         aggregate["average_input_regions_per_render"] = (
