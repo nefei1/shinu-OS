@@ -522,10 +522,9 @@ impl Canvas {
         let (clip_left, clip_top, clip_right, clip_bottom) =
             self.clip.unwrap_or((0, 0, self.width, self.height));
         let color = color & 0x00FF_FFFF;
-        let mut damage_left = self.width;
-        let mut damage_top = self.height;
+        let mut damage_y = None;
+        let mut damage_left = 0usize;
         let mut damage_right = 0usize;
-        let mut damage_bottom = 0usize;
 
         loop {
             let pixel_x = x as usize;
@@ -536,10 +535,24 @@ impl Canvas {
                 && pixel_y < clip_bottom
             {
                 self.pixels[pixel_y * self.width + pixel_x] = color;
-                damage_left = damage_left.min(pixel_x);
-                damage_top = damage_top.min(pixel_y);
-                damage_right = damage_right.max(pixel_x + 1);
-                damage_bottom = damage_bottom.max(pixel_y + 1);
+                if damage_y == Some(pixel_y)
+                    && (pixel_x + 1 == damage_left
+                        || pixel_x == damage_right
+                        || (pixel_x >= damage_left && pixel_x < damage_right))
+                {
+                    damage_left = damage_left.min(pixel_x);
+                    damage_right = damage_right.max(pixel_x + 1);
+                } else {
+                    if let Some(previous_y) = damage_y {
+                        self.mark(damage_left, previous_y, damage_right, previous_y + 1);
+                    }
+                    damage_y = Some(pixel_y);
+                    damage_left = pixel_x;
+                    damage_right = pixel_x + 1;
+                }
+            } else if let Some(previous_y) = damage_y {
+                self.mark(damage_left, previous_y, damage_right, previous_y + 1);
+                damage_y = None;
             }
 
             if x == x1 && y == y1 {
@@ -556,8 +569,8 @@ impl Canvas {
             }
         }
 
-        if damage_left < damage_right && damage_top < damage_bottom {
-            self.mark(damage_left, damage_top, damage_right, damage_bottom);
+        if let Some(last_y) = damage_y {
+            self.mark(damage_left, last_y, damage_right, last_y + 1);
         }
     }
 
@@ -972,14 +985,14 @@ mod tests {
     }
 
     #[test]
-    fn line_applies_clip_and_registers_damage_once_for_visible_pixels() {
+    fn line_applies_clip_and_tracks_only_visible_row_spans() {
         let mut canvas = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
         canvas.set_clip_rect(3, 2, 3, 4);
         canvas.line(0, 0, 7, 7, 0x12AB_CDEF);
         canvas.reset_clip();
 
         assert_eq!(canvas.damage, Some((3, 3, 6, 6)));
-        assert_eq!(canvas.damage_count, 1);
+        assert_eq!(canvas.damage_count, 3);
         for coordinate in 0..8 {
             let expected = if (3..6).contains(&coordinate) {
                 0x00AB_CDEF
@@ -987,6 +1000,13 @@ mod tests {
                 0
             };
             assert_eq!(canvas.pixel(coordinate, coordinate), Some(expected));
+        }
+        for y in 0..8 {
+            for x in 0..8 {
+                if x != y || !(3..6).contains(&x) {
+                    assert_eq!(canvas.pixel(x, y), Some(0));
+                }
+            }
         }
     }
 
