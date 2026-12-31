@@ -307,6 +307,10 @@ class Desk03ComparisonTests(unittest.TestCase):
                 "| 01-idle | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 |",
                 report,
             )
+            self.assertIn(
+                "| 03-continuous-overlap-movement | 65.00 | 65.00 | +0.0% |",
+                report,
+            )
 
     def test_report_uses_merged_histogram_percentiles_and_marks_missing_data(self) -> None:
         baseline = make_report(
