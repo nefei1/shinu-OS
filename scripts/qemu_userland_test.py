@@ -1002,6 +1002,8 @@ def run_desktop_perf_suite(
             "pointer_motion_coalesced": total("pointer_motion_coalesced"),
             "render_us": total("render_us", "render_ms", 1_000),
             "compose_us": total("compose_us", "compose_ms", 1_000),
+            "compositor_us": total("compositor_us"),
+            "cursor_us": total("cursor_us"),
             "present_us": total("present_us", "present_ms", 1_000),
             "damage_us": total("damage_us"),
             "damage_input_regions": total("input_regions"),
@@ -1043,6 +1045,14 @@ def run_desktop_perf_suite(
         aggregate["average_render_us"] = (
             round(aggregate["render_us"] / aggregate["render_calls"], 2)
             if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_compositor_us_per_frame"] = (
+            round(aggregate["compositor_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_cursor_us_per_frame"] = (
+            round(aggregate["cursor_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
         )
         aggregate["average_input_regions_per_render"] = (
             round(aggregate["damage_input_regions"] / aggregate["render_calls"], 2)
