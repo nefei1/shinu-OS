@@ -45,6 +45,10 @@ def make_report(
             "present_calls": frames,
             "present_errors": 0,
             "damage_pixels": damage_pixels,
+            "damage_input_pixels_known": damage_pixels // 2,
+            "damage_plan_full_tile": 2,
+            "damage_plan_regions": 4,
+            "damage_plan_us": 30,
             "present_bytes": damage_pixels * 4,
             "ipc": 0,
             "input": input_events,
@@ -60,6 +64,8 @@ def make_report(
             "damage_overflows": 0,
             "average_output_regions_per_frame": 1.0,
             "average_damage_pixels_per_frame": damage_pixels / max(frames, 1),
+            "average_damage_input_pixels_known_per_frame": (damage_pixels // 2) / max(frames, 1),
+            "average_damage_plan_us_per_tile": 5.0,
             "plan_rebuilds": 0,
             "average_plan_us": 5.0,
             "average_plan_rebuild_us": 0.0,
@@ -212,6 +218,11 @@ class Desk03ComparisonTests(unittest.TestCase):
 
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
+            self.assertIn("Planner full-tile promotions", report)
+            self.assertIn(
+                "| 06-close-and-underlay-restoration | 1.00 | 0 | 2 | 4 | 5.00 | 135401 | 270802 | 1.00 |",
+                report,
+            )
             self.assertIn(
                 "| 06-close-and-underlay-restoration | 3 / 2 | 4 / 4 | 608200 / 541604 |",
                 report,
