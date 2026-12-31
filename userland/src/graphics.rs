@@ -149,12 +149,7 @@ impl Canvas {
             let overlap_right = existing.2.min(merged.2);
             let overlap_bottom = existing.3.min(merged.3);
             let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
-                area((
-                    overlap_left,
-                    overlap_top,
-                    overlap_right,
-                    overlap_bottom,
-                ))
+                area((overlap_left, overlap_top, overlap_right, overlap_bottom))
             } else {
                 0
             };
@@ -179,9 +174,7 @@ impl Canvas {
         // Merge the pair with the least additional bounding-box area instead
         // of promoting a seventeenth small update to a full-canvas present.
         type DamageRect = (usize, usize, usize, usize);
-        let area = |rect: DamageRect| {
-            (rect.2 - rect.0).saturating_mul(rect.3 - rect.1)
-        };
+        let area = |rect: DamageRect| (rect.2 - rect.0).saturating_mul(rect.3 - rect.1);
         let union = |left: DamageRect, right: DamageRect| {
             (
                 left.0.min(right.0),
@@ -197,12 +190,7 @@ impl Canvas {
             let overlap_right = left.2.min(right.2);
             let overlap_bottom = left.3.min(right.3);
             let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
-                area((
-                    overlap_left,
-                    overlap_top,
-                    overlap_right,
-                    overlap_bottom,
-                ))
+                area((overlap_left, overlap_top, overlap_right, overlap_bottom))
             } else {
                 0
             };
@@ -214,16 +202,10 @@ impl Canvas {
 
         let mut candidates =
             [(0usize, 0usize, 0usize, 0usize); crate::display_abi::MAX_DAMAGE_RECTS + 1];
-        candidates[..crate::display_abi::MAX_DAMAGE_RECTS]
-            .copy_from_slice(&self.damage_regions);
+        candidates[..crate::display_abi::MAX_DAMAGE_RECTS].copy_from_slice(&self.damage_regions);
         candidates[crate::display_abi::MAX_DAMAGE_RECTS] = merged;
 
-        let mut best = (
-            usize::MAX,
-            0usize,
-            1usize,
-            (0usize, 0usize, 0usize, 0usize),
-        );
+        let mut best = (usize::MAX, 0usize, 1usize, (0usize, 0usize, 0usize, 0usize));
         for left in 0..candidates.len() {
             for right in left + 1..candidates.len() {
                 let (cost, combined) = merge_cost(candidates[left], candidates[right]);
@@ -278,9 +260,10 @@ impl Canvas {
         if let Some((left, top, right, bottom)) = self.clip {
             if self.render_stats_enabled && left < right && top < bottom {
                 self.render_stats.fill_ops = self.render_stats.fill_ops.saturating_add(1);
-                self.render_stats.fill_pixels = self.render_stats.fill_pixels.saturating_add(
-                    (right - left).saturating_mul(bottom - top) as u64,
-                );
+                self.render_stats.fill_pixels = self
+                    .render_stats
+                    .fill_pixels
+                    .saturating_add((right - left).saturating_mul(bottom - top) as u64);
             }
             for row in top..bottom {
                 self.pixels[row * self.width + left..row * self.width + right].fill(color);
@@ -289,9 +272,10 @@ impl Canvas {
         } else {
             if self.render_stats_enabled {
                 self.render_stats.fill_ops = self.render_stats.fill_ops.saturating_add(1);
-                self.render_stats.fill_pixels = self.render_stats.fill_pixels.saturating_add(
-                    self.pixels.len() as u64,
-                );
+                self.render_stats.fill_pixels = self
+                    .render_stats
+                    .fill_pixels
+                    .saturating_add(self.pixels.len() as u64);
             }
             self.pixels.fill(color);
             self.mark(0, 0, self.width, self.height);
@@ -352,9 +336,10 @@ impl Canvas {
         let copied_width = right - left;
         if self.render_stats_enabled {
             self.render_stats.copy_ops = self.render_stats.copy_ops.saturating_add(1);
-            self.render_stats.copy_pixels = self.render_stats.copy_pixels.saturating_add(
-                copied_width.saturating_mul(bottom - top) as u64,
-            );
+            self.render_stats.copy_pixels = self
+                .render_stats
+                .copy_pixels
+                .saturating_add(copied_width.saturating_mul(bottom - top) as u64);
         }
         let source_left = source_x + (left - dest_x);
         for destination_y in top..bottom {
@@ -420,9 +405,10 @@ impl Canvas {
         let color = color & 0x00FF_FFFF;
         if self.render_stats_enabled {
             self.render_stats.fill_ops = self.render_stats.fill_ops.saturating_add(1);
-            self.render_stats.fill_pixels = self.render_stats.fill_pixels.saturating_add(
-                (right - left).saturating_mul(bottom - top) as u64,
-            );
+            self.render_stats.fill_pixels = self
+                .render_stats
+                .fill_pixels
+                .saturating_add((right - left).saturating_mul(bottom - top) as u64);
         }
         for row in top..bottom {
             self.pixels[row * self.width + left..row * self.width + right].fill(color);
@@ -1009,18 +995,15 @@ mod tests {
     #[test]
     fn damage_region_overflow_coalesces_the_least_overdraw_pair_and_can_be_cleared() {
         let mut canvas = Canvas::new(128, 128, 128 * 128 * 4).unwrap();
-        let mut original = [(0usize, 0usize, 0usize, 0usize);
-            crate::display_abi::MAX_DAMAGE_RECTS + 1];
+        let mut original =
+            [(0usize, 0usize, 0usize, 0usize); crate::display_abi::MAX_DAMAGE_RECTS + 1];
         for (index, region) in original.iter_mut().enumerate() {
             let offset = index * 7;
             *region = (offset, offset, offset + 2, offset + 2);
             canvas.fill_rect(offset as i32, offset as i32, 2, 2, 0x11);
         }
 
-        assert_eq!(
-            canvas.damage_count,
-            crate::display_abi::MAX_DAMAGE_RECTS
-        );
+        assert_eq!(canvas.damage_count, crate::display_abi::MAX_DAMAGE_RECTS);
         assert!(canvas.damage_regions[..canvas.damage_count].contains(&(0, 0, 9, 9)));
         for dirty in original {
             for y in dirty.1..dirty.3 {
@@ -1090,5 +1073,4 @@ mod tests {
         canvas.fill_rect(0, 0, 1, 1, 0);
         assert_eq!(canvas.take_render_stats().fill_ops, 0);
     }
-
 }
