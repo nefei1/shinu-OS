@@ -1271,6 +1271,16 @@ impl WindowManager {
         let y = y as usize;
         let width = width as usize;
         let height = height as usize;
+        // Resolve every coordinate conversion before mutating the retained
+        // surface or advancing its frame sequence. An unrepresentable
+        // desktop-space rectangle must leave the previously accepted frame
+        // completely intact.
+        let damage_rect = WindowRect {
+            x: i32::try_from(client_rect.x as i64 + x as i64).map_err(|_| -22i64)?,
+            y: i32::try_from(client_rect.y as i64 + y as i64).map_err(|_| -22i64)?,
+            width: width as u32,
+            height: height as u32,
+        };
         if x == 0 && width == stride {
             let start = y * stride;
             let count = height * stride;
@@ -1292,12 +1302,6 @@ impl WindowManager {
             }
         }
         slot.frame_sequence = sequence;
-        let damage_rect = WindowRect {
-            x: i32::try_from(client_rect.x as i64 + x as i64).map_err(|_| -22i64)?,
-            y: i32::try_from(client_rect.y as i64 + y as i64).map_err(|_| -22i64)?,
-            width: width as u32,
-            height: height as u32,
-        };
         let slot_index = id.slot();
         // Surface-local damage is committed even when the window is hidden or
         // fully occluded. It becomes output damage only where the retained
