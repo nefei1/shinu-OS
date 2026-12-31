@@ -208,10 +208,22 @@ fn damage_union_area_within(
     }
 
     y_edges[..y_count].sort_unstable();
+    // Overlapping rectangles commonly share top/bottom edges. Collapse
+    // duplicates before the sweep so each distinct vertical band is visited
+    // once instead of repeatedly scanning zero-height bands.
+    let mut unique_y_count = 0usize;
+    for edge_index in 0..y_count {
+        let edge = y_edges[edge_index];
+        if unique_y_count == 0 || y_edges[unique_y_count - 1] != edge {
+            y_edges[unique_y_count] = edge;
+            unique_y_count += 1;
+        }
+    }
+
     let mut covered_area = 0u128;
     let mut intervals = [(0i64, 0i64); 16];
 
-    for band in y_edges[..y_count].windows(2) {
+    for band in y_edges[..unique_y_count].windows(2) {
         let top = band[0];
         let bottom = band[1];
         if top >= bottom {
