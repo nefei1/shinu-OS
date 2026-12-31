@@ -2720,9 +2720,10 @@ mod tests {
             None, None, None, None, None, None, None, None, None, None, None, None,
         ];
         let plan = manager.plan_output_damage(&damages, tile);
-        assert!(promoted);
-        assert_eq!(planned.iter().flatten().count(), 1);
-        assert_eq!(planned[0], Some(tile));
+        assert!(plan.promoted_to_full_tile);
+        assert_eq!(plan.regions.iter().flatten().count(), 1);
+        assert_eq!(plan.regions[0], Some(tile));
+        assert_eq!(plan.input_pixels, 9_600);
     }
 
     #[test]
