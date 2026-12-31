@@ -1558,9 +1558,14 @@ fn run() -> i64 {
                     Ok(event) => event,
                     Err(-11) => break,
                     Err(-75) => {
-                        // The kernel discarded an overflowing event prefix.
-                        // Rebuild client key/button state from the authoritative
-                        // snapshot before accepting any later input events.
+                        // Deliver the last motion that survived before the
+                        // dropped prefix, then replace client state from the
+                        // authoritative snapshot. Never replay it afterwards.
+                        flush_pointer_motion(
+                            &mut pending_pointer_motion,
+                            &manager,
+                            &mut clients,
+                        );
                         send_focus_notifications_with_input_resync(
                             &manager,
                             &mut clients,
@@ -1569,7 +1574,14 @@ fn run() -> i64 {
                         );
                         break;
                     }
-                    Err(error) => return error,
+                    Err(error) => {
+                        flush_pointer_motion(
+                            &mut pending_pointer_motion,
+                            &manager,
+                            &mut clients,
+                        );
+                        return error;
+                    },
                 };
                 #[cfg(feature = "qemu-self-test")]
                 if event.kind == INPUT_EVENT_KEY && event.key_code == InputKeyCode::Insert as u16 {
@@ -1577,6 +1589,11 @@ fn run() -> i64 {
                     // wake so event-driven one-second reports can complete
                     // without changing the scene or counting test input.
                     let _ = write_all(STDERR, b"SHINU_DESK03_PERF_WAKE\n");
+                    flush_pointer_motion(
+                        &mut pending_pointer_motion,
+                        &manager,
+                        &mut clients,
+                    );
                     continue;
                 }
                 let is_pointer_motion = event.kind == INPUT_EVENT_POINTER
