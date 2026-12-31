@@ -74,6 +74,8 @@ def make_report(
             "input_to_present_p50_over_1s": 0,
             "input_to_present_p95_bucket_us": 8_000,
             "input_to_present_p95_over_1s": 0,
+            "average_damage_us_per_render": 10.0,
+            "average_compose_us_per_render": 500.0,
             "average_render_us": 800.0,
             "average_compositor_us_per_frame": 120.0,
             "average_cursor_us_per_frame": 8.0,
@@ -261,6 +263,48 @@ class Desk03ComparisonTests(unittest.TestCase):
             report = output_path.read_text(encoding="utf-8")
             self.assertIn(
                 "| 06-close-and-underlay-restoration | unavailable | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 0 |",
+                report,
+            )
+
+    def test_render_phase_table_reports_non_overlapping_phase_columns(self) -> None:
+        baseline = make_report(
+            "baseline",
+            clock_resolution_us=1_000,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+        current = make_report(
+            "current",
+            clock_resolution_us=1,
+            close_frames=3,
+            close_input=4,
+            close_damage_pixels=100,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline_path = root / "baseline.json"
+            current_path = root / "current.json"
+            output_path = root / "comparison.md"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current), encoding="utf-8")
+            original_argv = sys.argv
+            try:
+                sys.argv = [
+                    "compare_desk03_perf.py",
+                    str(baseline_path),
+                    str(current_path),
+                    str(output_path),
+                ]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 0)
+            finally:
+                sys.argv = original_argv
+
+            report = output_path.read_text(encoding="utf-8")
+            self.assertIn(
+                "| 01-idle | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 |",
                 report,
             )
 
