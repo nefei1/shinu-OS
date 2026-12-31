@@ -1615,10 +1615,29 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
-        let occlusion_floor = ordered.iter().rev().find_map(|element| {
-            let bounds = element.rect.outer_rect()?;
-            contains_rect(bounds, clipped).then_some(element.z_order)
-        });
+        // Discover intersecting draw candidates and the highest opaque
+        // occluder in one bounded pass. Cache each clipped window rectangle so
+        // the draw pass does not repeat bounds conversion/intersection.
+        // The plan is fixed-capacity, so this scratch list stays on the stack.
+        let mut candidates = [None; window_abi::MAX_WINDOWS_PER_SESSION];
+        let mut candidate_count = 0usize;
+        let mut occlusion_floor = None;
+        for (order_index, element) in ordered.iter().enumerate() {
+            let Some(outer_rect) = element.rect.outer_rect() else {
+                continue;
+            };
+            let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
+                continue;
+            };
+            if contains_rect(outer_rect, clipped) {
+                // Elements are sorted by (z_order, slot_index), so the last
+                // covering element is the same highest-z occluder as before.
+                // Keep the z-order comparison below for equal-z compatibility.
+                occlusion_floor = Some(element.z_order);
+            }
+            candidates[candidate_count] = Some((order_index, window_damage));
+            candidate_count += 1;
+        }
 
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
@@ -1627,17 +1646,12 @@ impl WindowManager {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
-        for (order_index, element) in ordered.iter().enumerate() {
+        for (order_index, window_damage) in candidates[..candidate_count].iter().flatten().copied() {
+            let element = &ordered[order_index];
             let slot = &self.slots[element.slot_index];
             if occlusion_floor.is_some_and(|floor| element.z_order < floor) {
                 continue;
             }
-            let Some(outer_rect) = element.rect.outer_rect() else {
-                continue;
-            };
-            let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
-                continue;
-            };
 
             // Opaque visibility was resolved when the retained scene plan
             // was built. Intersect its fragments with this frame's damage;
