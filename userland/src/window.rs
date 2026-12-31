@@ -625,6 +625,20 @@ impl WindowManager {
         self.damage_overflowed
     }
 
+    /// Returns whether any bounded desktop-space damage intersects an output tile.
+    /// This cheap predicate avoids running the exact-union planner for empty tiles.
+    pub fn output_damage_intersects_tile(
+        &self,
+        damages: &[Option<WindowRect>; 16],
+        tile: WindowRect,
+    ) -> bool {
+        damages
+            .iter()
+            .flatten()
+            .copied()
+            .any(|damage| intersect_rect(damage, tile).is_some())
+    }
+
     /// Selects between the exact region list and a full output-tile repaint.
     /// Dense damage is promoted only when at least four regions cover 75% of
     /// the tile. The fixed y-sweep computes true union coverage, so overlaps
@@ -2706,6 +2720,19 @@ mod tests {
             assert_eq!(swept_area, pixel_area);
             assert_eq!(swept_count, clipped_count);
         }
+    }
+
+    #[test]
+    fn output_damage_intersection_skips_tiles_without_damage() {
+        let manager = WindowManager::new();
+        let damages = [
+            Some(rect(0, 0, 20, 20)),
+            Some(rect(40, 40, 10, 10)),
+            None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        ];
+        assert!(manager.output_damage_intersects_tile(&damages, rect(10, 10, 20, 20)));
+        assert!(!manager.output_damage_intersects_tile(&damages, rect(100, 100, 20, 20)));
+        assert!(!manager.output_damage_intersects_tile(&damages, rect(20, 0, 20, 20)));
     }
 
     #[test]
