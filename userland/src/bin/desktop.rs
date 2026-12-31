@@ -655,25 +655,24 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             // Dense multi-region damage can cost less as one tile traversal.
             // The planner uses exact clipped union coverage and fixed storage.
             let planner_started = performance_counter_micros();
-            let (planned, promoted_to_tile, tile_region_count, input_pixels) =
-                manager.plan_output_damage(&tile_damages, tile_bounds);
-            PERF_DAMAGE_INPUT_PIXELS.fetch_add(input_pixels, Ordering::Relaxed);
-            let planned_pixels = if promoted_to_tile {
+            let plan = manager.plan_output_damage(&tile_damages, tile_bounds);
+            PERF_DAMAGE_INPUT_PIXELS.fetch_add(plan.input_pixels, Ordering::Relaxed);
+            let planned_pixels = if plan.promoted_to_full_tile {
                 u64::from(tile_bounds.width) * u64::from(tile_bounds.height)
             } else {
-                input_pixels
+                plan.input_pixels
             };
             PERF_DAMAGE_PIXELS.fetch_add(planned_pixels, Ordering::Relaxed);
             PERF_DAMAGE_PLAN_US.fetch_add(
                 performance_counter_micros().saturating_sub(planner_started),
                 Ordering::Relaxed,
             );
-            if promoted_to_tile {
+            if plan.promoted_to_full_tile {
                 PERF_DAMAGE_PLAN_FULL_TILE.fetch_add(1, Ordering::Relaxed);
-            } else if tile_region_count != 0 {
+            } else if plan.input_region_count != 0 {
                 PERF_DAMAGE_PLAN_REGIONS.fetch_add(1, Ordering::Relaxed);
             }
-            tile_damages = planned;
+            tile_damages = plan.regions;
         }
         let compositor_started = performance_counter_micros();
         let clipped_damages = manager.composite_damage_regions(
