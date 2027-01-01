@@ -4269,7 +4269,7 @@ mod tests {
         prepared: PreparedDamageCandidates,
         ordered: &[RenderElement],
     ) -> usize {
-        let mut count = usize::from(prepared.occlusion_floor.is_none());
+        let mut count = if prepared.occlusion_floor.is_none() { 1 } else { 0 };
         for (order_index, outer_rect, window_damage) in
             prepared.candidates[..prepared.candidate_count]
                 .iter()
