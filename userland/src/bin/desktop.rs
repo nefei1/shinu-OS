@@ -62,6 +62,9 @@ static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
 
+const CURSOR_WIDTH: u32 = 12;
+const CURSOR_HEIGHT: u32 = 14;
+
 const PERF_HISTOGRAM_LIMITS_US: [u64; 16] = [
     50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 33_000, 66_000, 100_000, 250_000,
     500_000, 1_000_000, 1_000_000,
@@ -559,11 +562,25 @@ fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
     canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
 }
 
+fn cursor_intersects_damage(cursor: (i32, i32), damage: WindowRect) -> bool {
+    let cursor_left = i64::from(cursor.0);
+    let cursor_top = i64::from(cursor.1);
+    let cursor_right = cursor_left + i64::from(CURSOR_WIDTH);
+    let cursor_bottom = cursor_top + i64::from(CURSOR_HEIGHT);
+    let damage_left = i64::from(damage.x);
+    let damage_top = i64::from(damage.y);
+    let damage_right = damage_left + i64::from(damage.width);
+    let damage_bottom = damage_top + i64::from(damage.height);
+
+    damage_left < cursor_right
+        && cursor_left < damage_right
+        && damage_top < cursor_bottom
+        && cursor_top < damage_bottom
+}
+
 fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
     PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
     let render_started = performance_counter_micros();
-    const CURSOR_WIDTH: u32 = 12;
-    const CURSOR_HEIGHT: u32 = 14;
     let cursor_rect = |position: (i32, i32)| WindowRect {
         x: position.0,
         y: position.1,
@@ -721,16 +738,18 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 clipped.width,
                 clipped.height,
             );
-            let cursor_started = performance_counter_micros();
-            draw_cursor(
-                &mut tile.surface,
-                cursor.0.saturating_sub(origin_x),
-                cursor.1.saturating_sub(origin_y),
-            );
-            PERF_CURSOR_US.fetch_add(
-                performance_counter_micros().saturating_sub(cursor_started),
-                Ordering::Relaxed,
-            );
+            if cursor_intersects_damage(cursor, clipped) {
+                let cursor_started = performance_counter_micros();
+                draw_cursor(
+                    &mut tile.surface,
+                    cursor.0.saturating_sub(origin_x),
+                    cursor.1.saturating_sub(origin_y),
+                );
+                PERF_CURSOR_US.fetch_add(
+                    performance_counter_micros().saturating_sub(cursor_started),
+                    Ordering::Relaxed,
+                );
+            }
             tile.surface.canvas_mut().reset_clip();
             PERF_DAMAGE_REGIONS.fetch_add(1, Ordering::Relaxed);
         }
