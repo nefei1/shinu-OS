@@ -4622,10 +4622,24 @@ mod tests {
         manager: &WindowManager,
         damage: WindowRect,
     ) {
-        let mut direct_samples = alloc::vec::Vec::with_capacity(24);
-        let mut batched_samples = alloc::vec::Vec::with_capacity(24);
+        const WARMUP_SAMPLES: usize = 8;
+        const MEASURED_SAMPLES: usize = 32;
+        let mut direct_samples = alloc::vec::Vec::with_capacity(MEASURED_SAMPLES);
+        let mut batched_samples = alloc::vec::Vec::with_capacity(MEASURED_SAMPLES);
         let mut final_stats = TestBatchStats::default();
-        for _ in 0..24 {
+
+        // Warm both paths before collecting timings so first-use effects do
+        // not dominate the short host-side comparison.
+        for _ in 0..WARMUP_SAMPLES {
+            let mut direct = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+            manager.composite_region_damage(&mut direct, 0, 0, damage);
+            let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+            let _ = composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
+            assert_eq!(batched.pixels, direct.pixels, "warmup output mismatch for {name}");
+            std::hint::black_box((&direct, &batched));
+        }
+
+        for _ in 0..MEASURED_SAMPLES {
             let mut direct = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
             let start = std::time::Instant::now();
             manager.composite_region_damage(&mut direct, 0, 0, damage);
@@ -4636,24 +4650,22 @@ mod tests {
             final_stats =
                 composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
             batched_samples.push(start.elapsed().as_nanos());
-            for y in 0..240 {
-                for x in 0..320 {
-                    assert_eq!(
-                        batched.pixel(x, y),
-                        direct.pixel(x, y),
-                        "benchmark output mismatch for {name} at ({x}, {y})"
-                    );
-                }
-            }
-            std::hint::black_box(&direct);
-            std::hint::black_box(&batched);
+            assert_eq!(batched.pixels, direct.pixels, "benchmark output mismatch for {name}");
+            std::hint::black_box((&direct, &batched));
         }
+
         direct_samples.sort_unstable();
         batched_samples.sort_unstable();
+        let direct_p50 = direct_samples[MEASURED_SAMPLES / 2];
+        let batched_p50 = batched_samples[MEASURED_SAMPLES / 2];
+        let direct_p95 = direct_samples[(MEASURED_SAMPLES * 95).div_ceil(100) - 1];
+        let batched_p95 = batched_samples[(MEASURED_SAMPLES * 95).div_ceil(100) - 1];
         std::println!(
-            "{name}: direct_p50_us={} batch_p50_us={} raw_ops={} batch_ops={} fallback={} scratch_bytes={}",
-            direct_samples[direct_samples.len() / 2] / 1_000,
-            batched_samples[batched_samples.len() / 2] / 1_000,
+            "{name}: direct_p50_us={} batch_p50_us={} direct_p95_us={} batch_p95_us={} raw_ops={} batch_ops={} fallback={} scratch_bytes={}",
+            direct_p50 / 1_000,
+            batched_p50 / 1_000,
+            direct_p95 / 1_000,
+            batched_p95 / 1_000,
             final_stats.raw_operations,
             final_stats.batched_operations,
             final_stats.overflow_fallback,
