@@ -56,6 +56,7 @@ static PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_COPIED_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_TEXT_GLYPHS: AtomicU64 = AtomicU64::new(0);
 static PERF_COMPOSITOR_TEXT_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_TEXT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_OPS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_FILL_OPS: AtomicU64 = AtomicU64::new(0);
@@ -761,6 +762,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         PERF_LINE_PIXELS.fetch_add(raster_stats.line_pixels, Ordering::Relaxed);
         PERF_COMPOSITOR_TEXT_GLYPHS.fetch_add(raster_stats.text_glyphs, Ordering::Relaxed);
         PERF_COMPOSITOR_TEXT_PIXELS.fetch_add(raster_stats.text_pixels, Ordering::Relaxed);
+        PERF_COMPOSITOR_TEXT_US.fetch_add(raster_stats.text_render_us, Ordering::Relaxed);
 
         // Compose every tile before submitting any of them. The display ABI
         // still commits each bounded surface synchronously, but no tile is
@@ -2219,6 +2221,7 @@ fn run() -> i64 {
             let compositor_copied_pixels = PERF_COMPOSITOR_COPIED_PIXELS.swap(0, Ordering::Relaxed);
             let compositor_text_glyphs = PERF_COMPOSITOR_TEXT_GLYPHS.swap(0, Ordering::Relaxed);
             let compositor_text_pixels = PERF_COMPOSITOR_TEXT_PIXELS.swap(0, Ordering::Relaxed);
+            let compositor_text_us = PERF_COMPOSITOR_TEXT_US.swap(0, Ordering::Relaxed);
             let bulk_copy_ops = PERF_BULK_COPY_OPS.swap(0, Ordering::Relaxed);
             let bulk_copy_pixels = PERF_BULK_COPY_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
@@ -2451,6 +2454,8 @@ fn run() -> i64 {
             line.push_u64(compositor_text_glyphs);
             line.push(b" text_pixels=");
             line.push_u64(compositor_text_pixels);
+            line.push(b" text_render_us=");
+            line.push_u64(compositor_text_us);
             line.push(b" line_ops=");
             line.push_u64(line_ops);
             line.push(b" line_pixels=");
