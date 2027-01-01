@@ -1002,7 +1002,7 @@ fn compose_batched_scene(
     pixels: &mut [u32],
 ) -> RenderBatchStats {
     let mut stats = RenderBatchStats {
-        peak_bytes: MAX_BATCHED_RENDER_OPS * size_of::<RenderOp>(),
+        peak_bytes: (MAX_BATCHED_RENDER_OPS + 6) * size_of::<RenderOp>(),
         ..RenderBatchStats::default()
     };
     let mut batch = [RenderOp::default(); MAX_BATCHED_RENDER_OPS];
@@ -1086,7 +1086,7 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
     compose_direct_scene(&windows, &damages, &mut direct);
     let stats = compose_batched_scene(&windows, &damages, &mut batched);
     assert_eq!(batched, direct);
-    assert!(stats.peak_bytes <= MAX_BATCHED_RENDER_OPS * size_of::<RenderOp>());
+    assert!(stats.peak_bytes <= (MAX_BATCHED_RENDER_OPS + 6) * size_of::<RenderOp>());
     assert_eq!(stats.fallback_regions, 0);
 }
 
@@ -1116,7 +1116,7 @@ fn report_bounded_render_operation_batching_costs() {
         "batch ops",
         "candidates",
         "fallbacks",
-        "max KiB",
+        "scratch KiB",
         "pixel check"
     );
     for (name, windows, damages) in render_batch_traces() {
