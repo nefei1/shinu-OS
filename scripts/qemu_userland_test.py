@@ -1068,6 +1068,18 @@ def run_desktop_perf_suite(
             "damage_plan_full_tile": total("planner_full_tile"),
             "damage_plan_regions": total("planner_regions"),
             "damage_plan_us": total("planner_us"),
+            "damage_plan_min_call_us": min(
+                (
+                    int(sample.get("planner_min_us", "0"))
+                    for sample in parsed
+                    if int(sample.get("planner_tiles", "0")) > 0
+                ),
+                default=0,
+            ),
+            "damage_plan_max_call_us": max(
+                (int(sample.get("planner_max_us", "0")) for sample in parsed),
+                default=0,
+            ),
             "present_bytes": total("present_bytes"),
             "ipc": total("ipc"),
             "ipc_render_counters_available": int(

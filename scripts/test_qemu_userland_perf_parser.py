@@ -17,6 +17,8 @@ class GuestPerfReportParserTests(unittest.TestCase):
         chunk = (
             "frames=4 render_calls=4 present_calls=4 pixels=128\n"
             "SHINU_PERF_LOOP ipc=9 ipc_render_requests=4 ipc_render_batches=2\n"
+            "SHINU_PERF_DAMAGE planner_tiles=2 planner_us=6100 "
+            "planner_min_us=45 planner_max_us=6055\n"
             "SHINU_PERF_COMPOSITOR window_us=900 cursor_us=80 "
             "windows_examined=24 damage_candidates=8 occluded_candidates=4 "
             "visible_fragments_tested=12 copied_pixels=4096 text_glyphs=7 text_pixels=128 text_render_us=41 text_render_calls=2 line_ops=3 line_pixels=17\n"
@@ -29,6 +31,10 @@ class GuestPerfReportParserTests(unittest.TestCase):
         self.assertEqual(parsed["frames"], "4")
         self.assertEqual(parsed["ipc_render_requests"], "4")
         self.assertEqual(parsed["ipc_render_batches"], "2")
+        self.assertEqual(parsed["planner_tiles"], "2")
+        self.assertEqual(parsed["planner_us"], "6100")
+        self.assertEqual(parsed["planner_min_us"], "45")
+        self.assertEqual(parsed["planner_max_us"], "6055")
         self.assertEqual(parsed["window_us"], "900")
         self.assertEqual(parsed["windows_examined"], "24")
         self.assertEqual(parsed["damage_candidates"], "8")

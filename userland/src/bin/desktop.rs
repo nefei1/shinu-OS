@@ -43,6 +43,8 @@ static PERF_DAMAGE_PLAN_SKIPPED_TILES: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_FULL_TILE: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_REGIONS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PLAN_US: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_MIN_US: AtomicU64 = AtomicU64::new(u64::MAX);
+static PERF_DAMAGE_PLAN_MAX_US: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PLAN_REBUILD_US: AtomicU64 = AtomicU64::new(0);
@@ -705,10 +707,11 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 plan.input_pixels
             };
             PERF_DAMAGE_PIXELS.fetch_add(planned_pixels, Ordering::Relaxed);
-            PERF_DAMAGE_PLAN_US.fetch_add(
-                performance_counter_micros().saturating_sub(planner_started),
-                Ordering::Relaxed,
-            );
+            let planner_elapsed_us =
+                performance_counter_micros().saturating_sub(planner_started);
+            PERF_DAMAGE_PLAN_US.fetch_add(planner_elapsed_us, Ordering::Relaxed);
+            PERF_DAMAGE_PLAN_MIN_US.fetch_min(planner_elapsed_us, Ordering::Relaxed);
+            PERF_DAMAGE_PLAN_MAX_US.fetch_max(planner_elapsed_us, Ordering::Relaxed);
             if plan.promoted_to_full_tile {
                 PERF_DAMAGE_PLAN_FULL_TILE.fetch_add(1, Ordering::Relaxed);
             } else if plan.input_region_count != 0 {
@@ -2211,6 +2214,13 @@ fn run() -> i64 {
             let damage_plan_full_tile = PERF_DAMAGE_PLAN_FULL_TILE.swap(0, Ordering::Relaxed);
             let damage_plan_regions = PERF_DAMAGE_PLAN_REGIONS.swap(0, Ordering::Relaxed);
             let damage_plan_us = PERF_DAMAGE_PLAN_US.swap(0, Ordering::Relaxed);
+            let damage_plan_min_us = PERF_DAMAGE_PLAN_MIN_US.swap(u64::MAX, Ordering::Relaxed);
+            let damage_plan_max_us = PERF_DAMAGE_PLAN_MAX_US.swap(0, Ordering::Relaxed);
+            let damage_plan_min_us = if damage_plan_tiles == 0 {
+                0
+            } else {
+                damage_plan_min_us
+            };
             let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
             let plan_us = PERF_PLAN_US.swap(0, Ordering::Relaxed);
             let plan_rebuild_us = PERF_PLAN_REBUILD_US.swap(0, Ordering::Relaxed);
@@ -2329,6 +2339,10 @@ fn run() -> i64 {
             line.push_u64(damage_plan_regions);
             line.push(b" planner_us=");
             line.push_u64(damage_plan_us);
+            line.push(b" planner_min_us=");
+            line.push_u64(damage_plan_min_us);
+            line.push(b" planner_max_us=");
+            line.push_u64(damage_plan_max_us);
             line.push(b" input_pixels_known=");
             line.push_u64(damage_input_pixels);
             line.push(b" pixels=");

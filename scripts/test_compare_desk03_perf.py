@@ -66,6 +66,8 @@ def make_report(
             "damage_plan_full_tile": 2,
             "damage_plan_regions": 4,
             "damage_plan_us": 30,
+            "damage_plan_min_call_us": 5,
+            "damage_plan_max_call_us": 10,
             "present_bytes": damage_pixels * 4,
             "ipc": 0,
             "ipc_render_counters_available": 1,
