@@ -19,11 +19,11 @@ pub struct CanvasRenderStats {
 
 #[inline]
 fn text_perf_counter_micros(enabled: bool) -> Option<u64> {
-    #[cfg(feature = "qemu-self-test")]
+    #[cfg(target_os = "none")]
     {
         enabled.then(crate::performance_counter_micros)
     }
-    #[cfg(not(feature = "qemu-self-test"))]
+    #[cfg(not(target_os = "none"))]
     {
         let _ = enabled;
         None
@@ -41,6 +41,7 @@ pub struct Canvas {
     clip: Option<(usize, usize, usize, usize)>,
     render_stats_enabled: bool,
     text_render_stats_enabled: bool,
+    text_timing_enabled: bool,
     render_stats: CanvasRenderStats,
 }
 
@@ -67,6 +68,7 @@ impl Canvas {
             clip: None,
             render_stats_enabled: false,
             text_render_stats_enabled: false,
+            text_timing_enabled: false,
             render_stats: CanvasRenderStats::default(),
         })
     }
@@ -98,6 +100,7 @@ impl Canvas {
         self.render_stats = CanvasRenderStats::default();
         self.render_stats_enabled = true;
         self.text_render_stats_enabled = true;
+        self.text_timing_enabled = false;
     }
 
     /// Enables only text-raster counters, avoiding fill/copy accounting overhead.
@@ -107,11 +110,25 @@ impl Canvas {
         self.render_stats.text_pixels = 0;
         self.render_stats.text_render_us = 0;
         self.text_render_stats_enabled = true;
+        self.text_timing_enabled = false;
+    }
+
+    /// Enables text counters and high-resolution timing for a diagnostic render.
+    pub fn reset_render_stats_with_text_timing(&mut self) {
+        self.reset_render_stats();
+        self.text_timing_enabled = true;
+    }
+
+    /// Enables only text-raster counters and high-resolution timing.
+    pub fn reset_text_render_stats_with_timing(&mut self) {
+        self.reset_text_render_stats();
+        self.text_timing_enabled = true;
     }
 
     /// Returns and disables text-raster counters without touching other counters.
     pub fn take_text_render_stats(&mut self) -> (u64, u64, u64) {
         self.text_render_stats_enabled = false;
+        self.text_timing_enabled = false;
         (
             core::mem::replace(&mut self.render_stats.text_glyphs, 0),
             core::mem::replace(&mut self.render_stats.text_pixels, 0),
@@ -123,6 +140,7 @@ impl Canvas {
     pub fn take_render_stats(&mut self) -> CanvasRenderStats {
         self.render_stats_enabled = false;
         self.text_render_stats_enabled = false;
+        self.text_timing_enabled = false;
         core::mem::replace(&mut self.render_stats, CanvasRenderStats::default())
     }
 
@@ -710,7 +728,7 @@ impl Canvas {
         if clip_left >= clip_right || clip_top >= clip_bottom {
             return;
         }
-        let text_started = text_perf_counter_micros(self.text_render_stats_enabled);
+        let text_started = text_perf_counter_micros(self.text_timing_enabled);
         // Accumulate the actual rasterized bounds for one text line and
         // normalize damage once per line, not once per glyph. Glyphs advance
         // six pixels in a five-pixel cell. Spaces terminate a batch so the
