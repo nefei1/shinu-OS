@@ -884,7 +884,6 @@ fn metrics(output: &[Rect], actual: &DamageCoverage) -> (usize, usize, usize) {
     (actual_pixels, output_pixels, rows)
 }
 
-
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 enum RenderOpKind {
     CopyRows,
@@ -1044,8 +1043,7 @@ fn merge_adjacent_render_op(previous: &mut RenderOp, next: RenderOp) -> bool {
         }
         RenderOpKind::CopyRows
             if previous.source_stride == next.source_stride
-                && previous.source_offset
-                    + (previous.rect.right - previous.rect.left) as usize
+                && previous.source_offset + (previous.rect.right - previous.rect.left) as usize
                     == next.source_offset =>
         {
             previous.rect.right = next.rect.right;
@@ -1223,12 +1221,9 @@ fn execute_render_batches(
                 execution.fallback_operations += count;
                 for op in direct_ops[..count].iter().copied() {
                     let (pixels_touched, bytes_touched) = render_op_work(op);
-                    execution.pixels_touched = execution
-                        .pixels_touched
-                        .saturating_add(pixels_touched);
-                    execution.bytes_touched = execution
-                        .bytes_touched
-                        .saturating_add(bytes_touched);
+                    execution.pixels_touched =
+                        execution.pixels_touched.saturating_add(pixels_touched);
+                    execution.bytes_touched = execution.bytes_touched.saturating_add(bytes_touched);
                     raster_render_op(pixels, source, op);
                 }
             }
@@ -1304,7 +1299,10 @@ fn render_batch_intersection_rejects_disjoint_and_edge_touching_rectangles() {
     let damage = rect(10, 10, 8, 8);
     assert_eq!(intersection_rect(damage, rect(0, 0, 5, 5)), None);
     assert_eq!(intersection_rect(damage, rect(18, 10, 4, 4)), None);
-    assert_eq!(intersection_rect(damage, rect(14, 14, 4, 4)), Some(rect(14, 14, 4, 4)));
+    assert_eq!(
+        intersection_rect(damage, rect(14, 14, 4, 4)),
+        Some(rect(14, 14, 4, 4))
+    );
 }
 
 #[test]
@@ -1325,8 +1323,13 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
     let stats = compose_batched_scene(&windows, &damages, cursor, &source, &mut batched);
     assert_eq!(batched, direct);
     let mut direct_stats_pixels = vec![0u32; WIDTH * HEIGHT];
-    let direct_stats =
-        compose_direct_scene(&windows, &damages, cursor, &source, &mut direct_stats_pixels);
+    let direct_stats = compose_direct_scene(
+        &windows,
+        &damages,
+        cursor,
+        &source,
+        &mut direct_stats_pixels,
+    );
     assert_eq!(stats.pixels_touched, direct_stats.pixels_touched);
     assert_eq!(stats.bytes_touched, direct_stats.bytes_touched);
     assert!(
@@ -1433,7 +1436,11 @@ fn report_bounded_render_operation_batching_costs() {
                 compose_direct_scene(&windows, &damages, cursor, &source, &mut direct_pixels);
             direct_samples.push(start.elapsed().as_nanos());
             direct_checksum = direct_checksum.wrapping_add(
-                direct_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
+                direct_pixels
+                    .iter()
+                    .step_by(97)
+                    .map(|pixel| u64::from(*pixel))
+                    .sum::<u64>(),
             );
 
             let mut batch_pixels = vec![0u32; WIDTH * HEIGHT];
@@ -1459,7 +1466,11 @@ fn report_bounded_render_operation_batching_costs() {
             batch_samples.push(setup_ns.saturating_add(execute_ns));
             final_stats = stats;
             batch_checksum = batch_checksum.wrapping_add(
-                batch_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
+                batch_pixels
+                    .iter()
+                    .step_by(97)
+                    .map(|pixel| u64::from(*pixel))
+                    .sum::<u64>(),
             );
             black_box(final_direct_stats);
             black_box(&batch_pixels);
@@ -1743,13 +1754,11 @@ fn report_region_adaptive_tile_scanline_and_hybrid_damage_costs() {
                     );
                     black_box(&output);
                 }
-                repeat_samples.push(
-                    start.elapsed().as_nanos() / trace.frames.len().max(1) as u128,
-                );
+                repeat_samples.push(start.elapsed().as_nanos() / trace.frames.len().max(1) as u128);
             }
             black_box(checksum);
-            let average_ns = repeat_samples.iter().copied().sum::<u128>()
-                / repeat_samples.len().max(1) as u128;
+            let average_ns =
+                repeat_samples.iter().copied().sum::<u128>() / repeat_samples.len().max(1) as u128;
             let p50_ns = percentile_ns(&mut repeat_samples.clone(), 50);
             let p95_ns = percentile_ns(&mut repeat_samples.clone(), 95);
 
@@ -1807,5 +1816,5 @@ fn damage_benchmark_percentiles_use_nearest_rank_without_mutating_samples() {
     assert_eq!(percentile_ns(&mut median_samples, 50), 50);
     assert_eq!(percentile_ns(&mut tail_samples, 95), 90);
     assert_eq!(samples, [90, 10, 70, 30, 50]);
-    assert_eq!(percentile_ns(&mut [] , 95), 0);
+    assert_eq!(percentile_ns(&mut [], 95), 0);
 }
