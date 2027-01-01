@@ -4471,7 +4471,7 @@ mod tests {
                             color: border_color,
                         },
                     ] {
-                        if !push(operation) {
+                        if !record_test_render_op(&mut operations, &mut operation_count, &mut stats, operation) {
                             stats.overflow_fallback = true;
                             break 'candidates;
                         }
