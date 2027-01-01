@@ -105,6 +105,7 @@ impl Canvas {
         self.render_stats_enabled = false;
         self.render_stats.text_glyphs = 0;
         self.render_stats.text_pixels = 0;
+        self.render_stats.text_render_us = 0;
         self.text_render_stats_enabled = true;
     }
 
