@@ -411,10 +411,14 @@ impl Surface {
         };
 
         let pixel = pixel & 0x00FF_FFFF;
-        for row in rect.top..rect.bottom {
-            let start = row * self.width + rect.left;
-            let end = row * self.width + rect.right;
-            self.pixels[start..end].fill(pixel);
+        let mut row_start = rect.top * self.width + rect.left;
+        let row_width = rect.right - rect.left;
+        let row_count = rect.bottom - rect.top;
+        for row in 0..row_count {
+            self.pixels[row_start..row_start + row_width].fill(pixel);
+            if row + 1 < row_count {
+                row_start += self.width;
+            }
         }
 
         self.damage.mark(rect);
