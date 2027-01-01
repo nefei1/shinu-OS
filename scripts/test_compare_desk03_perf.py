@@ -485,6 +485,10 @@ class Desk03ComparisonTests(unittest.TestCase):
 
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
+            self.assertIn(
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
+                report,
+            )
             self.assertIn("## Current-only userland composition cost", report)
             self.assertIn("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|", report)
             self.assertIn("|---|---:|---:|---:|---:|---:|---:|---:|---:|", report)
