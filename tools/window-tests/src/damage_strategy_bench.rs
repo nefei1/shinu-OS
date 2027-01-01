@@ -1147,7 +1147,7 @@ fn report_bounded_render_operation_batching_costs() {
         }
         assert_eq!(direct_checksum, batch_checksum);
         println!(
-            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>12.2} {:>12}",
+            "{:<22} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12}",
             name,
             percentile_ns(&mut direct_samples, 50),
             percentile_ns(&mut batch_samples, 50),
