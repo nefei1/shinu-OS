@@ -1320,10 +1320,15 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
     compose_direct_scene(&windows, &damages, cursor, &source, &mut direct);
     let stats = compose_batched_scene(&windows, &damages, cursor, &source, &mut batched);
     assert_eq!(batched, direct);
-    let direct_stats = compose_direct_scene(&windows, &damages, cursor, &source, &mut vec![0u32; WIDTH * HEIGHT]);
+    let mut direct_stats_pixels = vec![0u32; WIDTH * HEIGHT];
+    let direct_stats =
+        compose_direct_scene(&windows, &damages, cursor, &source, &mut direct_stats_pixels);
     assert_eq!(stats.pixels_touched, direct_stats.pixels_touched);
     assert_eq!(stats.bytes_touched, direct_stats.bytes_touched);
-    assert!(stats.peak_bytes <= MAX_RENDER_DAMAGE_REGIONS * size_of::<RenderBatch>() + 3 * size_of::<RenderOp>());
+    assert!(
+        stats.peak_bytes
+            <= MAX_RENDER_DAMAGE_REGIONS * size_of::<RenderBatch>() + 3 * size_of::<RenderOp>()
+    );
     assert_eq!(stats.fallback_regions, 0);
 }
 
@@ -1431,8 +1436,14 @@ fn report_bounded_render_operation_batching_costs() {
             let setup_ns = start.elapsed().as_nanos();
             setup_samples.push(setup_ns);
             let start = Instant::now();
-            let execution =
-                execute_render_batches(&windows, &damages, cursor, &batches, &source, &mut batch_pixels);
+            let execution = execute_render_batches(
+                &windows,
+                &damages,
+                cursor,
+                &batches,
+                &source,
+                &mut batch_pixels,
+            );
             stats.fallback_operations = execution.fallback_operations;
             stats.pixels_touched = execution.pixels_touched;
             stats.bytes_touched = execution.bytes_touched;
