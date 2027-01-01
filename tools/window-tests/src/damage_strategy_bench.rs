@@ -903,7 +903,8 @@ const MAX_BATCHED_RENDER_OPS: usize = 96;
 #[derive(Clone, Copy, Debug, Default)]
 struct RenderBatchStats {
     candidates_examined: usize,
-    operations: usize,
+    batched_operations: usize,
+    fallback_operations: usize,
     fallback_regions: usize,
     peak_bytes: usize,
 }
@@ -1001,8 +1002,10 @@ fn compose_batched_scene(
     let mut window_ops = [RenderOp::default(); 3];
     for damage in damages {
         let mut count = 0;
+        let mut scanned = 0;
         let mut overflow = false;
         for window in windows.iter().copied() {
+            scanned += 1;
             stats.candidates_examined += 1;
             let window_count = window_render_ops(window, *damage, &mut window_ops);
             if count + window_count > batch.len() {
@@ -1016,16 +1019,18 @@ fn compose_batched_scene(
             // Never execute a partial batch: replay this region through the
             // direct retained-plan path to preserve exact output.
             stats.fallback_regions += 1;
+            stats.candidates_examined += windows.len().saturating_sub(scanned);
             let mut direct_ops = [RenderOp::default(); 3];
             for window in windows.iter().copied() {
                 let direct_count = window_render_ops(window, *damage, &mut direct_ops);
+                stats.fallback_operations += direct_count;
                 for op in direct_ops[..direct_count].iter().copied() {
                     raster_render_op(pixels, op);
                 }
             }
             continue;
         }
-        stats.operations += count;
+        stats.batched_operations += count;
         for op in batch[..count].iter().copied() {
             raster_render_op(pixels, op);
         }
@@ -1088,7 +1093,8 @@ fn render_operation_batch_overflow_replays_region_without_partial_output() {
     let stats = compose_batched_scene(&windows, &damages, &mut batched);
     assert_eq!(batched, direct);
     assert_eq!(stats.fallback_regions, 1);
-    assert_eq!(stats.operations, 0);
+    assert_eq!(stats.batched_operations, 0);
+    assert!(stats.fallback_operations > 0);
 }
 
 #[test]
@@ -1136,7 +1142,7 @@ fn report_bounded_render_operation_batching_costs() {
             name,
             percentile_ns(&mut direct_samples, 50),
             percentile_ns(&mut batch_samples, 50),
-            final_stats.operations,
+            final_stats.batched_operations + final_stats.fallback_operations,
             final_stats.candidates_examined,
             final_stats.fallback_regions,
             final_stats.peak_bytes as f64 / 1024.0,
