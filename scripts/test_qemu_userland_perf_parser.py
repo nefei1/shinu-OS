@@ -19,7 +19,7 @@ class GuestPerfReportParserTests(unittest.TestCase):
             "SHINU_PERF_LOOP ipc=9 ipc_render_requests=4 ipc_render_batches=2\n"
             "SHINU_PERF_COMPOSITOR window_us=900 cursor_us=80 "
             "windows_examined=24 damage_candidates=8 occluded_candidates=4 "
-            "visible_fragments_tested=12 copied_pixels=4096 text_glyphs=7 text_pixels=128 text_render_us=41 line_ops=3 line_pixels=17\n"
+            "visible_fragments_tested=12 copied_pixels=4096 text_glyphs=7 text_pixels=128 text_render_us=41 text_render_calls=2 line_ops=3 line_pixels=17\n"
             "SHINU_PERF_PRESENTATION present_us=700 present_bytes=512\n"
             "SHINU_PERF_HIST fi0=2 fi1=0 fi2=1 fi15=0"
         )
@@ -38,6 +38,7 @@ class GuestPerfReportParserTests(unittest.TestCase):
         self.assertEqual(parsed["text_glyphs"], "7")
         self.assertEqual(parsed["text_pixels"], "128")
         self.assertEqual(parsed["text_render_us"], "41")
+        self.assertEqual(parsed["text_render_calls"], "2")
         self.assertEqual(parsed["line_ops"], "3")
         self.assertEqual(parsed["line_pixels"], "17")
         self.assertEqual(parsed["present_bytes"], "512")
@@ -62,6 +63,7 @@ class GuestPerfReportParserTests(unittest.TestCase):
         self.assertEqual(sum_perf_counter(terminal, "text_glyphs"), 100)
         self.assertEqual(sum_perf_counter(terminal, "text_pixels"), 800)
         self.assertEqual(sum_perf_counter(terminal, "text_render_us"), 200)
+        self.assertEqual(sum_perf_counter(terminal, "text_render_calls"), 6)
 
     def test_sums_compositor_counters_across_report_intervals(self) -> None:
         samples = [
