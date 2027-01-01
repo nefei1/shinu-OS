@@ -1103,6 +1103,7 @@ pub fn draw_pointer_cursor(canvas: &mut Canvas, x: i32, y: i32) {
     canvas.fill_rect(x.saturating_add(3), y.saturating_add(9), 2, 3, 0x00FF_FFFF);
     canvas.fill_rect(x.saturating_add(4), y.saturating_add(8), 5, 2, 0x00FF_FFFF);
     canvas.fill_rect(x.saturating_add(6), y.saturating_add(10), 4, 2, 0x00FF_FFFF);
+    canvas.fill_rect(x.saturating_add(4), y.saturating_add(12), 2, 1, 0x00FF_FFFF);
 }
 
 #[cfg(test)]
@@ -1902,9 +1903,9 @@ mod tests {
                 }
             }
             let stats = actual.take_render_stats();
-            assert!(stats.fill_ops <= 6, "cursor must use at most six span fills");
+            assert!(stats.fill_ops <= 7, "cursor must use at most seven span fills");
             if (x, y, clip) == (4, 5, None) {
-                assert_eq!(stats.fill_ops, 6, "fully visible cursor should use six span fills");
+                assert_eq!(stats.fill_ops, 7, "fully visible cursor should use seven span fills");
             }
         }
     }
