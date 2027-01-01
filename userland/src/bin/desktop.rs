@@ -830,6 +830,8 @@ fn client_index(
     })
 }
 
+// Returns true when this message leaves visual damage for the caller to compose
+// once after the current IPC, input, and child-notification batch is drained.
 fn handle_message(
     bytes: &[u8; 64],
     sender: u64,
@@ -1472,6 +1474,8 @@ fn start_client(path: &[u8], name: &'static [u8], server_pid: u64) -> i64 {
     shinu_userland::spawn(path, &argv)
 }
 
+// Removes a dead client's retained state without presenting immediately. The
+// event loop folds this invalidation into its single end-of-batch composition.
 fn cleanup_process(
     process_id: u64,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
