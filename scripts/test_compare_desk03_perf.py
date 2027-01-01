@@ -99,6 +99,8 @@ def make_report(
             "average_bulk_copy_pixels_per_frame": 5_000.0,
             "average_bulk_fill_ops_per_frame": 8.0,
             "average_bulk_fill_pixels_per_frame": 12_000.0,
+            "average_line_ops_per_frame": 1.5,
+            "average_line_pixels_per_frame": 17.0,
             "average_present_us": 400.0,
             "average_present_bytes": float(damage_pixels * 4 / max(frames, 1)),
             "active_time_percent": 1.0,
@@ -458,7 +460,10 @@ class Desk03ComparisonTests(unittest.TestCase):
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("## Current-only userland composition cost", report)
+            self.assertIn("|---|---:|---:|---:|---:|---:|---:|---:|", report)
             self.assertIn("## Current-only IPC render batching", report)
+            self.assertIn("| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame | Diagonal lines/frame | Line pixels/frame |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 3.00 | 5000 | 8.00 | 12000 | 1.50 | 17 |", report)
             self.assertIn("| 06-close-and-underlay-restoration | measured | 5 | 2 | 3 |", report)
             self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
