@@ -1227,7 +1227,7 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
     compose_direct_scene(&windows, &damages, &source, &mut direct);
     let stats = compose_batched_scene(&windows, &damages, &source, &mut batched);
     assert_eq!(batched, direct);
-    assert!(stats.peak_bytes <= (MAX_BATCHED_RENDER_OPS + 6) * size_of::<RenderOp>());
+    assert!(stats.peak_bytes <= MAX_RENDER_DAMAGE_REGIONS * size_of::<RenderBatch>() + 3 * size_of::<RenderOp>());
     assert_eq!(stats.fallback_regions, 0);
 }
 
