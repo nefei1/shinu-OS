@@ -2639,7 +2639,7 @@ mod tests {
         assert_eq!(incremental.pixel(100, 100), Some(0x0055_6677));
         assert_eq!(incremental.pixel(50, 50), Some(0x0011_2233));
         assert_eq!(incremental.pixel(250, 160), Some(BACKGROUND));
-        assert_eq!(incremental.pixel(320, 210), Some(0x0077_8899));
+        assert_eq!(incremental.pixel(320, 220), Some(0x0077_8899));
     }
 
     #[test]
