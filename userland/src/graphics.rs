@@ -1209,6 +1209,27 @@ mod tests {
                                         height,
                                     ));
 
+                                    let (clip_left, clip_top, clip_right, clip_bottom) =
+                                        clip.unwrap_or((0, 0, 7, 6));
+                                    let expected_left =
+                                        (dest_x as i64).max(clip_left as i64).max(0).min(7);
+                                    let expected_top =
+                                        (dest_y as i64).max(clip_top as i64).max(0).min(6);
+                                    let expected_right = (dest_x as i64 + width as i64)
+                                        .min(clip_right as i64)
+                                        .min(7);
+                                    let expected_bottom = (dest_y as i64 + height as i64)
+                                        .min(clip_bottom as i64)
+                                        .min(6);
+                                    let expected_damage = (expected_left < expected_right
+                                        && expected_top < expected_bottom)
+                                        .then_some((
+                                            expected_left as usize,
+                                            expected_top as usize,
+                                            expected_right as usize,
+                                            expected_bottom as usize,
+                                        ));
+
                                     for y in 0..6usize {
                                         for x in 0..7usize {
                                             let in_clip = clip.is_none_or(
