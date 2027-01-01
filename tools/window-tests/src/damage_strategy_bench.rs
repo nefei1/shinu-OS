@@ -1346,9 +1346,11 @@ fn render_operation_batch_overflow_replays_region_without_partial_output() {
         .collect();
     let mut direct = vec![0u32; WIDTH * HEIGHT];
     let mut batched = vec![0u32; WIDTH * HEIGHT];
-    compose_direct_scene(&windows, &damages, cursor, &source, &mut direct);
+    let direct_stats = compose_direct_scene(&windows, &damages, cursor, &source, &mut direct);
     let stats = compose_batched_scene(&windows, &damages, cursor, &source, &mut batched);
     assert_eq!(batched, direct);
+    assert_eq!(stats.pixels_touched, direct_stats.pixels_touched);
+    assert_eq!(stats.bytes_touched, direct_stats.bytes_touched);
     assert_eq!(stats.fallback_regions, 1);
     assert_eq!(stats.batched_operations, 0);
     assert!(stats.fallback_operations > 0);
