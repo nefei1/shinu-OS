@@ -884,6 +884,267 @@ fn metrics(output: &[Rect], actual: &DamageCoverage) -> (usize, usize, usize) {
     (actual_pixels, output_pixels, rows)
 }
 
+
+#[derive(Clone, Copy, Default)]
+struct RenderOp {
+    rect: Rect,
+    color: u32,
+}
+
+#[derive(Clone, Copy)]
+struct SceneWindow {
+    outer: Rect,
+    client: Rect,
+    color: u32,
+}
+
+const MAX_BATCHED_RENDER_OPS: usize = 96;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RenderBatchStats {
+    candidates_examined: usize,
+    operations: usize,
+    fallback_regions: usize,
+    peak_bytes: usize,
+}
+
+fn intersection_rect(left: Rect, right: Rect) -> Option<Rect> {
+    let clipped = Rect {
+        left: left.left.max(right.left),
+        top: left.top.max(right.top),
+        right: left.right.min(right.right),
+        bottom: left.bottom.min(right.bottom),
+    };
+    (clipped.area() != 0).then_some(clipped)
+}
+
+fn scene_window(index: usize) -> SceneWindow {
+    let x = (index % 8) * 137 + 12;
+    let y = (index / 8) * 91 + 18;
+    let width = 112 + (index % 3) * 9;
+    let height = 72 + (index % 4) * 7;
+    let outer = rect(x, y, width, height);
+    SceneWindow {
+        outer,
+        client: rect(x + 2, y + 22, width - 4, height - 24),
+        color: 0x0010_0000 | ((index as u32 * 0x0001_0101) & 0x00FF_FFFF),
+    }
+}
+
+fn window_render_ops(window: SceneWindow, damage: Rect, output: &mut [RenderOp; 3]) -> usize {
+    let decorations = [
+        (window.client, window.color),
+        (
+            rect(
+                window.outer.left as usize + 2,
+                window.outer.top as usize + 2,
+                window.outer.right.saturating_sub(window.outer.left + 4) as usize,
+                20,
+            ),
+            0x00D0_8050,
+        ),
+        (
+            rect(
+                window.outer.left as usize,
+                window.outer.top as usize,
+                window.outer.right.saturating_sub(window.outer.left) as usize,
+                2,
+            ),
+            0x0040_4040,
+        ),
+    ];
+    let mut count = 0;
+    for (bounds, color) in decorations {
+        if let Some(clipped) = intersection_rect(bounds, damage) {
+            output[count] = RenderOp { rect: clipped, color };
+            count += 1;
+        }
+    }
+    count
+}
+
+fn raster_render_op(pixels: &mut [u32], op: RenderOp) {
+    let left = op.rect.left as usize;
+    let right = op.rect.right as usize;
+    let top = op.rect.top as usize;
+    let bottom = op.rect.bottom as usize;
+    for y in top..bottom {
+        pixels[y * WIDTH + left..y * WIDTH + right].fill(op.color);
+    }
+}
+
+fn compose_direct_scene(windows: &[SceneWindow], damages: &[Rect], pixels: &mut [u32]) -> usize {
+    let mut examined = 0;
+    let mut ops = [RenderOp::default(); 3];
+    for damage in damages {
+        for window in windows.iter().copied() {
+            examined += 1;
+            let count = window_render_ops(window, *damage, &mut ops);
+            for op in ops[..count].iter().copied() {
+                raster_render_op(pixels, op);
+            }
+        }
+    }
+    examined
+}
+
+fn compose_batched_scene(
+    windows: &[SceneWindow],
+    damages: &[Rect],
+    pixels: &mut [u32],
+) -> RenderBatchStats {
+    let mut stats = RenderBatchStats {
+        peak_bytes: MAX_BATCHED_RENDER_OPS * size_of::<RenderOp>(),
+        ..RenderBatchStats::default()
+    };
+    let mut batch = [RenderOp::default(); MAX_BATCHED_RENDER_OPS];
+    let mut window_ops = [RenderOp::default(); 3];
+    for damage in damages {
+        let mut count = 0;
+        let mut overflow = false;
+        for window in windows.iter().copied() {
+            stats.candidates_examined += 1;
+            let window_count = window_render_ops(window, *damage, &mut window_ops);
+            if count + window_count > batch.len() {
+                overflow = true;
+                break;
+            }
+            batch[count..count + window_count].copy_from_slice(&window_ops[..window_count]);
+            count += window_count;
+        }
+        if overflow {
+            // Never execute a partial batch: replay this region through the
+            // direct retained-plan path to preserve exact output.
+            stats.fallback_regions += 1;
+            let mut direct_ops = [RenderOp::default(); 3];
+            for window in windows.iter().copied() {
+                let direct_count = window_render_ops(window, *damage, &mut direct_ops);
+                for op in direct_ops[..direct_count].iter().copied() {
+                    raster_render_op(pixels, op);
+                }
+            }
+            continue;
+        }
+        stats.operations += count;
+        for op in batch[..count].iter().copied() {
+            raster_render_op(pixels, op);
+        }
+    }
+    stats
+}
+
+fn render_batch_traces() -> Vec<(&'static str, Vec<SceneWindow>, Vec<Rect>)> {
+    let windows: Vec<_> = (0..64).map(scene_window).collect();
+    vec![
+        (
+            "sparse-damage",
+            windows.clone(),
+            vec![
+                rect(4, 4, 120, 90),
+                rect(420, 160, 140, 110),
+                rect(900, 520, 160, 120),
+                rect(1120, 700, 100, 80),
+            ],
+        ),
+        (
+            "fragmented-damage",
+            windows.clone(),
+            (0..16)
+                .map(|index| rect(index * 73, (index * 41) % 720, 48, 36))
+                .collect(),
+        ),
+        (
+            "dense-damage",
+            windows,
+            vec![Rect::FULL, rect(0, 0, WIDTH, HEIGHT)],
+        ),
+    ]
+}
+
+#[test]
+fn bounded_render_operation_batching_matches_direct_retained_composition() {
+    let windows: Vec<_> = (0..64).map(scene_window).collect();
+    let damages = [
+        rect(0, 0, 500, 300),
+        rect(300, 180, 640, 420),
+        rect(1100, 700, 180, 100),
+    ];
+    let mut direct = vec![0u32; WIDTH * HEIGHT];
+    let mut batched = vec![0u32; WIDTH * HEIGHT];
+    compose_direct_scene(&windows, &damages, &mut direct);
+    let stats = compose_batched_scene(&windows, &damages, &mut batched);
+    assert_eq!(batched, direct);
+    assert!(stats.peak_bytes <= MAX_BATCHED_RENDER_OPS * size_of::<RenderOp>());
+    assert_eq!(stats.fallback_regions, 0);
+}
+
+#[test]
+fn render_operation_batch_overflow_replays_region_without_partial_output() {
+    let windows: Vec<_> = (0..64).map(scene_window).collect();
+    let damages = [Rect::FULL];
+    let mut direct = vec![0u32; WIDTH * HEIGHT];
+    let mut batched = vec![0u32; WIDTH * HEIGHT];
+    compose_direct_scene(&windows, &damages, &mut direct);
+    let stats = compose_batched_scene(&windows, &damages, &mut batched);
+    assert_eq!(batched, direct);
+    assert_eq!(stats.fallback_regions, 1);
+    assert_eq!(stats.operations, 0);
+}
+
+#[test]
+#[ignore = "explicit benchmark report"]
+fn report_bounded_render_operation_batching_costs() {
+    println!(
+        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12}",
+        "workload",
+        "direct ns",
+        "batch build+run ns",
+        "batch ops",
+        "candidates",
+        "fallbacks",
+        "max KiB",
+        "pixel check"
+    );
+    for (name, windows, damages) in render_batch_traces() {
+        let mut direct_samples = Vec::with_capacity(REPEATS);
+        let mut batch_samples = Vec::with_capacity(REPEATS);
+        let mut direct_checksum = 0u64;
+        let mut batch_checksum = 0u64;
+        let mut final_stats = RenderBatchStats::default();
+        for _ in 0..REPEATS {
+            let mut direct_pixels = vec![0u32; WIDTH * HEIGHT];
+            let start = Instant::now();
+            let examined = compose_direct_scene(&windows, &damages, &mut direct_pixels);
+            direct_samples.push(start.elapsed().as_nanos());
+            direct_checksum = direct_checksum.wrapping_add(
+                direct_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
+            );
+
+            let mut batch_pixels = vec![0u32; WIDTH * HEIGHT];
+            let start = Instant::now();
+            final_stats = compose_batched_scene(&windows, &damages, &mut batch_pixels);
+            batch_samples.push(start.elapsed().as_nanos());
+            batch_checksum = batch_checksum.wrapping_add(
+                batch_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
+            );
+            black_box(examined);
+            black_box(&batch_pixels);
+        }
+        assert_eq!(direct_checksum, batch_checksum);
+        println!(
+            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>12.2} {:>12}",
+            name,
+            percentile_ns(&mut direct_samples, 50),
+            percentile_ns(&mut batch_samples, 50),
+            final_stats.operations,
+            final_stats.candidates_examined,
+            final_stats.fallback_regions,
+            final_stats.peak_bytes as f64 / 1024.0,
+            direct_checksum
+        );
+    }
+}
+
 #[test]
 fn coverage_masks_track_word_boundaries_and_screen_edges() {
     let required = coverage(&[rect(63, 0, 2, 1), rect(1279, 799, 1, 1)]);
