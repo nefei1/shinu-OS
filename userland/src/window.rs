@@ -4265,6 +4265,56 @@ mod tests {
         }
     }
 
+    fn count_prepared_render_ops(
+        manager: &WindowManager,
+        prepared: PreparedDamageCandidates,
+        ordered: &[RenderElement],
+    ) -> usize {
+        let mut count = usize::from(prepared.occlusion_floor.is_none());
+        for (order_index, outer_rect, window_damage) in
+            prepared.candidates[..prepared.candidate_count]
+                .iter()
+                .flatten()
+                .copied()
+        {
+            let element = &ordered[order_index];
+            if prepared
+                .occlusion_floor
+                .is_some_and(|floor| element.z_order < floor)
+                || element.visible_count == 0
+            {
+                continue;
+            }
+            let mut visible_damage = false;
+            let client_damage =
+                element.client_rect.and_then(|client| intersect_rect(client, window_damage));
+            for fragment in element.visible_fragments[..element.visible_count]
+                .iter()
+                .copied()
+            {
+                if intersect_rect(fragment, prepared.clipped).is_none() {
+                    continue;
+                }
+                visible_damage = true;
+                if client_damage
+                    .and_then(|client| intersect_rect(client, fragment))
+                    .is_some()
+                {
+                    count = count.saturating_add(1);
+                }
+            }
+            if visible_damage {
+                let (titlebar_damaged, frame_damaged) =
+                    decoration_damage(outer_rect, prepared.clipped);
+                count = count
+                    .saturating_add(if titlebar_damaged { 6 } else { 0 })
+                    .saturating_add(if frame_damaged { 3 } else { 0 });
+            }
+        }
+        let _ = manager;
+        count
+    }
+
     fn composite_region_with_test_batch(
         manager: &WindowManager,
         output: &mut Canvas,
@@ -4482,6 +4532,7 @@ mod tests {
         }
 
         if stats.overflow_fallback {
+            stats.raw_operations = count_prepared_render_ops(manager, prepared, ordered);
             output.reset_clip();
             let _ = manager.composite_prepared_candidate_region(
                 output,
