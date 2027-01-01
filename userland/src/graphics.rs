@@ -410,16 +410,24 @@ impl Canvas {
             self.pixels[destination_start..destination_start + copied_pixels]
                 .copy_from_slice(&source[source_start..source_start + copied_pixels]);
         } else {
-            for destination_y in top..bottom {
-                let source_row = source_y + (destination_y - dest_y);
-                let source_start = source_row * source_width + source_left;
-                let destination_start = destination_y * self.width + left;
+            // The checked source extent above proves that every requested row
+            // and its clipped span are inside the source slice. Compute the
+            // first row offsets once, then advance by each buffer's stride;
+            // avoid repeating row-coordinate subtraction and multiplication
+            // in the hot copy loop.
+            let mut source_start = source_y * source_width + source_left;
+            let mut destination_start = top * self.width + left;
+            for row in 0..copied_height {
                 let source_pixels = &source[source_start..source_start + copied_width];
                 let destination_pixels =
                     &mut self.pixels[destination_start..destination_start + copied_width];
                 // WindowManager sanitizes client XRGB pixels at ingestion, so
                 // this path can use the optimized contiguous row copy.
                 destination_pixels.copy_from_slice(source_pixels);
+                if row + 1 < copied_height {
+                    source_start += source_width;
+                    destination_start += self.width;
+                }
             }
         }
         self.mark(left, top, right, bottom);
