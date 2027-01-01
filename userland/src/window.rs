@@ -4675,7 +4675,7 @@ mod tests {
                 direct_samples.push(start.elapsed().as_nanos());
             }
             assert_eq!(
-                batched.pixels, direct.pixels,
+                batched.pixels(), direct.pixels(),
                 "benchmark output mismatch for {name}"
             );
             std::hint::black_box((&direct, &batched));
