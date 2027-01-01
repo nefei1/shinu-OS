@@ -2592,6 +2592,55 @@ mod tests {
     }
 
     #[test]
+    fn closing_middle_window_restores_multiple_underlying_surfaces_exactly() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(12, 14, 180, 140), b"Lower").unwrap();
+        let middle = manager.create(rect(38, 42, 170, 128), b"Middle").unwrap();
+        let upper = manager.create(rect(86, 70, 112, 96), b"Upper").unwrap();
+        let unrelated = manager.create(rect(300, 190, 64, 48), b"Unrelated").unwrap();
+
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 180 * 140])
+            .unwrap();
+        manager
+            .present(middle, 1, &alloc::vec![0x0033_4455; 170 * 128])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0055_6677; 112 * 96])
+            .unwrap();
+        manager
+            .present(unrelated, 1, &alloc::vec![0x0077_8899; 64 * 48])
+            .unwrap();
+
+        let mut incremental = Canvas::new(420, 300, 420 * 300 * 4).unwrap();
+        manager.composite(&mut incremental);
+        manager.clear_damage();
+
+        manager.close(middle).unwrap();
+        let damages = manager.pending_damage_regions();
+        manager.composite_damage_regions(&mut incremental, 0, 0, &damages);
+
+        let mut reference = Canvas::new(420, 300, 420 * 300 * 4).unwrap();
+        manager.composite(&mut reference);
+        for y in 0..300 {
+            for x in 0..420 {
+                assert_eq!(
+                    incremental.pixel(x, y),
+                    reference.pixel(x, y),
+                    "middle-window close restoration mismatch at ({x}, {y})"
+                );
+            }
+        }
+
+        // The surviving upper window remains above the restored lower surface;
+        // pixels outside both surviving windows return to the desktop background.
+        assert_eq!(incremental.pixel(100, 100), Some(0x0055_6677));
+        assert_eq!(incremental.pixel(50, 50), Some(0x0011_2233));
+        assert_eq!(incremental.pixel(250, 160), Some(BACKGROUND));
+        assert_eq!(incremental.pixel(320, 210), Some(0x0077_8899));
+    }
+
+    #[test]
     fn closing_focused_topmost_window_restores_pixels_without_full_lower_repaint() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(10, 10, 150, 150), b"Lower").unwrap();
