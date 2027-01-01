@@ -202,6 +202,7 @@ def main() -> int:
             f"{b_compose_us / 1_000.0:.2f} / {c_compose_us / 1_000.0:.2f} | "
             f"{c.get('pointer_motion_coalesced', 0)} | "
             f"{b.get('damage_pixels', 0)} / {c.get('damage_pixels', 0)} |"
+        )
 
     lines.extend([
         "",
@@ -210,7 +211,7 @@ def main() -> int:
         "FPS is meaningful only for the two sustained movement workloads. Event-driven workloads are compared by frame and render-call counts, total render/compose time, damage volume, and input-to-present latency.",
         "",
         "| Workload | Frames baseline/current | Input events baseline/current | Render calls baseline/current | Total render ms baseline/current | Total compose ms baseline/current | Coalesced pointer motions current | Total damage pixels baseline/current |",
-        "|---|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
         *volume_rows,
     ])
 
