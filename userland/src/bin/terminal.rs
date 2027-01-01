@@ -322,6 +322,33 @@ fn color(index: u8, bold: bool) -> u32 {
     if bold { value | 0x0020_2020 } else { value }
 }
 
+fn draw_terminal_row_text(canvas: &mut Canvas, cells: &[TerminalCell], x: i32, y: i32) {
+    let mut start = 0usize;
+    while start < cells.len() {
+        let style = cells[start].style;
+        let text_color = color(style.foreground, style.bold);
+        let mut end = start + 1;
+        while end < cells.len()
+            && cells[end].style.foreground == style.foreground
+            && cells[end].style.bold == style.bold
+        {
+            end += 1;
+        }
+
+        // Terminal rows are bounded to TERMINAL_COLUMNS_MAX cells. Encoding
+        // into this stack buffer avoids allocating a String for every row.
+        let mut encoded = [0u8; TERMINAL_COLUMNS_MAX * 4];
+        let mut length = 0usize;
+        for cell in &cells[start..end] {
+            let character = cell.character.encode_utf8(&mut encoded[length..]);
+            length += character.len();
+        }
+        let text = core::str::from_utf8(&encoded[..length]).unwrap_or("");
+        canvas.draw_text(x.saturating_add((start as i32).saturating_mul(6)), y, text, text_color);
+        start = end;
+    }
+}
+
 fn render(
     canvas: &mut Canvas,
     scrollback: &Scrollback,
@@ -396,10 +423,9 @@ fn render(
             continue;
         };
         let line_key = u16::MAX.saturating_sub(offset.min(u16::MAX as usize) as u16);
-        for (column, cell) in cells.iter().enumerate() {
-            if column >= visible_columns {
-                break;
-            }
+        let row_y = TOP_MARGIN + row as i32 * 10;
+        let row_cells = &cells[..cells.len().min(visible_columns)];
+        for (column, cell) in row_cells.iter().enumerate() {
             let selected = selected_range.is_some_and(|(start, end)| {
                 line_key >= start.0
                     && line_key <= end.0
@@ -417,30 +443,20 @@ fn render(
                         }
             });
             let x = LEFT_MARGIN + column as i32 * 6;
-            let y = TOP_MARGIN + row as i32 * 10;
             if cell.style.background != 0 {
                 canvas.fill_rect(
                     x,
-                    y,
+                    row_y,
                     6,
                     10,
                     color(cell.style.background.saturating_sub(1), false),
                 );
             }
             if selected {
-                canvas.fill_rect(x, y, 6, 10, selection_color);
-            }
-            if cell.character != ' ' {
-                let mut encoded = [0u8; 4];
-                let character = cell.character.encode_utf8(&mut encoded);
-                canvas.draw_text(
-                    x,
-                    y,
-                    character,
-                    color(cell.style.foreground, cell.style.bold),
-                );
+                canvas.fill_rect(x, row_y, 6, 10, selection_color);
             }
         }
+        draw_terminal_row_text(canvas, row_cells, LEFT_MARGIN, row_y);
     }
     if scrollback.view_offset() == 0 {
         let (cursor_row, cursor_column) = screen.cursor();
@@ -2774,7 +2790,9 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_bounds;
+    use super::{changed_bounds, draw_terminal_row_text};
+    use shinu_userland::graphics::Canvas;
+    use shinu_userland::terminal::{TerminalCell, TerminalStyle};
 
     #[test]
     fn unchanged_frame_has_no_damage() {
@@ -2799,5 +2817,50 @@ mod tests {
     fn invalid_frame_dimensions_are_rejected() {
         let pixels = [0u32; 4];
         assert_eq!(changed_bounds(&pixels, &pixels, 3, 2), None);
+    }
+
+    #[test]
+    fn batched_terminal_row_text_matches_per_cell_rendering() {
+        let cells = [
+            TerminalCell {
+                character: 'A',
+                style: TerminalStyle { foreground: 7, background: 0, bold: false },
+            },
+            TerminalCell {
+                character: ' ',
+                style: TerminalStyle { foreground: 7, background: 0, bold: false },
+            },
+            TerminalCell {
+                character: 'B',
+                style: TerminalStyle { foreground: 7, background: 0, bold: false },
+            },
+            TerminalCell {
+                character: 'Ж',
+                style: TerminalStyle { foreground: 2, background: 0, bold: true },
+            },
+            TerminalCell {
+                character: 'C',
+                style: TerminalStyle { foreground: 2, background: 0, bold: true },
+            },
+        ];
+        let mut batched = Canvas::new(64, 16, 64 * 16 * 4).unwrap();
+        let mut individual = Canvas::new(64, 16, 64 * 16 * 4).unwrap();
+
+        draw_terminal_row_text(&mut batched, &cells, 2, 3);
+        for (column, cell) in cells.iter().enumerate() {
+            if cell.character == ' ' {
+                continue;
+            }
+            let mut encoded = [0u8; 4];
+            let text = cell.character.encode_utf8(&mut encoded);
+            individual.draw_text(
+                2 + column as i32 * 6,
+                3,
+                text,
+                super::color(cell.style.foreground, cell.style.bold),
+            );
+        }
+
+        assert_eq!(batched.pixels(), individual.pixels());
     }
 }
