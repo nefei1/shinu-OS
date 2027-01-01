@@ -1978,7 +1978,10 @@ def main() -> int:
     while time.monotonic() < deadline:
         try:
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            connection.settimeout(2.0)
+            # QEMU can be CPU-starved while several TCG guests run in CI.
+            # Keep QMP responsive checks bounded, but do not turn a short host
+            # scheduling pause into a false guest-input failure.
+            connection.settimeout(10.0)
             connection.connect(str(args.qmp))
             break
         except OSError:
