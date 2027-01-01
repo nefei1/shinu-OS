@@ -678,6 +678,9 @@ impl Canvas {
         // it once rather than rebuilding the same tuple for every glyph.
         let (clip_left, clip_top, clip_right, clip_bottom) =
             self.clip.unwrap_or((0, 0, self.width, self.height));
+        if clip_left >= clip_right || clip_top >= clip_bottom {
+            return;
+        }
         // Accumulate the actual rasterized bounds for one text line and
         // normalize damage once per line, not once per glyph. Glyphs advance
         // six pixels in a five-pixel cell. Spaces terminate a batch so the
@@ -707,6 +710,11 @@ impl Canvas {
 
             let glyph_x = i64::from(x);
             let glyph_y = i64::from(y);
+            // Text advances downward at each newline. Once the current line
+            // begins below the clip, no later line can become visible.
+            if glyph_y >= clip_bottom as i64 {
+                break;
+            }
             // Entirely clipped glyphs only advance the pen. Avoid glyph
             // lookup and all seven bitmap-row scans when the 5x7 cell is
             // outside the visible canvas/clip rectangle.
