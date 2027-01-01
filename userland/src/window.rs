@@ -4604,6 +4604,8 @@ mod tests {
         manager.composite_region_damage(&mut direct, 0, 0, damage);
         let stats = composite_region_with_test_batch(&manager, &mut batched, 0, 0, damage);
         assert!(stats.overflow_fallback);
+        assert!(stats.raw_operations > MAX_TEST_RENDER_OPS);
+        assert_eq!(stats.batched_operations, 0);
         for y in 0..240 {
             for x in 0..320 {
                 assert_eq!(
