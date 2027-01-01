@@ -1738,6 +1738,41 @@ mod tests {
     }
 
     #[test]
+    fn text_continues_after_right_clipped_line_to_render_visible_next_line() {
+        let mut actual = Canvas::new(32, 16, 32 * 16 * 4).unwrap();
+        let mut reference = Canvas::new(32, 16, 32 * 16 * 4).unwrap();
+        actual.draw_text(30, 0, "AB\nA", 0x0012_3456);
+
+        for origin_y in [0i32, 8] {
+            for (row, bits) in glyph('A').iter().copied().enumerate() {
+                for column in 0..5 {
+                    if bits & (1 << (4 - column)) != 0 {
+                        reference.put_pixel(
+                            30 + column as i32,
+                            origin_y + row as i32,
+                            0x0012_3456,
+                        );
+                    }
+                }
+            }
+        }
+
+        assert_eq!(actual.pixels, reference.pixels);
+        assert!(actual.pixel(30, 8).is_some_and(|pixel| pixel != 0));
+        for y in 0..16 {
+            for x in 0..32 {
+                if actual.pixel(x, y).is_some_and(|pixel| pixel != 0) {
+                    assert!(actual.damage_regions[..actual.damage_count]
+                        .iter()
+                        .any(|&(left, top, right, bottom)| {
+                            left <= x && x < right && top <= y && y < bottom
+                        }));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn text_draws_ascii_and_tracks_damage() {
         let mut canvas = Canvas::new(24, 16, 24 * 16 * 4).unwrap();
         canvas.draw_text(1, 1, "A\nB", 0x00FF_FFFF);
