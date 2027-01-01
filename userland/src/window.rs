@@ -4214,6 +4214,16 @@ mod tests {
         true
     }
 
+    fn record_test_render_op<'a>(
+        operations: &mut [Option<TestRenderOp<'a>>; MAX_TEST_RENDER_OPS],
+        count: &mut usize,
+        stats: &mut TestBatchStats,
+        operation: TestRenderOp<'a>,
+    ) -> bool {
+        stats.raw_operations = stats.raw_operations.saturating_add(1);
+        push_test_render_op(operations, count, operation)
+    }
+
     fn execute_test_render_op(output: &mut Canvas, operation: TestRenderOp<'_>) {
         match operation {
             TestRenderOp::Copy {
@@ -4299,12 +4309,8 @@ mod tests {
         let local_y = clipped.y.saturating_sub(origin_y);
         output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
 
-        let mut push = |operation| {
-            stats.raw_operations = stats.raw_operations.saturating_add(1);
-            push_test_render_op(&mut operations, &mut operation_count, operation)
-        };
         if prepared.occlusion_floor.is_none()
-            && !push(TestRenderOp::Fill {
+            && !record_test_render_op(&mut operations, &mut operation_count, &mut stats, TestRenderOp::Fill {
                 x: local_x,
                 y: local_y,
                 width: clipped.width,
@@ -4357,7 +4363,7 @@ mod tests {
                     let source_y = (copy_damage.y as i64 - client_rect.y as i64) as usize;
                     let destination_x = copy_damage.x.saturating_sub(origin_x) as usize;
                     let destination_y = copy_damage.y.saturating_sub(origin_y) as usize;
-                    if !push(TestRenderOp::Copy {
+                    if !record_test_render_op(&mut operations, &mut operation_count, &mut stats, TestRenderOp::Copy {
                         destination_x,
                         destination_y,
                         source: &slot.pixels,
@@ -4434,7 +4440,7 @@ mod tests {
                             color: 0x00FF_FFFF,
                         },
                     ] {
-                        if !push(operation) {
+                        if !record_test_render_op(&mut operations, &mut operation_count, &mut stats, operation) {
                             stats.overflow_fallback = true;
                             break 'candidates;
                         }
