@@ -1671,9 +1671,9 @@ mod tests {
         let cases = [
             ("", 0, 0),
             ("A B", -2, 1),
-            ("AB\\nCD", 1, 0),
+            ("AB\nCD", 1, 0),
             ("Жё й", 0, 2),
-            ("A\\n\\nB", 3, 1),
+            ("A\n\nB", 3, 1),
             ("🛰Z", -1, 0),
         ];
         let clips = [
@@ -1698,7 +1698,7 @@ mod tests {
                 let mut x = origin_x;
                 let mut y = origin_y;
                 for character in text.chars() {
-                    if character == '\\n' {
+                    if character == '\n' {
                         x = origin_x;
                         y = y.saturating_add(8);
                         continue;
