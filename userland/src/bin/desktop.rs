@@ -2124,7 +2124,7 @@ fn run() -> i64 {
                     }
                     *child = 0;
                 } else if result != -11 {
-                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    ipc_needs_render |= cleanup_process(*child, &mut clients, &mut manager);
                     *child = 0;
                 }
             }
