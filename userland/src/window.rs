@@ -4166,9 +4166,9 @@ mod tests {
                 ) if *previous_y == next_y
                     && *previous_height == next_height
                     && *previous_color == next_color
-                    && previous_x.saturating_add(*previous_width as i32) == next_x =>
+                    && (*previous_x).saturating_add(*previous_width as i32) == next_x =>
                 {
-                    *previous_width = previous_width.saturating_add(next_width);
+                    *previous_width = (*previous_width).saturating_add(next_width);
                     return true;
                 }
                 (
@@ -4197,8 +4197,8 @@ mod tests {
                     && *previous_destination_y == next_destination_y
                     && *previous_source_y == next_source_y
                     && *previous_height == next_height
-                    && previous_destination_x.saturating_add(*previous_width) == next_destination_x
-                    && previous_source_x.saturating_add(*previous_width) == next_source_x =>
+                    && (*previous_destination_x).saturating_add(*previous_width) == next_destination_x
+                    && (*previous_source_x).saturating_add(*previous_width) == next_source_x =>
                 {
                     *previous_width = previous_width.saturating_add(next_width);
                     return true;
@@ -4300,7 +4300,7 @@ mod tests {
         }
 
         let mut stats = TestBatchStats {
-            scratch_bytes: MAX_TEST_RENDER_OPS * core::mem::size_of::<Option<TestRenderOp<'_>>>(),
+            scratch_bytes: MAX_TEST_RENDER_OPS * core::mem::size_of::<Option<TestRenderOp<'static>>>(),
             ..TestBatchStats::default()
         };
         let mut operations = [None; MAX_TEST_RENDER_OPS];
