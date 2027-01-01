@@ -29,6 +29,8 @@ static PERF_PRESENT_ERRORS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_INPUT_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_IPC_MESSAGES: AtomicU64 = AtomicU64::new(0);
+static PERF_IPC_RENDER_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static PERF_IPC_RENDER_BATCHES: AtomicU64 = AtomicU64::new(0);
 static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
 static PERF_POINTER_MOTION_COALESCED: AtomicU64 = AtomicU64::new(0);
 static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
@@ -1586,6 +1588,8 @@ fn run() -> i64 {
     PERF_DAMAGE_PLAN_REGIONS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PLAN_US.store(0, Ordering::Relaxed);
     PERF_IPC_MESSAGES.store(0, Ordering::Relaxed);
+    PERF_IPC_RENDER_REQUESTS.store(0, Ordering::Relaxed);
+    PERF_IPC_RENDER_BATCHES.store(0, Ordering::Relaxed);
     PERF_INPUT_EVENTS.store(0, Ordering::Relaxed);
     PERF_POINTER_MOTION_COALESCED.store(0, Ordering::Relaxed);
     PERF_WAIT_US.store(0, Ordering::Relaxed);
@@ -1654,7 +1658,7 @@ fn run() -> i64 {
                 }
                 if received as usize == bytes.len() {
                     PERF_IPC_MESSAGES.fetch_add(1, Ordering::Relaxed);
-                    ipc_needs_render |= handle_message(
+                    let message_needs_render = handle_message(
                         &bytes,
                         sender,
                         &mut manager,
@@ -1668,6 +1672,10 @@ fn run() -> i64 {
                         terminal_pid,
                         &mut resize_composed_pending,
                     );
+                    if message_needs_render {
+                        PERF_IPC_RENDER_REQUESTS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ipc_needs_render |= message_needs_render;
                 }
             }
         }
@@ -2136,6 +2144,9 @@ fn run() -> i64 {
             }
         }
         if input_needs_render || ipc_needs_render {
+            if ipc_needs_render {
+                PERF_IPC_RENDER_BATCHES.fetch_add(1, Ordering::Relaxed);
+            }
             let rendered = render(&mut manager, &mut surface, cursor);
             #[cfg(not(feature = "qemu-self-test"))]
             let _ = rendered;
@@ -2167,6 +2178,8 @@ fn run() -> i64 {
             let damage_pixels = PERF_DAMAGE_PIXELS.swap(0, Ordering::Relaxed);
             let damage_input_pixels = PERF_DAMAGE_INPUT_PIXELS.swap(0, Ordering::Relaxed);
             let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
+            let ipc_render_requests = PERF_IPC_RENDER_REQUESTS.swap(0, Ordering::Relaxed);
+            let ipc_render_batches = PERF_IPC_RENDER_BATCHES.swap(0, Ordering::Relaxed);
             let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
             let pointer_motion_coalesced = PERF_POINTER_MOTION_COALESCED.swap(0, Ordering::Relaxed);
             let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
@@ -2305,6 +2318,10 @@ fn run() -> i64 {
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF_LOOP ipc=");
             line.push_u64(ipc_messages);
+            line.push(b" ipc_render_requests=");
+            line.push_u64(ipc_render_requests);
+            line.push(b" ipc_render_batches=");
+            line.push_u64(ipc_render_batches);
             line.push(b" input=");
             line.push_u64(input_events);
             line.push(b" pointer_motion_coalesced=");
