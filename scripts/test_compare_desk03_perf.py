@@ -84,11 +84,13 @@ def make_report(
             "average_cursor_us_per_frame": 8.0,
             "average_compositor_text_glyphs_per_frame": 2.0,
             "average_compositor_text_pixels_per_frame": 30.0,
+            "average_compositor_text_render_us_per_frame": 12.5,
             "terminal_perf_samples": 1,
             "terminal_render_calls": 2,
             "average_terminal_render_us": 250.0,
             "average_terminal_text_glyphs_per_render": 12.0,
             "average_terminal_text_pixels_per_render": 100.0,
+            "average_terminal_text_render_us_per_render": 7.5,
             "average_compositor_windows_examined_per_frame": 6.0,
             "average_compositor_damage_candidates_per_frame": 2.0,
             "average_compositor_occluded_candidates_per_frame": 1.0,
@@ -462,10 +464,12 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("## Current-only userland composition cost", report)
             self.assertIn("|---|---:|---:|---:|---:|---:|---:|---:|", report)
             self.assertIn("## Current-only IPC render batching", report)
+            self.assertIn("| Workload | Samples | Terminal render calls | Terminal render µs/call | Text glyphs/render | Text pixels/render | Text raster µs/render |", report)
             self.assertIn("| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame | Diagonal lines/frame | Line pixels/frame |", report)
             self.assertIn("| 06-close-and-underlay-restoration | 3.00 | 5000 | 8.00 | 12000 | 1.50 | 17 |", report)
             self.assertIn("| 06-close-and-underlay-restoration | measured | 5 | 2 | 3 |", report)
-            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 | 12.50 |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 1 | 2 | 250.00 | 12.00 | 100 | 7.50 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
                 "| 06-close-and-underlay-restoration | measured | 6.00 | 2.00 | 1.00 | 3.00 | 4000 | 16000 |",
