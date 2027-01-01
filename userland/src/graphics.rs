@@ -1104,6 +1104,56 @@ mod tests {
     }
 
     #[test]
+    fn copy_rect_rejects_overflowing_and_truncated_ranges_without_mutation() {
+        let mut canvas = Canvas::new(4, 3, 4 * 3 * 4).unwrap();
+        let source = [0x0011_2233u32; 8];
+
+        assert!(!canvas.copy_rect_from_slice(
+            0,
+            0,
+            &source,
+            4,
+            usize::MAX,
+            0,
+            2,
+            1,
+        ));
+        assert!(!canvas.copy_rect_from_slice(
+            usize::MAX,
+            0,
+            &source,
+            4,
+            0,
+            0,
+            2,
+            1,
+        ));
+        assert!(!canvas.copy_rect_from_slice(
+            0,
+            0,
+            &source,
+            4,
+            0,
+            usize::MAX,
+            1,
+            2,
+        ));
+        assert!(!canvas.copy_rect_from_slice(
+            0,
+            0,
+            &source,
+            4,
+            0,
+            0,
+            4,
+            3,
+        ));
+
+        assert!(canvas.pixels.iter().all(|pixel| *pixel == 0));
+        assert_eq!(canvas.damage, None);
+    }
+
+    #[test]
     fn copy_rect_full_width_uses_contiguous_rows_after_vertical_clipping() {
         let mut canvas = Canvas::new(4, 5, 4 * 5 * 4).unwrap();
         let source: alloc::vec::Vec<u32> = (0..24).collect();
