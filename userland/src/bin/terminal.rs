@@ -52,6 +52,8 @@ static TERMINAL_PERF_RENDER_US: AtomicU64 = AtomicU64::new(0);
 static TERMINAL_PERF_TEXT_GLYPHS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "qemu-self-test")]
 static TERMINAL_PERF_TEXT_PIXELS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_TEXT_RENDER_US: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(feature = "qemu-self-test")]
 fn append_perf_bytes(output: &mut [u8; 256], length: &mut usize, value: &[u8]) {
@@ -97,6 +99,7 @@ fn report_terminal_perf_if_due() {
     let render_us = TERMINAL_PERF_RENDER_US.swap(0, Ordering::Relaxed);
     let text_glyphs = TERMINAL_PERF_TEXT_GLYPHS.swap(0, Ordering::Relaxed);
     let text_pixels = TERMINAL_PERF_TEXT_PIXELS.swap(0, Ordering::Relaxed);
+    let text_render_us = TERMINAL_PERF_TEXT_RENDER_US.swap(0, Ordering::Relaxed);
     let mut line = [0u8; 256];
     let mut length = 0usize;
     append_perf_bytes(&mut line, &mut length, b"SHINU_PERF_TERMINAL interval_ms=");
@@ -515,11 +518,12 @@ fn render(
     #[cfg(feature = "qemu-self-test")]
     {
         let render_elapsed_us = performance_counter_micros().saturating_sub(render_started);
-        let (text_glyphs, text_pixels) = canvas.take_text_render_stats();
+        let (text_glyphs, text_pixels, text_render_us) = canvas.take_text_render_stats();
         TERMINAL_PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
         TERMINAL_PERF_RENDER_US.fetch_add(render_elapsed_us, Ordering::Relaxed);
         TERMINAL_PERF_TEXT_GLYPHS.fetch_add(text_glyphs, Ordering::Relaxed);
         TERMINAL_PERF_TEXT_PIXELS.fetch_add(text_pixels, Ordering::Relaxed);
+        TERMINAL_PERF_TEXT_RENDER_US.fetch_add(text_render_us, Ordering::Relaxed);
         report_terminal_perf_if_due();
     }
 }
