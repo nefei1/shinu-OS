@@ -2597,7 +2597,9 @@ mod tests {
         let lower = manager.create(rect(12, 14, 180, 140), b"Lower").unwrap();
         let middle = manager.create(rect(38, 42, 170, 128), b"Middle").unwrap();
         let upper = manager.create(rect(86, 70, 112, 96), b"Upper").unwrap();
-        let unrelated = manager.create(rect(300, 190, 64, 48), b"Unrelated").unwrap();
+        let unrelated = manager
+            .create(rect(300, 190, 64, 48), b"Unrelated")
+            .unwrap();
 
         manager
             .present(lower, 1, &alloc::vec![0x0011_2233; 180 * 140])
