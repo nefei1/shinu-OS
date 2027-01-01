@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -78,6 +80,25 @@ def resolve_firmware(code: Path | None, template: Path | None) -> tuple[Path, Pa
     if code.resolve() == template.resolve():
         raise FirmwareError("OVMF CODE and VARS template must be different files")
     return code, template
+
+
+def create_fresh_vars(template: Path, directory: Path) -> Path:
+    """Create an isolated writable VARS copy for an ISO-first interactive boot."""
+    directory = directory.expanduser()
+    directory.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(
+        prefix=".shinu-ovmf-vars-", suffix=".fd", dir=directory
+    )
+    os.close(descriptor)
+    path = Path(name)
+    try:
+        shutil.copyfile(template, path)
+        with path.open("rb") as image:
+            os.fsync(image.fileno())
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 def prepare_vars(template: Path, writable: Path) -> None:
@@ -177,6 +198,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--vars-image", type=Path, required=True)
+    parser.add_argument(
+        "--fresh-vars", action="store_true",
+        help="use a fresh temporary UEFI variable store and discard it after QEMU exits",
+    )
     parser.add_argument("--iso", type=Path, help="optional hybrid ISO to boot under OVMF")
     parser.add_argument("--code", type=Path)
     parser.add_argument("--vars-template", type=Path)
@@ -201,13 +226,23 @@ def main() -> int:
         writable = args.vars_image.expanduser().resolve()
         if writable in (code.resolve(), template.resolve()):
             raise FirmwareError("writable OVMF VARS image must be separate from CODE and the VARS template")
-        prepare_vars(template, args.vars_image)
+        if not args.fresh_vars:
+            prepare_vars(template, args.vars_image)
     except (OSError, FirmwareError) as error:
         parser.exit(2, f"UEFI QEMU: {error}\n")
 
+    fresh_vars: Path | None = None
+    vars_image = args.vars_image
+    if args.fresh_vars:
+        try:
+            fresh_vars = create_fresh_vars(template, args.vars_image.expanduser().parent)
+            vars_image = fresh_vars
+        except OSError as error:
+            parser.exit(2, f"UEFI QEMU: could not create temporary VARS image: {error}\\n")
+
     try:
         command = build_command(
-            args.qemu, args.disk, code, args.vars_image, args.memory,
+            args.qemu, args.disk, code, vars_image, args.memory,
             cpus=args.cpus, iso=args.iso, display=args.display,
             allow_guest_reboot=args.allow_guest_reboot,
         )
@@ -217,11 +252,13 @@ def main() -> int:
     print(f"OVMF VARS template: {template}", flush=True)
     print(f"Writable OVMF VARS: {args.vars_image}", flush=True)
     try:
-        os.execvp(args.qemu, command)
+        return subprocess.run(command, check=False).returncode
     except FileNotFoundError:
         print(f"UEFI QEMU: executable not found: {args.qemu}", file=sys.stderr)
         return 127
-    return 0
+    finally:
+        if fresh_vars is not None:
+            fresh_vars.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
