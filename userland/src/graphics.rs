@@ -1350,6 +1350,48 @@ mod tests {
     }
 
     #[test]
+    fn partial_width_clear_matches_scalar_reference_for_clipped_rows() {
+        let clips = [
+            (0usize, 0usize, 7usize, 6usize),
+            (1, 1, 6, 5),
+            (3, 0, 7, 4),
+            (0, 2, 4, 6),
+        ];
+
+        for (case, &(left, top, right, bottom)) in clips.iter().enumerate() {
+            let mut canvas = Canvas::new(7, 6, 7 * 6 * 4).unwrap();
+            canvas.fill_rect(0, 0, 7, 6, 0x0011_2233);
+            canvas.clear_damage();
+            canvas.set_clip_rect(
+                left as i32,
+                top as i32,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            );
+            canvas.clear(0x0044_5566);
+            canvas.reset_clip();
+
+            for y in 0..6usize {
+                for x in 0..7usize {
+                    let expected = if (left..right).contains(&x) && (top..bottom).contains(&y) {
+                        0x0044_5566
+                    } else {
+                        0x0011_2233
+                    };
+                    assert_eq!(
+                        canvas.pixel(x, y),
+                        Some(expected),
+                        "clear case {case}, pixel=({x},{y})",
+                    );
+                }
+            }
+            assert_eq!(canvas.damage, Some((left, top, right, bottom)));
+            assert_eq!(canvas.damage_count, 1);
+            assert_eq!(canvas.damage_regions[0], (left, top, right, bottom));
+        }
+    }
+
+    #[test]
     fn clipped_partial_width_fills_match_scalar_reference_across_origins() {
         let origins = [-2i32, 0, 3];
         let extents = [(1u32, 1u32), (4, 3), (u32::MAX, 2)];
