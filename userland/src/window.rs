@@ -1552,6 +1552,12 @@ impl WindowManager {
         if !self.slots[id.slot()].visible {
             return Err(-13);
         }
+        // The focused window is already topmost by construction. Repeated
+        // focus notifications must not consume z-order values or invalidate
+        // the retained render plan and framebuffer.
+        if self.focused == Some(id) {
+            return Ok(());
+        }
         let old_rect = self
             .focused
             .and_then(|previous| self.slot(previous).ok().map(|slot| slot.rect));
@@ -2938,6 +2944,27 @@ mod tests {
         assert_eq!(new, rect(0, 0, 640, 458));
         assert_eq!(manager.slot(id).unwrap().rect, new);
         assert_eq!(manager.resize_clamped(id, 0, 10, 640, 480), Err(-22));
+    }
+
+    #[test]
+    fn focusing_already_focused_window_is_idempotent() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(10, 20, 120, 90), b"Lower").unwrap();
+        let upper = manager.create(rect(60, 50, 120, 90), b"Upper").unwrap();
+        manager.focus(upper).unwrap();
+        manager.clear_damage();
+        manager.prepare_render_plan();
+
+        let focused_z_order = manager.slot(upper).unwrap().z_order;
+        let lower_z_order = manager.slot(lower).unwrap().z_order;
+
+        manager.focus(upper).unwrap();
+
+        assert_eq!(manager.focused(), Some(upper));
+        assert_eq!(manager.slot(upper).unwrap().z_order, focused_z_order);
+        assert_eq!(manager.slot(lower).unwrap().z_order, lower_z_order);
+        assert!(!manager.render_plan_dirty.get());
+        assert_eq!(manager.pending_damage(), None);
     }
 
     #[test]
