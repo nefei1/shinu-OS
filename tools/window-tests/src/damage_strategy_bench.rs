@@ -1081,9 +1081,33 @@ fn raster_render_op(pixels: &mut [u32], source: &[u32], op: RenderOp) {
     }
 }
 
+fn cursor_render_ops(cursor: Rect, damage: Rect, output: &mut [RenderOp; 3]) -> usize {
+    // Three clipped horizontal spans model the opaque pointer silhouette.
+    let spans = [
+        rect(cursor.left as usize, cursor.top as usize, 2, 4),
+        rect(cursor.left as usize, cursor.top as usize + 4, 5, 4),
+        rect(cursor.left as usize, cursor.top as usize + 8, 3, 4),
+    ];
+    let mut count = 0;
+    for bounds in spans {
+        if let Some(clipped) = intersection_rect(bounds, damage) {
+            output[count] = RenderOp {
+                rect: clipped,
+                kind: RenderOpKind::FillRows,
+                color: 0x00FF_FFFF,
+                source_offset: 0,
+                source_stride: 0,
+            };
+            count += 1;
+        }
+    }
+    count
+}
+
 fn compose_direct_scene(
     windows: &[SceneWindow],
     damages: &[Rect],
+    cursor: Rect,
     source: &[u32],
     pixels: &mut [u32],
 ) -> RenderDirectStats {
@@ -1098,6 +1122,11 @@ fn compose_direct_scene(
                 raster_render_op(pixels, source, op);
             }
         }
+        let cursor_count = cursor_render_ops(cursor, *damage, &mut ops);
+        stats.operations += cursor_count;
+        for op in ops[..cursor_count].iter().copied() {
+            raster_render_op(pixels, source, op);
+        }
     }
     stats
 }
@@ -1105,6 +1134,7 @@ fn compose_direct_scene(
 fn build_render_batches(
     windows: &[SceneWindow],
     damages: &[Rect],
+    cursor: Rect,
 ) -> ([RenderBatch; MAX_RENDER_DAMAGE_REGIONS], RenderBatchStats) {
     let mut batches = [RenderBatch::EMPTY; MAX_RENDER_DAMAGE_REGIONS];
     let mut stats = RenderBatchStats {
@@ -1134,6 +1164,17 @@ fn build_render_batches(
             }
         }
         if !batch.fallback {
+            let cursor_count = cursor_render_ops(cursor, damage, &mut window_ops);
+            for op in window_ops[..cursor_count].iter().copied() {
+                if !push_batched_render_op(&mut batch.ops, &mut batch.count, op) {
+                    batch.fallback = true;
+                    batch.count = 0;
+                    stats.fallback_regions += 1;
+                    break;
+                }
+            }
+        }
+        if !batch.fallback {
             stats.batched_operations += batch.count;
         }
     }
@@ -1143,6 +1184,7 @@ fn build_render_batches(
 fn execute_render_batches(
     windows: &[SceneWindow],
     damages: &[Rect],
+    cursor: Rect,
     batches: &[RenderBatch; MAX_RENDER_DAMAGE_REGIONS],
     source: &[u32],
     pixels: &mut [u32],
@@ -1159,6 +1201,11 @@ fn execute_render_batches(
                     raster_render_op(pixels, source, op);
                 }
             }
+            let cursor_count = cursor_render_ops(cursor, damage, &mut direct_ops);
+            fallback_operations += cursor_count;
+            for op in direct_ops[..cursor_count].iter().copied() {
+                raster_render_op(pixels, source, op);
+            }
         } else {
             for op in batch.ops[..batch.count].iter().copied() {
                 raster_render_op(pixels, source, op);
@@ -1171,17 +1218,18 @@ fn execute_render_batches(
 fn compose_batched_scene(
     windows: &[SceneWindow],
     damages: &[Rect],
+    cursor: Rect,
     source: &[u32],
     pixels: &mut [u32],
 ) -> RenderBatchStats {
-    let (batches, mut stats) = build_render_batches(windows, damages);
+    let (batches, mut stats) = build_render_batches(windows, damages, cursor);
     stats.fallback_operations =
-        execute_render_batches(windows, damages, &batches, source, pixels);
+        execute_render_batches(windows, damages, cursor, &batches, source, pixels);
     stats.candidates_examined += stats.fallback_regions * windows.len();
     stats
 }
 
-fn render_batch_traces() -> Vec<(&'static str, Vec<SceneWindow>, Vec<Rect>)> {
+fn render_batch_traces() -> Vec<(&'static str, Vec<SceneWindow>, Vec<Rect>, Rect)> {
     let windows: Vec<_> = (0..64).map(scene_window).collect();
     vec![
         (
@@ -1193,6 +1241,7 @@ fn render_batch_traces() -> Vec<(&'static str, Vec<SceneWindow>, Vec<Rect>)> {
                 rect(900, 520, 160, 120),
                 rect(1120, 700, 100, 80),
             ],
+            rect(40, 35, 12, 12),
         ),
         (
             "fragmented-damage",
@@ -1200,11 +1249,13 @@ fn render_batch_traces() -> Vec<(&'static str, Vec<SceneWindow>, Vec<Rect>)> {
             (0..16)
                 .map(|index| rect(index * 73, (index * 41) % 720, 48, 36))
                 .collect(),
+            rect(600, 320, 12, 12),
         ),
         (
             "dense-damage",
             windows,
             vec![Rect::FULL, rect(0, 0, WIDTH, HEIGHT)],
+            rect(640, 400, 12, 12),
         ),
     ]
 }
@@ -1217,13 +1268,14 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
         rect(300, 180, 640, 420),
         rect(1100, 700, 180, 100),
     ];
+    let cursor = rect(640, 400, 12, 12);
     let source: Vec<u32> = (0..RENDER_SOURCE_STRIDE * RENDER_SOURCE_STRIDE)
         .map(|index| (index as u32 * 17) & 0x00FF_FFFF)
         .collect();
     let mut direct = vec![0u32; WIDTH * HEIGHT];
     let mut batched = vec![0u32; WIDTH * HEIGHT];
-    compose_direct_scene(&windows, &damages, &source, &mut direct);
-    let stats = compose_batched_scene(&windows, &damages, &source, &mut batched);
+    compose_direct_scene(&windows, &damages, cursor, &source, &mut direct);
+    let stats = compose_batched_scene(&windows, &damages, cursor, &source, &mut batched);
     assert_eq!(batched, direct);
     assert!(stats.peak_bytes <= MAX_RENDER_DAMAGE_REGIONS * size_of::<RenderBatch>() + 3 * size_of::<RenderOp>());
     assert_eq!(stats.fallback_regions, 0);
@@ -1233,13 +1285,14 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
 fn render_operation_batch_overflow_replays_region_without_partial_output() {
     let windows: Vec<_> = (0..64).map(scene_window).collect();
     let damages = [Rect::FULL];
+    let cursor = rect(640, 400, 12, 12);
     let source: Vec<u32> = (0..RENDER_SOURCE_STRIDE * RENDER_SOURCE_STRIDE)
         .map(|index| (index as u32 * 31) & 0x00FF_FFFF)
         .collect();
     let mut direct = vec![0u32; WIDTH * HEIGHT];
     let mut batched = vec![0u32; WIDTH * HEIGHT];
-    compose_direct_scene(&windows, &damages, &source, &mut direct);
-    let stats = compose_batched_scene(&windows, &damages, &source, &mut batched);
+    compose_direct_scene(&windows, &damages, cursor, &source, &mut direct);
+    let stats = compose_batched_scene(&windows, &damages, cursor, &source, &mut batched);
     assert_eq!(batched, direct);
     assert_eq!(stats.fallback_regions, 1);
     assert_eq!(stats.batched_operations, 0);
@@ -1304,7 +1357,7 @@ fn report_bounded_render_operation_batching_costs() {
         "scratch KiB",
         "pixel check"
     );
-    for (name, windows, damages) in render_batch_traces() {
+    for (name, windows, damages, cursor) in render_batch_traces() {
         let mut direct_samples = Vec::with_capacity(REPEATS);
         let mut setup_samples = Vec::with_capacity(REPEATS);
         let mut execute_samples = Vec::with_capacity(REPEATS);
@@ -1317,7 +1370,7 @@ fn report_bounded_render_operation_batching_costs() {
             let mut direct_pixels = vec![0u32; WIDTH * HEIGHT];
             let start = Instant::now();
             final_direct_stats =
-                compose_direct_scene(&windows, &damages, &source, &mut direct_pixels);
+                compose_direct_scene(&windows, &damages, cursor, &source, &mut direct_pixels);
             direct_samples.push(start.elapsed().as_nanos());
             direct_checksum = direct_checksum.wrapping_add(
                 direct_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
@@ -1325,12 +1378,12 @@ fn report_bounded_render_operation_batching_costs() {
 
             let mut batch_pixels = vec![0u32; WIDTH * HEIGHT];
             let start = Instant::now();
-            let (batches, mut stats) = build_render_batches(&windows, &damages);
+            let (batches, mut stats) = build_render_batches(&windows, &damages, cursor);
             let setup_ns = start.elapsed().as_nanos();
             setup_samples.push(setup_ns);
             let start = Instant::now();
             stats.fallback_operations =
-                execute_render_batches(&windows, &damages, &batches, &source, &mut batch_pixels);
+                execute_render_batches(&windows, &damages, cursor, &batches, &source, &mut batch_pixels);
             stats.candidates_examined += stats.fallback_regions * windows.len();
             let execute_ns = start.elapsed().as_nanos();
             execute_samples.push(execute_ns);
