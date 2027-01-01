@@ -1097,6 +1097,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bounded_damage_sequences_never_drop_invalidated_pixels() {
+        const WIDTH: usize = 32;
+        const HEIGHT: usize = 24;
+        const SEQUENCES: usize = 64;
+        const MARKS_PER_SEQUENCE: usize = 48;
+        const REGION_LIMIT: usize = crate::display_abi::MAX_DAMAGE_RECTS;
+
+        for sequence in 0..SEQUENCES {
+            let mut canvas = Canvas::new(WIDTH, HEIGHT, WIDTH * HEIGHT * 4).unwrap();
+            let mut dirty = alloc::vec::Vec::new();
+            dirty.resize(WIDTH * HEIGHT, false);
+            let mut state = 0x9E37_79B9u32 ^ sequence as u32;
+
+            for mark_index in 0..MARKS_PER_SEQUENCE {
+                // Deterministic pseudo-random rectangles exercise varied
+                // overlap, adjacency, fragmentation, and capacity overflow.
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let left = state as usize % WIDTH;
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let top = state as usize % HEIGHT;
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let right = (left + 1 + state as usize % 9).min(WIDTH);
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let bottom = (top + 1 + state as usize % 7).min(HEIGHT);
+
+                canvas.mark(left, top, right, bottom);
+                for y in top..bottom {
+                    for x in left..right {
+                        dirty[y * WIDTH + x] = true;
+                    }
+                }
+
+                assert!(
+                    canvas.damage_count <= REGION_LIMIT,
+                    "sequence {sequence}, mark {mark_index}: damage region budget exceeded",
+                );
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        if !dirty[y * WIDTH + x] {
+                            continue;
+                        }
+                        let covered = canvas.damage_regions[..canvas.damage_count]
+                            .iter()
+                            .any(|&(region_left, region_top, region_right, region_bottom)| {
+                                region_left <= x
+                                    && x < region_right
+                                    && region_top <= y
+                                    && y < region_bottom
+                            });
+                        assert!(
+                            covered,
+                            "sequence {sequence}, mark {mark_index}: lost dirty pixel ({x},{y})",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn clip_limits_clear_rect_text_and_damage_without_touching_other_pixels() {
         let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
         canvas.clear(0x0000_0011);
