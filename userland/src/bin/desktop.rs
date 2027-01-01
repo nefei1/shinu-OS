@@ -1249,6 +1249,9 @@ fn handle_message(
             .copy_from_slice(&message.payload[2..2 + chunk_length]);
         client.pending_title_received = (offset + chunk_length) as u8;
         if client.pending_title_received as usize == title_length {
+            let title_changed = manager
+                .title(active.id)
+                .is_ok_and(|current| current.as_bytes() != &client.pending_title[..title_length]);
             if manager
                 .set_title_for_process(sender, active.id, &client.pending_title[..title_length])
                 .is_err()
@@ -1264,7 +1267,7 @@ fn handle_message(
             client.pending_title_length = 0;
             client.pending_title_received = 0;
             client.pending_title.fill(0);
-            return true;
+            return title_changed;
         }
         return false;
     }
