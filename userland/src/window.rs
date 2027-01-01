@@ -3881,8 +3881,9 @@ mod tests {
         manager.slots[lower.slot()].pixels.fill(0x0077_8899);
 
         let mut damages = [None; 16];
-        damages[0] = Some(rect(20, 30, 25, 20));
-        damages[1] = Some(rect(110, 80, 20, 20));
+        // Preserve the overlapping L-shaped pair as separate exact regions.
+        damages[0] = Some(rect(80, 60, 50, 10));
+        damages[1] = Some(rect(80, 60, 10, 40));
         damages[2] = Some(rect(250, 180, 25, 20));
         let tile = rect(0, 0, 320, 240);
         let plan = manager.plan_output_damage(&damages, tile);
@@ -3900,6 +3901,8 @@ mod tests {
             2,
             "all prepared regions must share one retained-scene candidate-discovery pass"
         );
+        assert_eq!(stats.damage_candidates, 4);
+        assert_eq!(stats.occluded_candidates, 2);
 
         for damage in plan.regions.into_iter().flatten() {
             manager.composite_region_damage(&mut reference_output, 0, 0, damage);
