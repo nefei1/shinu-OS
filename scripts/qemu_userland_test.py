@@ -1070,6 +1070,8 @@ def run_desktop_perf_suite(
             "damage_plan_us": total("planner_us"),
             "present_bytes": total("present_bytes"),
             "ipc": total("ipc"),
+            "ipc_render_requests": total("ipc_render_requests"),
+            "ipc_render_batches": total("ipc_render_batches"),
             "input": max(
                 0, total("input") - (2 if baseline_compat else 0)
             ),
