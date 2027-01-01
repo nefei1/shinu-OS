@@ -1105,6 +1105,8 @@ def run_desktop_perf_suite(
             "bulk_copy_pixels": total("bulk_copy_pixels"),
             "bulk_fill_ops": total("bulk_fill_ops"),
             "bulk_fill_pixels": total("bulk_fill_pixels"),
+            "line_ops": total("line_ops"),
+            "line_pixels": total("line_pixels"),
             "present_us": total("present_us", "present_ms", 1_000),
             "damage_us": total("damage_us"),
             "damage_input_regions": total("input_regions"),
