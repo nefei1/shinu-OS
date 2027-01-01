@@ -329,7 +329,7 @@ fn render(
     context_menu: Option<(i32, i32)>,
 ) {
     #[cfg(feature = "qemu-self-test")]
-    canvas.reset_text_render_stats();
+    canvas.reset_text_render_stats_with_timing();
     #[cfg(feature = "qemu-self-test")]
     let render_started = performance_counter_micros();
     let width = canvas.width();
