@@ -117,6 +117,8 @@ fn report_terminal_perf_if_due() {
     append_perf_u64(&mut line, &mut length, text_pixels);
     append_perf_bytes(&mut line, &mut length, b" text_render_us=");
     append_perf_u64(&mut line, &mut length, text_render_us);
+    append_perf_bytes(&mut line, &mut length, b" text_render_calls=");
+    append_perf_u64(&mut line, &mut length, text_render_calls);
     append_perf_bytes(&mut line, &mut length, b"\n");
     let _ = write_all(STDERR, &line[..length]);
 }
