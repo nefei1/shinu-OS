@@ -490,8 +490,17 @@ impl Canvas {
         if left == 0 && right == self.width {
             self.pixels[top * self.width..bottom * self.width].fill(color);
         } else {
-            for row in top..bottom {
-                self.pixels[row * self.width + left..row * self.width + right].fill(color);
+            // Resolve the first destination span once and advance by the
+            // canvas stride instead of multiplying the row index twice for
+            // every scanline in a clipped fill.
+            let mut row_start = top * self.width + left;
+            let row_width = right - left;
+            let row_count = bottom - top;
+            for row in 0..row_count {
+                self.pixels[row_start..row_start + row_width].fill(color);
+                if row + 1 < row_count {
+                    row_start += self.width;
+                }
             }
         }
         self.mark(left, top, right, bottom);
