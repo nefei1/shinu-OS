@@ -920,7 +920,6 @@ struct RenderDirectStats {
 #[derive(Clone, Copy, Debug, Default)]
 struct RenderBatchStats {
     candidates_examined: usize,
-    raw_operations: usize,
     batched_operations: usize,
     fallback_operations: usize,
     fallback_regions: usize,
@@ -1101,7 +1100,6 @@ fn compose_batched_scene(
             scanned += 1;
             stats.candidates_examined += 1;
             let window_count = window_render_ops(window, *damage, &mut window_ops);
-            stats.raw_operations += window_count;
             for op in window_ops[..window_count].iter().copied() {
                 if !push_batched_render_op(&mut batch, &mut count, op) {
                     overflow = true;
