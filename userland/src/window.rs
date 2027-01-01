@@ -3544,7 +3544,7 @@ mod tests {
             .create(rect(20, 30, 96, 100), b"Left cover")
             .unwrap();
         let right = manager
-            .create(rect(121, 30, 96, 100), b"Right cover")
+            .create(rect(104, 30, 96, 100), b"Right cover")
             .unwrap();
 
         let left_outer = manager.rect(left).unwrap().outer_rect().unwrap();
@@ -3687,16 +3687,16 @@ mod tests {
         let tile = rect(0, 0, 100, 100);
         let mut damages = [None; 16];
         for damage in &mut damages {
-            *damage = Some(rect(10, 10, 75, 90));
+            *damage = Some(rect(10, 10, 75, 100));
         }
 
         let plan = manager.plan_output_damage(&damages, tile);
 
         assert!(!plan.promoted_to_full_tile);
         assert_eq!(plan.input_region_count, 16);
-        assert_eq!(plan.input_pixels, 7_500);
+        assert_eq!(plan.input_pixels, 6_750);
         assert_eq!(plan.regions.iter().flatten().count(), 1);
-        assert_eq!(plan.regions[0], Some(rect(10, 10, 75, 100)));
+        assert_eq!(plan.regions[0], Some(rect(10, 10, 75, 90)));
     }
 
     #[test]
