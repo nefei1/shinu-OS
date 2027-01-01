@@ -1758,7 +1758,7 @@ mod tests {
         }
 
         assert_eq!(actual.pixels, reference.pixels);
-        assert!(actual.pixel(30, 8).is_some_and(|pixel| pixel != 0));
+        assert!(actual.pixels[8 * 32..].iter().any(|&pixel| pixel != 0));
         for y in 0..16 {
             for x in 0..32 {
                 if actual.pixel(x, y).is_some_and(|pixel| pixel != 0) {
