@@ -844,6 +844,7 @@ fn handle_message(
     clipboard: &mut ClipboardBroker,
     session_id: u64,
     preferred_focus_pid: u64,
+    resize_composed_pending: &mut bool,
 ) -> bool {
     let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
     if !message.header_valid() {
@@ -1197,16 +1198,8 @@ fn handle_message(
         if send_ack(sender, active.id, message.sequence) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(message.sequence);
         }
-        let rendered = render(manager, surface, cursor);
-        #[cfg(feature = "qemu-self-test")]
-        if rendered {
-            // The test waits for this after the geometry marker. The marker is
-            // emitted only after the new outer frame reached the display surface.
-            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
-        }
-        // Resize composition is kept synchronous with its guest-test
-        // acknowledgement; do not request a second batch render.
-        return false;
+        *resize_composed_pending = true;
+        return true;
     }
 
     if message.kind == WindowMessageKind::SetTitle as u16 {
@@ -1647,6 +1640,7 @@ fn run() -> i64 {
         // IPC handlers mutate retained scene state and report whether one
         // composition is needed after the complete IPC/input batch is drained.
         let mut ipc_needs_render = false;
+        let mut resize_composed_pending = false;
         if ready & WAIT_ANY_IPC != 0 {
             loop {
                 let mut bytes = [0u8; 64];
@@ -1672,6 +1666,7 @@ fn run() -> i64 {
                         &mut clipboard,
                         server_pid as u64,
                         terminal_pid,
+                        &mut resize_composed_pending,
                     );
                 }
             }
@@ -2141,7 +2136,14 @@ fn run() -> i64 {
             }
         }
         if input_needs_render || ipc_needs_render {
-            let _ = render(&mut manager, &mut surface, cursor);
+            let rendered = render(&mut manager, &mut surface, cursor);
+            #[cfg(feature = "qemu-self-test")]
+            if rendered && resize_composed_pending {
+                // Emit only after the batch's final resized frame reached the
+                // display surface, even when client/input updates joined it.
+                let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
+            }
+            resize_composed_pending = false;
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
         let loop_finished_us = performance_counter_micros();
