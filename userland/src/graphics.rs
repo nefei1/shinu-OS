@@ -13,6 +13,21 @@ pub struct CanvasRenderStats {
     pub line_pixels: u64,
     pub text_glyphs: u64,
     pub text_pixels: u64,
+    /// Time spent rasterizing text while text telemetry is enabled.
+    pub text_render_us: u64,
+}
+
+#[inline]
+fn text_perf_counter_micros(enabled: bool) -> Option<u64> {
+    #[cfg(feature = "qemu-self-test")]
+    {
+        enabled.then(crate::performance_counter_micros)
+    }
+    #[cfg(not(feature = "qemu-self-test"))]
+    {
+        let _ = enabled;
+        None
+    }
 }
 
 /// Client-side XRGB8888 pixel buffer with bounded damage tracking.
@@ -94,11 +109,12 @@ impl Canvas {
     }
 
     /// Returns and disables text-raster counters without touching other counters.
-    pub fn take_text_render_stats(&mut self) -> (u64, u64) {
+    pub fn take_text_render_stats(&mut self) -> (u64, u64, u64) {
         self.text_render_stats_enabled = false;
         (
             core::mem::replace(&mut self.render_stats.text_glyphs, 0),
             core::mem::replace(&mut self.render_stats.text_pixels, 0),
+            core::mem::replace(&mut self.render_stats.text_render_us, 0),
         )
     }
 
@@ -693,6 +709,7 @@ impl Canvas {
         if clip_left >= clip_right || clip_top >= clip_bottom {
             return;
         }
+        let text_started = text_perf_counter_micros(self.text_render_stats_enabled);
         // Accumulate the actual rasterized bounds for one text line and
         // normalize damage once per line, not once per glyph. Glyphs advance
         // six pixels in a five-pixel cell. Spaces terminate a batch so the
