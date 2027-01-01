@@ -916,6 +916,15 @@ const RENDER_SOURCE_STRIDE: usize = 128;
 struct RenderDirectStats {
     candidates_examined: usize,
     operations: usize,
+    pixels_touched: u64,
+    bytes_touched: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RenderExecutionStats {
+    operations: usize,
+    pixels_touched: u64,
+    bytes_touched: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -924,6 +933,8 @@ struct RenderBatchStats {
     batched_operations: usize,
     fallback_operations: usize,
     fallback_regions: usize,
+    pixels_touched: u64,
+    bytes_touched: u64,
     peak_bytes: usize,
 }
 
@@ -1062,6 +1073,15 @@ fn push_batched_render_op(
     true
 }
 
+fn render_op_work(op: RenderOp) -> (u64, u64) {
+    let pixels = op.rect.area() as u64;
+    let bytes_per_pixel = match op.kind {
+        RenderOpKind::CopyRows => 8,
+        RenderOpKind::FillRows => 4,
+    };
+    (pixels, pixels.saturating_mul(bytes_per_pixel))
+}
+
 fn raster_render_op(pixels: &mut [u32], source: &[u32], op: RenderOp) {
     let left = op.rect.left as usize;
     let right = op.rect.right as usize;
@@ -1119,12 +1139,18 @@ fn compose_direct_scene(
             let count = window_render_ops(window, *damage, &mut ops);
             stats.operations += count;
             for op in ops[..count].iter().copied() {
+                let (pixels_touched, bytes_touched) = render_op_work(op);
+                stats.pixels_touched = stats.pixels_touched.saturating_add(pixels_touched);
+                stats.bytes_touched = stats.bytes_touched.saturating_add(bytes_touched);
                 raster_render_op(pixels, source, op);
             }
         }
         let cursor_count = cursor_render_ops(cursor, *damage, &mut ops);
         stats.operations += cursor_count;
         for op in ops[..cursor_count].iter().copied() {
+            let (pixels_touched, bytes_touched) = render_op_work(op);
+            stats.pixels_touched = stats.pixels_touched.saturating_add(pixels_touched);
+            stats.bytes_touched = stats.bytes_touched.saturating_add(bytes_touched);
             raster_render_op(pixels, source, op);
         }
     }
@@ -1188,31 +1214,41 @@ fn execute_render_batches(
     batches: &[RenderBatch; MAX_RENDER_DAMAGE_REGIONS],
     source: &[u32],
     pixels: &mut [u32],
-) -> usize {
-    let mut fallback_operations = 0;
+ ) -> RenderExecutionStats {
+    let mut execution = RenderExecutionStats::default();
     let mut direct_ops = [RenderOp::default(); 3];
     for (region_index, damage) in damages.iter().copied().enumerate() {
         let batch = &batches[region_index];
         if batch.fallback {
             for window in windows.iter().copied() {
                 let count = window_render_ops(window, damage, &mut direct_ops);
-                fallback_operations += count;
+                execution.operations += count;
                 for op in direct_ops[..count].iter().copied() {
+                    let (pixels_touched, bytes_touched) = render_op_work(op);
+                    execution.pixels_touched = execution.pixels_touched.saturating_add(pixels_touched);
+                    execution.bytes_touched = execution.bytes_touched.saturating_add(bytes_touched);
                     raster_render_op(pixels, source, op);
                 }
             }
             let cursor_count = cursor_render_ops(cursor, damage, &mut direct_ops);
-            fallback_operations += cursor_count;
+            execution.operations += cursor_count;
             for op in direct_ops[..cursor_count].iter().copied() {
+                let (pixels_touched, bytes_touched) = render_op_work(op);
+                execution.pixels_touched = execution.pixels_touched.saturating_add(pixels_touched);
+                execution.bytes_touched = execution.bytes_touched.saturating_add(bytes_touched);
                 raster_render_op(pixels, source, op);
             }
         } else {
+            execution.operations += batch.count;
             for op in batch.ops[..batch.count].iter().copied() {
+                let (pixels_touched, bytes_touched) = render_op_work(op);
+                execution.pixels_touched = execution.pixels_touched.saturating_add(pixels_touched);
+                execution.bytes_touched = execution.bytes_touched.saturating_add(bytes_touched);
                 raster_render_op(pixels, source, op);
             }
         }
     }
-    fallback_operations
+    execution
 }
 
 fn compose_batched_scene(
@@ -1223,8 +1259,10 @@ fn compose_batched_scene(
     pixels: &mut [u32],
 ) -> RenderBatchStats {
     let (batches, mut stats) = build_render_batches(windows, damages, cursor);
-    stats.fallback_operations =
-        execute_render_batches(windows, damages, cursor, &batches, source, pixels);
+    let execution = execute_render_batches(windows, damages, cursor, &batches, source, pixels);
+    stats.fallback_operations = execution.operations;
+    stats.pixels_touched = execution.pixels_touched;
+    stats.bytes_touched = execution.bytes_touched;
     stats.candidates_examined += stats.fallback_regions * windows.len();
     stats
 }
@@ -1382,8 +1420,11 @@ fn report_bounded_render_operation_batching_costs() {
             let setup_ns = start.elapsed().as_nanos();
             setup_samples.push(setup_ns);
             let start = Instant::now();
-            stats.fallback_operations =
+            let execution =
                 execute_render_batches(&windows, &damages, cursor, &batches, &source, &mut batch_pixels);
+            stats.fallback_operations = execution.operations;
+            stats.pixels_touched = execution.pixels_touched;
+            stats.bytes_touched = execution.bytes_touched;
             stats.candidates_examined += stats.fallback_regions * windows.len();
             let execute_ns = start.elapsed().as_nanos();
             execute_samples.push(execute_ns);
