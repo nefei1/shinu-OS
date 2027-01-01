@@ -554,12 +554,7 @@ fn read_u32(payload: &[u8; 32], offset: usize) -> u32 {
 }
 
 fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
-    let canvas = surface.canvas_mut();
-    for row in 0..13 {
-        canvas.fill_rect(x + row / 3, y + row, 2, 1, 0x00FF_FFFF);
-    }
-    canvas.fill_rect(x + 4, y + 8, 5, 2, 0x00FF_FFFF);
-    canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
+    shinu_userland::graphics::draw_pointer_cursor(surface.canvas_mut(), x, y);
 }
 
 fn cursor_intersects_damage(cursor: (i32, i32), damage: WindowRect) -> bool {
