@@ -4281,6 +4281,7 @@ mod tests {
         let Some(clipped) = intersect_rect(damage, tile) else {
             return TestBatchStats::default();
         };
+        let _ = manager.prepare_render_plan();
         let plan = manager.cached_render_plan();
         let ordered = &plan.elements[..plan.count];
         let mut prepared = PreparedDamageCandidates::new(clipped);
