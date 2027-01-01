@@ -2137,6 +2137,8 @@ fn run() -> i64 {
         }
         if input_needs_render || ipc_needs_render {
             let rendered = render(&mut manager, &mut surface, cursor);
+            #[cfg(not(feature = "qemu-self-test"))]
+            let _ = rendered;
             #[cfg(feature = "qemu-self-test")]
             if rendered && resize_composed_pending {
                 // Emit only after the batch's final resized frame reached the
