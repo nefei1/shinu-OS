@@ -319,7 +319,7 @@ jobs:
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
 
       - name: Compare Region, Tile, Scanline, and Hybrid damage strategies
-        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_region_tile_scanline_and_hybrid_damage_costs -- --ignored --nocapture
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_region_adaptive_tile_scanline_and_hybrid_damage_costs -- --ignored --nocapture
 
       - name: Test CI change classification
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py' -v
