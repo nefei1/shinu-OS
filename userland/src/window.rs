@@ -3676,7 +3676,7 @@ mod tests {
             "four duplicate regions normalize to one region and should not trigger dense promotion"
         );
         assert_eq!(plan.input_region_count, 4);
-        assert_eq!(plan.input_pixels, 6_750);
+        assert_eq!(plan.input_pixels, 7_500);
         assert_eq!(plan.regions[0], Some(rect(0, 0, 75, 100)));
         assert!(plan.regions[1..].iter().all(Option::is_none));
     }
