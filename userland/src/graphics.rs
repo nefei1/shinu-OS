@@ -1148,6 +1148,16 @@ mod tests {
             4,
             3,
         ));
+        assert!(!canvas.copy_rect_from_slice(
+            0,
+            usize::MAX,
+            &source,
+            4,
+            0,
+            0,
+            1,
+            2,
+        ));
 
         assert!(canvas.pixels.iter().all(|pixel| *pixel == 0));
         assert_eq!(canvas.damage, None);
