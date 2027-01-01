@@ -1214,7 +1214,7 @@ fn execute_render_batches(
     batches: &[RenderBatch; MAX_RENDER_DAMAGE_REGIONS],
     source: &[u32],
     pixels: &mut [u32],
- ) -> RenderExecutionStats {
+    ) -> RenderExecutionStats {
     let mut execution = RenderExecutionStats::default();
     let mut direct_ops = [RenderOp::default(); 3];
     for (region_index, damage) in damages.iter().copied().enumerate() {
@@ -1239,7 +1239,6 @@ fn execute_render_batches(
                 raster_render_op(pixels, source, op);
             }
         } else {
-            execution.operations += batch.count;
             for op in batch.ops[..batch.count].iter().copied() {
                 let (pixels_touched, bytes_touched) = render_op_work(op);
                 execution.pixels_touched = execution.pixels_touched.saturating_add(pixels_touched);
