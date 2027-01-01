@@ -236,7 +236,7 @@ def main() -> int:
             allow_guest_reboot=args.allow_guest_reboot,
         )
     except FirmwareError as error:
-        parser.exit(2, f"UEFI QEMU: {error}\\n")
+        parser.exit(2, f"UEFI QEMU: {error}\n")
 
     fresh_vars: Path | None = None
     if args.fresh_vars:
