@@ -269,7 +269,9 @@ def main() -> int:
             f"| {name} | {aggregate.get('average_bulk_copy_ops_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_bulk_copy_pixels_per_frame', 0.0):.0f} | "
             f"{aggregate.get('average_bulk_fill_ops_per_frame', 0.0):.2f} | "
-            f"{aggregate.get('average_bulk_fill_pixels_per_frame', 0.0):.0f} |"
+            f"{aggregate.get('average_bulk_fill_pixels_per_frame', 0.0):.0f} | "
+            f"{aggregate.get('average_line_ops_per_frame', 0.0):.2f} | "
+            f"{aggregate.get('average_line_pixels_per_frame', 0.0):.0f} |"
         )
 
     latency_rows = []
