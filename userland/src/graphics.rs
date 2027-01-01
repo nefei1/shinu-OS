@@ -830,7 +830,8 @@ impl Canvas {
                         }
 
                         let left = (glyph_x + run_start as i64).max(glyph_left) as usize;
-                        let right = (glyph_x + column as i64).min(glyph_right).max(glyph_left) as usize;
+                        let right =
+                            (glyph_x + column as i64).min(glyph_right).max(glyph_left) as usize;
                         if left >= right {
                             continue;
                         }
