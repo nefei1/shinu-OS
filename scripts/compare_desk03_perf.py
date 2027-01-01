@@ -334,7 +334,7 @@ def main() -> int:
         "Damage bookkeeping, retained-plan preparation, and the remaining composition phase are reported as non-overlapping portions of render time. Compositor and cursor timings are nested detail within the composition phase; kernel presentation is excluded.",
         "",
         "| Workload | Damage µs/render call | Plan µs/render call | Compose µs/render call | Compositor µs/frame | Cursor µs/frame | Text glyphs/frame | Text pixels/frame |",
-        "|---|---:|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
         *composition_rows,
     ])
 
