@@ -1404,7 +1404,7 @@ fn report_bounded_render_operation_batching_costs() {
         .map(|index| (index as u32 * 29) & 0x00FF_FFFF)
         .collect();
     println!(
-        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12}",
+        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12} {:>12}",
         "workload",
         "direct ns",
         "batch setup ns",
