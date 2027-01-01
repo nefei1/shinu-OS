@@ -1306,7 +1306,12 @@ mod tests {
                                 for &clip in &clips {
                                     let mut canvas = Canvas::new(7, 6, 7 * 6 * 4).unwrap();
                                     if let Some((left, top, right, bottom)) = clip {
-                                        canvas.set_clip_rect(left, top, right - left, bottom - top);
+                                        canvas.set_clip_rect(
+                                            left as i32,
+                                            top as i32,
+                                            (right - left) as u32,
+                                            (bottom - top) as u32,
+                                        );
                                     }
 
                                     assert!(canvas.copy_rect_from_slice(
@@ -1594,7 +1599,12 @@ mod tests {
             let clip_top = (case / 2) % 4;
             let clip_width = 8;
             let clip_height = 9;
-            canvas.set_clip_rect(clip_left, clip_top, clip_width, clip_height);
+            canvas.set_clip_rect(
+                clip_left as i32,
+                clip_top as i32,
+                clip_width as u32,
+                clip_height as u32,
+            );
             canvas.line(x0, y0, x1, y1, 0x0012_3456);
             canvas.reset_clip();
 
@@ -1611,9 +1621,9 @@ mod tests {
                         );
                         assert!(
                             x >= clip_left
-                                && x < clip_left + clip_width
+                                && x < clip_left + clip_width as usize
                                 && y >= clip_top
-                                && y < clip_top + clip_height,
+                                && y < clip_top + clip_height as usize,
                             "case {case}: line wrote outside its active clip at ({x}, {y})"
                         );
                     }
@@ -1858,8 +1868,8 @@ mod tests {
             let mut actual = Canvas::new(32, 32, 32 * 32 * 4).unwrap();
             let mut reference = Canvas::new(32, 32, 32 * 32 * 4).unwrap();
             if let Some((left, top, right, bottom)) = clip {
-                actual.set_clip_rect(left, top, right - left, bottom - top);
-                reference.set_clip_rect(left, top, right - left, bottom - top);
+                actual.set_clip_rect(left, top, (right - left) as u32, (bottom - top) as u32);
+                reference.set_clip_rect(left, top, (right - left) as u32, (bottom - top) as u32);
             }
 
             actual.reset_render_stats();
