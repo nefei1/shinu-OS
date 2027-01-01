@@ -46,6 +46,21 @@ class QemuUefiTests(unittest.TestCase):
             qemu_uefi.prepare_vars(template, writable)
             self.assertEqual(writable.read_bytes(), b"original-state")
 
+    def test_fresh_variable_store_isolated_from_persistent_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "OVMF_VARS.fd"
+            persistent = root / "shinu-ovmf-vars.fd"
+            template.write_bytes(b"fresh-template")
+            persistent.write_bytes(b"existing-user-state")
+            fresh = qemu_uefi.create_fresh_vars(template, root)
+            try:
+                self.assertEqual(fresh.read_bytes(), b"fresh-template")
+                self.assertNotEqual(fresh, persistent)
+                self.assertEqual(persistent.read_bytes(), b"existing-user-state")
+            finally:
+                fresh.unlink(missing_ok=True)
+
     def test_rejects_invalid_existing_variable_store(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -115,6 +130,7 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("--iso", uefi_target)
         self.assertIn("--display", uefi_target)
         self.assertIn("--allow-guest-reboot", uefi_target)
+        self.assertIn("--fresh-vars", uefi_target)
         self.assertNotIn("$(QEMU) -machine", uefi_target)
         self.assertIn("$(QEMU) -machine", bios_target)
         self.assertIn("-cdrom $(ISO_IMAGE)", bios_target)
