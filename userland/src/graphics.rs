@@ -197,15 +197,14 @@ impl Canvas {
         // particular, terminal redraws commonly clear the full canvas before
         // issuing thousands of glyph updates; do not rescan/normalize the
         // bounded region list for each glyph in that case.
-        if self.damage_regions[..self.damage_count]
-            .iter()
-            .any(|&(region_left, region_top, region_right, region_bottom)| {
+        if self.damage_regions[..self.damage_count].iter().any(
+            |&(region_left, region_top, region_right, region_bottom)| {
                 region_left <= left
                     && region_top <= top
                     && region_right >= right
                     && region_bottom >= bottom
-            })
-        {
+            },
+        ) {
             return;
         }
 
@@ -448,10 +447,7 @@ impl Canvas {
                 .saturating_add(copied_width.saturating_mul(copied_height) as u64);
         }
         let source_left = source_x + (left - dest_x);
-        if left == 0
-            && copied_width == self.width
-            && source_left == 0
-            && source_width == self.width
+        if left == 0 && copied_width == self.width && source_left == 0 && source_width == self.width
         {
             // A full-width rectangle is contiguous in both tightly packed
             // buffers. Copy all clipped rows in one slice operation rather
@@ -713,7 +709,8 @@ impl Canvas {
         }
         if line_pixels != 0 {
             self.render_stats.line_ops = self.render_stats.line_ops.saturating_add(1);
-            self.render_stats.line_pixels = self.render_stats.line_pixels.saturating_add(line_pixels);
+            self.render_stats.line_pixels =
+                self.render_stats.line_pixels.saturating_add(line_pixels);
         }
     }
 
@@ -853,13 +850,19 @@ impl Canvas {
 
             if glyph_pixels != 0 && self.text_render_stats_enabled {
                 self.render_stats.text_glyphs = self.render_stats.text_glyphs.saturating_add(1);
-                self.render_stats.text_pixels = self.render_stats.text_pixels.saturating_add(glyph_pixels);
+                self.render_stats.text_pixels =
+                    self.render_stats.text_pixels.saturating_add(glyph_pixels);
             }
 
             x = x.saturating_add(6);
         }
         if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
-            self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
+            self.mark(
+                line_damage_left,
+                line_damage_top,
+                line_damage_right,
+                line_damage_bottom,
+            );
         }
         if let Some(started) = text_started {
             self.render_stats.text_render_calls =
@@ -1152,7 +1155,6 @@ fn glyph(character: char) -> [u8; 7] {
     }
 }
 
-
 /// Rasterizes the desktop's opaque pointer cursor using a small set of clipped
 /// row-span fills. Adjacent cursor rows share identical spans, avoiding the
 /// per-scanline fill dispatch used by the original cursor loop.
@@ -1212,14 +1214,14 @@ mod tests {
                         if !dirty[y * WIDTH + x] {
                             continue;
                         }
-                        let covered = canvas.damage_regions[..canvas.damage_count]
-                            .iter()
-                            .any(|&(region_left, region_top, region_right, region_bottom)| {
+                        let covered = canvas.damage_regions[..canvas.damage_count].iter().any(
+                            |&(region_left, region_top, region_right, region_bottom)| {
                                 region_left <= x
                                     && x < region_right
                                     && region_top <= y
                                     && y < region_bottom
-                            });
+                            },
+                        );
                         assert!(
                             covered,
                             "sequence {sequence}, mark {mark_index}: lost dirty pixel ({x},{y})",
@@ -1276,66 +1278,12 @@ mod tests {
         let mut canvas = Canvas::new(4, 3, 4 * 3 * 4).unwrap();
         let source = [0x0011_2233u32; 8];
 
-        assert!(!canvas.copy_rect_from_slice(
-            0,
-            0,
-            &source,
-            4,
-            usize::MAX,
-            0,
-            2,
-            1,
-        ));
-        assert!(!canvas.copy_rect_from_slice(
-            usize::MAX,
-            0,
-            &source,
-            4,
-            0,
-            0,
-            2,
-            1,
-        ));
-        assert!(!canvas.copy_rect_from_slice(
-            0,
-            0,
-            &source,
-            4,
-            0,
-            usize::MAX,
-            1,
-            2,
-        ));
-        assert!(!canvas.copy_rect_from_slice(
-            0,
-            0,
-            &source,
-            4,
-            0,
-            0,
-            4,
-            3,
-        ));
-        assert!(!canvas.copy_rect_from_slice(
-            0,
-            usize::MAX,
-            &source,
-            4,
-            0,
-            0,
-            1,
-            2,
-        ));
-        assert!(!canvas.copy_rect_from_slice(
-            0,
-            0,
-            &source,
-            4,
-            0,
-            usize::MAX / 4 + 1,
-            1,
-            1,
-        ));
+        assert!(!canvas.copy_rect_from_slice(0, 0, &source, 4, usize::MAX, 0, 2, 1,));
+        assert!(!canvas.copy_rect_from_slice(usize::MAX, 0, &source, 4, 0, 0, 2, 1,));
+        assert!(!canvas.copy_rect_from_slice(0, 0, &source, 4, 0, usize::MAX, 1, 2,));
+        assert!(!canvas.copy_rect_from_slice(0, 0, &source, 4, 0, 0, 4, 3,));
+        assert!(!canvas.copy_rect_from_slice(0, usize::MAX, &source, 4, 0, 0, 1, 2,));
+        assert!(!canvas.copy_rect_from_slice(0, 0, &source, 4, 0, usize::MAX / 4 + 1, 1, 1,));
 
         assert!(canvas.pixels.iter().all(|pixel| *pixel == 0));
         assert_eq!(canvas.damage, None);
@@ -1358,22 +1306,11 @@ mod tests {
                                 for &clip in &clips {
                                     let mut canvas = Canvas::new(7, 6, 7 * 6 * 4).unwrap();
                                     if let Some((left, top, right, bottom)) = clip {
-                                        canvas.set_clip_rect(
-                                            left,
-                                            top,
-                                            right - left,
-                                            bottom - top,
-                                        );
+                                        canvas.set_clip_rect(left, top, right - left, bottom - top);
                                     }
 
                                     assert!(canvas.copy_rect_from_slice(
-                                        dest_x,
-                                        dest_y,
-                                        &source,
-                                        8,
-                                        source_x,
-                                        source_y,
-                                        width,
+                                        dest_x, dest_y, &source, 8, source_x, source_y, width,
                                         height,
                                     ));
 
@@ -1400,12 +1337,11 @@ mod tests {
 
                                     for y in 0..6usize {
                                         for x in 0..7usize {
-                                            let in_clip = clip.is_none_or(
-                                                |(left, top, right, bottom)| {
+                                            let in_clip =
+                                                clip.is_none_or(|(left, top, right, bottom)| {
                                                     (left..right).contains(&x)
                                                         && (top..bottom).contains(&y)
-                                                },
-                                            );
+                                                });
                                             let source_x_at_pixel =
                                                 x as i64 - dest_x as i64 + source_x as i64;
                                             let source_y_at_pixel =
@@ -1475,11 +1411,7 @@ mod tests {
 
         for y in 0..6 {
             for x in 0..5 {
-                let expected = if (2..5).contains(&y) {
-                    0x0044_5566
-                } else {
-                    0
-                };
+                let expected = if (2..5).contains(&y) { 0x0044_5566 } else { 0 };
                 assert_eq!(canvas.pixel(x, y), Some(expected));
             }
         }
@@ -1560,8 +1492,12 @@ mod tests {
                         let bottom = (i64::from(y) + i64::from(height))
                             .min(clip_bounds.3 as i64)
                             .min(6);
-                        let expected_damage = (left < right && top < bottom)
-                            .then_some((left as usize, top as usize, right as usize, bottom as usize));
+                        let expected_damage = (left < right && top < bottom).then_some((
+                            left as usize,
+                            top as usize,
+                            right as usize,
+                            bottom as usize,
+                        ));
 
                         for pixel_y in 0..6usize {
                             for pixel_x in 0..7usize {
@@ -1666,11 +1602,11 @@ mod tests {
                 for x in 0..16 {
                     if canvas.pixel(x, y) != Some(0) {
                         assert!(
-                            canvas.damage_regions[..canvas.damage_count]
-                                .iter()
-                                .any(|&(left, top, right, bottom)| {
+                            canvas.damage_regions[..canvas.damage_count].iter().any(
+                                |&(left, top, right, bottom)| {
                                     left <= x && x < right && top <= y && y < bottom
-                                }),
+                                }
+                            ),
                             "case {case}: changed pixel ({x}, {y}) is outside registered damage"
                         );
                         assert!(
@@ -1767,11 +1703,11 @@ mod tests {
         for y in 0..20 {
             for x in 0..80 {
                 if canvas.pixel(x, y).unwrap() != 0 {
-                    assert!(canvas.damage_regions[..canvas.damage_count]
-                        .iter()
-                        .any(|&(left, top, right, bottom)| {
+                    assert!(canvas.damage_regions[..canvas.damage_count].iter().any(
+                        |&(left, top, right, bottom)| {
                             left <= x && x < right && top <= y && y < bottom
-                        }));
+                        }
+                    ));
                 }
             }
         }
@@ -1790,11 +1726,11 @@ mod tests {
         for y in 0..10 {
             for x in 0..40 {
                 if canvas.pixel(x, y).unwrap() != 0 {
-                    assert!(canvas.damage_regions[..canvas.damage_count]
-                        .iter()
-                        .any(|&(left, top, right, bottom)| {
+                    assert!(canvas.damage_regions[..canvas.damage_count].iter().any(
+                        |&(left, top, right, bottom)| {
                             left <= x && x < right && top <= y && y < bottom
-                        }));
+                        }
+                    ));
                 }
             }
         }
@@ -1854,8 +1790,7 @@ mod tests {
                 reference.reset_clip();
 
                 assert_eq!(
-                    optimized.pixels,
-                    reference.pixels,
+                    optimized.pixels, reference.pixels,
                     "pixel mismatch for text case {case_index}, clip {clip_index}"
                 );
                 for pixel_y in 0..24 {
@@ -1889,11 +1824,7 @@ mod tests {
             for (row, bits) in glyph('A').iter().copied().enumerate() {
                 for column in 0..5 {
                     if bits & (1 << (4 - column)) != 0 {
-                        reference.put_pixel(
-                            30 + column as i32,
-                            origin_y + row as i32,
-                            0x0012_3456,
-                        );
+                        reference.put_pixel(30 + column as i32, origin_y + row as i32, 0x0012_3456);
                     }
                 }
             }
@@ -1904,16 +1835,15 @@ mod tests {
         for y in 0..16 {
             for x in 0..32 {
                 if actual.pixel(x, y).is_some_and(|pixel| pixel != 0) {
-                    assert!(actual.damage_regions[..actual.damage_count]
-                        .iter()
-                        .any(|&(left, top, right, bottom)| {
+                    assert!(actual.damage_regions[..actual.damage_count].iter().any(
+                        |&(left, top, right, bottom)| {
                             left <= x && x < right && top <= y && y < bottom
-                        }));
+                        }
+                    ));
                 }
             }
         }
     }
-
 
     #[test]
     fn batched_pointer_cursor_matches_scanline_reference_and_tracks_damage() {
@@ -1947,25 +1877,34 @@ mod tests {
             reference.fill_rect(x.saturating_add(4), y.saturating_add(8), 5, 2, 0x00FF_FFFF);
             reference.fill_rect(x.saturating_add(6), y.saturating_add(10), 4, 2, 0x00FF_FFFF);
 
-            assert_eq!(actual.pixels, reference.pixels, "cursor pixels at ({x}, {y})");
+            assert_eq!(
+                actual.pixels, reference.pixels,
+                "cursor pixels at ({x}, {y})"
+            );
             for (index, pixel) in actual.pixels.iter().enumerate() {
                 if *pixel != 0 {
                     let px = index % actual.width;
                     let py = index / actual.width;
                     assert!(
-                        actual.damage_regions[..actual.damage_count]
-                            .iter()
-                            .any(|&(left, top, right, bottom)| {
+                        actual.damage_regions[..actual.damage_count].iter().any(
+                            |&(left, top, right, bottom)| {
                                 left <= px && px < right && top <= py && py < bottom
-                            }),
+                            }
+                        ),
                         "cursor damage omitted changed pixel ({px}, {py})"
                     );
                 }
             }
             let stats = actual.take_render_stats();
-            assert!(stats.fill_ops <= 7, "cursor must use at most seven span fills");
+            assert!(
+                stats.fill_ops <= 7,
+                "cursor must use at most seven span fills"
+            );
             if (x, y, clip) == (4, 5, None) {
-                assert_eq!(stats.fill_ops, 7, "fully visible cursor should use seven span fills");
+                assert_eq!(
+                    stats.fill_ops, 7,
+                    "fully visible cursor should use seven span fills"
+                );
             }
         }
     }
