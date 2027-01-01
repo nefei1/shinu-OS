@@ -1340,6 +1340,65 @@ mod tests {
     }
 
     #[test]
+    fn clipped_partial_width_fills_match_scalar_reference_across_origins() {
+        let origins = [-2i32, 0, 3];
+        let extents = [(1u32, 1u32), (4, 3), (u32::MAX, 2)];
+        let clips = [None, Some((1usize, 1usize, 6usize, 5usize))];
+
+        for &y in &origins {
+            for &x in &origins {
+                for &(width, height) in &extents {
+                    for &clip in &clips {
+                        let mut canvas = Canvas::new(7, 6, 7 * 6 * 4).unwrap();
+                        if let Some((left, top, right, bottom)) = clip {
+                            canvas.set_clip_rect(
+                                left as i32,
+                                top as i32,
+                                (right - left) as u32,
+                                (bottom - top) as u32,
+                            );
+                        }
+                        canvas.fill_rect(x, y, width, height, 0x0012_3456);
+
+                        let clip_bounds = clip.unwrap_or((0, 0, 7, 6));
+                        let left = (i64::from(x)).max(clip_bounds.0 as i64).max(0);
+                        let top = (i64::from(y)).max(clip_bounds.1 as i64).max(0);
+                        let right = (i64::from(x) + i64::from(width))
+                            .min(clip_bounds.2 as i64)
+                            .min(7);
+                        let bottom = (i64::from(y) + i64::from(height))
+                            .min(clip_bounds.3 as i64)
+                            .min(6);
+                        let expected_damage = (left < right && top < bottom)
+                            .then_some((left as usize, top as usize, right as usize, bottom as usize));
+
+                        for pixel_y in 0..6usize {
+                            for pixel_x in 0..7usize {
+                                let expected = if (left..right).contains(&(pixel_x as i64))
+                                    && (top..bottom).contains(&(pixel_y as i64))
+                                {
+                                    0x0012_3456
+                                } else {
+                                    0
+                                };
+                                assert_eq!(
+                                    canvas.pixel(pixel_x, pixel_y),
+                                    Some(expected),
+                                    "origin=({x},{y}) extent=({width},{height}) clip={clip:?} pixel=({pixel_x},{pixel_y})",
+                                );
+                            }
+                        }
+                        assert_eq!(
+                            canvas.damage, expected_damage,
+                            "damage mismatch for origin=({x},{y}) extent=({width},{height}) clip={clip:?}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn axis_aligned_lines_use_clipped_span_fills() {
         let mut canvas = Canvas::new(12, 10, 12 * 10 * 4).unwrap();
         canvas.reset_render_stats();
