@@ -966,7 +966,7 @@ fn intersection_rect(left: Rect, right: Rect) -> Option<Rect> {
         right: left.right.min(right.right),
         bottom: left.bottom.min(right.bottom),
     };
-    (clipped.area() != 0).then_some(clipped)
+    (clipped.left < clipped.right && clipped.top < clipped.bottom).then_some(clipped)
 }
 
 fn scene_window(index: usize) -> SceneWindow {
@@ -1295,6 +1295,14 @@ fn render_batch_traces() -> Vec<(&'static str, Vec<SceneWindow>, Vec<Rect>, Rect
             rect(640, 400, 12, 12),
         ),
     ]
+}
+
+#[test]
+fn render_batch_intersection_rejects_disjoint_and_edge_touching_rectangles() {
+    let damage = rect(10, 10, 8, 8);
+    assert_eq!(intersection_rect(damage, rect(0, 0, 5, 5)), None);
+    assert_eq!(intersection_rect(damage, rect(18, 10, 4, 4)), None);
+    assert_eq!(intersection_rect(damage, rect(14, 14, 4, 4)), Some(rect(14, 14, 4, 4)));
 }
 
 #[test]
