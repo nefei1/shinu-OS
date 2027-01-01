@@ -4500,6 +4500,7 @@ mod tests {
         // Match the direct path's bounded counter-update cost in the host
         // benchmark without adding retained composition work to the totals.
         manager.record_composition_stats(CompositionStats::default());
+        manager.record_composition_stats(CompositionStats::default());
         stats
     }
 
