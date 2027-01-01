@@ -231,23 +231,26 @@ def main() -> int:
     except (OSError, FirmwareError) as error:
         parser.exit(2, f"UEFI QEMU: {error}\n")
 
-    fresh_vars: Path | None = None
-    vars_image = args.vars_image
-    if args.fresh_vars:
-        try:
-            fresh_vars = create_fresh_vars(template, args.vars_image.expanduser().parent)
-            vars_image = fresh_vars
-        except OSError as error:
-            parser.exit(2, f"UEFI QEMU: could not create temporary VARS image: {error}\\n")
-
     try:
         command = build_command(
-            args.qemu, args.disk, code, vars_image, args.memory,
+            args.qemu, args.disk, code, args.vars_image, args.memory,
             cpus=args.cpus, iso=args.iso, display=args.display,
             allow_guest_reboot=args.allow_guest_reboot,
         )
     except FirmwareError as error:
-        parser.exit(2, f"UEFI QEMU: {error}\n")
+        parser.exit(2, f"UEFI QEMU: {error}\\n")
+
+    fresh_vars: Path | None = None
+    if args.fresh_vars:
+        try:
+            fresh_vars = create_fresh_vars(template, args.vars_image.expanduser().parent)
+            vars_argument = f"if=pflash,format=raw,file={args.vars_image}"
+            vars_index = command.index(vars_argument)
+            command[vars_index] = f"if=pflash,format=raw,file={fresh_vars}"
+        except (OSError, ValueError) as error:
+            if fresh_vars is not None:
+                fresh_vars.unlink(missing_ok=True)
+            parser.exit(2, f"UEFI QEMU: could not create temporary VARS image: {error}\\n")
     print(f"OVMF CODE: {code}", flush=True)
     print(f"OVMF VARS template: {template}", flush=True)
     print(f"Writable OVMF VARS: {args.vars_image}", flush=True)
