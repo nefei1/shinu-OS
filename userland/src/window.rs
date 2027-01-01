@@ -164,8 +164,7 @@ fn damage_union_area_within(
         let area = |rect: (i64, i64, i64, i64)| -> u128 {
             ((rect.2 - rect.0) as u128) * ((rect.3 - rect.1) as u128)
         };
-        let intersection_area = |left: (i64, i64, i64, i64),
-                                 right: (i64, i64, i64, i64)| -> u128 {
+        let intersection_area = |left: (i64, i64, i64, i64), right: (i64, i64, i64, i64)| -> u128 {
             let intersection = (
                 left.0.max(right.0),
                 left.1.max(right.1),
@@ -184,10 +183,8 @@ fn damage_union_area_within(
         }
         for left in 0..rectangle_count {
             for right in left + 1..rectangle_count {
-                covered_area = covered_area.saturating_sub(intersection_area(
-                    rectangles[left],
-                    rectangles[right],
-                ));
+                covered_area = covered_area
+                    .saturating_sub(intersection_area(rectangles[left], rectangles[right]));
             }
         }
         if rectangle_count == 3 {
@@ -464,7 +461,6 @@ fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u128, Windo
     Some((damage_rect_area(merged).saturating_sub(covered), merged))
 }
 
-
 /// Clips and coalesces a bounded damage batch before composition. Only merges
 /// pairs whose bounding rectangle adds no pixels beyond their exact union;
 /// overlapping L-shapes remain separate to avoid introducing overdraw.
@@ -700,12 +696,8 @@ impl WindowManager {
                 };
                 let mut scratch_count = 0usize;
                 for fragment in fragments[..fragment_count].iter().copied() {
-                    if !subtract_occluded_rect(
-                        fragment,
-                        occluder,
-                        &mut scratch,
-                        &mut scratch_count,
-                    ) {
+                    if !subtract_occluded_rect(fragment, occluder, &mut scratch, &mut scratch_count)
+                    {
                         overflowed = true;
                         break;
                     }
@@ -1851,13 +1843,8 @@ impl WindowManager {
             ..CompositionStats::default()
         };
         for (index, damage) in prepared[..prepared_count].iter().flatten().enumerate() {
-            clipped[index] = self.composite_prepared_candidate_region(
-                output,
-                origin_x,
-                origin_y,
-                *damage,
-                ordered,
-            );
+            clipped[index] = self
+                .composite_prepared_candidate_region(output, origin_x, origin_y, *damage, ordered);
             composition_stats.damage_candidates = composition_stats
                 .damage_candidates
                 .saturating_add(damage.candidate_count as u64);
@@ -1896,13 +1883,8 @@ impl WindowManager {
                 Some((order_index, outer_rect, window_damage));
             prepared.candidate_count += 1;
         }
-        let result = self.composite_prepared_candidate_region(
-            output,
-            origin_x,
-            origin_y,
-            prepared,
-            ordered,
-        );
+        let result =
+            self.composite_prepared_candidate_region(output, origin_x, origin_y, prepared, ordered);
         self.record_composition_stats(CompositionStats {
             windows_examined: ordered.len() as u64,
             damage_candidates: prepared.candidate_count as u64,
@@ -1928,11 +1910,11 @@ impl WindowManager {
         }
 
         let mut composition_stats = CompositionStats::default();
-        for (order_index, outer_rect, window_damage) in
-            prepared.candidates[..prepared.candidate_count]
-                .iter()
-                .flatten()
-                .copied()
+        for (order_index, outer_rect, window_damage) in prepared.candidates
+            [..prepared.candidate_count]
+            .iter()
+            .flatten()
+            .copied()
         {
             let element = &ordered[order_index];
             let slot = &self.slots[element.slot_index];
@@ -1956,9 +1938,8 @@ impl WindowManager {
                 .iter()
                 .copied()
             {
-                composition_stats.visible_fragments_tested = composition_stats
-                    .visible_fragments_tested
-                    .saturating_add(1);
+                composition_stats.visible_fragments_tested =
+                    composition_stats.visible_fragments_tested.saturating_add(1);
                 if intersect_rect(fragment, clipped).is_none() {
                     continue;
                 }
@@ -2002,8 +1983,16 @@ impl WindowManager {
             let height = outer_rect.height;
             let (titlebar_damaged, frame_damaged) = decoration_damage(outer_rect, clipped);
             if titlebar_damaged {
-                let title_color = if slot.focused { ACTIVE_TITLE } else { INACTIVE_TITLE };
-                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                let title_color = if slot.focused {
+                    ACTIVE_TITLE
+                } else {
+                    INACTIVE_TITLE
+                };
+                let border_color = if slot.focused {
+                    ACTIVE_BORDER
+                } else {
+                    INACTIVE_BORDER
+                };
                 let title_text_color = if slot.focused {
                     ACTIVE_TITLE_TEXT
                 } else {
@@ -2011,8 +2000,7 @@ impl WindowManager {
                 };
                 output.fill_rect(x, y, width, window_abi::WINDOW_TITLEBAR_HEIGHT, title_color);
                 output.fill_rect(x, y, width, 2, border_color);
-                let title =
-                    core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
+                let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
                 output.draw_text(
                     x.saturating_add(7),
                     y.saturating_add(7),
@@ -2037,7 +2025,11 @@ impl WindowManager {
                 );
             }
             if frame_damaged {
-                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                let border_color = if slot.focused {
+                    ACTIVE_BORDER
+                } else {
+                    INACTIVE_BORDER
+                };
                 output.fill_rect(x, y, 2, height, border_color);
                 output.fill_rect(
                     x.saturating_add(width as i32).saturating_sub(2),
@@ -2080,7 +2072,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn composition_damage_normalization_removes_redundant_traversals_without_overdraw() {
         let tile = rect(0, 0, 100, 100);
@@ -2094,17 +2085,14 @@ mod tests {
         damages[6] = Some(rect(-20, 0, 10, 10));
 
         let (normalized, count) = normalize_composition_damage(&damages, tile);
-        let mut actual: alloc::vec::Vec<_> = normalized[..count].iter().flatten().copied().collect();
+        let mut actual: alloc::vec::Vec<_> =
+            normalized[..count].iter().flatten().copied().collect();
         actual.sort_unstable_by_key(|region| (region.y, region.x, region.width, region.height));
         assert_eq!(
             actual,
-            alloc::vec![
-                rect(10, 10, 30, 20),
-                rect(50, 60, 30, 10),
-            ]
+            alloc::vec![rect(10, 10, 30, 20), rect(50, 60, 30, 10),]
         );
     }
-
 
     #[test]
     fn composition_damage_normalization_preserves_exact_pixel_union() {
@@ -2133,10 +2121,8 @@ mod tests {
                         for x in 0..8 {
                             let original_covered = [first, second, third].iter().any(|index| {
                                 let candidate = candidates[*index];
-                                let right =
-                                    i64::from(candidate.x) + i64::from(candidate.width);
-                                let bottom =
-                                    i64::from(candidate.y) + i64::from(candidate.height);
+                                let right = i64::from(candidate.x) + i64::from(candidate.width);
+                                let bottom = i64::from(candidate.y) + i64::from(candidate.height);
                                 i64::from(candidate.x) <= x
                                     && i64::from(candidate.y) <= y
                                     && right > x
@@ -2144,8 +2130,7 @@ mod tests {
                             });
                             let normalized_covered =
                                 normalized[..count].iter().flatten().any(|candidate| {
-                                    let right =
-                                        i64::from(candidate.x) + i64::from(candidate.width);
+                                    let right = i64::from(candidate.x) + i64::from(candidate.width);
                                     let bottom =
                                         i64::from(candidate.y) + i64::from(candidate.height);
                                     i64::from(candidate.x) <= x
@@ -2220,8 +2205,7 @@ mod tests {
                         }
                     }
 
-                    let (actual_pixels, region_count) =
-                        damage_union_area_within(&damage, bounds);
+                    let (actual_pixels, region_count) = damage_union_area_within(&damage, bounds);
                     assert_eq!(
                         actual_pixels, reference_pixels,
                         "union mismatch for candidate triple ({first}, {second}, {third})"
@@ -2276,8 +2260,14 @@ mod tests {
         assert_eq!(plan.count, 2);
         assert_eq!(plan.elements[0].slot_index, lower.slot());
         assert_eq!(plan.elements[1].slot_index, upper.slot());
-        assert_eq!(plan.elements[0].outer_rect, manager.rect(lower).unwrap().outer_rect());
-        assert_eq!(plan.elements[0].client_rect, manager.rect(lower).unwrap().client_rect());
+        assert_eq!(
+            plan.elements[0].outer_rect,
+            manager.rect(lower).unwrap().outer_rect()
+        );
+        assert_eq!(
+            plan.elements[0].client_rect,
+            manager.rect(lower).unwrap().client_rect()
+        );
         assert_eq!(plan.elements[0].visible_count, 2);
         assert_eq!(plan.elements[1].visible_count, 1);
 
@@ -2505,7 +2495,6 @@ mod tests {
         manager.move_to(id, 20, 30).unwrap();
         assert_eq!(manager.pending_damage(), Some(rect(10, 10, 130, 122)));
     }
-
 
     #[test]
     fn normalized_overlapping_damage_matches_full_scene_recomposition() {
@@ -2803,7 +2792,9 @@ mod tests {
     #[test]
     fn setting_identical_title_does_not_invalidate_output_or_rebuild_plan() {
         let mut manager = WindowManager::new();
-        let id = manager.create(rect(12, 14, 80, 60), b"Stable title").unwrap();
+        let id = manager
+            .create(rect(12, 14, 80, 60), b"Stable title")
+            .unwrap();
         assert!(manager.prepare_render_plan());
         manager.clear_damage();
 
@@ -3193,14 +3184,11 @@ mod tests {
                 let height = seed % 13 + 1;
                 let damage = rect(x, y, width, height);
 
-                if let Some(clipped) =
-                    intersect_rect(damage, rect(0, 0, SIZE as u32, SIZE as u32))
+                if let Some(clipped) = intersect_rect(damage, rect(0, 0, SIZE as u32, SIZE as u32))
                 {
-                    for row in
-                        clipped.y as usize..(clipped.y as usize + clipped.height as usize)
-                    {
-                        for column in clipped.x as usize
-                            ..(clipped.x as usize + clipped.width as usize)
+                    for row in clipped.y as usize..(clipped.y as usize + clipped.height as usize) {
+                        for column in
+                            clipped.x as usize..(clipped.x as usize + clipped.width as usize)
                         {
                             expected[row][column] = true;
                         }
@@ -3552,8 +3540,12 @@ mod tests {
     fn composition_skips_damage_outside_all_visible_fragments() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(0, 0, 200, 160), b"Lower").unwrap();
-        let left = manager.create(rect(20, 30, 50, 100), b"Left cover").unwrap();
-        let right = manager.create(rect(65, 30, 50, 100), b"Right cover").unwrap();
+        let left = manager
+            .create(rect(20, 30, 50, 100), b"Left cover")
+            .unwrap();
+        let right = manager
+            .create(rect(65, 30, 50, 100), b"Right cover")
+            .unwrap();
 
         let left_outer = manager.rect(left).unwrap().outer_rect().unwrap();
         let right_outer = manager.rect(right).unwrap().outer_rect().unwrap();
@@ -3654,7 +3646,6 @@ mod tests {
         assert_eq!(plan.regions[0], Some(tile));
         assert_eq!(plan.input_pixels, 9_600);
     }
-
 
     #[test]
     fn output_damage_planner_does_not_promote_duplicate_dense_regions() {
@@ -3817,7 +3808,6 @@ mod tests {
         assert_eq!(plan.input_pixels, 3_600);
     }
 
-
     #[test]
     fn prepared_damage_composition_matches_general_normalizing_path() {
         let mut manager = WindowManager::new();
@@ -3847,12 +3837,7 @@ mod tests {
         assert_eq!(plan.input_region_count, 3);
         assert_eq!(plan.regions.iter().flatten().count(), 1);
 
-        manager.composite_prepared_damage_regions(
-            &mut prepared_output,
-            0,
-            0,
-            &plan.regions,
-        );
+        manager.composite_prepared_damage_regions(&mut prepared_output, 0, 0, &plan.regions);
         manager.composite_damage_regions(&mut general_output, 0, 0, &damages);
         for y in 0..100 {
             for x in 0..120 {
@@ -3935,16 +3920,10 @@ mod tests {
         let plan = manager.plan_output_damage(&damages, tile);
         assert_eq!(plan.regions.iter().flatten().count(), 3);
 
-        manager.composite_prepared_damage_regions(
-            &mut prepared_output,
-            0,
-            0,
-            &plan.regions,
-        );
+        manager.composite_prepared_damage_regions(&mut prepared_output, 0, 0, &plan.regions);
         let stats = manager.take_composition_stats();
         assert_eq!(
-            stats.windows_examined,
-            2,
+            stats.windows_examined, 2,
             "all prepared regions must share one retained-scene candidate-discovery pass"
         );
         assert_eq!(stats.damage_candidates, 4);
@@ -4197,7 +4176,8 @@ mod tests {
                     && *previous_destination_y == next_destination_y
                     && *previous_source_y == next_source_y
                     && *previous_height == next_height
-                    && (*previous_destination_x).saturating_add(*previous_width) == next_destination_x
+                    && (*previous_destination_x).saturating_add(*previous_width)
+                        == next_destination_x
                     && (*previous_source_x).saturating_add(*previous_width) == next_source_x =>
                 {
                     *previous_width = previous_width.saturating_add(next_width);
@@ -4269,12 +4249,16 @@ mod tests {
         prepared: PreparedDamageCandidates,
         ordered: &[RenderElement],
     ) -> usize {
-        let mut count = if prepared.occlusion_floor.is_none() { 1 } else { 0 };
-        for (order_index, outer_rect, window_damage) in
-            prepared.candidates[..prepared.candidate_count]
-                .iter()
-                .flatten()
-                .copied()
+        let mut count = if prepared.occlusion_floor.is_none() {
+            1
+        } else {
+            0
+        };
+        for (order_index, outer_rect, window_damage) in prepared.candidates
+            [..prepared.candidate_count]
+            .iter()
+            .flatten()
+            .copied()
         {
             let element = &ordered[order_index];
             if prepared
@@ -4285,8 +4269,9 @@ mod tests {
                 continue;
             }
             let mut visible_damage = false;
-            let client_damage =
-                element.client_rect.and_then(|client| intersect_rect(client, window_damage));
+            let client_damage = element
+                .client_rect
+                .and_then(|client| intersect_rect(client, window_damage));
             for fragment in element.visible_fragments[..element.visible_count]
                 .iter()
                 .copied()
@@ -4349,7 +4334,8 @@ mod tests {
         }
 
         let mut stats = TestBatchStats {
-            scratch_bytes: MAX_TEST_RENDER_OPS * core::mem::size_of::<Option<TestRenderOp<'static>>>(),
+            scratch_bytes: MAX_TEST_RENDER_OPS
+                * core::mem::size_of::<Option<TestRenderOp<'static>>>(),
             ..TestBatchStats::default()
         };
         let mut operations = [None; MAX_TEST_RENDER_OPS];
@@ -4359,23 +4345,28 @@ mod tests {
         output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
 
         if prepared.occlusion_floor.is_none()
-            && !record_test_render_op(&mut operations, &mut operation_count, &mut stats, TestRenderOp::Fill {
-                x: local_x,
-                y: local_y,
-                width: clipped.width,
-                height: clipped.height,
-                color: BACKGROUND,
-            })
+            && !record_test_render_op(
+                &mut operations,
+                &mut operation_count,
+                &mut stats,
+                TestRenderOp::Fill {
+                    x: local_x,
+                    y: local_y,
+                    width: clipped.width,
+                    height: clipped.height,
+                    color: BACKGROUND,
+                },
+            )
         {
             stats.overflow_fallback = true;
         }
 
         if !stats.overflow_fallback {
-            'candidates: for (order_index, outer_rect, window_damage) in
-                prepared.candidates[..prepared.candidate_count]
-                    .iter()
-                    .flatten()
-                    .copied()
+            'candidates: for (order_index, outer_rect, window_damage) in prepared.candidates
+                [..prepared.candidate_count]
+                .iter()
+                .flatten()
+                .copied()
             {
                 let element = &ordered[order_index];
                 let slot = &manager.slots[element.slot_index];
@@ -4399,29 +4390,36 @@ mod tests {
                     }
                     visible_damage = true;
                     if !client_damage_computed {
-                        client_damage =
-                            element.client_rect.and_then(|client| intersect_rect(client, window_damage));
+                        client_damage = element
+                            .client_rect
+                            .and_then(|client| intersect_rect(client, window_damage));
                         client_damage_computed = true;
                     }
-                    let (Some(client_rect), Some(copy_damage)) =
-                        (element.client_rect, client_damage.and_then(|client| intersect_rect(client, fragment)))
-                    else {
+                    let (Some(client_rect), Some(copy_damage)) = (
+                        element.client_rect,
+                        client_damage.and_then(|client| intersect_rect(client, fragment)),
+                    ) else {
                         continue;
                     };
                     let source_x = (copy_damage.x as i64 - client_rect.x as i64) as usize;
                     let source_y = (copy_damage.y as i64 - client_rect.y as i64) as usize;
                     let destination_x = copy_damage.x.saturating_sub(origin_x) as usize;
                     let destination_y = copy_damage.y.saturating_sub(origin_y) as usize;
-                    if !record_test_render_op(&mut operations, &mut operation_count, &mut stats, TestRenderOp::Copy {
-                        destination_x,
-                        destination_y,
-                        source: &slot.pixels,
-                        source_stride: slot.rect.width as usize,
-                        source_x,
-                        source_y,
-                        width: copy_damage.width as usize,
-                        height: copy_damage.height as usize,
-                    }) {
+                    if !record_test_render_op(
+                        &mut operations,
+                        &mut operation_count,
+                        &mut stats,
+                        TestRenderOp::Copy {
+                            destination_x,
+                            destination_y,
+                            source: &slot.pixels,
+                            source_stride: slot.rect.width as usize,
+                            source_x,
+                            source_y,
+                            width: copy_damage.width as usize,
+                            height: copy_damage.height as usize,
+                        },
+                    ) {
                         stats.overflow_fallback = true;
                         break 'candidates;
                     }
@@ -4436,8 +4434,16 @@ mod tests {
                 let height = outer_rect.height;
                 let (titlebar_damaged, frame_damaged) = decoration_damage(outer_rect, clipped);
                 if titlebar_damaged {
-                    let title_color = if slot.focused { ACTIVE_TITLE } else { INACTIVE_TITLE };
-                    let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                    let title_color = if slot.focused {
+                        ACTIVE_TITLE
+                    } else {
+                        INACTIVE_TITLE
+                    };
+                    let border_color = if slot.focused {
+                        ACTIVE_BORDER
+                    } else {
+                        INACTIVE_BORDER
+                    };
                     let title_text_color = if slot.focused {
                         ACTIVE_TITLE_TEXT
                     } else {
@@ -4489,14 +4495,23 @@ mod tests {
                             color: 0x00FF_FFFF,
                         },
                     ] {
-                        if !record_test_render_op(&mut operations, &mut operation_count, &mut stats, operation) {
+                        if !record_test_render_op(
+                            &mut operations,
+                            &mut operation_count,
+                            &mut stats,
+                            operation,
+                        ) {
                             stats.overflow_fallback = true;
                             break 'candidates;
                         }
                     }
                 }
                 if frame_damaged {
-                    let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                    let border_color = if slot.focused {
+                        ACTIVE_BORDER
+                    } else {
+                        INACTIVE_BORDER
+                    };
                     for operation in [
                         TestRenderOp::Fill {
                             x,
@@ -4520,7 +4535,12 @@ mod tests {
                             color: border_color,
                         },
                     ] {
-                        if !record_test_render_op(&mut operations, &mut operation_count, &mut stats, operation) {
+                        if !record_test_render_op(
+                            &mut operations,
+                            &mut operation_count,
+                            &mut stats,
+                            operation,
+                        ) {
                             stats.overflow_fallback = true;
                             break 'candidates;
                         }
@@ -4532,13 +4552,8 @@ mod tests {
         if stats.overflow_fallback {
             stats.raw_operations = count_prepared_render_ops(prepared, ordered);
             output.reset_clip();
-            let _ = manager.composite_prepared_candidate_region(
-                output,
-                origin_x,
-                origin_y,
-                prepared,
-                ordered,
-            );
+            let _ = manager
+                .composite_prepared_candidate_region(output, origin_x, origin_y, prepared, ordered);
             manager.record_composition_stats(CompositionStats::default());
             return stats;
         }
@@ -4617,11 +4632,7 @@ mod tests {
         }
     }
 
-    fn report_retained_plan_batch_case(
-        name: &str,
-        manager: &WindowManager,
-        damage: WindowRect,
-    ) {
+    fn report_retained_plan_batch_case(name: &str, manager: &WindowManager, damage: WindowRect) {
         const WARMUP_SAMPLES: usize = 8;
         const MEASURED_SAMPLES: usize = 32;
         let mut direct_samples = alloc::vec::Vec::with_capacity(MEASURED_SAMPLES);
@@ -4635,7 +4646,10 @@ mod tests {
             manager.composite_region_damage(&mut direct, 0, 0, damage);
             let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
             let _ = composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
-            assert_eq!(batched.pixels, direct.pixels, "warmup output mismatch for {name}");
+            assert_eq!(
+                batched.pixels, direct.pixels,
+                "warmup output mismatch for {name}"
+            );
             std::hint::black_box((&direct, &batched));
         }
 
@@ -4648,20 +4662,21 @@ mod tests {
                 direct_samples.push(start.elapsed().as_nanos());
 
                 let start = std::time::Instant::now();
-                final_stats =
-                    composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
+                final_stats = composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
                 batched_samples.push(start.elapsed().as_nanos());
             } else {
                 let start = std::time::Instant::now();
-                final_stats =
-                    composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
+                final_stats = composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
                 batched_samples.push(start.elapsed().as_nanos());
 
                 let start = std::time::Instant::now();
                 manager.composite_region_damage(&mut direct, 0, 0, damage);
                 direct_samples.push(start.elapsed().as_nanos());
             }
-            assert_eq!(batched.pixels, direct.pixels, "benchmark output mismatch for {name}");
+            assert_eq!(
+                batched.pixels, direct.pixels,
+                "benchmark output mismatch for {name}"
+            );
             std::hint::black_box((&direct, &batched));
         }
 
@@ -4688,14 +4703,19 @@ mod tests {
     #[ignore = "host benchmark: cargo test -p shinu-window-tests report_retained_plan_batch_costs -- --ignored --nocapture"]
     fn report_retained_plan_batch_costs() {
         let mut single = WindowManager::new();
-        let single_id = single.create(rect(30, 30, 160, 110), b"Single retained window").unwrap();
+        let single_id = single
+            .create(rect(30, 30, 160, 110), b"Single retained window")
+            .unwrap();
         single
             .present(single_id, 1, &alloc::vec![0x0011_2233; 160 * 110])
             .unwrap();
         single.prepare_render_plan();
 
         let mut overlapping = WindowManager::new();
-        for (index, (x, y)) in [(10, 10), (34, 30), (58, 50), (82, 70)].into_iter().enumerate() {
+        for (index, (x, y)) in [(10, 10), (34, 30), (58, 50), (82, 70)]
+            .into_iter()
+            .enumerate()
+        {
             let id = overlapping
                 .create(rect(x, y, 120, 90), b"Overlapping retained window")
                 .unwrap();
