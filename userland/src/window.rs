@@ -544,6 +544,25 @@ struct RenderPlan {
     count: usize,
 }
 
+#[derive(Clone, Copy)]
+struct PreparedDamageCandidates {
+    clipped: WindowRect,
+    candidates: [Option<(usize, WindowRect, WindowRect)>; window_abi::MAX_WINDOWS_PER_SESSION],
+    candidate_count: usize,
+    occlusion_floor: Option<u64>,
+}
+
+impl PreparedDamageCandidates {
+    const fn new(clipped: WindowRect) -> Self {
+        Self {
+            clipped,
+            candidates: [None; window_abi::MAX_WINDOWS_PER_SESSION],
+            candidate_count: 0,
+            occlusion_floor: None,
+        }
+    }
+}
+
 impl RenderPlan {
     const fn empty() -> Self {
         Self {
@@ -1774,8 +1793,8 @@ impl WindowManager {
     }
 
     /// Repaints a tile-clipped damage plan already normalized by the output
-    /// planner (or a single conservative full-tile fallback). This avoids
-    /// repeating clipping/coalescing immediately before scene traversal.
+    /// planner (or a single conservative full-tile fallback). Candidate bounds
+    /// are discovered in one scene pass for the entire damage batch.
     pub fn composite_prepared_damage_regions(
         &self,
         output: &mut Canvas,
@@ -1784,16 +1803,56 @@ impl WindowManager {
         damages: &[Option<WindowRect>; 16],
     ) -> [Option<WindowRect>; 16] {
         let plan = self.cached_render_plan();
+        let ordered = &plan.elements[..plan.count];
+        let mut prepared = [None; 16];
+        let mut prepared_count = 0usize;
+
+        for damage in damages.iter().flatten().copied() {
+            prepared[prepared_count] = Some(PreparedDamageCandidates::new(damage));
+            prepared_count += 1;
+        }
+        if prepared_count == 0 {
+            return [None; 16];
+        }
+
+        // Walk the retained scene once, distributing each intersecting element
+        // into the bounded candidate list for every damage region. The previous
+        // region-major path repeated this complete scene scan up to 16 times.
+        for (order_index, element) in ordered.iter().enumerate() {
+            let Some(outer_rect) = element.outer_rect else {
+                continue;
+            };
+            for damage in prepared[..prepared_count].iter_mut().flatten() {
+                let Some(window_damage) = intersect_rect(outer_rect, damage.clipped) else {
+                    continue;
+                };
+                if contains_rect(outer_rect, damage.clipped) {
+                    damage.occlusion_floor = Some(element.z_order);
+                }
+                damage.candidates[damage.candidate_count] =
+                    Some((order_index, outer_rect, window_damage));
+                damage.candidate_count += 1;
+            }
+        }
+
         let mut clipped = [None; 16];
-        for (index, damage) in damages.iter().flatten().enumerate() {
-            clipped[index] = self.composite_clipped_region_damage_ordered(
+        let mut composition_stats = CompositionStats {
+            windows_examined: ordered.len() as u64,
+            ..CompositionStats::default()
+        };
+        for (index, damage) in prepared[..prepared_count].iter().flatten().enumerate() {
+            clipped[index] = self.composite_prepared_candidate_region(
                 output,
                 origin_x,
                 origin_y,
                 *damage,
-                &plan.elements[..plan.count],
+                ordered,
             );
+            composition_stats.damage_candidates = composition_stats
+                .damage_candidates
+                .saturating_add(damage.candidate_count as u64);
         }
+        self.record_composition_stats(composition_stats);
         clipped
     }
 
@@ -1812,34 +1871,7 @@ impl WindowManager {
             height: output.height().min(u32::MAX as usize) as u32,
         };
         let clipped = intersect_rect(damage, tile)?;
-        self.composite_clipped_region_damage_ordered(
-            output,
-            origin_x,
-            origin_y,
-            clipped,
-            ordered,
-        )
-    }
-
-    fn composite_clipped_region_damage_ordered(
-        &self,
-        output: &mut Canvas,
-        origin_x: i32,
-        origin_y: i32,
-        clipped: WindowRect,
-        ordered: &[RenderElement],
-    ) -> Option<WindowRect> {
-        let mut composition_stats = CompositionStats {
-            windows_examined: ordered.len() as u64,
-            ..CompositionStats::default()
-        };
-        // Discover intersecting draw candidates and the highest opaque
-        // occluder in one bounded pass. Outer/client bounds are retained in the
-        // render plan, avoiding repeated geometry conversion for each damage.
-        // The plan is fixed-capacity, so this scratch list stays on the stack.
-        let mut candidates = [None; window_abi::MAX_WINDOWS_PER_SESSION];
-        let mut candidate_count = 0usize;
-        let mut occlusion_floor = None;
+        let mut prepared = PreparedDamageCandidates::new(clipped);
         for (order_index, element) in ordered.iter().enumerate() {
             let Some(outer_rect) = element.outer_rect else {
                 continue;
@@ -1848,38 +1880,61 @@ impl WindowManager {
                 continue;
             };
             if contains_rect(outer_rect, clipped) {
-                // Elements are sorted by (z_order, slot_index), so the last
-                // covering element is the same highest-z occluder as before.
-                // Keep the z-order comparison below for equal-z compatibility.
-                occlusion_floor = Some(element.z_order);
+                prepared.occlusion_floor = Some(element.z_order);
             }
-            candidates[candidate_count] = Some((order_index, outer_rect, window_damage));
-            candidate_count += 1;
+            prepared.candidates[prepared.candidate_count] =
+                Some((order_index, outer_rect, window_damage));
+            prepared.candidate_count += 1;
         }
-        composition_stats.damage_candidates = candidate_count as u64;
+        let result = self.composite_prepared_candidate_region(
+            output,
+            origin_x,
+            origin_y,
+            prepared,
+            ordered,
+        );
+        self.record_composition_stats(CompositionStats {
+            windows_examined: ordered.len() as u64,
+            damage_candidates: prepared.candidate_count as u64,
+            ..CompositionStats::default()
+        });
+        result
+    }
 
+    fn composite_prepared_candidate_region(
+        &self,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        prepared: PreparedDamageCandidates,
+        ordered: &[RenderElement],
+    ) -> Option<WindowRect> {
+        let clipped = prepared.clipped;
         let local_x = clipped.x.saturating_sub(origin_x);
         let local_y = clipped.y.saturating_sub(origin_y);
         output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
-        if occlusion_floor.is_none() {
+        if prepared.occlusion_floor.is_none() {
             output.fill_rect(local_x, local_y, clipped.width, clipped.height, BACKGROUND);
         }
 
+        let mut composition_stats = CompositionStats::default();
         for (order_index, outer_rect, window_damage) in
-            candidates[..candidate_count].iter().flatten().copied()
+            prepared.candidates[..prepared.candidate_count]
+                .iter()
+                .flatten()
+                .copied()
         {
             let element = &ordered[order_index];
             let slot = &self.slots[element.slot_index];
-            if occlusion_floor.is_some_and(|floor| element.z_order < floor) {
+            if prepared
+                .occlusion_floor
+                .is_some_and(|floor| element.z_order < floor)
+            {
                 composition_stats.occluded_candidates =
                     composition_stats.occluded_candidates.saturating_add(1);
                 continue;
             }
 
-            // Resolve visibility and client copy intersections in one pass.
-            // The previous preflight `any()` scan repeated the same fragment
-            // intersections immediately before the copy loop, especially costly
-            // for windows split into many visible fragments by overlapping peers.
             if element.visible_count == 0 {
                 continue;
             }
@@ -1898,9 +1953,6 @@ impl WindowManager {
                     continue;
                 }
                 visible_damage = true;
-                // Delay client clipping until a visible fragment actually
-                // reaches this damage. Fully occluded candidates then avoid
-                // client-bound intersection work altogether.
                 if !client_damage_computed {
                     client_damage =
                         client_rect.and_then(|client| intersect_rect(client, window_damage));
@@ -1926,36 +1978,22 @@ impl WindowManager {
                     copy_damage.width as usize,
                     copy_damage.height as usize,
                 );
-                composition_stats.copied_pixels =
-                    composition_stats.copied_pixels.saturating_add(
-                        u64::from(copy_damage.width)
-                            .saturating_mul(u64::from(copy_damage.height)),
-                    );
+                composition_stats.copied_pixels = composition_stats.copied_pixels.saturating_add(
+                    u64::from(copy_damage.width).saturating_mul(u64::from(copy_damage.height)),
+                );
             }
             if !visible_damage {
-                // The window's outer bounds can intersect damage even when
-                // higher opaque windows cover the complete intersection.
                 continue;
             }
 
-            // Client pixels begin below the server-owned title bar. The same
-            // outer bounds drive damage, hit testing, borders, and movement.
             let x = outer_rect.x.saturating_sub(origin_x);
             let y = outer_rect.y.saturating_sub(origin_y);
             let width = outer_rect.width;
             let height = outer_rect.height;
             let (titlebar_damaged, frame_damaged) = decoration_damage(outer_rect, clipped);
             if titlebar_damaged {
-                let title_color = if slot.focused {
-                    ACTIVE_TITLE
-                } else {
-                    INACTIVE_TITLE
-                };
-                let border_color = if slot.focused {
-                    ACTIVE_BORDER
-                } else {
-                    INACTIVE_BORDER
-                };
+                let title_color = if slot.focused { ACTIVE_TITLE } else { INACTIVE_TITLE };
+                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
                 let title_text_color = if slot.focused {
                     ACTIVE_TITLE_TEXT
                 } else {
@@ -1964,49 +2002,26 @@ impl WindowManager {
                 output.fill_rect(x, y, width, window_abi::WINDOW_TITLEBAR_HEIGHT, title_color);
                 output.fill_rect(x, y, width, 2, border_color);
                 let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
-                output.draw_text(
-                    x.saturating_add(7),
-                    y.saturating_add(7),
-                    title,
-                    title_text_color,
-                );
+                output.draw_text(x.saturating_add(7), y.saturating_add(7), title, title_text_color);
                 let close_x = x.saturating_add(width as i32).saturating_sub(19);
                 output.fill_rect(close_x, y.saturating_add(4), 14, 14, 0x00B9_3C46);
                 output.line(
-                    close_x.saturating_add(4),
-                    y.saturating_add(7),
-                    close_x.saturating_add(10),
-                    y.saturating_add(13),
-                    0x00FF_FFFF,
+                    close_x.saturating_add(4), y.saturating_add(7),
+                    close_x.saturating_add(10), y.saturating_add(13), 0x00FF_FFFF,
                 );
                 output.line(
-                    close_x.saturating_add(10),
-                    y.saturating_add(7),
-                    close_x.saturating_add(4),
-                    y.saturating_add(13),
-                    0x00FF_FFFF,
+                    close_x.saturating_add(10), y.saturating_add(7),
+                    close_x.saturating_add(4), y.saturating_add(13), 0x00FF_FFFF,
                 );
             }
             if frame_damaged {
-                let border_color = if slot.focused {
-                    ACTIVE_BORDER
-                } else {
-                    INACTIVE_BORDER
-                };
+                let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
                 output.fill_rect(x, y, 2, height, border_color);
                 output.fill_rect(
-                    x.saturating_add(width as i32).saturating_sub(2),
-                    y,
-                    2,
-                    height,
-                    border_color,
+                    x.saturating_add(width as i32).saturating_sub(2), y, 2, height, border_color,
                 );
                 output.fill_rect(
-                    x,
-                    y.saturating_add(height as i32).saturating_sub(2),
-                    width,
-                    2,
-                    border_color,
+                    x, y.saturating_add(height as i32).saturating_sub(2), width, 2, border_color,
                 );
             }
         }
