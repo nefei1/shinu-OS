@@ -2001,27 +2001,47 @@ impl WindowManager {
                 };
                 output.fill_rect(x, y, width, window_abi::WINDOW_TITLEBAR_HEIGHT, title_color);
                 output.fill_rect(x, y, width, 2, border_color);
-                let title = core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
-                output.draw_text(x.saturating_add(7), y.saturating_add(7), title, title_text_color);
+                let title =
+                    core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
+                output.draw_text(
+                    x.saturating_add(7),
+                    y.saturating_add(7),
+                    title,
+                    title_text_color,
+                );
                 let close_x = x.saturating_add(width as i32).saturating_sub(19);
                 output.fill_rect(close_x, y.saturating_add(4), 14, 14, 0x00B9_3C46);
                 output.line(
-                    close_x.saturating_add(4), y.saturating_add(7),
-                    close_x.saturating_add(10), y.saturating_add(13), 0x00FF_FFFF,
+                    close_x.saturating_add(4),
+                    y.saturating_add(7),
+                    close_x.saturating_add(10),
+                    y.saturating_add(13),
+                    0x00FF_FFFF,
                 );
                 output.line(
-                    close_x.saturating_add(10), y.saturating_add(7),
-                    close_x.saturating_add(4), y.saturating_add(13), 0x00FF_FFFF,
+                    close_x.saturating_add(10),
+                    y.saturating_add(7),
+                    close_x.saturating_add(4),
+                    y.saturating_add(13),
+                    0x00FF_FFFF,
                 );
             }
             if frame_damaged {
                 let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
                 output.fill_rect(x, y, 2, height, border_color);
                 output.fill_rect(
-                    x.saturating_add(width as i32).saturating_sub(2), y, 2, height, border_color,
+                    x.saturating_add(width as i32).saturating_sub(2),
+                    y,
+                    2,
+                    height,
+                    border_color,
                 );
                 output.fill_rect(
-                    x, y.saturating_add(height as i32).saturating_sub(2), width, 2, border_color,
+                    x,
+                    y.saturating_add(height as i32).saturating_sub(2),
+                    width,
+                    2,
+                    border_color,
                 );
             }
         }
