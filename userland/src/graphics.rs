@@ -1260,6 +1260,10 @@ mod tests {
                                             );
                                         }
                                     }
+                                    assert_eq!(
+                                        canvas.damage, expected_damage,
+                                        "damage mismatch for dest=({dest_x},{dest_y}) size=({width},{height}) clip={clip:?}",
+                                    );
                                 }
                             }
                         }
