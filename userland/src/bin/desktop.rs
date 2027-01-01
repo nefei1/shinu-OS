@@ -707,8 +707,7 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 plan.input_pixels
             };
             PERF_DAMAGE_PIXELS.fetch_add(planned_pixels, Ordering::Relaxed);
-            let planner_elapsed_us =
-                performance_counter_micros().saturating_sub(planner_started);
+            let planner_elapsed_us = performance_counter_micros().saturating_sub(planner_started);
             PERF_DAMAGE_PLAN_US.fetch_add(planner_elapsed_us, Ordering::Relaxed);
             PERF_DAMAGE_PLAN_MIN_US.fetch_min(planner_elapsed_us, Ordering::Relaxed);
             PERF_DAMAGE_PLAN_MAX_US.fetch_max(planner_elapsed_us, Ordering::Relaxed);

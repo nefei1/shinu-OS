@@ -262,6 +262,8 @@ fn has_damaged_gpt_fat32_marker<B: BlockDevice>(
 }
 
 fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionError> {
+    #[cfg(feature = "smp-test-hooks")]
+    crate::serial_write_raw(b"SHINU_PROVISION_INSPECT_BEGIN\r\n");
     let info = device.info().map_err(ProvisionError::Block)?;
     if info.device_read_only {
         return Err(ProvisionError::ReadOnly);
@@ -270,11 +272,15 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
         return Err(ProvisionError::InvalidTable);
     }
 
+    #[cfg(feature = "smp-test-hooks")]
+    crate::serial_write_raw(b"SHINU_PROVISION_INSPECT_MBR_READ_BEGIN\r\n");
     let mbr =
         partition::read_mbr_sector(device, info.capacity_sectors).map_err(|error| match error {
             PartitionError::Block(error) => ProvisionError::Block(error),
             _ => ProvisionError::InvalidTable,
         })?;
+    #[cfg(feature = "smp-test-hooks")]
+    crate::serial_write_raw(b"SHINU_PROVISION_INSPECT_MBR_READ_OK\r\n");
 
     let protective_count = (0..4)
         .filter(|index| mbr[MBR_TABLE_OFFSET + index * MBR_ENTRY_SIZE + 4] == MBR_TYPE_PROTECTIVE)
@@ -356,10 +362,22 @@ fn inspect_layout<B: BlockDevice>(device: &mut B) -> Result<Layout, ProvisionErr
     }
 
     for lba in [1, info.capacity_sectors - 1] {
+        #[cfg(feature = "smp-test-hooks")]
+        crate::serial_write_raw(if lba == 1 {
+            b"SHINU_PROVISION_INSPECT_GPT_PRIMARY_READ_BEGIN\r\n"
+        } else {
+            b"SHINU_PROVISION_INSPECT_GPT_BACKUP_READ_BEGIN\r\n"
+        });
         let mut possible_stale_gpt = [0u8; SECTOR_SIZE];
         device
             .read_sectors(lba, &mut possible_stale_gpt)
             .map_err(ProvisionError::Block)?;
+        #[cfg(feature = "smp-test-hooks")]
+        crate::serial_write_raw(if lba == 1 {
+            b"SHINU_PROVISION_INSPECT_GPT_PRIMARY_READ_OK\r\n"
+        } else {
+            b"SHINU_PROVISION_INSPECT_GPT_BACKUP_READ_OK\r\n"
+        });
         if &possible_stale_gpt[..8] == b"EFI PART" {
             return Err(ProvisionError::DegradedGpt);
         }
