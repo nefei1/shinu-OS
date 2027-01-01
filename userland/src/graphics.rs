@@ -2163,7 +2163,7 @@ mod tests {
         canvas.fill_rect(0, 0, 4, 4, 0x0011_2233);
         canvas.draw_text(0, 0, "A", 0x00FF_FFFF);
 
-        let (glyphs, pixels) = canvas.take_text_render_stats();
+        let (glyphs, pixels, _render_us) = canvas.take_text_render_stats();
         assert_eq!(glyphs, 1);
         assert_eq!(
             pixels,
