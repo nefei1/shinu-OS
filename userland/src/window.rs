@@ -4096,7 +4096,7 @@ mod tests {
         assert_eq!(output.pixel(80, 50), Some(0x0077_8899));
     }
 
-    const MAX_TEST_RENDER_OPS: usize = 16;
+    const MAX_TEST_RENDER_OPS: usize = 32;
 
     #[derive(Clone, Copy)]
     enum TestRenderOp<'a> {
