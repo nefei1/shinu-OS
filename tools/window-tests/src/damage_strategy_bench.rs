@@ -1180,6 +1180,7 @@ fn compose_batched_scene(
     let (batches, mut stats) = build_render_batches(windows, damages);
     stats.fallback_operations =
         execute_render_batches(windows, damages, &batches, source, pixels);
+    stats.candidates_examined += stats.fallback_regions * windows.len();
     stats
 }
 
@@ -1333,6 +1334,7 @@ fn report_bounded_render_operation_batching_costs() {
             let start = Instant::now();
             stats.fallback_operations =
                 execute_render_batches(&windows, &damages, &batches, &source, &mut batch_pixels);
+            stats.candidates_examined += stats.fallback_regions * windows.len();
             let execute_ns = start.elapsed().as_nanos();
             execute_samples.push(execute_ns);
             batch_samples.push(setup_ns.saturating_add(execute_ns));
