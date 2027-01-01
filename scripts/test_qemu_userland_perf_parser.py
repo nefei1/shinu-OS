@@ -16,6 +16,7 @@ class GuestPerfReportParserTests(unittest.TestCase):
     def test_parses_compositor_fields_from_multiline_perf_report(self) -> None:
         chunk = (
             "frames=4 render_calls=4 present_calls=4 pixels=128\n"
+            "SHINU_PERF_LOOP ipc=9 ipc_render_requests=4 ipc_render_batches=2\n"
             "SHINU_PERF_COMPOSITOR window_us=900 cursor_us=80 "
             "windows_examined=24 damage_candidates=8 occluded_candidates=4 "
             "visible_fragments_tested=12 copied_pixels=4096 text_glyphs=7 text_pixels=128\n"
@@ -26,6 +27,8 @@ class GuestPerfReportParserTests(unittest.TestCase):
         parsed = parse_perf_report_chunk(chunk)
 
         self.assertEqual(parsed["frames"], "4")
+        self.assertEqual(parsed["ipc_render_requests"], "4")
+        self.assertEqual(parsed["ipc_render_batches"], "2")
         self.assertEqual(parsed["window_us"], "900")
         self.assertEqual(parsed["windows_examined"], "24")
         self.assertEqual(parsed["damage_candidates"], "8")
@@ -63,6 +66,7 @@ class GuestPerfReportParserTests(unittest.TestCase):
         ]
 
         self.assertEqual(sum_perf_counter(samples, "windows_examined"), 20)
+        self.assertEqual(sum_perf_counter(samples, "ipc_render_requests"), 0)
         self.assertEqual(sum_perf_counter(samples, "copied_pixels"), 3072)
         self.assertEqual(sum_perf_counter(samples, "text_glyphs"), 3)
         self.assertEqual(sum_perf_counter(samples, "text_pixels"), 50)
