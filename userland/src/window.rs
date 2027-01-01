@@ -1675,12 +1675,18 @@ impl WindowManager {
                 *pixel &= 0x00FF_FFFF;
             }
         } else {
-            for row in y..y + height {
-                let start = row * stride + x;
+            // Damage bounds and the complete buffer length were validated
+            // above. Resolve the first row once, then advance both buffers by
+            // their shared stride instead of multiplying each row index.
+            let mut start = y * stride + x;
+            for row in 0..height {
                 let end = start + width;
                 slot.pixels[start..end].copy_from_slice(&pixels[start..end]);
                 for pixel in &mut slot.pixels[start..end] {
                     *pixel &= 0x00FF_FFFF;
+                }
+                if row + 1 < height {
+                    start += stride;
                 }
             }
         }
