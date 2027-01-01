@@ -956,21 +956,29 @@ pub(crate) fn present(
                         );
                     }
                 } else {
-                    for row in dy..dy + dh {
-                        let offset = row
-                            .checked_mul(width)
-                            .and_then(|n| n.checked_add(dx))
-                            .and_then(|n| n.checked_mul(4))
-                            .ok_or(DisplayError::InvalidArgument)?;
-                        let pixel_start = offset / core::mem::size_of::<u32>();
-                        // SAFETY: every strided row was validated above; this
-                        // row's byte range is readable and disjoint from the
-                        // kernel-owned destination slice.
+                    // The complete rectangle and every user row were
+                    // validated before entering the mutation phase. Resolve
+                    // the first source/destination row offsets once and
+                    // advance by the known surface strides.
+                    let mut source_offset = dy * row_stride + dx * 4;
+                    let mut destination_pixel_start = dy * width + dx;
+                    for row in 0..dh {
+                        // SAFETY: validation above proves each strided user
+                        // row is readable; the checked surface dimensions and
+                        // damage bounds prove each destination span is within
+                        // entry.pixels. The source and destination do not
+                        // alias because one is user memory and one is the
+                        // kernel-owned surface allocation.
                         unsafe {
                             copy_normalized_xrgb_pixels(
-                                (request.buffer_ptr as *const u8).add(offset),
-                                &mut entry.pixels[pixel_start..pixel_start + dw],
+                                (request.buffer_ptr as *const u8).add(source_offset),
+                                &mut entry.pixels
+                                    [destination_pixel_start..destination_pixel_start + dw],
                             );
+                        }
+                        if row + 1 < dh {
+                            source_offset += row_stride;
+                            destination_pixel_start += width;
                         }
                     }
                 }
