@@ -60,6 +60,8 @@ static PERF_BULK_COPY_OPS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_COPY_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_FILL_OPS: AtomicU64 = AtomicU64::new(0);
 static PERF_BULK_FILL_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_LINE_OPS: AtomicU64 = AtomicU64::new(0);
+static PERF_LINE_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
@@ -755,6 +757,8 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         PERF_BULK_COPY_PIXELS.fetch_add(raster_stats.copy_pixels, Ordering::Relaxed);
         PERF_BULK_FILL_OPS.fetch_add(raster_stats.fill_ops, Ordering::Relaxed);
         PERF_BULK_FILL_PIXELS.fetch_add(raster_stats.fill_pixels, Ordering::Relaxed);
+        PERF_LINE_OPS.fetch_add(raster_stats.line_ops, Ordering::Relaxed);
+        PERF_LINE_PIXELS.fetch_add(raster_stats.line_pixels, Ordering::Relaxed);
         PERF_COMPOSITOR_TEXT_GLYPHS.fetch_add(raster_stats.text_glyphs, Ordering::Relaxed);
         PERF_COMPOSITOR_TEXT_PIXELS.fetch_add(raster_stats.text_pixels, Ordering::Relaxed);
 
@@ -2219,6 +2223,8 @@ fn run() -> i64 {
             let bulk_copy_pixels = PERF_BULK_COPY_PIXELS.swap(0, Ordering::Relaxed);
             let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
             let bulk_fill_pixels = PERF_BULK_FILL_PIXELS.swap(0, Ordering::Relaxed);
+            let line_ops = PERF_LINE_OPS.swap(0, Ordering::Relaxed);
+            let line_pixels = PERF_LINE_PIXELS.swap(0, Ordering::Relaxed);
             let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
             let (frame_interval_buckets, frame_samples) = PERF_FRAME_INTERVALS.take_counts();
             let (render_duration_buckets, render_samples) = PERF_FRAME_LATENCIES.take_counts();
@@ -2445,6 +2451,10 @@ fn run() -> i64 {
             line.push_u64(compositor_text_glyphs);
             line.push(b" text_pixels=");
             line.push_u64(compositor_text_pixels);
+            line.push(b" line_ops=");
+            line.push_u64(line_ops);
+            line.push(b" line_pixels=");
+            line.push_u64(line_pixels);
             report.push_line(line);
             report.flush();
             // The diagnostic write is outside the next measurement interval.
