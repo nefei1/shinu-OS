@@ -758,6 +758,7 @@ impl Canvas {
                         continue;
                     }
                     let pixel_y = pixel_y as usize;
+                    let row_start = pixel_y * self.width;
 
                     let mut column = 0usize;
                     while column < 5 {
@@ -777,7 +778,7 @@ impl Canvas {
                             continue;
                         }
 
-                        let start = pixel_y * self.width + left;
+                        let start = row_start + left;
                         self.pixels[start..start + (right - left)].fill(color);
                         if self.text_render_stats_enabled {
                             glyph_pixels = glyph_pixels.saturating_add((right - left) as u64);
