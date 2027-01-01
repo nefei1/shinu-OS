@@ -2821,5 +2821,4 @@ mod tests {
         let pixels = [0u32; 4];
         assert_eq!(changed_bounds(&pixels, &pixels, 3, 2), None);
     }
-
 }
