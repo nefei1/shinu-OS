@@ -929,7 +929,6 @@ struct RenderBatchStats {
 
 #[derive(Clone, Copy)]
 struct RenderBatch {
-    damage: Rect,
     ops: [RenderOp; MAX_BATCHED_RENDER_OPS],
     count: usize,
     fallback: bool,
@@ -937,7 +936,6 @@ struct RenderBatch {
 
 impl RenderBatch {
     const EMPTY: Self = Self {
-        damage: Rect::EMPTY,
         ops: [RenderOp {
             rect: Rect::EMPTY,
             kind: RenderOpKind::FillRows,
@@ -1118,7 +1116,6 @@ fn build_render_batches(
     for (region_index, damage) in damages.iter().copied().enumerate() {
         assert!(region_index < MAX_RENDER_DAMAGE_REGIONS);
         let batch = &mut batches[region_index];
-        batch.damage = damage;
         for window in windows.iter().copied() {
             stats.candidates_examined += 1;
             let window_count = window_render_ops(window, damage, &mut window_ops);
