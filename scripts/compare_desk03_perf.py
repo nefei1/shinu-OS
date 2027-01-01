@@ -248,6 +248,16 @@ def main() -> int:
         else:
             terminal_rows.append(f"| {name} | 0 | — | — | — | — |")
 
+    ipc_batch_rows = []
+    for name in names:
+        aggregate = current_workloads[name]["aggregate"]
+        requests = aggregate.get("ipc_render_requests", 0)
+        batches = aggregate.get("ipc_render_batches", 0)
+        coalesced = max(0, requests - batches)
+        ipc_batch_rows.append(
+            f"| {name} | {requests} | {batches} | {coalesced} |"
+        )
+
     raster_rows = []
     for name in names:
         aggregate = current_workloads[name]["aggregate"]
@@ -288,6 +298,17 @@ def main() -> int:
             f"{aggregate.get('average_compositor_client_copied_pixels_per_frame', 0.0):.0f} | "
             f"{aggregate.get('average_compositor_client_copied_bytes_per_frame', 0.0):.0f} |"
         )
+
+    lines.extend([
+        "",
+        "## Current-only IPC render batching",
+        "",
+        "Requests count IPC messages that changed retained visual state; batches count end-of-event-loop compositions requested by IPC. The difference is the number of IPC render requests absorbed into an existing batch. Creation's synchronous initial-frame handshake is excluded.",
+        "",
+        "| Workload | IPC render requests | IPC render batches | Requests coalesced |",
+        "|---|---:|---:|---:|",
+        *ipc_batch_rows,
+    ])
 
     lines.extend([
         "",
