@@ -463,7 +463,7 @@ impl Canvas {
             // first row offsets once, then advance by each buffer's stride;
             // avoid repeating row-coordinate subtraction and multiplication
             // in the hot copy loop.
-            let mut source_start = source_y * source_width + source_left;
+            let mut source_start = (source_y + (top - dest_y)) * source_width + source_left;
             let mut destination_start = top * self.width + left;
             for row in 0..copied_height {
                 let source_pixels = &source[source_start..source_start + copied_width];
@@ -830,7 +830,7 @@ impl Canvas {
                         }
 
                         let left = (glyph_x + run_start as i64).max(glyph_left) as usize;
-                        let right = (glyph_x + column as i64).min(glyph_right) as usize;
+                        let right = (glyph_x + column as i64).min(glyph_right).max(glyph_left) as usize;
                         if left >= right {
                             continue;
                         }
@@ -1236,7 +1236,7 @@ mod tests {
     fn clip_limits_clear_rect_text_and_damage_without_touching_other_pixels() {
         let mut canvas = Canvas::new(12, 8, 12 * 8 * 4).unwrap();
         canvas.clear(0x0000_0011);
-        canvas.damage = None;
+        canvas.clear_damage();
         canvas.set_clip_rect(4, 2, 3, 3);
         canvas.fill_rect(0, 0, 12, 8, 0x0000_0033);
         canvas.clear(0x0000_0022);
