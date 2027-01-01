@@ -1,7 +1,13 @@
 name: Build
 
 on:
-  # Manual diagnostic runs remain available for selecting a narrower CI group.
+  # Validate every branch push, including feature branches.
+  push:
+    branches:
+      - '**'
+  # Validate PRs when they first become eligible; subsequent commits are covered by push.
+  pull_request:
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       diagnostic_target:
@@ -40,8 +46,8 @@ on:
         required: false
         default: false
 
-# Manual diagnostic runs for the same ref share one concurrency group.
-# A newer manual run on that ref cancels the older run.
+# Pushes and pull_request runs for the same head branch share one group.
+# A newer run on that branch cancels the older run, regardless of event type.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
