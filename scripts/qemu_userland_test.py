@@ -1070,6 +1070,12 @@ def run_desktop_perf_suite(
             "damage_plan_us": total("planner_us"),
             "present_bytes": total("present_bytes"),
             "ipc": total("ipc"),
+            "ipc_render_counters_available": int(
+                any(
+                    "ipc_render_requests" in sample and "ipc_render_batches" in sample
+                    for sample in parsed
+                )
+            ),
             "ipc_render_requests": total("ipc_render_requests"),
             "ipc_render_batches": total("ipc_render_batches"),
             "input": max(
