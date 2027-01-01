@@ -93,8 +93,6 @@ def create_fresh_vars(template: Path, directory: Path) -> Path:
     path = Path(name)
     try:
         shutil.copyfile(template, path)
-        with path.open("rb") as image:
-            os.fsync(image.fileno())
     except OSError:
         path.unlink(missing_ok=True)
         raise
