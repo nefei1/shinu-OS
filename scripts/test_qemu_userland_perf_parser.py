@@ -61,12 +61,25 @@ class GuestPerfReportParserTests(unittest.TestCase):
 
     def test_sums_compositor_counters_across_report_intervals(self) -> None:
         samples = [
-            {"windows_examined": "12", "copied_pixels": "2048"},
-            {"windows_examined": "8", "copied_pixels": "1024", "text_glyphs": "3", "text_pixels": "50"},
+            {
+                "windows_examined": "12",
+                "copied_pixels": "2048",
+                "ipc_render_requests": "3",
+                "ipc_render_batches": "2",
+            },
+            {
+                "windows_examined": "8",
+                "copied_pixels": "1024",
+                "text_glyphs": "3",
+                "text_pixels": "50",
+                "ipc_render_requests": "4",
+                "ipc_render_batches": "1",
+            },
         ]
 
         self.assertEqual(sum_perf_counter(samples, "windows_examined"), 20)
-        self.assertEqual(sum_perf_counter(samples, "ipc_render_requests"), 0)
+        self.assertEqual(sum_perf_counter(samples, "ipc_render_requests"), 7)
+        self.assertEqual(sum_perf_counter(samples, "ipc_render_batches"), 3)
         self.assertEqual(sum_perf_counter(samples, "copied_pixels"), 3072)
         self.assertEqual(sum_perf_counter(samples, "text_glyphs"), 3)
         self.assertEqual(sum_perf_counter(samples, "text_pixels"), 50)
