@@ -3842,6 +3842,60 @@ mod tests {
     }
 
     #[test]
+    fn prepared_damage_batch_discovers_scene_candidates_in_one_pass() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(12, 18, 180, 130), b"Lower").unwrap();
+        let upper = manager.create(rect(70, 55, 150, 110), b"Upper").unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 180 * 130])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 150 * 110])
+            .unwrap();
+
+        let mut prepared_output = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        let mut reference_output = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        manager.composite(&mut prepared_output);
+        manager.composite(&mut reference_output);
+        manager.take_composition_stats();
+        manager.slots[lower.slot()].pixels.fill(0x0077_8899);
+
+        let mut damages = [None; 16];
+        damages[0] = Some(rect(20, 30, 25, 20));
+        damages[1] = Some(rect(110, 80, 20, 20));
+        damages[2] = Some(rect(250, 180, 25, 20));
+        let tile = rect(0, 0, 320, 240);
+        let plan = manager.plan_output_damage(&damages, tile);
+        assert_eq!(plan.regions.iter().flatten().count(), 3);
+
+        manager.composite_prepared_damage_regions(
+            &mut prepared_output,
+            0,
+            0,
+            &plan.regions,
+        );
+        let stats = manager.take_composition_stats();
+        assert_eq!(
+            stats.windows_examined,
+            2,
+            "all prepared regions must share one retained-scene candidate-discovery pass"
+        );
+
+        for damage in plan.regions.into_iter().flatten() {
+            manager.composite_region_damage(&mut reference_output, 0, 0, damage);
+        }
+        for y in 0..240 {
+            for x in 0..320 {
+                assert_eq!(
+                    prepared_output.pixel(x, y),
+                    reference_output.pixel(x, y),
+                    "batched prepared composition mismatch at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn batched_damage_composition_matches_individual_region_composition() {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(12, 18, 180, 130), b"Lower").unwrap();
