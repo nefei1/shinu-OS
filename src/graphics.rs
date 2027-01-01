@@ -777,9 +777,10 @@ impl Scanout {
         }
 
         let mut used_non_temporal = false;
-        for row in damage.top..damage.bottom {
-            let source_start = row * surface.width + damage.left;
-            let destination_start = row * self.stride + damage.left;
+        let row_count = damage.bottom - damage.top;
+        let mut source_start = damage.top * surface.width + damage.left;
+        let mut destination_start = damage.top * self.stride + damage.left;
+        for row in 0..row_count {
             let source = &surface.pixels[source_start..source_start + row_width];
 
             // SAFETY: damage is clipped to the framebuffer dimensions;
@@ -794,6 +795,10 @@ impl Scanout {
                     self.non_temporal,
                 )
             };
+            if row + 1 < row_count {
+                source_start += surface.width;
+                destination_start += self.stride;
+            }
         }
         used_non_temporal
     }
