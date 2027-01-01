@@ -4096,6 +4096,464 @@ mod tests {
         assert_eq!(output.pixel(80, 50), Some(0x0077_8899));
     }
 
+    const MAX_TEST_RENDER_OPS: usize = 16;
+
+    #[derive(Clone, Copy)]
+    enum TestRenderOp<'a> {
+        Copy {
+            destination_x: usize,
+            destination_y: usize,
+            source: &'a [u32],
+            source_stride: usize,
+            source_x: usize,
+            source_y: usize,
+            width: usize,
+            height: usize,
+        },
+        Fill {
+            x: i32,
+            y: i32,
+            width: u32,
+            height: u32,
+            color: u32,
+        },
+        Text {
+            x: i32,
+            y: i32,
+            text: &'a str,
+            color: u32,
+        },
+        Line {
+            x0: i32,
+            y0: i32,
+            x1: i32,
+            y1: i32,
+            color: u32,
+        },
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct TestBatchStats {
+        raw_operations: usize,
+        batched_operations: usize,
+        overflow_fallback: bool,
+        scratch_bytes: usize,
+    }
+
+    fn push_test_render_op<'a>(
+        operations: &mut [Option<TestRenderOp<'a>>; MAX_TEST_RENDER_OPS],
+        count: &mut usize,
+        next: TestRenderOp<'a>,
+    ) -> bool {
+        if *count != 0 {
+            let previous = operations[*count - 1].as_mut().unwrap();
+            match (previous, next) {
+                (
+                    TestRenderOp::Fill {
+                        x: previous_x,
+                        y: previous_y,
+                        width: previous_width,
+                        height: previous_height,
+                        color: previous_color,
+                    },
+                    TestRenderOp::Fill {
+                        x: next_x,
+                        y: next_y,
+                        width: next_width,
+                        height: next_height,
+                        color: next_color,
+                    },
+                ) if *previous_y == next_y
+                    && *previous_height == next_height
+                    && *previous_color == next_color
+                    && previous_x.saturating_add(*previous_width as i32) == next_x =>
+                {
+                    *previous_width = previous_width.saturating_add(next_width);
+                    return true;
+                }
+                (
+                    TestRenderOp::Copy {
+                        destination_x: previous_destination_x,
+                        destination_y: previous_destination_y,
+                        source: previous_source,
+                        source_stride: previous_stride,
+                        source_x: previous_source_x,
+                        source_y: previous_source_y,
+                        width: previous_width,
+                        height: previous_height,
+                    },
+                    TestRenderOp::Copy {
+                        destination_x: next_destination_x,
+                        destination_y: next_destination_y,
+                        source: next_source,
+                        source_stride: next_stride,
+                        source_x: next_source_x,
+                        source_y: next_source_y,
+                        width: next_width,
+                        height: next_height,
+                    },
+                ) if core::ptr::eq(*previous_source, next_source)
+                    && *previous_stride == next_stride
+                    && *previous_destination_y == next_destination_y
+                    && *previous_source_y == next_source_y
+                    && *previous_height == next_height
+                    && previous_destination_x.saturating_add(*previous_width) == next_destination_x
+                    && previous_source_x.saturating_add(*previous_width) == next_source_x =>
+                {
+                    *previous_width = previous_width.saturating_add(next_width);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if *count == operations.len() {
+            return false;
+        }
+        operations[*count] = Some(next);
+        *count += 1;
+        true
+    }
+
+    fn execute_test_render_op(output: &mut Canvas, operation: TestRenderOp<'_>) {
+        match operation {
+            TestRenderOp::Copy {
+                destination_x,
+                destination_y,
+                source,
+                source_stride,
+                source_x,
+                source_y,
+                width,
+                height,
+            } => {
+                let _ = output.copy_rect_from_slice(
+                    destination_x,
+                    destination_y,
+                    source,
+                    source_stride,
+                    source_x,
+                    source_y,
+                    width,
+                    height,
+                );
+            }
+            TestRenderOp::Fill {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => output.fill_rect(x, y, width, height, color),
+            TestRenderOp::Text { x, y, text, color } => output.draw_text(x, y, text, color),
+            TestRenderOp::Line {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+            } => output.line(x0, y0, x1, y1, color),
+        }
+    }
+
+    fn composite_region_with_test_batch(
+        manager: &WindowManager,
+        output: &mut Canvas,
+        origin_x: i32,
+        origin_y: i32,
+        damage: WindowRect,
+    ) -> TestBatchStats {
+        let tile = WindowRect {
+            x: origin_x,
+            y: origin_y,
+            width: output.width().min(u32::MAX as usize) as u32,
+            height: output.height().min(u32::MAX as usize) as u32,
+        };
+        let Some(clipped) = intersect_rect(damage, tile) else {
+            return TestBatchStats::default();
+        };
+        let plan = manager.cached_render_plan();
+        let ordered = &plan.elements[..plan.count];
+        let mut prepared = PreparedDamageCandidates::new(clipped);
+        for (order_index, element) in ordered.iter().enumerate() {
+            let Some(outer_rect) = element.outer_rect else {
+                continue;
+            };
+            let Some(window_damage) = intersect_rect(outer_rect, clipped) else {
+                continue;
+            };
+            if contains_rect(outer_rect, clipped) {
+                prepared.occlusion_floor = Some(element.z_order);
+            }
+            prepared.candidates[prepared.candidate_count] =
+                Some((order_index, outer_rect, window_damage));
+            prepared.candidate_count += 1;
+        }
+
+        let mut stats = TestBatchStats {
+            scratch_bytes: MAX_TEST_RENDER_OPS * core::mem::size_of::<Option<TestRenderOp<'_>>>(),
+            ..TestBatchStats::default()
+        };
+        let mut operations = [None; MAX_TEST_RENDER_OPS];
+        let mut operation_count = 0usize;
+        let local_x = clipped.x.saturating_sub(origin_x);
+        let local_y = clipped.y.saturating_sub(origin_y);
+        output.set_clip_rect(local_x, local_y, clipped.width, clipped.height);
+
+        let mut push = |operation| {
+            stats.raw_operations = stats.raw_operations.saturating_add(1);
+            push_test_render_op(&mut operations, &mut operation_count, operation)
+        };
+        if prepared.occlusion_floor.is_none()
+            && !push(TestRenderOp::Fill {
+                x: local_x,
+                y: local_y,
+                width: clipped.width,
+                height: clipped.height,
+                color: BACKGROUND,
+            })
+        {
+            stats.overflow_fallback = true;
+        }
+
+        if !stats.overflow_fallback {
+            'candidates: for (order_index, outer_rect, window_damage) in
+                prepared.candidates[..prepared.candidate_count]
+                    .iter()
+                    .flatten()
+                    .copied()
+            {
+                let element = &ordered[order_index];
+                let slot = &manager.slots[element.slot_index];
+                if prepared
+                    .occlusion_floor
+                    .is_some_and(|floor| element.z_order < floor)
+                    || element.visible_count == 0
+                {
+                    continue;
+                }
+
+                let mut client_damage = None;
+                let mut client_damage_computed = false;
+                let mut visible_damage = false;
+                for fragment in element.visible_fragments[..element.visible_count]
+                    .iter()
+                    .copied()
+                {
+                    if intersect_rect(fragment, clipped).is_none() {
+                        continue;
+                    }
+                    visible_damage = true;
+                    if !client_damage_computed {
+                        client_damage =
+                            element.client_rect.and_then(|client| intersect_rect(client, window_damage));
+                        client_damage_computed = true;
+                    }
+                    let (Some(client_rect), Some(copy_damage)) =
+                        (element.client_rect, client_damage.and_then(|client| intersect_rect(client, fragment)))
+                    else {
+                        continue;
+                    };
+                    let source_x = (copy_damage.x as i64 - client_rect.x as i64) as usize;
+                    let source_y = (copy_damage.y as i64 - client_rect.y as i64) as usize;
+                    let destination_x = copy_damage.x.saturating_sub(origin_x) as usize;
+                    let destination_y = copy_damage.y.saturating_sub(origin_y) as usize;
+                    if !push(TestRenderOp::Copy {
+                        destination_x,
+                        destination_y,
+                        source: &slot.pixels,
+                        source_stride: slot.rect.width as usize,
+                        source_x,
+                        source_y,
+                        width: copy_damage.width as usize,
+                        height: copy_damage.height as usize,
+                    }) {
+                        stats.overflow_fallback = true;
+                        break 'candidates;
+                    }
+                }
+                if !visible_damage {
+                    continue;
+                }
+
+                let x = outer_rect.x.saturating_sub(origin_x);
+                let y = outer_rect.y.saturating_sub(origin_y);
+                let width = outer_rect.width;
+                let height = outer_rect.height;
+                let (titlebar_damaged, frame_damaged) = decoration_damage(outer_rect, clipped);
+                if titlebar_damaged {
+                    let title_color = if slot.focused { ACTIVE_TITLE } else { INACTIVE_TITLE };
+                    let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                    let title_text_color = if slot.focused {
+                        ACTIVE_TITLE_TEXT
+                    } else {
+                        INACTIVE_TITLE_TEXT
+                    };
+                    let title =
+                        core::str::from_utf8(&slot.title[..slot.title_len]).unwrap_or("Window");
+                    let close_x = x.saturating_add(width as i32).saturating_sub(19);
+                    for operation in [
+                        TestRenderOp::Fill {
+                            x,
+                            y,
+                            width,
+                            height: window_abi::WINDOW_TITLEBAR_HEIGHT,
+                            color: title_color,
+                        },
+                        TestRenderOp::Fill {
+                            x,
+                            y,
+                            width,
+                            height: 2,
+                            color: border_color,
+                        },
+                        TestRenderOp::Text {
+                            x: x.saturating_add(7),
+                            y: y.saturating_add(7),
+                            text: title,
+                            color: title_text_color,
+                        },
+                        TestRenderOp::Fill {
+                            x: close_x,
+                            y: y.saturating_add(4),
+                            width: 14,
+                            height: 14,
+                            color: 0x00B9_3C46,
+                        },
+                        TestRenderOp::Line {
+                            x0: close_x.saturating_add(4),
+                            y0: y.saturating_add(7),
+                            x1: close_x.saturating_add(10),
+                            y1: y.saturating_add(13),
+                            color: 0x00FF_FFFF,
+                        },
+                        TestRenderOp::Line {
+                            x0: close_x.saturating_add(10),
+                            y0: y.saturating_add(7),
+                            x1: close_x.saturating_add(4),
+                            y1: y.saturating_add(13),
+                            color: 0x00FF_FFFF,
+                        },
+                    ] {
+                        if !push(operation) {
+                            stats.overflow_fallback = true;
+                            break 'candidates;
+                        }
+                    }
+                }
+                if frame_damaged {
+                    let border_color = if slot.focused { ACTIVE_BORDER } else { INACTIVE_BORDER };
+                    for operation in [
+                        TestRenderOp::Fill {
+                            x,
+                            y,
+                            width: 2,
+                            height,
+                            color: border_color,
+                        },
+                        TestRenderOp::Fill {
+                            x: x.saturating_add(width as i32).saturating_sub(2),
+                            y,
+                            width: 2,
+                            height,
+                            color: border_color,
+                        },
+                        TestRenderOp::Fill {
+                            x,
+                            y: y.saturating_add(height as i32).saturating_sub(2),
+                            width,
+                            height: 2,
+                            color: border_color,
+                        },
+                    ] {
+                        if !push(operation) {
+                            stats.overflow_fallback = true;
+                            break 'candidates;
+                        }
+                    }
+                }
+            }
+        }
+
+        if stats.overflow_fallback {
+            output.reset_clip();
+            let _ = manager.composite_prepared_candidate_region(
+                output,
+                origin_x,
+                origin_y,
+                prepared,
+                ordered,
+            );
+            return stats;
+        }
+
+        stats.batched_operations = operation_count;
+        for operation in operations[..operation_count].iter().flatten().copied() {
+            execute_test_render_op(output, operation);
+        }
+        output.reset_clip();
+        stats
+    }
+
+    #[test]
+    fn retained_plan_operation_batch_matches_direct_composition_pixel_for_pixel() {
+        let mut manager = WindowManager::new();
+        let lower = manager.create(rect(12, 18, 180, 130), b"Lower").unwrap();
+        let upper = manager.create(rect(70, 55, 150, 110), b"Upper").unwrap();
+        manager
+            .present(lower, 1, &alloc::vec![0x0011_2233; 180 * 130])
+            .unwrap();
+        manager
+            .present(upper, 1, &alloc::vec![0x0044_5566; 150 * 110])
+            .unwrap();
+        manager.prepare_render_plan();
+
+        let damage = rect(4, 8, 280, 210);
+        let mut direct = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        manager.composite_region_damage(&mut direct, 0, 0, damage);
+        let stats = composite_region_with_test_batch(&manager, &mut batched, 0, 0, damage);
+        assert!(!stats.overflow_fallback);
+        assert!(stats.batched_operations <= stats.raw_operations);
+        assert!(stats.scratch_bytes > 0);
+        for y in 0..240 {
+            for x in 0..320 {
+                assert_eq!(
+                    batched.pixel(x, y),
+                    direct.pixel(x, y),
+                    "retained-plan operation batch mismatch at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retained_plan_operation_batch_overflow_falls_back_without_partial_execution() {
+        let mut manager = WindowManager::new();
+        for (x, y) in [(10, 10), (34, 30), (58, 50), (82, 70)] {
+            let id = manager.create(rect(x, y, 120, 90), b"Overflow").unwrap();
+            manager
+                .present(id, 1, &alloc::vec![0x0033_4455; 120 * 90])
+                .unwrap();
+        }
+        manager.prepare_render_plan();
+
+        let damage = rect(0, 0, 320, 240);
+        let mut direct = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+        manager.composite_region_damage(&mut direct, 0, 0, damage);
+        let stats = composite_region_with_test_batch(&manager, &mut batched, 0, 0, damage);
+        assert!(stats.overflow_fallback);
+        for y in 0..240 {
+            for x in 0..320 {
+                assert_eq!(
+                    batched.pixel(x, y),
+                    direct.pixel(x, y),
+                    "overflow fallback mismatch at ({x}, {y})"
+                );
+            }
+        }
+    }
+
     #[test]
     fn compositor_work_counters_capture_occlusion_and_reset_on_snapshot() {
         let mut manager = WindowManager::new();
