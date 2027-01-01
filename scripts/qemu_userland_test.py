@@ -1787,7 +1787,16 @@ def run_desktop_perf_suite(
             demo_top + title_height + demo_height - 8,
         ),
     ]
+    # Complete the focus transition before opening the measured interval.
+    # Otherwise the demo's focus redraw can be counted as part of close latency,
+    # making this workload depend on how quickly QMP delivers the next key chord.
+    demo_focus_count = log_path.read_text(errors="replace").count(
+        "SHINU_DESK03_DEMO_FOCUS_OK"
+    )
     press_keys(stream, ["alt", "tab"])
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1, timeout
+    )
     before = begin_workload()
     before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
     press_keys(stream, ["alt", "f4"])
