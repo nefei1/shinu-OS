@@ -1524,7 +1524,11 @@ impl WindowManager {
         if !window_abi::title_valid(title) {
             return Err(-22);
         }
-        let rect = self.slot(id)?.rect;
+        let current = self.slot(id)?;
+        if current.title_len == title.len() && &current.title[..current.title_len] == title {
+            return Ok(());
+        }
+        let rect = current.rect;
         let slot = self.slot_mut(id)?;
         slot.title.fill(0);
         slot.title[..title.len()].copy_from_slice(title);
@@ -2794,6 +2798,28 @@ mod tests {
         assert_eq!(output.pixel(135, 60), Some(0x00AA_0000));
         assert_eq!(output.pixel(15, 60), Some(0x0000_1111));
         assert_eq!(output.pixel(145, 60), Some(0x0000_1111));
+    }
+
+    #[test]
+    fn setting_identical_title_does_not_invalidate_output_or_rebuild_plan() {
+        let mut manager = WindowManager::new();
+        let id = manager.create(rect(12, 14, 80, 60), b"Stable title").unwrap();
+        assert!(manager.prepare_render_plan());
+        manager.clear_damage();
+
+        manager.set_title(id, b"Stable title").unwrap();
+
+        assert!(!manager.prepare_render_plan());
+        assert!(
+            manager.pending_damage_regions().iter().all(Option::is_none),
+            "identical title must not schedule output damage"
+        );
+
+        manager.set_title(id, b"Changed title").unwrap();
+        assert!(
+            manager.pending_damage_regions().iter().any(Option::is_some),
+            "changed title must invalidate its titlebar"
+        );
     }
 
     #[test]
